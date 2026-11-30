@@ -1,0 +1,269 @@
+use super::*;
+use reqwest::{header, redirect::Policy, Client, RequestBuilder, StatusCode};
+
+fn rpc(client: &Client, base: &str, message: Value) -> RequestBuilder {
+    client
+        .post(format!("{base}/mcp"))
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .json(&message)
+}
+
+fn fixture_client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .build()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "需要公网连接，会按需准备 cloudflared 并临时创建 Quick Tunnel"]
+fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root =
+                std::env::temp_dir().join(format!("ai-manager-web-mcp-quick-{}", Uuid::new_v4()));
+            let paths = crate::core::paths::resolve_app_paths(&root);
+            let service = WebMcp::default();
+            let initial = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+            assert_eq!(initial["gemini"]["lifecycle"], "stopped");
+            assert!(!config::directory(&paths).join("connectors").exists());
+            service
+                .dispatch(&paths, "start", json!({"provider":"gemini"}))
+                .await
+                .unwrap();
+            let state = tokio::time::timeout(Duration::from_secs(360), async {
+                loop {
+                    let state = service
+                        .dispatch(&paths, "state", Value::Null)
+                        .await
+                        .unwrap();
+                    if matches!(
+                        state["gemini"]["lifecycle"].as_str(),
+                        Some("running" | "error")
+                    ) {
+                        break state;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            })
+            .await;
+            let Ok(state) = state else {
+                service.shutdown().await;
+                let _ = std::fs::remove_dir_all(&root);
+                panic!("Gemini 下载或建立连接超时");
+            };
+            let generation = state["gemini"]["generation"].as_str().unwrap();
+            let target = json!({"provider":"gemini","generation":generation});
+            let verified = async {
+                let url = service
+                    .dispatch(&paths, "copy-url", target.clone())
+                    .await?;
+                let challenge = fixture_client().get(url.as_str().unwrap()).send().await;
+                Ok::<_, ManagerError>(challenge)
+            }
+            .await;
+            service
+                .dispatch(&paths, "stop", target)
+                .await
+                .unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                state["gemini"]["lifecycle"], "running",
+                "{}",
+                state["gemini"]
+            );
+            let challenge = verified.unwrap().unwrap();
+            assert_eq!(challenge.status(), StatusCode::UNAUTHORIZED);
+            assert!(challenge.headers()[header::WWW_AUTHENTICATE]
+                .to_str()
+                .unwrap()
+                .contains(oauth::RESOURCE_METADATA));
+        });
+}
+
+#[test]
+fn private_mcp_requires_credentials_and_supports_both_handshakes() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let base = format!("http://{host}");
+        let credential = random().unwrap();
+        let runtime = Arc::new(Runtime::new(Ingress::Private { credential: credential.clone(), host }).unwrap());
+        let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
+        let client = fixture_client();
+        let init = json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25"}});
+        assert_eq!(rpc(&client, &base, init.clone()).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let authenticated = |message| rpc(&client, &base, message).header("x-ai-manager-local-key", &credential);
+        let result: Value = authenticated(init).send().await.unwrap().json().await.unwrap();
+        assert_eq!(result["id"], "init");
+        assert_eq!(result["result"]["protocolVersion"], "2025-11-25");
+        let request = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        assert_eq!(authenticated(request).send().await.unwrap().status(), StatusCode::ACCEPTED);
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let result: Value = authenticated(request).send().await.unwrap().json().await.unwrap();
+        assert_eq!(result["result"]["tools"][0]["name"], "get_runtime_status");
+        let request = json!({"jsonrpc":"2.0","id":3,"method":"server/discover","params":{"_meta":{
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}
+        }}});
+        let result: Value = authenticated(request)
+            .header("Mcp-Protocol-Version", "2026-07-28").header("Mcp-Method", "server/discover")
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(result["result"]["supportedVersions"][0], "2026-07-28");
+        let request = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+            "name":"get_runtime_status","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}
+        }});
+        let response = authenticated(request.clone())
+            .header("Mcp-Protocol-Version", "2026-07-28").header("Mcp-Method", "tools/call").header("Mcp-Name", "wrong")
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(runtime.snapshot()["lastToolCallAt"].is_null());
+        let result: Value = authenticated(request)
+            .header("Mcp-Protocol-Version", "2026-07-28").header("Mcp-Method", "tools/call")
+            .header("Mcp-Name", "get_runtime_status").send().await.unwrap().json().await.unwrap();
+        assert_eq!(result["result"]["structuredContent"]["status"], "ready");
+        server.abort();
+    });
+}
+
+#[test]
+fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_ingress() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let host = "fixture.trycloudflare.com";
+        let origin = format!("https://{host}");
+        let runtime = Arc::new(Runtime::new(Ingress::Public).unwrap());
+        {
+            let mut state = runtime.state.lock().unwrap();
+            state.origin = Some(Url::parse(&origin).unwrap());
+            state.verified = Some(Instant::now());
+        }
+        let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
+        let client = fixture_client();
+        let get = |path: &str| client.get(format!("{base}{path}")).header(header::HOST, host);
+        let post = |path: &str| client.post(format!("{base}{path}")).header(header::HOST, host);
+        let mcp = || rpc(&client, &base, json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{
+            "name":"get_runtime_status","arguments":{}
+        }})).header(header::HOST, host);
+        assert_eq!(get("/private-management").send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(client.get(format!("{base}/mcp")).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        let unauthenticated = mcp().send().await.unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        assert!(unauthenticated.headers()[header::WWW_AUTHENTICATE].to_str().unwrap().contains(oauth::RESOURCE_METADATA));
+        let resource = format!("{origin}/mcp");
+        let metadata: Value = get(oauth::RESOURCE_METADATA).send().await.unwrap().json().await.unwrap();
+        assert_eq!(metadata["resource"], resource);
+        let metadata: Value = get(oauth::SERVER_METADATA).send().await.unwrap().json().await.unwrap();
+        assert_eq!(metadata["issuer"], origin);
+
+        let redirect = "https://oauth-redirect.googleusercontent.com/r/test-client";
+        let rejected = post("/oauth/register").json(&json!({"redirect_uris":["https://example.com/r/test-client"]}))
+            .send().await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        let response = post("/oauth/register").json(&json!({"redirect_uris":[redirect],
+            "token_endpoint_auth_method":"client_secret_post","grant_types":["authorization_code","refresh_token"]
+        })).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let registration: Value = response.json().await.unwrap();
+        let id = registration["client_id"].as_str().unwrap();
+        let secret = registration["client_secret"].as_str().unwrap();
+        let verifier = random().unwrap();
+        let challenge = URL_SAFE_NO_PAD.encode(hash(&verifier));
+        let page = get("/oauth/authorize").query(&[
+            ("client_id", id), ("redirect_uri", redirect), ("response_type", "code"), ("state", "&state"),
+            ("code_challenge_method", "S256"), ("code_challenge", &challenge), ("resource", &resource),
+        ]).send().await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let page = page.text().await.unwrap();
+        let session = page.split("name=\"session\" value=\"").nth(1).unwrap().split('"').next().unwrap();
+        let pairing = runtime.oauth.lock().unwrap().issue_pairing_code().unwrap();
+        let form = [("session", session), ("pairing_code", pairing.as_str()), ("decision", "allow")];
+        assert_eq!(post("/oauth/consent").form(&form).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        let redirect_response = post("/oauth/consent").header(header::ORIGIN, &origin).form(&form).send().await.unwrap();
+        assert_eq!(redirect_response.status(), StatusCode::SEE_OTHER);
+        let callback = Url::parse(redirect_response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let values: std::collections::HashMap<_, _> = callback.query_pairs().collect();
+        assert_eq!(values["state"], "&state");
+
+        let exchange = |verifier: &str, target: &str| post("/oauth/token").form(&[
+            ("grant_type", "authorization_code"), ("client_id", id), ("client_secret", secret),
+            ("redirect_uri", redirect), ("code", &values["code"]), ("code_verifier", verifier), ("resource", target),
+        ]);
+        assert_eq!(exchange(&random().unwrap(), &resource).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(exchange(&verifier, "https://other.example/mcp").send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let (one, two) = futures_util::future::join(exchange(&verifier, &resource).send(), exchange(&verifier, &resource).send()).await;
+        let one = one.unwrap();
+        let two = two.unwrap();
+        assert_ne!(one.status(), two.status());
+        let (success, rejected) = if one.status().is_success() { (one, two) } else { (two, one) };
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        let granted: Value = success.json().await.unwrap();
+        let access = granted["access_token"].as_str().unwrap();
+        let refresh = granted["refresh_token"].as_str().unwrap();
+        assert_eq!(mcp().bearer_auth(access).send().await.unwrap().status(), StatusCode::OK);
+        let exchange_refresh = || post("/oauth/token").form(&[
+            ("grant_type", "refresh_token"), ("client_id", id), ("client_secret", secret), ("refresh_token", refresh),
+        ]);
+        let replacement = exchange_refresh().send().await.unwrap();
+        assert_eq!(replacement.status(), StatusCode::OK);
+        let replacement: Value = replacement.json().await.unwrap();
+        let new_access = replacement["access_token"].as_str().unwrap();
+        assert_eq!(exchange_refresh().send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(mcp().bearer_auth(access).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(mcp().bearer_auth(new_access).send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(post("/oauth/revoke").form(&[("client_id", id), ("client_secret", secret), ("token", new_access)])
+            .send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(mcp().bearer_auth(new_access).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        runtime.state.lock().unwrap().verified = Some(Instant::now() - Duration::from_secs(21));
+        assert!(runtime.snapshot()["mcpUrl"].is_null());
+        assert_eq!(mcp().send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        server.abort();
+    });
+}
+
+#[test]
+#[cfg(windows)]
+fn chatgpt_configuration_keeps_credentials_private_and_rejects_stale_writes() {
+    let root = std::env::temp_dir().join(format!("ai-manager-web-mcp-{}", Uuid::new_v4()));
+    let paths = crate::core::paths::resolve_app_paths(&root);
+    let id = "tunnel_0123456789abcdef0123456789abcdef";
+    let key = "test-runtime-key";
+    let input = |revision, api_key: &str| {
+        serde_json::from_value(json!({
+            "expectedRevision":revision,"tunnelId":id,"apiKey":api_key
+        }))
+        .unwrap()
+    };
+    assert!(config::read(&paths).unwrap().is_none());
+    config::save(&paths, input(0, key)).unwrap();
+    let saved = config::read(&paths).unwrap().unwrap();
+    assert_eq!(saved.revision, 1);
+    assert_eq!(saved.tunnel_id, id);
+    assert!(!saved
+        .encrypted_key
+        .windows(key.len())
+        .any(|window| window == key.as_bytes()));
+    assert_eq!(
+        config::protect(&saved.encrypted_key, false).unwrap(),
+        key.as_bytes()
+    );
+    assert!(config::save(&paths, input(0, "stale")).is_err());
+    config::save(&paths, input(1, "")).unwrap();
+    assert_eq!(
+        config::read(&paths).unwrap().unwrap().encrypted_key,
+        saved.encrypted_key
+    );
+    assert!(std::fs::remove_file(config::directory(&paths).join("connections.sqlite")).is_ok());
+    for path in [
+        config::directory(&paths),
+        paths.storage_dir.into(),
+        paths.workspace_root.into(),
+        root,
+    ] {
+        std::fs::remove_dir(path).unwrap();
+    }
+}

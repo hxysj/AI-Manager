@@ -278,6 +278,7 @@
         :service-providers="serviceProviders"
         @status-change="gatewayStatus = $event"
       />
+      <WebMcp v-else-if="activeTool === 'web-mcp'" />
       <CodexPetManager v-else-if="activeTool === 'codex-pets'" />
       <PortMonitor
         v-else-if="activeTool === 'port-monitor'"
@@ -351,6 +352,10 @@ const NetworkQualityView = defineAsyncComponent(
 )
 const MultiProtocolGateway = defineAsyncComponent(
   () => import("@/features/tools/multiProtocolGateway/index.vue")
+)
+// MCP 连接面板只在进入对应工具时加载。
+const WebMcp = defineAsyncComponent(
+  () => import("@/features/tools/web-mcp/index.vue")
 )
 
 // 图片工作台按需加载，进入工具后再读取任务和官方账号。

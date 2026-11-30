@@ -7,6 +7,7 @@ import {
   Images,
   Network,
   PawPrint,
+  Plug,
   ScanLine,
   ServerCog,
   Share2,
@@ -89,6 +90,16 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       meta: "OpenAI / Claude / Gemini",
       icon: ServerCog,
       theme: "violet"
+    },
+    {
+      // 网页端 MCP 与模型反代分别管理，避免混用两种连接地址和凭据。
+      id: "web-mcp",
+      label: "网页端 MCP",
+      summary:
+        "连接 ChatGPT 和 Gemini 网页端，授权调用 AI Manager 的只读状态工具。",
+      meta: "ChatGPT / Gemini",
+      icon: Plug,
+      theme: "sky"
     },
     {
       id: "git",

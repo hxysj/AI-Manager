@@ -1,0 +1,307 @@
+use super::{hash, oauth, Ingress, Runtime};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use bytes::Bytes;
+use http::{header, HeaderMap, Method, StatusCode};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{body::Incoming, Request, Response};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub(super) type Reply = Response<Full<Bytes>>;
+pub(super) const PROBE: &str = "/.well-known/ai-manager-connection";
+const LEGACY: &str = "2025-11-25";
+const MODERN: &str = "2026-07-28";
+const VERSIONS: [&str; 3] = ["2025-06-18", LEGACY, MODERN];
+const TOOL: &str = "get_runtime_status";
+
+pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) -> Reply {
+    let (request, body) = request.into_parts();
+    let path = request.uri.path();
+    let headers = &request.headers;
+    let public = match &runtime.ingress {
+        Ingress::Private { credential, host } => {
+            if single(headers, "host") != Some(host) || headers.contains_key("origin") {
+                return empty(StatusCode::FORBIDDEN);
+            }
+            if path != "/mcp" {
+                return empty(StatusCode::NOT_FOUND);
+            }
+            let valid = single(headers, "x-ai-manager-local-key").is_some_and(|token| {
+                token.len() == 43 && subtle_eq(&hash(credential), &hash(token))
+            });
+            if !valid {
+                return empty(StatusCode::UNAUTHORIZED);
+            }
+            None
+        }
+        Ingress::Public => {
+            let state = runtime.state.lock().unwrap();
+            let Some(origin) = &state.origin else {
+                return empty(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            if single(headers, "host") != origin.host_str()
+                || (headers.contains_key("origin")
+                    && single(headers, "origin") != Some(origin.as_str().trim_end_matches('/')))
+            {
+                return empty(StatusCode::FORBIDDEN);
+            }
+            if path == PROBE && request.method == Method::GET {
+                return json_reply(
+                    StatusCode::OK,
+                    json!({"generation":runtime.generation,"nonce":runtime.nonce}),
+                );
+            }
+            let metadata = request.method == Method::GET && oauth::metadata(origin, path).is_some();
+            if !state.ready() && !metadata {
+                return empty(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Some(origin.clone())
+        }
+    };
+    if let Some(origin) = &public {
+        if path != "/mcp" {
+            return oauth::handle(&runtime, origin, &request, body).await;
+        }
+        let Some(token) = bearer(headers).filter(|value| value.len() == 43) else {
+            return oauth::challenge(origin, false);
+        };
+        if !runtime.oauth.lock().unwrap().accepts(token) {
+            return oauth::challenge(origin, true);
+        }
+    }
+    if request.method != Method::POST {
+        let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
+        response
+            .headers_mut()
+            .insert(header::ALLOW, "POST".parse().unwrap());
+        return response;
+    }
+    if !media_type(headers, "application/json") {
+        return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    // Streamable HTTP 可用普通 JSON 响应，Quick Tunnel 无需传递 SSE。
+    if !headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|value| {
+            value.split(';').next().is_some_and(|value| {
+                matches!(value.trim(), "application/json" | "application/*" | "*/*")
+            })
+        })
+    {
+        return empty(StatusCode::NOT_ACCEPTABLE);
+    }
+    let message = match read_body(body).await {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(message) => message,
+            Err(_) => {
+                return rpc_error(StatusCode::BAD_REQUEST, &Value::Null, -32700, "Parse error")
+            }
+        },
+        Err(status) => return empty(status),
+    };
+    if let Some(origin) = &public {
+        let state = runtime.state.lock().unwrap();
+        if !state.ready() {
+            return empty(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if !bearer(headers).is_some_and(|token| runtime.oauth.lock().unwrap().accepts(token)) {
+            return oauth::challenge(origin, true);
+        }
+    }
+    rpc(&runtime, headers, message)
+}
+
+pub(super) fn subtle_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    let difference = left
+        .iter()
+        .zip(right)
+        .fold(0u8, |difference, (a, b)| difference | (a ^ b));
+    std::hint::black_box(difference) == 0
+}
+
+fn rpc(runtime: &Runtime, headers: &HeaderMap, message: Value) -> Reply {
+    let id = message.get("id").unwrap_or(&Value::Null);
+    let Some(method) = message["method"]
+        .as_str()
+        .filter(|_| message["jsonrpc"] == "2.0")
+    else {
+        return rpc_error(
+            StatusCode::BAD_REQUEST,
+            &Value::Null,
+            -32600,
+            "Invalid Request",
+        );
+    };
+    if message.get("id").is_some() && !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return rpc_error(
+            StatusCode::BAD_REQUEST,
+            &Value::Null,
+            -32600,
+            "Invalid Request",
+        );
+    }
+    let params = &message["params"];
+    let version = single(headers, "mcp-protocol-version");
+    if headers.contains_key("mcp-protocol-version") && version.is_none() {
+        return empty(StatusCode::BAD_REQUEST);
+    }
+    let meta = &params["_meta"];
+    let body_version = meta["io.modelcontextprotocol/protocolVersion"].as_str();
+    let modern = version == Some(MODERN)
+        || headers.contains_key("mcp-method")
+        || body_version.is_some()
+        || method == "server/discover";
+    if modern {
+        if version.is_none()
+            || version != body_version
+            || single(headers, "mcp-method") != Some(method)
+        {
+            return rpc_error(StatusCode::BAD_REQUEST, id, -32020, "Header mismatch");
+        }
+        if version != Some(MODERN) {
+            return json_reply(
+                StatusCode::BAD_REQUEST,
+                json!({"jsonrpc":"2.0","id":id,"error":{
+                "code":-32022,"message":"Unsupported protocol version","data":{"supportedVersions":[MODERN]}
+                }}),
+            );
+        }
+        let name = match method {
+            "tools/call" | "prompts/get" => params["name"].as_str(),
+            "resources/read" => params["uri"].as_str(),
+            _ => None,
+        };
+        if let Some(name) = name {
+            let matching = single(headers, "mcp-name").is_some_and(|value| {
+                if let Some(encoded) = value
+                    .strip_prefix("=?base64?")
+                    .and_then(|value| value.strip_suffix("?="))
+                {
+                    return STANDARD
+                        .decode(encoded)
+                        .is_ok_and(|decoded| decoded == name.as_bytes());
+                }
+                value == name
+            });
+            if !matching {
+                return rpc_error(StatusCode::BAD_REQUEST, id, -32020, "Header mismatch");
+            }
+        }
+    } else if version.is_some_and(|value| !VERSIONS.contains(&value)) {
+        return empty(StatusCode::BAD_REQUEST);
+    }
+    if id.is_null() {
+        return empty(StatusCode::ACCEPTED);
+    }
+
+    let server =
+        json!({"name":"ai-manager","title":"AI Manager","version":env!("CARGO_PKG_VERSION")});
+    let mut result = match method {
+        "initialize" if !modern => {
+            let Some(requested) = params["protocolVersion"].as_str() else {
+                return rpc_error(StatusCode::OK, id, -32602, "Invalid params");
+            };
+            let selected = if requested == "2025-06-18" {
+                requested
+            } else {
+                LEGACY
+            };
+            json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":server})
+        }
+        "server/discover" if modern => json!({
+            "supportedVersions":[MODERN],
+            "capabilities":{"tools":{}}
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":[{
+            "name":TOOL,"description":"读取 AI Manager MCP 服务的当前状态",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "outputSchema":{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+        }]}),
+        "tools/call"
+            if params["name"] == TOOL
+                && params.get("arguments").is_none_or(|arguments| {
+                    arguments
+                        .as_object()
+                        .is_some_and(|arguments| arguments.is_empty())
+                }) =>
+        {
+            runtime.state.lock().unwrap().last_tool_call = Some(chrono::Utc::now().to_rfc3339());
+            json!({"content":[{"type":"text","text":"AI Manager MCP 服务已就绪"}],"structuredContent":{"status":"ready"},"isError":false})
+        }
+        "tools/call" => return rpc_error(StatusCode::OK, id, -32602, "Invalid tool or arguments"),
+        _ => return rpc_error(StatusCode::OK, id, -32601, "Method not found"),
+    };
+    if modern {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion":MODERN,
+            "io.modelcontextprotocol/serverInfo":server
+        });
+    }
+    json_reply(
+        StatusCode::OK,
+        json!({"jsonrpc":"2.0","id":id,"result":result}),
+    )
+}
+
+fn rpc_error(status: StatusCode, id: &Value, code: i32, message: &str) -> Reply {
+    json_reply(
+        status,
+        json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}),
+    )
+}
+
+pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(first)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = single(headers, "authorization")?.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("Bearer").then_some(token)
+}
+
+pub(super) fn media_type(headers: &HeaderMap, expected: &str) -> bool {
+    single(headers, "content-type")
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+}
+
+pub(super) async fn read_body(body: Incoming) -> Result<Bytes, StatusCode> {
+    Limited::new(body, 64 * 1024)
+        .collect()
+        .await
+        .map(|body| body.to_bytes())
+        .map_err(|error| {
+            if error.is::<http_body_util::LengthLimitError>() {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        })
+}
+
+pub(super) fn empty(status: StatusCode) -> Reply {
+    reply(status, "text/plain; charset=utf-8", Bytes::new())
+}
+
+pub(super) fn json_reply(status: StatusCode, value: Value) -> Reply {
+    reply(status, "application/json", Bytes::from(value.to_string()))
+}
+
+pub(super) fn reply(status: StatusCode, content_type: &'static str, body: Bytes) -> Reply {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .body(Full::new(body))
+        .unwrap()
+}

@@ -59,7 +59,8 @@ async fn dispatch_api(
             .await
             .map_err(|error| error.to_string());
     }
-    if channel.starts_with("app-log:") {
+    // MCP 配置和短时授权码只经过本地 IPC，避免输入和返回值进入诊断日志。
+    if channel.starts_with("app-log:") || channel.starts_with("web-mcp:") {
         return state
             .dispatch(app, &channel, payload)
             .await
@@ -374,7 +375,11 @@ pub fn run() {
                 screenshot::flush(app);
             }
             if matches!(event, tauri::RunEvent::Exit) {
-                tauri::async_runtime::block_on(app.state::<AppState>().shutdown_assistant());
+                tauri::async_runtime::block_on(async {
+                    let state = app.state::<AppState>();
+                    state.shutdown_web_mcp().await;
+                    state.shutdown_assistant().await;
+                });
             }
         })
 }
