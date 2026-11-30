@@ -22,6 +22,7 @@ struct ProjectEdit {
     provider: Option<Provider>,
     relative_root: Option<String>,
     tunnel_id: Option<String>,
+    gemini_identity: Option<String>,
 }
 
 fn open(path: &Path) -> Result<Connection, ManagerError> {
@@ -53,6 +54,7 @@ pub(super) fn admin(
     action: &str,
     payload: Value,
     tunnel_id: Option<&str>,
+    gemini_identity: &str,
 ) -> Result<Value, ManagerError> {
     let mut db = open(path)?;
     match action {
@@ -61,10 +63,10 @@ pub(super) fn admin(
                 "SELECT p.id, p.name, p.root, p.revision, c.relative_root, g.relative_root
                  FROM projects p
                  LEFT JOIN project_grants c ON c.project_id=p.id AND c.provider='chatgpt' AND c.binding=?1
-                 LEFT JOIN project_grants g ON g.project_id=p.id AND g.provider='gemini'
+                 LEFT JOIN project_grants g ON g.project_id=p.id AND g.provider='gemini' AND g.binding=?2
                  ORDER BY p.name COLLATE NOCASE, p.id",
             )?;
-            let rows = stmt.query_map([tunnel_id], |row| Ok(json!({
+            let rows = stmt.query_map(params![tunnel_id, gemini_identity], |row| Ok(json!({
                 "id":row.get::<_, String>(0)?, "name":row.get::<_, String>(1)?,
                 "root":row.get::<_, String>(2)?, "revision":row.get::<_, u64>(3)?,
                 "chatgpt":row.get::<_, Option<String>>(4)?, "gemini":row.get::<_, Option<String>>(5)?
@@ -116,7 +118,12 @@ pub(super) fn admin(
                     Provider::Chatgpt => tunnel_id
                         .filter(|id| Some(*id) == input.tunnel_id.as_deref())
                         .ok_or_else(|| error("请先保存当前 ChatGPT Tunnel ID 并刷新"))?,
-                    Provider::Gemini => "",
+                    Provider::Gemini => {
+                        if input.gemini_identity.as_deref().unwrap_or("") != gemini_identity {
+                            return Err(error("Gemini 入口已变更，请刷新后重试"));
+                        }
+                        gemini_identity
+                    }
                 };
                 if let Some(scope) = input.relative_root {
                     let scope = scope.trim().replace('\\', "/");
@@ -298,6 +305,10 @@ pub(super) fn call(
         if tool != STATUS {
             result = Err(("failed", "项目权限或活动记录暂时不可用"));
         }
+    }
+    if matches!(provider, Provider::Gemini) {
+        let detail = result.as_ref().err().map(|(outcome, _)| *outcome);
+        state.record("tool", Some(200), detail);
     }
     match result {
         Ok(value) => {

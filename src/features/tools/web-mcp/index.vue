@@ -19,7 +19,9 @@
             <div class="mcp-provider-info">
               <div class="mcp-provider-title">
                 <h2 class="mcp-title">{{ item.name }}</h2>
-                <span class="mcp-mode">{{ item.mode }}</span>
+                <span class="mcp-mode">{{
+                  item.mode || geminiModes[state.geminiConfig.mode]
+                }}</span>
               </div>
               <p class="mcp-hint">{{ item.hint }}</p>
             </div>
@@ -33,9 +35,8 @@
                 :title="connectionAction(item.id)"
                 :disabled="
                   busy ||
-                  (item.id === 'chatgpt' &&
-                    !active(item.id) &&
-                    !chatgptConfigured)
+                  (!active(item.id) &&
+                    (item.id === 'chatgpt' ? !chatgptConfigured : geminiDirty))
                 "
                 @click="changeConnection(item.id)"
               >
@@ -101,14 +102,12 @@
               <input
                 v-model="apiKey"
                 class="mcp-input"
-                type="password"
+                type="text"
                 autocomplete="off"
-                :placeholder="
-                  state.chatgptConfig.hasApiKey
-                    ? '已保存，同一 Tunnel ID 可留空'
-                    : '请输入 API Key'
-                "
-                :disabled="busy || active(item.id)"
+                spellcheck="false"
+                placeholder="请输入 API Key"
+                :readonly="active(item.id)"
+                :disabled="busy"
               />
             </label>
             <button
@@ -120,18 +119,167 @@
             </button>
           </form>
 
-          <div v-else class="mcp-provider-row mcp-endpoint">
+          <details v-else class="mcp-provider-row mcp-advanced">
+            <summary class="mcp-field-label">高级连接设置</summary>
+            <form class="mcp-credentials" @submit.prevent="saveGemini">
+              <label class="mcp-field">
+                <span class="mcp-field-label">隧道</span>
+                <select
+                  v-model="gemini.mode"
+                  class="mcp-input"
+                  :disabled="busy || active('gemini')"
+                >
+                  <option
+                    v-for="(label, key) in geminiModes"
+                    :key="key"
+                    :value="key"
+                  >
+                    {{ label }}
+                  </option>
+                </select>
+              </label>
+              <label class="mcp-field-label">
+                <input
+                  v-model="gemini.dcr"
+                  type="checkbox"
+                  :disabled="busy || active('gemini')"
+                />
+                允许动态注册（DCR）
+              </label>
+              <template v-if="gemini.mode === 'named'">
+                <label class="mcp-field">
+                  <span class="mcp-field-label">公网域名</span>
+                  <input
+                    v-model.trim="gemini.origin"
+                    class="mcp-input"
+                    type="url"
+                    placeholder="https://mcp.example.com"
+                    :disabled="busy || active('gemini')"
+                    required
+                  />
+                </label>
+                <label class="mcp-field">
+                  <span class="mcp-field-label">本机端口</span>
+                  <input
+                    v-model.number="gemini.port"
+                    class="mcp-input"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    :disabled="busy || active('gemini')"
+                    required
+                  />
+                </label>
+                <label class="mcp-field mcp-key-field">
+                  <span class="mcp-field-label">Tunnel Token</span>
+                  <input
+                    v-model.trim="gemini.token"
+                    class="mcp-input"
+                    type="password"
+                    autocomplete="off"
+                    :placeholder="
+                      state.geminiConfig.identity
+                        ? '已保存，可留空'
+                        : 'Cloudflare Tunnel Token'
+                    "
+                    :disabled="busy || active('gemini')"
+                  />
+                </label>
+                <p class="mcp-hint">
+                  Cloudflare 主机名路由的服务地址填
+                  <code>http://127.0.0.1:{{ gemini.port }}</code
+                  >。
+                </p>
+              </template>
+              <button
+                class="mcp-button"
+                type="submit"
+                :disabled="busy || active('gemini') || !geminiDirty"
+              >
+                保存设置
+              </button>
+            </form>
+            <form
+              class="mcp-credentials"
+              @submit.prevent="
+                manageClient(
+                  manualClient ? 'replace-client' : 'configure-client'
+                )
+              "
+            >
+              <label class="mcp-field">
+                <span class="mcp-field-label">手工 OAuth 回调</span>
+                <input
+                  v-model.trim="redirectUri"
+                  class="mcp-input"
+                  type="url"
+                  placeholder="粘贴 Gemini 显示的完整回调地址"
+                  :disabled="busy || !state.gemini.mcpUrl"
+                  required
+                />
+              </label>
+              <button
+                class="mcp-button"
+                type="submit"
+                :disabled="busy || !state.gemini.mcpUrl"
+              >
+                {{ manualClient ? "替换客户端" : "签发客户端" }}
+              </button>
+              <button
+                v-if="manualClient"
+                class="mcp-button"
+                type="button"
+                :disabled="busy"
+                @click="manageClient('revoke-client')"
+              >
+                撤销
+              </button>
+            </form>
+            <div v-if="manualClient" class="mcp-endpoint">
+              <span class="mcp-field-label">Client ID</span>
+              <code class="mcp-output">{{ manualClient.clientId }}</code>
+              <button
+                class="mcp-button"
+                type="button"
+                @click="copyClientValue(manualClient.clientId, 'Client ID')"
+              >
+                复制 ID
+              </button>
+            </div>
+            <div v-if="clientSecret" class="mcp-endpoint">
+              <span class="mcp-field-label">Client Secret（仅本次可复制）</span>
+              <button
+                class="mcp-button"
+                type="button"
+                @click="copyClientValue(clientSecret, 'Client Secret')"
+              >
+                复制密钥
+              </button>
+              <button
+                class="mcp-button"
+                type="button"
+                @click="clientSecret = ''"
+              >
+                隐藏
+              </button>
+            </div>
+          </details>
+
+          <div
+            v-if="item.id === 'gemini'"
+            class="mcp-provider-row mcp-endpoint"
+          >
             <span class="mcp-field-label"
               ><Link2 :size="16" class="mcp-label-icon" aria-hidden="true" />
-              MCP 地址</span
+              {{
+                !state.gemini.mcpUrl && geminiUrl ? "上次 MCP 地址" : "MCP 地址"
+              }}</span
             >
-            <code v-if="state.gemini.mcpUrl" class="mcp-output">{{
-              state.gemini.mcpUrl
-            }}</code>
+            <code v-if="geminiUrl" class="mcp-output">{{ geminiUrl }}</code>
             <span v-else class="mcp-output mcp-output-placeholder">{{
               active("gemini")
                 ? "等待公网地址就绪"
-                : "启动连接后自动生成公网 MCP 地址"
+                : "启动连接后显示公网 MCP 地址"
             }}</span>
             <template v-if="state.gemini.mcpUrl">
               <button
@@ -165,6 +313,27 @@
               <Copy :size="14" aria-hidden="true" /> 复制授权码
             </button>
           </div>
+
+          <details
+            v-if="item.id === 'gemini' && diagnostics.length"
+            class="mcp-provider-row mcp-advanced"
+          >
+            <summary class="mcp-field-label">连接诊断</summary>
+            <ul class="mcp-diagnostics">
+              <li
+                v-for="entry in diagnostics"
+                :key="entry.key"
+                class="mcp-diagnostic"
+              >
+                <span>{{ entry.label }}</span>
+                <span v-if="entry.status">{{ `HTTP ${entry.status}` }}</span>
+                <span v-if="entry.detail">{{
+                  diagnosticDetails[entry.detail] || entry.detail
+                }}</span>
+                <time :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
+              </li>
+            </ul>
+          </details>
 
           <footer class="mcp-provider-row mcp-observations">
             <span class="mcp-observation"
@@ -321,7 +490,6 @@ const providers = [
   {
     id: "gemini",
     name: "Gemini",
-    mode: "Cloudflare Quick Tunnel",
     hint: "在 Gemini 自定义应用中填写公网 MCP 地址。用有效期 5 分钟的一次性授权码完成授权，之后 Gemini 用 OAuth 访问令牌调用。"
   }
 ]
@@ -337,6 +505,58 @@ const state = ref(null)
 const tunnelId = ref("")
 const apiKey = ref("")
 const pairingCode = ref("")
+const geminiModes = { quick: "Quick Tunnel", named: "Named Tunnel" }
+const gemini = ref({
+  mode: "quick",
+  dcr: true,
+  origin: "",
+  port: 8788,
+  token: ""
+})
+const geminiDirty = computed(() => {
+  const saved = state.value?.geminiConfig
+  if (!saved) return false
+  const { mode, dcr, origin, port, token } = gemini.value
+  return (
+    mode !== saved.mode ||
+    dcr !== saved.dcr ||
+    (mode === "named" &&
+      (origin !== (saved.origin || "") || port !== saved.port || !!token))
+  )
+})
+const manualClient = computed(() => state.value?.gemini.manualClient)
+const redirectUri = ref("")
+const clientSecret = ref("")
+const diagnosticLabels = {
+  ingress: "公网转发",
+  resourceMetadata: "资源发现",
+  serverMetadata: "OAuth 发现",
+  challenge: "MCP 认证质询",
+  registration: "动态注册",
+  authorize: "浏览器授权",
+  callback: "回调响应",
+  token: "令牌交换",
+  revocation: "令牌撤销",
+  bearer: "访问令牌验证",
+  tool: "工具调用"
+}
+const diagnosticDetails = {
+  location_sent: "已返回 Google 回跳地址，待确认浏览器到达",
+  network_error: "公网探测失败",
+  unexpected_response: "返回内容与当前入口不匹配",
+  http_error: "检查 Cloudflare 转发或边缘策略",
+  invalid_pairing_code: "一次性授权码无效或已过期",
+  token_accepted: "访问令牌通过验证",
+  failed: "工具执行失败",
+  denied: "工具权限不足",
+  invalid: "工具参数无效"
+}
+const diagnostics = computed(() =>
+  Object.entries(diagnosticLabels).flatMap(([key, label]) => {
+    const entry = state.value?.gemini.diagnostics?.[key]
+    return entry ? [{ key, label, ...entry }] : []
+  })
+)
 const error = ref("")
 const busy = ref(false)
 const projects = ref([])
@@ -346,9 +566,12 @@ const selectedProject = computed(() =>
 )
 const chatgptConfigured = computed(
   () =>
-    state.value?.chatgptConfig.hasApiKey &&
+    !!state.value?.chatgptConfig.apiKey &&
     tunnelId.value === state.value.chatgptConfig.tunnelId &&
-    apiKey.value === ""
+    apiKey.value === state.value.chatgptConfig.apiKey
+)
+const geminiUrl = computed(
+  () => state.value?.gemini.mcpUrl || state.value?.geminiConfig.lastMcpUrl
 )
 const grantCounts = computed(() =>
   Object.fromEntries(
@@ -385,12 +608,27 @@ function connectionAction(provider) {
   if (active(provider)) return "停止连接"
   if (provider === "chatgpt" && !chatgptConfigured.value)
     return "请先保存 Tunnel ID 和 Runtime API Key"
+  if (provider === "gemini" && geminiDirty.value) return "请先保存 Gemini 设置"
   return "启动连接"
 }
 
-function applyState(next, resetForm = false) {
-  if (!state.value || resetForm)
+function applyState(next, action) {
+  // 保存或恢复会更新配置版本，普通轮询保留正在编辑的内容。
+  if (state.value?.chatgptConfig.revision !== next.chatgptConfig.revision) {
     tunnelId.value = next.chatgptConfig.tunnelId || ""
+    apiKey.value = next.chatgptConfig.apiKey || ""
+  }
+  if (!state.value || action === "save-gemini") {
+    const { mode, dcr, origin, port } = next.geminiConfig
+    gemini.value = { mode, dcr, origin: origin || "", port, token: "" }
+  }
+  if (
+    state.value?.gemini.generation !== next.gemini.generation ||
+    manualClient.value?.clientId !== next.gemini.manualClient?.clientId
+  ) {
+    redirectUri.value = next.gemini.manualClient?.redirectUri || ""
+    clientSecret.value = ""
+  }
   if (
     !next.gemini.mcpUrl ||
     state.value?.gemini.generation !== next.gemini.generation ||
@@ -410,7 +648,11 @@ async function refresh() {
     const next = await request("web-mcp:state")
     if (mounted && observed === epoch) {
       if (!state.value) error.value = ""
+      const changed =
+        state.value &&
+        state.value.chatgptConfig.revision !== next.chatgptConfig.revision
       applyState(next)
+      if (changed) await loadProjects({ resetProvider: "chatgpt" })
     }
   } catch (cause) {
     if (mounted && observed === epoch && !state.value)
@@ -430,9 +672,11 @@ async function run(action, payload, onSuccess) {
     if (mounted && onSuccess) await onSuccess(result)
     const next = await request("web-mcp:state")
     if (mounted) {
-      applyState(next, action === "save-chatgpt")
-      if (action === "save-chatgpt")
-        await loadProjects({ resetProvider: "chatgpt" })
+      applyState(next, action)
+      if (action === "save-chatgpt" || action === "save-gemini")
+        await loadProjects({
+          resetProvider: action === "save-chatgpt" ? "chatgpt" : "gemini"
+        })
     }
   } catch (cause) {
     if (mounted) error.value = String(cause)
@@ -493,6 +737,7 @@ function saveGrant(provider, relativeRoot) {
       expectedRevision: project.revision,
       provider,
       tunnelId: state.value.chatgptConfig.tunnelId,
+      geminiIdentity: state.value.geminiConfig.identity,
       relativeRoot
     },
     () => loadProjects({ resetProvider: provider })
@@ -539,8 +784,52 @@ function save() {
     tunnelId: tunnelId.value,
     apiKey: apiKey.value
   }
-  apiKey.value = ""
   return run("save-chatgpt", payload)
+}
+
+// 命名隧道 Token 仅提交给本地配置接口，不参与状态回显。
+function saveGemini() {
+  if (busy.value) return
+  return run("save-gemini", {
+    ...gemini.value,
+    expectedRevision: state.value.geminiConfig.revision
+  })
+}
+
+async function manageClient(action) {
+  if (
+    manualClient.value &&
+    !window.confirm(
+      action === "revoke-client"
+        ? "撤销手工客户端及其所有授权？"
+        : "替换会撤销旧客户端及其所有授权，继续吗？"
+    )
+  )
+    return
+  let result
+  await run(
+    action,
+    {
+      ...connection("gemini"),
+      redirectUri: redirectUri.value,
+      expectedClientId: manualClient.value?.clientId
+    },
+    (value) => {
+      result = value
+    }
+  )
+  // 只有签发响应包含密钥，轮询和重新打开页面均不恢复密钥。
+  if (mounted && result?.clientId === manualClient.value?.clientId)
+    clientSecret.value = result?.clientSecret || ""
+}
+
+async function copyClientValue(value, label) {
+  try {
+    await navigator.clipboard.writeText(value)
+    createMessage.success(`${label} 已复制`)
+  } catch (cause) {
+    error.value = String(cause)
+  }
 }
 
 // 启停、领取授权码和复制地址均绑定当前连接代次。
@@ -551,8 +840,7 @@ function connection(provider) {
 function changeConnection(provider) {
   if (active(provider)) return run("stop", connection(provider))
   const payload = connection(provider)
-  if (provider === "chatgpt")
-    payload.expectedRevision = state.value.chatgptConfig.revision
+  payload.expectedRevision = state.value[`${provider}Config`].revision
   return run("start", payload)
 }
 
@@ -840,6 +1128,34 @@ onBeforeUnmount(() => {
         flex-wrap: wrap;
         align-items: center;
         gap: 8px 16px;
+      }
+
+      .mcp-advanced {
+        > .mcp-field-label {
+          display: list-item;
+          width: fit-content;
+          cursor: pointer;
+        }
+
+        .mcp-credentials,
+        .mcp-endpoint,
+        .mcp-diagnostics {
+          margin: 10px 0 0;
+        }
+
+        .mcp-diagnostics {
+          padding: 0;
+          list-style: none;
+
+          .mcp-diagnostic {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px 12px;
+            padding: 5px 0;
+            color: var(--color-text-muted);
+            font-size: var(--font-size-sm);
+          }
+        }
       }
 
       .mcp-credentials {

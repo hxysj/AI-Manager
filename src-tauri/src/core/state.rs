@@ -464,6 +464,9 @@ impl AppState {
         }
         let mut manager = self.manager.lock().await;
         let result = manager.dispatch(app, channel, payload).await;
+        if matches!(channel, "data:restore" | "data:local-backup-restore" | "data:cloud-pull") {
+            self.web_mcp.reconcile_chatgpt(&manager.paths).await?;
+        }
         if result.is_ok()
             && matches!(
                 channel,

@@ -487,10 +487,10 @@ struct FamilyClients {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct SystemProxy {
+pub(super) struct SystemProxy {
     http: Option<String>,
-    https: Option<String>,
-    no_proxy: Option<String>,
+    pub(super) https: Option<String>,
+    pub(super) no_proxy: Option<String>,
 }
 
 struct NetworkStack {
@@ -1172,7 +1172,7 @@ fn validate_run_id(run_id: &str) -> Result<(), ManagerError> {
 }
 
 #[cfg(windows)]
-fn detect_system_proxy() -> Result<Option<SystemProxy>, ManagerError> {
+pub(super) fn detect_system_proxy() -> Result<Option<SystemProxy>, ManagerError> {
     let internet_settings = match RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
     {

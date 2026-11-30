@@ -1,4 +1,4 @@
-use super::{hash, http::*, random, ManagerError, Runtime};
+use super::{config, error, hash, http::*, random, ManagerError, Runtime, Uuid};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -6,10 +6,12 @@ use base64::{
 use bytes::Bytes;
 use http::{header, request::Parts, Method, StatusCode};
 use hyper::body::Incoming;
-use serde::Deserialize;
+use rusqlite::{params, Connection, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 use url::Url;
@@ -18,41 +20,69 @@ pub(super) const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resourc
 pub(super) const SERVER_METADATA: &str = "/.well-known/oauth-authorization-server";
 const SCOPE: &str = "runtime:read";
 const OFFLINE_SCOPE: &str = "offline_access";
-const ACCESS_TTL: u64 = 3600;
+const ACCESS_TTL: i64 = 3600;
+const GOOGLE_CALLBACK_HOSTS: [&str; 3] = [
+    "oauth-redirect.googleusercontent.com",
+    "oauth-redirect-sandbox.googleusercontent.com",
+    "oauth-redirect-test.googleusercontent.com",
+];
 type Fields = HashMap<String, String>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Store {
-    clients: HashMap<String, Client>,
+    data: Durable,
     pending: HashMap<String, Authorization>,
-    codes: HashMap<[u8; 32], Authorization>,
-    grants: Vec<Grant>,
     pairing: Option<([u8; 32], Instant)>,
+    binding: Option<Binding>,
 }
 
+#[derive(Clone)]
+struct Binding {
+    file: PathBuf,
+    identity: String,
+    origin: String,
+    generation: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+struct Durable {
+    clients: HashMap<String, Client>,
+    codes: HashMap<String, Authorization>,
+    grants: Vec<Grant>,
+    manual: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Client {
     redirect_uris: Vec<String>,
     auth_method: String,
     secret: Option<[u8; 32]>,
     refresh: bool,
-    expires: Instant,
+    expires: i64,
 }
 
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Authorization {
     client: String,
     redirect: String,
+    #[serde(skip)]
     state: Option<String>,
     challenge: [u8; 32],
-    scope: &'static str,
-    expires: Instant,
+    scope: String,
+    expires: i64,
 }
 
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Grant {
     client: String,
     access: [u8; 32],
-    scope: &'static str,
-    expires: Instant,
-    refresh: Option<([u8; 32], Instant)>,
+    scope: String,
+    expires: i64,
+    refresh: Option<([u8; 32], i64)>,
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 
 #[derive(Deserialize)]
@@ -65,6 +95,132 @@ struct Registration {
 }
 
 impl Store {
+    pub(super) fn restore(
+        file: PathBuf,
+        named: &config::NamedTunnel,
+        revision: u64,
+        generation: Uuid,
+    ) -> Result<Self, ManagerError> {
+        // 解密成功才允许当前 Windows 用户接管该配置的授权记录。
+        config::protect(&named.encrypted_token, false)?;
+        let mut db = Connection::open(&file)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let origin = named.origin.as_str().to_owned();
+        let generation = generation.to_string();
+        let blob: Option<Vec<u8>> = tx.query_row(
+            "UPDATE gemini SET generation=?1 WHERE id=1 AND revision=?2 AND identity=?3 AND origin=?4 RETURNING oauth",
+            params![generation, revision, named.id, origin],
+            |row| row.get(0),
+        )?;
+        let data = if let Some(blob) = blob {
+            let bytes = config::protect(&blob, false)?;
+            let (identity, issuer, data): (String, String, Durable) =
+                serde_json::from_slice(&bytes)?;
+            if identity != named.id || issuer != origin {
+                return Err(error("Gemini OAuth 授权与当前入口不匹配"));
+            }
+            data
+        } else {
+            Durable::default()
+        };
+        tx.commit()?;
+        let mut store = Self {
+            data,
+            binding: Some(Binding {
+                file,
+                identity: named.id.clone(),
+                origin,
+                generation,
+            }),
+            ..Self::default()
+        };
+        store.prune();
+        Ok(store)
+    }
+
+    pub(super) fn owns_entry(&self) -> bool {
+        self.binding.as_ref().is_none_or(|binding| {
+            Connection::open(&binding.file).and_then(|db| db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM gemini WHERE id=1 AND identity=?1 AND origin=?2 AND generation=?3)",
+                params![binding.identity, binding.origin, binding.generation], |row| row.get(0),
+            )).unwrap_or(false)
+        })
+    }
+
+    fn persist(&self) -> Result<(), ManagerError> {
+        if let Some(binding) = &self.binding {
+            let bytes = serde_json::to_vec(&(&binding.identity, &binding.origin, &self.data))?;
+            let blob = config::protect(&bytes, true)?;
+            if Connection::open(&binding.file)?.execute(
+                "UPDATE gemini SET oauth=?1 WHERE id=1 AND identity=?2 AND origin=?3 AND generation=?4",
+                params![blob, binding.identity, binding.origin, binding.generation],
+            )? != 1 {
+                return Err(error("Gemini OAuth 入口配置已变更"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn manual_client(&self) -> Option<Value> {
+        let id = self.data.manual.as_ref()?;
+        let client = self.data.clients.get(id)?;
+        Some(json!({"clientId":id,"redirectUri":client.redirect_uris[0]}))
+    }
+
+    pub(super) fn manage_client(
+        &mut self,
+        action: &str,
+        redirect: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<Value, ManagerError> {
+        if !self.owns_entry() || self.data.manual.as_deref() != expected {
+            return Err(error("Gemini OAuth 客户端已变更，请刷新后重试"));
+        }
+        let previous = self.clone();
+        let result = if action == "revoke-client" {
+            Value::Null
+        } else {
+            let redirect = redirect
+                .map(str::trim)
+                .filter(|value| allowed_redirect(value))
+                .ok_or_else(|| error("请输入 Gemini 显示的完整 Google HTTPS 回调地址"))?;
+            if action == "configure-client" {
+                if let Some(client) = self.manual_client() {
+                    return if client["redirectUri"] == redirect {
+                        Ok(client)
+                    } else {
+                        Err(error("更改回调地址需要替换 OAuth 客户端"))
+                    };
+                }
+            }
+            let id = random()?;
+            let secret = random()?;
+            self.data.clients.insert(
+                id.clone(),
+                Client {
+                    redirect_uris: vec![redirect.to_owned()],
+                    auth_method: "client_secret_post".into(),
+                    secret: Some(hash(&secret)),
+                    refresh: true,
+                    expires: i64::MAX,
+                },
+            );
+            json!({"clientId":id,"clientSecret":secret,"redirectUri":redirect})
+        };
+        if let Some(old) = self.data.manual.take() {
+            self.data.clients.remove(&old);
+            self.pending.retain(|_, auth| auth.client != old);
+            self.data.codes.retain(|_, auth| auth.client != old);
+            self.data.grants.retain(|grant| grant.client != old);
+        }
+        self.data.manual = result["clientId"].as_str().map(str::to_owned);
+        if let Err(cause) = self.persist() {
+            *self = previous;
+            return Err(cause);
+        }
+        Ok(result)
+    }
+
     pub(super) fn issue_pairing_code(&mut self) -> Result<String, ManagerError> {
         let code = random()?;
         self.pairing = Some((hash(&code), Instant::now() + Duration::from_secs(300)));
@@ -72,46 +228,60 @@ impl Store {
     }
 
     pub(super) fn client_id(&self, token: &str) -> Option<String> {
+        if !self.owns_entry() {
+            return None;
+        }
         let digest = hash(token);
-        let now = Instant::now();
-        self.grants.iter().find(|grant| {
-            grant.access == digest
-                && grant.expires > now
-                && self
-                    .clients
-                    .get(&grant.client)
-                    .is_some_and(|client| client.expires > now)
-        }).map(|grant| grant.client.clone())
+        let now = now();
+        self.data
+            .grants
+            .iter()
+            .find(|grant| {
+                grant.access == digest
+                    && grant.expires > now
+                    && self
+                        .data
+                        .clients
+                        .get(&grant.client)
+                        .is_some_and(|client| client.expires > now)
+            })
+            .map(|grant| grant.client.clone())
     }
 
     fn prune(&mut self) {
-        let now = Instant::now();
-        self.clients.retain(|_, client| client.expires > now);
+        let now = now();
+        self.data.clients.retain(|_, client| client.expires > now);
         self.pending.retain(|_, request| request.expires > now);
-        self.codes.retain(|_, request| request.expires > now);
-        self.grants.retain(|grant| {
-            self.clients.contains_key(&grant.client)
+        self.data.codes.retain(|_, request| request.expires > now);
+        self.data.grants.retain(|grant| {
+            self.data.clients.contains_key(&grant.client)
                 && (grant.expires > now || grant.refresh.is_some_and(|(_, expires)| expires > now))
         });
     }
 }
 
-pub(super) fn metadata(origin: &Url, path: &str) -> Option<Value> {
+pub(super) fn metadata(origin: &Url, path: &str, dcr: bool) -> Option<Value> {
     let base = origin.as_str().trim_end_matches('/');
     match path {
         RESOURCE_METADATA | "/.well-known/oauth-protected-resource" => Some(json!({
             "resource":format!("{base}/mcp"),"authorization_servers":[base],
             "bearer_methods_supported":["header"],"scopes_supported":[SCOPE]
         })),
-        SERVER_METADATA => Some(json!({
+        SERVER_METADATA => {
+            let mut document = json!({
             "issuer":base, "authorization_endpoint":format!("{base}/oauth/authorize"),
-            "token_endpoint":format!("{base}/oauth/token"),"registration_endpoint":format!("{base}/oauth/register"),
+            "token_endpoint":format!("{base}/oauth/token"),
             "revocation_endpoint":format!("{base}/oauth/revoke"), "response_types_supported":["code"],
             "grant_types_supported":["authorization_code","refresh_token"],
             "token_endpoint_auth_methods_supported":["client_secret_basic","client_secret_post","none"],
             "code_challenge_methods_supported":["S256"],"scopes_supported":[SCOPE,OFFLINE_SCOPE],
             "authorization_response_iss_parameter_supported":true
-        })),
+            });
+            if dcr {
+                document["registration_endpoint"] = json!(format!("{base}/oauth/register"));
+            }
+            Some(document)
+        }
         _ => None,
     }
 }
@@ -139,10 +309,41 @@ pub(super) async fn handle(
     request: &Parts,
     body: Incoming,
 ) -> Reply {
+    let stage = match request.uri.path() {
+        RESOURCE_METADATA | "/.well-known/oauth-protected-resource" | SERVER_METADATA => {
+            "discovery"
+        }
+        "/oauth/register" => "registration",
+        "/oauth/authorize" => "authorize",
+        "/oauth/consent" => "callback",
+        "/oauth/token" => "token",
+        "/oauth/revoke" => "revocation",
+        _ => return empty(StatusCode::NOT_FOUND),
+    };
+    let response = handle_request(runtime, origin, request, body).await;
+    // 记录固定错误标识；请求字段及 Location 可能包含授权码或 state。
+    runtime.state.lock().unwrap().record(
+        stage,
+        Some(response.status().as_u16()),
+        response.extensions().get::<&'static str>().copied(),
+    );
+    response
+}
+
+async fn handle_request(runtime: &Runtime, origin: &Url, request: &Parts, body: Incoming) -> Reply {
     let path = request.uri.path();
-    if request.method == Method::GET {
-        if let Some(document) = metadata(origin, path) {
-            return json_reply(StatusCode::OK, document);
+    {
+        let state = runtime.state.lock().unwrap();
+        if request.method == Method::GET {
+            if let Some(document) = metadata(origin, path, runtime.dcr && state.admitted()) {
+                return json_reply(StatusCode::OK, document);
+            }
+        }
+        if path == "/oauth/register" && !runtime.dcr {
+            return empty(StatusCode::NOT_FOUND);
+        }
+        if !state.ready() || (path == "/oauth/register" && !state.admitted()) {
+            return unavailable(StatusCode::SERVICE_UNAVAILABLE);
         }
     }
     let body = match (request.method.clone(), path) {
@@ -158,7 +359,12 @@ pub(super) async fn handle(
             if !media_type(&request.headers, expected) {
                 return empty(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
-            match read_body(body).await {
+            let limit = if path == "/oauth/register" {
+                16 * 1024
+            } else {
+                64 * 1024
+            };
+            match read_limited_body(body, limit).await {
                 Ok(body) => body,
                 Err(status) => return empty(status),
             }
@@ -167,16 +373,35 @@ pub(super) async fn handle(
     };
     // 读完请求后在同一临界区校验当前入口，消费授权码／刷新令牌与签发一次完成。
     let mut observation = runtime.state.lock().unwrap();
-    if !observation.ready() {
-        return empty(StatusCode::SERVICE_UNAVAILABLE);
-    }
     let mut store = runtime.oauth.lock().unwrap();
+    if !observation.ready()
+        || (path == "/oauth/register" && !observation.admitted())
+        || !store.owns_entry()
+    {
+        return unavailable(StatusCode::SERVICE_UNAVAILABLE);
+    }
     store.prune();
+    let previous = (store.binding.is_some() && path != "/oauth/authorize").then(|| store.clone());
+    let response = process(&mut store, origin, request, &body);
+    if let Some(previous) = previous {
+        if store.data != previous.data && store.persist().is_err() {
+            *store = previous;
+            return unavailable(StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+    if path == "/oauth/token" && response.status() == StatusCode::OK {
+        observation.last_authorized = Some(chrono::Utc::now().to_rfc3339());
+    }
+    response
+}
+
+fn process(store: &mut Store, origin: &Url, request: &Parts, body: &[u8]) -> Reply {
+    let path = request.uri.path();
     if path == "/oauth/register" {
-        return register(&mut store, &body);
+        return register(store, body);
     }
     let mut fields = Fields::new();
-    for (name, value) in url::form_urlencoded::parse(&body) {
+    for (name, value) in url::form_urlencoded::parse(body) {
         if fields
             .insert(name.into_owned(), value.into_owned())
             .is_some()
@@ -193,17 +418,18 @@ pub(super) async fn handle(
         return oauth_error("invalid_target");
     }
     match path {
-        "/oauth/authorize" => authorize(&mut store, &fields),
+        "/oauth/authorize" => authorize(store, &fields),
         "/oauth/consent" => {
             if single(&request.headers, "origin") != Some(base) {
                 return empty(StatusCode::FORBIDDEN);
             }
-            consent(&mut store, &fields, base)
+            consent(store, &fields, base)
         }
         "/oauth/token" | "/oauth/revoke" => {
-            let Some(client_id) = authenticate(&store, request, &fields) else {
+            let Some(client_id) = authenticate(store, request, &fields) else {
                 let mut response =
                     json_reply(StatusCode::UNAUTHORIZED, json!({"error":"invalid_client"}));
+                response.extensions_mut().insert("invalid_client");
                 if request.headers.contains_key(header::AUTHORIZATION) {
                     response.headers_mut().insert(
                         header::WWW_AUTHENTICATE,
@@ -217,18 +443,14 @@ pub(super) async fn handle(
                     return oauth_error("invalid_request");
                 };
                 let digest = hash(token);
-                store.grants.retain(|grant| {
+                store.data.grants.retain(|grant| {
                     grant.client != client_id
                         || (grant.access != digest
                             && !grant.refresh.is_some_and(|(secret, _)| secret == digest))
                 });
                 return empty(StatusCode::OK);
             }
-            let response = exchange(&mut store, client_id, &fields);
-            if response.status() == StatusCode::OK {
-                observation.last_authorized = Some(chrono::Utc::now().to_rfc3339());
-            }
-            response
+            exchange(store, client_id, &fields)
         }
         _ => empty(StatusCode::NOT_FOUND),
     }
@@ -236,15 +458,20 @@ pub(super) async fn handle(
 
 fn register(store: &mut Store, body: &[u8]) -> Reply {
     let invalid = || oauth_error("invalid_client_metadata");
-    let Ok(input) = serde_json::from_slice::<Registration>(body) else {
+    let Ok(mut input) = serde_json::from_slice::<Registration>(body) else {
         return invalid();
     };
-    if input.redirect_uris.is_empty()
-        || input.redirect_uris.len() > 8
-        || !input.redirect_uris.iter().all(|uri| allowed_redirect(uri))
-    {
+    if input.redirect_uris.is_empty() || input.redirect_uris.len() > 16 {
         return oauth_error("invalid_redirect_uri");
     }
+    let mut seen = std::collections::HashSet::new();
+    for uri in &mut input.redirect_uris {
+        *uri = uri.trim().to_owned();
+    }
+    if !input.redirect_uris.iter().all(|uri| allowed_redirect(uri)) {
+        return oauth_error("invalid_redirect_uri");
+    }
+    input.redirect_uris.retain(|uri| seen.insert(uri.clone()));
     let Some(scope) = normalize_scope(input.scope.as_deref()) else {
         return invalid();
     };
@@ -275,8 +502,8 @@ fn register(store: &mut Store, body: &[u8]) -> Reply {
     ) {
         return invalid();
     }
-    if store.clients.len() >= 128 {
-        return empty(StatusCode::TOO_MANY_REQUESTS);
+    if store.data.clients.len() - usize::from(store.data.manual.is_some()) >= 16 {
+        return unavailable(StatusCode::TOO_MANY_REQUESTS);
     }
     let (Ok(id), Ok(secret)) = (random(), random()) else {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
@@ -291,21 +518,21 @@ fn register(store: &mut Store, body: &[u8]) -> Reply {
         result["client_secret_expires_at"] =
             json!((chrono::Utc::now() + chrono::Duration::days(30)).timestamp());
     }
-    store.clients.insert(
+    store.data.clients.insert(
         id,
         Client {
             redirect_uris: input.redirect_uris,
             auth_method,
             secret: secret.as_deref().map(hash),
             refresh,
-            expires: Instant::now() + Duration::from_secs(30 * 86400),
+            expires: now() + 30 * 86400,
         },
     );
     json_reply(StatusCode::CREATED, result)
 }
 
 fn allowed_redirect(value: &str) -> bool {
-    if value.len() > 1024 {
+    if value.len() > 1024 || value.bytes().any(|byte| byte.is_ascii_control()) {
         return false;
     }
     let Ok(uri) = Url::parse(value) else {
@@ -317,8 +544,14 @@ fn allowed_redirect(value: &str) -> bool {
         && uri.username().is_empty()
         && uri.password().is_none()
         && uri.fragment().is_none()
-        && uri.host_str() == Some("oauth-redirect.googleusercontent.com")
-        && uri.path() != "/"
+        && uri
+            .host_str()
+            .is_some_and(|host| GOOGLE_CALLBACK_HOSTS.contains(&host))
+        && ["/r/", "/a/"].iter().any(|prefix| {
+            uri.path()
+                .strip_prefix(prefix)
+                .is_some_and(|path| !path.is_empty())
+        })
         && !uri
             .query_pairs()
             .any(|(key, _)| matches!(key.as_ref(), "code" | "state" | "iss" | "error"))
@@ -336,11 +569,13 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
     ) else {
         return oauth_error("invalid_request");
     };
-    let Some(client) = store.clients.get(id) else {
+    let Some(client) = store.data.clients.get(id) else {
         return oauth_error("invalid_client");
     };
-    if !client.redirect_uris.contains(redirect)
-        || field(fields, "response_type") != "code"
+    if !client.redirect_uris.contains(redirect) {
+        return oauth_error("invalid_redirect_uri");
+    }
+    if field(fields, "response_type") != "code"
         || field(fields, "code_challenge_method") != "S256"
         || fields
             .get("state")
@@ -367,8 +602,8 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
             redirect: redirect.clone(),
             state: fields.get("state").cloned(),
             challenge,
-            scope,
-            expires: Instant::now() + Duration::from_secs(300),
+            scope: scope.to_owned(),
+            expires: now() + 300,
         },
     );
     let page = format!(
@@ -389,8 +624,11 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
     response
         .headers_mut()
         .insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
+    let google = GOOGLE_CALLBACK_HOSTS
+        .map(|host| format!("https://{host}"))
+        .join(" ");
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://oauth-redirect.googleusercontent.com; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
+        format!("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {google}; frame-ancestors 'none'; base-uri 'none'").parse().unwrap());
     response
 }
 
@@ -403,7 +641,7 @@ fn consent(store: &mut Store, fields: &Fields, issuer: &str) -> Reply {
     let Some(pending) = store.pending.get(session) else {
         return oauth_error("invalid_request");
     };
-    if !store.clients.contains_key(&pending.client) {
+    if !store.data.clients.contains_key(&pending.client) {
         return oauth_error("invalid_client");
     }
     if decision == "allow" {
@@ -411,15 +649,17 @@ fn consent(store: &mut Store, fields: &Fields, issuer: &str) -> Reply {
         if !store.pairing.is_some_and(|(expected, expires)| {
             expires > Instant::now() && subtle_eq(&expected, &candidate)
         }) {
-            return reply(
+            let mut response = reply(
                 StatusCode::FORBIDDEN,
                 "text/plain; charset=utf-8",
                 Bytes::from_static(
                     "授权码无效或已过期。请返回授权页，在桌面端重新生成授权码后再提交。".as_bytes(),
                 ),
             );
+            response.extensions_mut().insert("invalid_pairing_code");
+            return response;
         }
-        if store.codes.len() >= 64 {
+        if store.data.codes.len() >= 64 {
             return empty(StatusCode::TOO_MANY_REQUESTS);
         }
     }
@@ -442,13 +682,21 @@ fn consent(store: &mut Store, fields: &Fields, issuer: &str) -> Reply {
     }
     if decision == "allow" {
         store.pairing = None;
-        pending.expires = Instant::now() + Duration::from_secs(300);
-        store.codes.insert(hash(&code), pending);
+        pending.expires = now() + 300;
+        store
+            .data
+            .codes
+            .insert(URL_SAFE_NO_PAD.encode(hash(&code)), pending);
     }
     let mut response = empty(StatusCode::SEE_OTHER);
     response
         .headers_mut()
         .insert(header::LOCATION, callback.as_str().parse().unwrap());
+    response.extensions_mut().insert(if decision == "allow" {
+        "location_sent"
+    } else {
+        "access_denied"
+    });
     response
 }
 
@@ -479,7 +727,7 @@ fn authenticate(store: &Store, request: &Parts, fields: &Fields) -> Option<Strin
         };
         (fields.get("client_id")?.clone(), secret, method)
     };
-    let client = store.clients.get(&client_id)?;
+    let client = store.data.clients.get(&client_id)?;
     (client.auth_method == method
         && match (&client.secret, secret) {
             (Some(expected), Some(secret)) => subtle_eq(expected, &hash(&secret)),
@@ -491,42 +739,49 @@ fn authenticate(store: &Store, request: &Parts, fields: &Fields) -> Option<Strin
 
 fn exchange(store: &mut Store, client: String, fields: &Fields) -> Reply {
     enum Previous {
-        Code([u8; 32]),
+        Code(String),
         Refresh(usize),
     }
     let grant_type = field(fields, "grant_type");
     let (previous, scope) = match grant_type {
         "authorization_code" => {
-            let key = hash(field(fields, "code"));
+            let key = URL_SAFE_NO_PAD.encode(hash(field(fields, "code")));
             let verifier = field(fields, "code_verifier");
+            let Some(code) = store
+                .data
+                .codes
+                .get(&key)
+                .filter(|code| code.client == client)
+            else {
+                return oauth_error("invalid_grant");
+            };
             if !(43..=128).contains(&verifier.len())
                 || !verifier
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
-                || !store.codes.get(&key).is_some_and(|code| {
-                    code.client == client
-                        && code.redirect == field(fields, "redirect_uri")
-                        && subtle_eq(&code.challenge, &hash(verifier))
-                })
+                || code.redirect != field(fields, "redirect_uri")
+                || !subtle_eq(&code.challenge, &hash(verifier))
             {
+                store.data.codes.remove(&key);
                 return oauth_error("invalid_grant");
             }
-            if store.grants.len() >= 256 {
+            if store.data.grants.len() >= 256 {
                 return empty(StatusCode::TOO_MANY_REQUESTS);
             }
-            (Previous::Code(key), store.codes[&key].scope)
+            let scope = store.data.codes[&key].scope.clone();
+            (Previous::Code(key), scope)
         }
         "refresh_token" => {
             let digest = hash(field(fields, "refresh_token"));
-            let Some(index) = store.grants.iter().position(|grant| {
+            let Some(index) = store.data.grants.iter().position(|grant| {
                 grant.client == client
                     && grant
                         .refresh
-                        .is_some_and(|(key, expires)| key == digest && expires > Instant::now())
+                        .is_some_and(|(key, expires)| key == digest && expires > now())
             }) else {
                 return oauth_error("invalid_grant");
             };
-            let authorized = store.grants[index].scope;
+            let authorized = &store.data.grants[index].scope;
             let scope = if let Some(requested) = fields.get("scope") {
                 let Some(scope) = normalize_scope(Some(requested)) else {
                     return oauth_error("invalid_scope");
@@ -534,9 +789,9 @@ fn exchange(store: &mut Store, client: String, fields: &Fields) -> Reply {
                 if scope != SCOPE && scope != authorized {
                     return oauth_error("invalid_scope");
                 }
-                scope
+                scope.to_owned()
             } else {
-                authorized
+                authorized.clone()
             };
             (Previous::Refresh(index), scope)
         }
@@ -547,22 +802,22 @@ fn exchange(store: &mut Store, client: String, fields: &Fields) -> Reply {
     };
     match previous {
         Previous::Code(key) => {
-            store.codes.remove(&key);
+            store.data.codes.remove(&key);
         }
         Previous::Refresh(index) => {
-            store.grants.swap_remove(index);
+            store.data.grants.swap_remove(index);
         }
     }
-    let refresh = store.clients[&client].refresh.then_some(refresh);
-    let now = Instant::now();
-    store.grants.push(Grant {
+    let refresh = store.data.clients[&client].refresh.then_some(refresh);
+    let now = now();
+    store.data.grants.push(Grant {
         client,
         access: hash(&access),
-        scope,
-        expires: now + Duration::from_secs(ACCESS_TTL),
+        scope: scope.clone(),
+        expires: now + ACCESS_TTL,
         refresh: refresh
             .as_deref()
-            .map(|value| (hash(value), now + Duration::from_secs(30 * 86400))),
+            .map(|value| (hash(value), now + 30 * 86400)),
     });
     let mut result =
         json!({"access_token":access,"token_type":"Bearer","expires_in":ACCESS_TTL,"scope":scope});
@@ -596,6 +851,14 @@ fn normalize_scope(value: Option<&str>) -> Option<&'static str> {
     })
 }
 
-fn oauth_error(code: &str) -> Reply {
-    json_reply(StatusCode::BAD_REQUEST, json!({"error":code}))
+fn oauth_error(code: &'static str) -> Reply {
+    let mut response = json_reply(StatusCode::BAD_REQUEST, json!({"error":code}));
+    response.extensions_mut().insert(code);
+    response
+}
+
+fn unavailable(status: StatusCode) -> Reply {
+    let mut response = json_reply(status, json!({"error":"temporarily_unavailable"}));
+    response.extensions_mut().insert("temporarily_unavailable");
+    response
 }

@@ -1,4 +1,4 @@
-use crate::api::{runtime_provider, sessions, skills, tools};
+use crate::api::{runtime_provider, sessions, skills, tools, web_mcp};
 use crate::core::error::ManagerError;
 use crate::core::paths::{ensure_app_directories, home_path, path_text, AppPaths};
 use crate::core::settings::{
@@ -28,6 +28,9 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 mod service_credentials;
 
 const MAX_COMPRESSED_BACKUP_PAYLOAD_SIZE: u64 = 1024 * 1024 * 1024;
+const WEB_MCP_BACKUP: &str = "webMcp";
+const WEB_MCP_CHATGPT_CHOICE: &str = "web-mcp:chatgpt";
+const WEB_MCP_GEMINI_CHOICE: &str = "web-mcp:gemini";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackupScope {
@@ -498,6 +501,10 @@ async fn collect_data_backup_payload(
         if !service_credentials.is_empty() {
             payload[service_credentials::FIELD] = serde_json::to_value(service_credentials)?;
         }
+        let mcp = web_mcp::collect_backup(&paths)?;
+        if mcp.chatgpt.is_some() || mcp.gemini_mcp_url.is_some() {
+            payload[WEB_MCP_BACKUP] = serde_json::to_value(mcp)?;
+        }
         Ok::<_, ManagerError>(payload)
     })
     .await
@@ -517,7 +524,18 @@ fn seal_data_backup(mut payload: Value, scope: BackupScope) -> Result<String, Ma
     if let Some(credentials) = payload.get(service_credentials::FIELD) {
         payload[service_credentials::FIELD] = json!(encrypt_backup_data(credentials)?);
     }
+    if let Some(mcp) = payload.get(WEB_MCP_BACKUP) {
+        payload[WEB_MCP_BACKUP] = json!(encrypt_backup_data(mcp)?);
+    }
     encrypt_backup_payload(&payload, scope)
+}
+
+fn decode_web_mcp_backup(backup: &Value) -> Result<Option<web_mcp::Backup>, ManagerError> {
+    let Some(mcp) = backup.get(WEB_MCP_BACKUP) else {
+        return Ok(None);
+    };
+    let encrypted = mcp.as_str().ok_or_else(|| ManagerError::System("网页端 MCP 备份格式无效".into()))?;
+    Ok(Some(serde_json::from_value(decrypt_backup_data(encrypted)?)?))
 }
 
 fn serialize_backup_app_settings(app_settings: &AppSettings) -> Value {
@@ -630,11 +648,55 @@ async fn preview_data_backup_restore_content(
     }
     let credentials = service_credentials::decode(&backup)?;
     service_credentials::append_preview(paths, &credentials, &mut preview)?;
+    if let Some(mcp) = decode_web_mcp_backup(&backup)? {
+        append_web_mcp_restore_preview(paths, mcp, &mut preview)?;
+    }
     append_app_settings_restore_preview(&mut preview, app_settings, &backup)?;
     append_codex_pets_restore_preview(&mut preview, app_settings, &codex_pet_entries).await?;
 
     preview["createdAt"] = json!(number_value(backup.get("createdAt"), 0));
     Ok(preview)
+}
+
+fn append_web_mcp_restore_preview(
+    paths: &AppPaths,
+    backup: web_mcp::Backup,
+    preview: &mut Value,
+) -> Result<(), ManagerError> {
+    let current = serde_json::to_value(web_mcp::collect_backup(paths)?)?;
+    let backup = serde_json::to_value(backup)?;
+    for (field, key, name) in [
+        ("chatgpt", WEB_MCP_CHATGPT_CHOICE, "ChatGPT 隧道凭据"),
+        ("geminiMcpUrl", WEB_MCP_GEMINI_CHOICE, "Gemini MCP 地址"),
+    ] {
+        let Some(saved) = backup.get(field) else {
+            continue;
+        };
+        let existing = current.get(field);
+        if existing == Some(saved) {
+            continue;
+        }
+        let content = |value: &Value| {
+            if field == "chatgpt" {
+                provider_key_preview_content(value)
+            } else {
+                Ok(string_value(Some(value)))
+            }
+        };
+        preview[if existing.is_some() { "conflicts" } else { "added" }]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "key": key, "type": "网页端 MCP", "name": name,
+                "path": format!("web-mcp/{field}"), "groupPath": "web-mcp",
+                "status": if existing.is_some() { "conflict" } else { "added" },
+                "currentContent": existing.map(content).transpose()?.unwrap_or_default(),
+                "backupContent": content(saved)?,
+            }));
+    }
+    preview["addedCount"] = json!(preview["added"].as_array().unwrap().len());
+    preview["conflictCount"] = json!(preview["conflicts"].as_array().unwrap().len());
+    Ok(())
 }
 
 fn append_app_settings_restore_preview(
@@ -775,6 +837,20 @@ fn inspect_data_backup(content: &str) -> Result<Value, ManagerError> {
             format!("已加密保存 {} 条 API Key 和官方账号登录凭据。\n", credentials.len()),
         ));
     }
+    if let Some(mcp) = decode_web_mcp_backup(&backup)? {
+        let mut config = json!({});
+        if let Some(chatgpt) = mcp.chatgpt {
+            config["chatgpt"] = json!({"tunnelId": chatgpt.tunnel_id, "apiKey": "已加密保存"});
+        }
+        if let Some(url) = mcp.gemini_mcp_url {
+            config["geminiMcpUrl"] = json!(url);
+        }
+        entries.push(create_backup_view_entry(
+            "web-mcp",
+            "网页端 MCP",
+            serde_json::to_string_pretty(&config)?,
+        ));
+    }
 
     Ok(json!({
       "version": backup.get("version").cloned().unwrap_or(Value::Null),
@@ -801,6 +877,7 @@ async fn restore_data_backup_content(
         .map(decrypt_backup_data)
         .transpose()?;
     let service_credentials = service_credentials::decode(&backup)?;
+    let mcp = decode_web_mcp_backup(&backup)?;
 
     ensure_app_directories(paths).await?;
     let (workspace_entries, codex_pet_entries) = prepare_pet_restore_entries(
@@ -848,6 +925,14 @@ async fn restore_data_backup_content(
         merge_provider_keys(paths, &runtime_provider_keys, &choices).await?;
     }
     restore_backup_app_settings(app_settings, &backup, &choices)?;
+    if let Some(mcp) = mcp {
+        web_mcp::restore_backup(
+            paths,
+            mcp,
+            choice_text(&choices, WEB_MCP_CHATGPT_CHOICE) == "backup",
+            choice_text(&choices, WEB_MCP_GEMINI_CHOICE) == "backup",
+        )?;
+    }
 
     Ok(refresh_skills)
 }
@@ -4020,6 +4105,76 @@ mod tests {
             "username": "test", "password": "test-secret", "fileName": "test.aimbackup"
         }));
         (config, task)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn web_mcp_backup_restores_credentials_and_gemini_address_with_conflict_choices() {
+        tauri::async_runtime::block_on(async {
+            use super::{
+                decode_web_mcp_backup, web_mcp, WEB_MCP_BACKUP, WEB_MCP_CHATGPT_CHOICE,
+                WEB_MCP_GEMINI_CHOICE,
+            };
+            let root = std::env::temp_dir().join(format!("ai-manager-mcp-backup-{}", uuid::Uuid::new_v4()));
+            let source = resolve_app_paths(&root.join("source"));
+            let source_settings = normalize_app_settings(root.join("source.json"), Some(json!({
+                "cliConfigPaths": {"codex": root.join("source-codex")}
+            })));
+            let saved = json!({
+                "chatgpt": {
+                    "tunnelId": "tunnel_0123456789abcdef0123456789abcdef",
+                    "apiKey": "fixture-mcp-backup-key"
+                },
+                "geminiMcpUrl": "https://fixture-mcp.trycloudflare.com/mcp"
+            });
+            web_mcp::restore_backup(&source, serde_json::from_value(saved.clone()).unwrap(), false, false).unwrap();
+
+            let existing = json!({
+                "chatgpt": {
+                    "tunnelId": "tunnel_abcdef0123456789abcdef0123456789",
+                    "apiKey": "fixture-mcp-existing-key"
+                },
+                "geminiMcpUrl": "https://fixture-mcp.example.test/mcp"
+            });
+            for (scope, name) in [(BackupScope::Local, "local"), (BackupScope::Cloud, "cloud")] {
+                let backup = super::create_scoped_data_backup(&source, &source_settings, scope).await.unwrap();
+                let payload = super::parse_backup(&backup).unwrap();
+                assert!(payload[WEB_MCP_BACKUP].is_string());
+                assert!(!payload.to_string().contains("fixture-mcp-backup-key"));
+                assert_eq!(serde_json::to_value(decode_web_mcp_backup(&payload).unwrap().unwrap()).unwrap(), saved);
+
+                let target = resolve_app_paths(&root.join(name));
+                let mut settings = normalize_app_settings(root.join(name).join("settings.json"), Some(json!({
+                    "cliConfigPaths": {"codex": root.join(name).join("codex")}
+                })));
+                let preview = preview_data_backup_restore_content(&target, &settings, &backup).await.unwrap();
+                let added = preview["added"].as_array().unwrap();
+                assert!(added.iter().any(|row| row["key"] == WEB_MCP_CHATGPT_CHOICE));
+                assert!(added.iter().any(|row| row["key"] == WEB_MCP_GEMINI_CHOICE));
+                assert!(!preview.to_string().contains("fixture-mcp-backup-key"));
+                restore_data_backup_content(&target, &mut settings, &backup, &json!({})).await.unwrap();
+                let state = web_mcp::WebMcp::default()
+                    .dispatch(&target, "state", serde_json::Value::Null).await.unwrap();
+                assert_eq!(state["chatgptConfig"]["tunnelId"], saved["chatgpt"]["tunnelId"]);
+                assert_eq!(state["chatgptConfig"]["apiKey"], saved["chatgpt"]["apiKey"]);
+                assert_eq!(state["geminiConfig"]["lastMcpUrl"], saved["geminiMcpUrl"]);
+                assert!(state["gemini"]["mcpUrl"].is_null());
+
+                web_mcp::restore_backup(&target, serde_json::from_value(existing.clone()).unwrap(), true, true).unwrap();
+                restore_data_backup_content(&target, &mut settings, &backup, &json!({})).await.unwrap();
+                assert_eq!(serde_json::to_value(web_mcp::collect_backup(&target).unwrap()).unwrap(), existing);
+                let preview = preview_data_backup_restore_content(&target, &settings, &backup).await.unwrap();
+                let choices = preview["conflicts"].as_array().unwrap().iter()
+                    .filter_map(|row| row["key"].as_str().filter(|key| key.starts_with("web-mcp:")))
+                    .map(|key| (key.to_owned(), json!("backup")))
+                    .collect::<Map<_, _>>();
+                assert_eq!(choices.len(), 2);
+                restore_data_backup_content(&target, &mut settings, &backup, &json!(choices)).await.unwrap();
+                assert_eq!(serde_json::to_value(web_mcp::collect_backup(&target).unwrap()).unwrap(), saved);
+            }
+            assert!(root.canonicalize().unwrap().starts_with(std::env::temp_dir().canonicalize().unwrap()));
+            std::fs::remove_dir_all(root).unwrap();
+        });
     }
 
     #[test]

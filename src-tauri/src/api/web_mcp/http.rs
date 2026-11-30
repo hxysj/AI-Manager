@@ -18,7 +18,9 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
     let path = request.uri.path();
     let headers = &request.headers;
     let public = match &runtime.ingress {
-        Ingress::Private { credential, host, .. } => {
+        Ingress::Private {
+            credential, host, ..
+        } => {
             if single(headers, "host") != Some(host) || headers.contains_key("origin") {
                 return empty(StatusCode::FORBIDDEN);
             }
@@ -33,7 +35,7 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
             }
             None
         }
-        Ingress::Public => {
+        Ingress::Public | Ingress::Named(_) => {
             let state = runtime.state.lock().unwrap();
             let Some(origin) = &state.origin else {
                 return empty(StatusCode::SERVICE_UNAVAILABLE);
@@ -50,8 +52,13 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
                     json!({"generation":runtime.generation,"nonce":runtime.nonce}),
                 );
             }
-            let metadata = request.method == Method::GET && oauth::metadata(origin, path).is_some();
-            if !state.ready() && !metadata {
+            if path == "/mcp" && !state.ready() {
+                if state.admitted()
+                    && request.method == Method::GET
+                    && !headers.contains_key(header::AUTHORIZATION)
+                {
+                    return oauth::challenge(origin, false);
+                }
                 return empty(StatusCode::SERVICE_UNAVAILABLE);
             }
             Some(origin.clone())
@@ -65,6 +72,11 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
             return oauth::challenge(origin, false);
         };
         if runtime.oauth.lock().unwrap().client_id(token).is_none() {
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .record("bearer", Some(401), Some("invalid_token"));
             return oauth::challenge(origin, true);
         }
     }
@@ -111,15 +123,31 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
     .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-fn authenticated_rpc(runtime: &Runtime, public: Option<&url::Url>, headers: &HeaderMap, message: Value) -> Reply {
+fn authenticated_rpc(
+    runtime: &Runtime,
+    public: Option<&url::Url>,
+    headers: &HeaderMap,
+    message: Value,
+) -> Reply {
     let client = if let Some(origin) = public {
         if !runtime.state.lock().unwrap().ready() {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         }
-        let client = bearer(headers).and_then(|token| runtime.oauth.lock().unwrap().client_id(token));
+        let client =
+            bearer(headers).and_then(|token| runtime.oauth.lock().unwrap().client_id(token));
         if client.is_none() {
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .record("bearer", Some(401), Some("invalid_token"));
             return oauth::challenge(origin, true);
         }
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .record("bearer", None, Some("token_accepted"));
         client
     } else {
         None
@@ -230,7 +258,12 @@ fn rpc(runtime: &Runtime, client_id: Option<&str>, headers: &HeaderMap, message:
         }),
         "ping" => json!({}),
         "tools/list" => workspace::definitions(),
-        "tools/call" => workspace::call(runtime, client_id, params["name"].as_str(), params.get("arguments")),
+        "tools/call" => workspace::call(
+            runtime,
+            client_id,
+            params["name"].as_str(),
+            params.get("arguments"),
+        ),
         _ => return rpc_error(StatusCode::OK, id, -32601, "Method not found"),
     };
     if modern {
@@ -271,7 +304,11 @@ pub(super) fn media_type(headers: &HeaderMap, expected: &str) -> bool {
 }
 
 pub(super) async fn read_body(body: Incoming) -> Result<Bytes, StatusCode> {
-    Limited::new(body, 64 * 1024)
+    read_limited_body(body, 64 * 1024).await
+}
+
+pub(super) async fn read_limited_body(body: Incoming, limit: usize) -> Result<Bytes, StatusCode> {
+    Limited::new(body, limit)
         .collect()
         .await
         .map(|body| body.to_bytes())

@@ -1,6 +1,6 @@
+mod config;
 #[cfg(windows)]
 mod connector_files;
-mod config;
 mod http;
 mod oauth;
 mod project_files;
@@ -8,6 +8,8 @@ mod project_files;
 mod tests;
 mod tunnel;
 mod workspace;
+
+pub(crate) use config::{collect_backup, restore_backup, Backup};
 
 use crate::core::{error::ManagerError, paths::AppPaths};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -50,6 +52,8 @@ struct Action {
     provider: Provider,
     generation: Option<Uuid>,
     expected_revision: Option<u64>,
+    redirect_uri: Option<String>,
+    expected_client_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -67,6 +71,7 @@ struct Connection {
     runtime: Arc<Runtime>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    chatgpt_revision: Option<u64>,
 }
 
 enum Ingress {
@@ -76,6 +81,7 @@ enum Ingress {
         tunnel_id: String,
     },
     Public,
+    Named(config::NamedTunnel),
 }
 
 struct Runtime {
@@ -85,20 +91,40 @@ struct Runtime {
     workspace: PathBuf,
     state: SyncMutex<Observation>,
     oauth: SyncMutex<oauth::Store>,
+    dcr: bool,
 }
 
 #[derive(Default)]
 struct Observation {
     origin: Option<Url>,
     verified: Option<Instant>,
+    connected_once: bool,
     downloading: bool,
     error: Option<String>,
     last_authorized: Option<String>,
     last_tool_call: Option<String>,
     activity_error: bool,
+    admitted: Option<Instant>,
+    diagnostics: std::collections::BTreeMap<&'static str, Value>,
 }
 
 impl Observation {
+    fn admitted(&self) -> bool {
+        self.admitted
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(20))
+    }
+
+    fn record(&mut self, stage: &'static str, status: Option<u16>, detail: Option<&str>) {
+        self.diagnostics.insert(
+            stage,
+            json!({
+                "at": chrono::Utc::now().to_rfc3339(),
+                "status": status,
+                "detail": detail
+            }),
+        );
+    }
+
     fn ready(&self) -> bool {
         self.verified
             .is_some_and(|at| at.elapsed() < Duration::from_secs(20))
@@ -106,14 +132,38 @@ impl Observation {
 }
 
 impl Runtime {
+    #[cfg(test)]
     fn new(ingress: Ingress, paths: &AppPaths) -> Result<Self, ManagerError> {
+        Self::configured(ingress, paths, true, 0)
+    }
+
+    fn configured(
+        ingress: Ingress,
+        paths: &AppPaths,
+        dcr: bool,
+        revision: u64,
+    ) -> Result<Self, ManagerError> {
+        let generation = Uuid::new_v4();
+        let nonce = random()?;
+        let (state, oauth) = if let Ingress::Named(named) = &ingress {
+            (
+                Observation {
+                    origin: Some(named.origin.clone()),
+                    ..Default::default()
+                },
+                oauth::Store::restore(config::gemini_file(paths), named, revision, generation)?,
+            )
+        } else {
+            (Observation::default(), oauth::Store::default())
+        };
         Ok(Self {
-            generation: Uuid::new_v4(),
+            generation,
             ingress,
-            nonce: random()?,
+            nonce,
             workspace: config::directory(paths).join("workspace.sqlite"),
-            state: Default::default(),
-            oauth: Default::default(),
+            state: SyncMutex::new(state),
+            oauth: SyncMutex::new(oauth),
+            dcr,
         })
     }
 
@@ -121,6 +171,7 @@ impl Runtime {
         match &self.ingress {
             Ingress::Private { tunnel_id, .. } => (Provider::Chatgpt, tunnel_id),
             Ingress::Public => (Provider::Gemini, ""),
+            Ingress::Named(named) => (Provider::Gemini, &named.id),
         }
     }
 
@@ -133,7 +184,7 @@ impl Runtime {
             "downloading"
         } else if ready {
             "running"
-        } else if state.verified.is_some() {
+        } else if state.connected_once || state.verified.is_some() {
             "disconnected"
         } else {
             "starting"
@@ -145,6 +196,8 @@ impl Runtime {
             "lastAuthorizedAt": state.last_authorized,
             "lastToolCallAt": state.last_tool_call,
             "activityError": state.activity_error,
+            "manualClient": self.oauth.lock().unwrap().manual_client(),
+            "diagnostics": state.diagnostics,
             "error": state.error
         })
     }
@@ -161,6 +214,8 @@ impl WebMcp {
         match action {
             "state" => {
                 let profile = config::read(paths)?;
+                let api_key = profile.as_ref().and_then(|profile| profile.api_key().ok());
+                let gemini = config::read_gemini(paths)?;
                 return Ok(json!({
                     "chatgpt": connections.chatgpt.as_ref().map(|connection| connection.runtime.snapshot())
                         .unwrap_or_else(|| json!({"lifecycle":"stopped"})),
@@ -169,9 +224,30 @@ impl WebMcp {
                     "chatgptConfig": {
                         "revision": profile.as_ref().map_or(0, |profile| profile.revision),
                         "tunnelId": profile.as_ref().map(|profile| profile.tunnel_id.as_str()),
-                        "hasApiKey": profile.is_some()
+                        "apiKey": api_key
+                    },
+                    "geminiConfig": {
+                        "revision": gemini.revision,
+                        "dcr": gemini.dcr,
+                        "mode": if gemini.named.is_some() { "named" } else { "quick" },
+                        "identity": gemini.named.as_ref().map(|named| &named.id),
+                        "origin": gemini.named.as_ref().map(|named| named.origin.as_str().trim_end_matches('/')),
+                        "port": gemini.named.as_ref().map_or(8788, |named| named.port),
+                        "lastMcpUrl": config::saved_gemini_url(paths)?
                     }
                 }));
+            }
+            "save-gemini" => {
+                if connections
+                    .gemini
+                    .as_ref()
+                    .is_some_and(|current| !current.task.is_finished())
+                {
+                    return Err(error("请先停止 Gemini 连接"));
+                }
+                config::save_gemini(paths, serde_json::from_value(payload)?)?;
+                connections.gemini = None;
+                return Ok(Value::Null);
             }
             "save-chatgpt" => {
                 if connections
@@ -196,6 +272,11 @@ impl WebMcp {
                     None
                 };
                 let storage = config::directory(paths).join("workspace.sqlite");
+                let named = if matches!(action, "projects" | "set-project-grant") {
+                    config::read_gemini(paths)?.named.map(|named| named.id)
+                } else {
+                    None
+                };
                 let action = action.to_owned();
                 return tokio::task::spawn_blocking(move || {
                     workspace::admin(
@@ -203,6 +284,7 @@ impl WebMcp {
                         &action,
                         payload,
                         profile.as_ref().map(|entry| entry.tunnel_id.as_str()),
+                        named.as_deref().unwrap_or(""),
                     )
                 })
                 .await
@@ -232,8 +314,19 @@ impl WebMcp {
                 {
                     return Err(error("连接已启动"));
                 }
-                let listener =
-                    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
+                let gemini = if matches!(request.provider, Provider::Gemini) {
+                    let profile = config::read_gemini(paths)?;
+                    if request.expected_revision.unwrap_or(0) != profile.revision {
+                        return Err(error("Gemini 配置已更新，请刷新后启动"));
+                    }
+                    profile
+                } else {
+                    config::GeminiProfile::default()
+                };
+                let port = gemini.named.as_ref().map_or(0, |named| named.port);
+                let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+                    .await
+                    .map_err(|cause| error(format!("无法监听本机 MCP 端口 {port}（{cause}）")))?;
                 let host = listener.local_addr()?.to_string();
                 let (stop, shutdown) = oneshot::channel();
                 let (ingress, profile) = match request.provider {
@@ -253,9 +346,17 @@ impl WebMcp {
                             Some(profile),
                         )
                     }
-                    Provider::Gemini => (Ingress::Public, None),
+                    Provider::Gemini => {
+                        (gemini.named.map_or(Ingress::Public, Ingress::Named), None)
+                    }
                 };
-                let runtime = Arc::new(Runtime::new(ingress, paths)?);
+                let runtime = Arc::new(Runtime::configured(
+                    ingress,
+                    paths,
+                    gemini.dcr,
+                    gemini.revision,
+                )?);
+                let chatgpt_revision = profile.as_ref().map(|profile| profile.revision);
                 let task = tokio::spawn(tunnel::run_connection(
                     paths.clone(),
                     listener,
@@ -267,6 +368,7 @@ impl WebMcp {
                     runtime,
                     stop,
                     task,
+                    chatgpt_revision,
                 });
                 Ok(Value::Null)
             }
@@ -277,7 +379,10 @@ impl WebMcp {
                 }
                 Ok(Value::Null)
             }
-            "pairing-code" | "copy-url" if matches!(request.provider, Provider::Gemini) => {
+            "pairing-code" | "copy-url" | "configure-client" | "replace-client"
+            | "revoke-client"
+                if matches!(request.provider, Provider::Gemini) =>
+            {
                 let current = connection
                     .as_ref()
                     .ok_or_else(|| error("请先启动 Gemini 连接"))?;
@@ -285,20 +390,37 @@ impl WebMcp {
                 let origin = state
                     .origin
                     .as_ref()
-                    .filter(|_| state.ready())
+                    .filter(|_| state.ready() || action == "revoke-client")
                     .ok_or_else(|| error("Gemini 公网地址尚未通过验证"))?;
                 if action == "copy-url" {
                     return Ok(json!(format!("{}mcp", origin.as_str())));
                 }
-                Ok(json!(current
-                    .runtime
-                    .oauth
-                    .lock()
-                    .unwrap()
-                    .issue_pairing_code()?))
+                let mut store = current.runtime.oauth.lock().unwrap();
+                if action == "pairing-code" {
+                    return Ok(json!(store.issue_pairing_code()?));
+                }
+                store.manage_client(
+                    action,
+                    request.redirect_uri.as_deref(),
+                    request.expected_client_id.as_deref(),
+                )
             }
             _ => Err(ManagerError::UnknownChannel(format!("web-mcp:{action}"))),
         }
+    }
+
+    pub(crate) async fn reconcile_chatgpt(&self, paths: &AppPaths) -> Result<(), ManagerError> {
+        let mut connections = self.inner.lock().await;
+        if let Some(current) = connections.chatgpt.as_ref() {
+            let saved_revision = config::read(paths)?.map(|profile| profile.revision);
+            if current.chatgpt_revision != saved_revision {
+                if let Some(current) = connections.chatgpt.take() {
+                    let _ = current.stop.send(());
+                    let _ = current.task.await;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn shutdown(&self) {

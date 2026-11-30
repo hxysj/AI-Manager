@@ -45,8 +45,8 @@
                 @click.prevent="openLink"
                 >OpenAI Platform 的 Tunnels 设置</a
               >
-              中创建或复用 Secure MCP Tunnel。
-              核对关联的 ChatGPT 工作空间，记下 Tunnel ID。
+              中创建或复用 Secure MCP Tunnel。 核对关联的 ChatGPT 工作空间，记下
+              Tunnel ID。
             </li>
             <li class="mcp-guide-step">
               在
@@ -71,10 +71,9 @@
                 href="https://chatgpt.com/plugins"
                 @click.prevent="openLink"
                 >ChatGPT 插件页</a
-              >，切换到已关联的工作空间，添加自定义 MCP 服务。 在
-              Connection 中选择 Tunnel，再选择或填入同一个 Tunnel ID。
-              如果表单要求选择 Authentication，此连接使用 No
-              Auth。按网页提示创建并连接应用。
+              >，切换到已关联的工作空间，添加自定义 MCP 服务。 在 Connection
+              中选择 Tunnel，再选择或填入同一个 Tunnel ID。 如果表单要求选择
+              Authentication，此连接使用 No Auth。按网页提示创建并连接应用。
               若没有创建入口，检查开发者模式及工作空间权限。
             </li>
           </ol>
@@ -88,6 +87,20 @@
           <h3 class="mcp-guide-section-title">连接 Gemini</h3>
           <ol class="mcp-guide-steps">
             <li class="mcp-guide-step">
+              默认使用临时的 Quick Tunnel。需要固定域名时，在
+              <a
+                class="mcp-guide-link"
+                href="https://one.dash.cloudflare.com/"
+                @click.prevent="openLink"
+                >Cloudflare 控制台</a
+              >
+              创建远程管理的隧道，配置公开主机名并将服务指向
+              <code>http://127.0.0.1:8788</code>。在 Gemini
+              卡片展开「高级连接设置」， 选择 Named
+              Tunnel，保存相同域名、端口和该隧道的 Tunnel Token。
+              自定义端口时，在 Cloudflare 中填入相同的端口。
+            </li>
+            <li class="mcp-guide-step">
               打开 Gemini 卡片的连接开关。Windows 版在需要时会后台下载并校验
               cloudflared。 等到「连接就绪」，点击「复制地址」，保留完整的
               <code>https://…/mcp</code>。
@@ -100,8 +113,21 @@
                 @click.prevent="openLink"
                 >Gemini 的 Connected Apps 设置</a
               >
-              中找到 Custom apps，粘贴 MCP 地址并继续。
-              入口可用性以 Google 对账号和地区的要求为准。
+              中找到 Custom apps，粘贴 MCP 地址并继续。 也可从
+              <a
+                class="mcp-guide-link"
+                href="https://gemini.google.com/devmode"
+                @click.prevent="openLink"
+                >Gemini 开发者模式</a
+              >
+              新建自定义应用。 入口可用性以 Google 对账号和地区的要求为准。
+            </li>
+            <li class="mcp-guide-step">
+              启用 DCR 时，支持自动注册的 Gemini 表单可直接继续。
+              如果表单要求手工填写 OAuth 客户端，复制 Gemini
+              显示的完整回调地址， 到「高级连接设置」签发客户端，把 Client ID 和
+              Client Secret 填回 Gemini。
+              密钥只在签发或替换时提供，替换会撤销旧客户端的授权。
             </li>
             <li class="mcp-guide-step">
               核对跳转后的授权页域名与卡片上的 MCP 地址域名一致。 回到 AI
@@ -110,7 +136,10 @@
             </li>
           </ol>
           <p class="mcp-guide-text">
-            Quick Tunnel 重启后如果地址变化，用新地址在 Gemini 重新添加并授权。
+            Quick Tunnel 每次重新建立后都需要重新注册和授权。 Named Tunnel
+            在同一 Windows 用户下沿用域名和 Tunnel Token 时，
+            重启可恢复有效授权。更换域名或 Tunnel Token 后，需要重新授权 Gemini
+            并保存项目授权。
           </p>
         </section>
 
@@ -164,7 +193,9 @@
           <p class="mcp-guide-text">
             连接失败时，先看卡片报错。下载失败时，确认能访问 GitHub 后重试。
             ChatGPT 检查工作空间、Tunnel ID 和密钥权限。Gemini
-            授权失败时，核对当前地址并重新生成授权码。
+            授权失败时，展开「连接诊断」查看最近的公网探测、发现、动态注册、回调响应、
+            令牌交换和工具调用。回调响应显示已返回 Google 跳转地址时，
+            可结合浏览器页面与令牌交换记录确认流程走到了哪一步。
           </p>
           <p class="mcp-guide-text">
             工具返回无权限时，展开项目检查当前网页端是否已保存授权，并确认文件路径相对于授权目录。

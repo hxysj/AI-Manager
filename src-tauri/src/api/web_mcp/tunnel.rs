@@ -103,9 +103,28 @@ pub(super) fn start(
     match &runtime.ingress {
         Ingress::Private { credential, .. } => {
             let profile = profile.ok_or_else(|| error("缺少 ChatGPT 连接配置"))?;
-            let key = String::from_utf8(config::protect(&profile.encrypted_key, false)?)
-                .map_err(|_| error("Runtime API Key 无法读取，请重新保存"))?;
+            let key = profile.api_key()?;
             let no_proxy = env::var("NO_PROXY").unwrap_or_default();
+            // Go 隧道客户端读取代理环境变量，未显式配置时沿用 Windows 系统代理。
+            #[cfg(windows)]
+            let no_proxy = {
+                let proxy = if env::var_os("HTTPS_PROXY").is_none_or(|value| value.is_empty()) {
+                    crate::api::network_quality::detect_system_proxy()?
+                } else {
+                    None
+                };
+                match proxy {
+                    Some(crate::api::network_quality::SystemProxy {
+                        https: Some(https),
+                        no_proxy: bypass,
+                        ..
+                    }) => {
+                        command.env("HTTPS_PROXY", https);
+                        format!("{no_proxy},{}", bypass.unwrap_or_default())
+                    }
+                    _ => no_proxy,
+                }
+            };
             command
                 .arg("run")
                 .env("TUNNEL_CLIENT_CONFIG", &config_file)
@@ -136,6 +155,16 @@ pub(super) fn start(
                 ])
                 .stderr(Stdio::piped());
         }
+        Ingress::Named(named) => {
+            let token = String::from_utf8(config::protect(&named.encrypted_token, false)?)
+                .map_err(|_| error("Cloudflare Tunnel Token 无法读取，请重新保存"))?;
+            command
+                .args(["tunnel", "--config"])
+                .arg(config_file)
+                .args(["--no-autoupdate", "--protocol", "http2", "run"])
+                .env("TUNNEL_TOKEN", token)
+                .stderr(Stdio::null());
+        }
     }
     let child = command
         .spawn()
@@ -155,17 +184,27 @@ pub(super) async fn run_connection(
     #[cfg(not(windows))]
     let binary = find_on_path(match &runtime.ingress {
         Ingress::Private { .. } => "tunnel-client",
-        Ingress::Public => "cloudflared",
+        Ingress::Public | Ingress::Named(_) => "cloudflared",
     })
     .map(Some);
     let connector = (|| {
         let Some(binary) = binary? else {
             return Ok(None);
         };
-        if !matches!(shutdown.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+        if !matches!(
+            shutdown.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) {
             return Ok(None);
         }
-        start(&paths, binary, &runtime, listener.local_addr()?.port(), profile).map(Some)
+        start(
+            &paths,
+            binary,
+            &runtime,
+            listener.local_addr()?.port(),
+            profile,
+        )
+        .map(Some)
     })();
     {
         let mut state = runtime.state.lock().unwrap();
@@ -175,11 +214,12 @@ pub(super) async fn run_connection(
         }
     }
     if let Ok(Some(connector)) = connector {
-        run(listener, runtime, connector, shutdown).await;
+        run(&paths, listener, runtime, connector, shutdown).await;
     }
 }
 
-pub(super) async fn run(
+async fn run(
+    paths: &AppPaths,
     listener: TcpListener,
     runtime: Arc<Runtime>,
     mut connector: Connector,
@@ -205,23 +245,35 @@ pub(super) async fn run(
             checks.tick().await;
             let verified = match &runtime.ingress {
                 Ingress::Private { .. } => ready_chatgpt(&local, work).await,
-                Ingress::Public => {
+                Ingress::Public | Ingress::Named(_) => {
                     let origin = runtime.state.lock().unwrap().origin.clone();
                     if let Some(origin) = origin {
-                        ready_gemini(&public, &origin, &runtime).await
+                        let verified = ready_gemini(&public, &origin, &runtime).await;
+                        if verified && !runtime.state.lock().unwrap().connected_once {
+                            let url = origin.join("/mcp").unwrap();
+                            if config::remember_gemini_url(paths, url.as_str()).is_err() {
+                                return "无法保存 Gemini MCP 地址，请检查数据目录后重试";
+                            }
+                        }
+                        verified
                     } else {
                         false
                     }
                 }
             };
+            let mut state = runtime.state.lock().unwrap();
             if verified {
-                runtime.state.lock().unwrap().verified = Some(Instant::now());
+                state.verified = Some(Instant::now());
+                state.connected_once = true;
+            } else if !matches!(&runtime.ingress, Ingress::Private { .. }) {
+                state.admitted = None;
+                state.verified = None;
             }
         }
     };
     let startup = async {
         time::sleep_until(time::Instant::from_std(started + Duration::from_secs(75))).await;
-        if runtime.state.lock().unwrap().verified.is_some() {
+        if runtime.state.lock().unwrap().connected_once {
             std::future::pending::<()>().await;
         }
         "连接器未通过就绪检查，请核对凭据、组件版本和网络后重试"
@@ -249,7 +301,7 @@ pub(super) async fn run(
     {
         let mut state = runtime.state.lock().unwrap();
         state.verified = None;
-        state.origin = None;
+        state.admitted = None;
         state.error = message.map(str::to_string);
     }
     let _ = connector.child.kill().await;
@@ -308,46 +360,100 @@ async fn ready_chatgpt(client: &Client, work: &Path) -> bool {
     {
         return false;
     }
-    client
+    let ready = client
         .get(base.join("/readyz").unwrap())
         .send()
         .await
-        .is_ok_and(|response| response.status().is_success())
+        .is_ok_and(|response| response.status().is_success());
+    // 本机 /readyz 通过时，隧道仍可能一次也未成功轮询 OpenAI。
+    ready
+        && fetch_json(client, base.join("/health/control-plane").unwrap())
+            .await
+            .is_some_and(|health| health["status"] == "ok")
 }
 
 async fn ready_gemini(client: &Client, origin: &Url, runtime: &Runtime) -> bool {
-    let Some(probe) = fetch_json(client, origin.join(http::PROBE).unwrap()).await else {
-        return false;
-    };
-    if probe != serde_json::json!({"generation":runtime.generation,"nonce":runtime.nonce}) {
+    let (status, probe) = inspect_json(client, origin.join(http::PROBE).unwrap()).await;
+    let valid = status == Some(200)
+        && probe
+            == Some(serde_json::json!({"generation":runtime.generation,"nonce":runtime.nonce}))
+        && runtime.oauth.lock().unwrap().owns_entry();
+    {
+        let mut state = runtime.state.lock().unwrap();
+        state.record("ingress", status, probe_detail(status, valid));
+        state.admitted = valid.then(Instant::now);
+    }
+    if !valid {
         return false;
     }
     for path in [oauth::RESOURCE_METADATA, oauth::SERVER_METADATA] {
-        if fetch_json(client, origin.join(path).unwrap()).await != oauth::metadata(origin, path) {
+        let (status, document) = inspect_json(client, origin.join(path).unwrap()).await;
+        let valid = status == Some(200) && document == oauth::metadata(origin, path, runtime.dcr);
+        let stage = if path == oauth::RESOURCE_METADATA {
+            "resourceMetadata"
+        } else {
+            "serverMetadata"
+        };
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .record(stage, status, probe_detail(status, valid));
+        if !valid {
             return false;
         }
     }
-    true
+    let response = client.get(origin.join("/mcp").unwrap()).send().await.ok();
+    let status = response.as_ref().map(|response| response.status().as_u16());
+    let expected = oauth::challenge(origin, false);
+    let valid = response.is_some_and(|response| {
+        response.status() == expected.status()
+            && response.headers().get(reqwest::header::WWW_AUTHENTICATE)
+                == expected.headers().get(reqwest::header::WWW_AUTHENTICATE)
+    });
+    runtime
+        .state
+        .lock()
+        .unwrap()
+        .record("challenge", status, probe_detail(status, valid));
+    valid
+}
+
+fn probe_detail(status: Option<u16>, valid: bool) -> Option<&'static str> {
+    match (status, valid) {
+        (_, true) => None,
+        (None, false) => Some("network_error"),
+        (Some(200 | 401), false) => Some("unexpected_response"),
+        _ => Some("http_error"),
+    }
 }
 
 async fn fetch_json(client: &Client, url: Url) -> Option<Value> {
-    let mut response = client
+    inspect_json(client, url).await.1
+}
+
+async fn inspect_json(client: &Client, url: Url) -> (Option<u16>, Option<Value>) {
+    let Ok(mut response) = client
         .get(url)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
         .await
-        .ok()?;
+    else {
+        return (None, None);
+    };
+    let status = Some(response.status().as_u16());
     if !response.status().is_success() {
-        return None;
+        return (status, None);
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > 8192 {
-            return None;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if body.len() + chunk.len() <= 8192 => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            _ => return (status, None),
         }
-        body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).ok()
+    (status, serde_json::from_slice(&body).ok())
 }
 
 pub(super) async fn serve(listener: TcpListener, runtime: Arc<Runtime>) {

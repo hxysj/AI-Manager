@@ -48,53 +48,102 @@ fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
     std::fs::hard_link(&outside, docs.join("link.txt")).unwrap();
     let gemini = Runtime::new(Ingress::Public, &paths).unwrap();
     let chat = |tunnel_id: &str| {
-        Runtime::new(Ingress::Private {
-            credential: random().unwrap(),
-            host: "127.0.0.1:1".into(),
-            tunnel_id: tunnel_id.into(),
-        }, &paths).unwrap()
+        Runtime::new(
+            Ingress::Private {
+                credential: random().unwrap(),
+                host: "127.0.0.1:1".into(),
+                tunnel_id: tunnel_id.into(),
+            },
+            &paths,
+        )
+        .unwrap()
     };
     let chatgpt = chat("tunnel-a");
     let other_tunnel = chat("tunnel-b");
-    let admin = |action, payload| workspace::admin(&gemini.workspace, action, payload, Some("tunnel-a"));
+    let admin = |action, payload| {
+        workspace::admin(&gemini.workspace, action, payload, Some("tunnel-a"), "")
+    };
     let registered = admin("register-project", json!({"path":project})).unwrap();
-    assert_eq!(admin("register-project", json!({"path":project})).unwrap(), registered);
+    assert_eq!(
+        admin("register-project", json!({"path":project})).unwrap(),
+        registered
+    );
     let id = &registered["id"];
     let projects = |runtime| workspace::call(runtime, None, Some(workspace::LIST), None);
-    assert_eq!(projects(&gemini)["structuredContent"]["projects"], json!([]));
-    assert_eq!(projects(&chatgpt)["structuredContent"]["projects"], json!([]));
+    assert_eq!(
+        projects(&gemini)["structuredContent"]["projects"],
+        json!([])
+    );
+    assert_eq!(
+        projects(&chatgpt)["structuredContent"]["projects"],
+        json!([])
+    );
     let edit = |provider, revision, scope: Value| {
-        admin("set-project-grant", json!({
-            "projectId":id,"expectedRevision":revision,"provider":provider,
-            "relativeRoot":scope,"tunnelId":"tunnel-a"
-        }))
+        admin(
+            "set-project-grant",
+            json!({
+                "projectId":id,"expectedRevision":revision,"provider":provider,
+                "relativeRoot":scope,"tunnelId":"tunnel-a"
+            }),
+        )
     };
     assert!(edit("gemini", 1, json!("../")).is_err());
     edit("gemini", 1, json!("docs")).unwrap();
     assert!(edit("chatgpt", 1, json!("")).is_err());
     edit("chatgpt", 2, json!("")).unwrap();
-    assert_eq!(projects(&gemini)["structuredContent"]["projects"][0]["relativeRoot"], "docs");
-    assert_eq!(projects(&other_tunnel)["structuredContent"]["projects"], json!([]));
+    assert_eq!(
+        projects(&gemini)["structuredContent"]["projects"][0]["relativeRoot"],
+        "docs"
+    );
+    assert_eq!(
+        projects(&other_tunnel)["structuredContent"]["projects"],
+        json!([])
+    );
     let read = |runtime, path: &str| {
-        workspace::call(runtime, Some("verified-client"), Some(workspace::READ),
-            Some(&json!({"projectId":id,"path":path})))
+        workspace::call(
+            runtime,
+            Some("verified-client"),
+            Some(workspace::READ),
+            Some(&json!({"projectId":id,"path":path})),
+        )
     };
-    assert_eq!(read(&gemini, "guide.txt")["structuredContent"]["text"], "authorized-document");
-    for path in ["../private.txt", "C:\\private.txt", "guide.txt:secret", "link.txt"] {
+    assert_eq!(
+        read(&gemini, "guide.txt")["structuredContent"]["text"],
+        "authorized-document"
+    );
+    for path in [
+        "../private.txt",
+        "C:\\private.txt",
+        "guide.txt:secret",
+        "link.txt",
+    ] {
         assert_eq!(read(&gemini, path)["isError"], true);
     }
-    assert_eq!(read(&chatgpt, "private.txt")["structuredContent"]["text"], "project-private");
+    assert_eq!(
+        read(&chatgpt, "private.txt")["structuredContent"]["text"],
+        "project-private"
+    );
     assert_eq!(read(&other_tunnel, "private.txt")["isError"], true);
     edit("gemini", 3, Value::Null).unwrap();
     assert_eq!(read(&gemini, "guide.txt")["isError"], true);
-    admin("unregister-project", json!({"projectId":id,"expectedRevision":4})).unwrap();
+    admin(
+        "unregister-project",
+        json!({"projectId":id,"expectedRevision":4}),
+    )
+    .unwrap();
     assert!(docs.join("guide.txt").is_file());
-    assert_eq!(projects(&chatgpt)["structuredContent"]["projects"], json!([]));
+    assert_eq!(
+        projects(&chatgpt)["structuredContent"]["projects"],
+        json!([])
+    );
     let activity = admin("activity", Value::Null).unwrap();
     let entries = activity["items"].as_array().unwrap();
     assert!(entries.iter().any(|entry| entry["outcome"] == "denied"));
-    assert!(entries.iter().any(|entry| entry["clientId"] == "verified-client"
-        && entry["projectId"] == *id && entry["outcome"] == "success"));
+    assert!(entries
+        .iter()
+        .any(|entry| entry["clientId"] == "verified-client"
+            && entry["projectId"] == *id
+            && entry["outcome"] == "success"));
     assert!(!activity.to_string().contains("authorized-document"));
     assert!(!activity.to_string().contains("project-private"));
     assert!(!activity.to_string().contains("outside-project"));
@@ -112,7 +161,10 @@ fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
                 std::env::temp_dir().join(format!("ai-manager-web-mcp-quick-{}", Uuid::new_v4()));
             let paths = crate::core::paths::resolve_app_paths(&root);
             let service = WebMcp::default();
-            let initial = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+            let initial = service
+                .dispatch(&paths, "state", Value::Null)
+                .await
+                .unwrap();
             assert_eq!(initial["gemini"]["lifecycle"], "stopped");
             assert!(!config::directory(&paths).join("connectors").exists());
             service
@@ -143,17 +195,12 @@ fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
             let generation = state["gemini"]["generation"].as_str().unwrap();
             let target = json!({"provider":"gemini","generation":generation});
             let verified = async {
-                let url = service
-                    .dispatch(&paths, "copy-url", target.clone())
-                    .await?;
+                let url = service.dispatch(&paths, "copy-url", target.clone()).await?;
                 let challenge = fixture_client().get(url.as_str().unwrap()).send().await;
                 Ok::<_, ManagerError>(challenge)
             }
             .await;
-            service
-                .dispatch(&paths, "stop", target)
-                .await
-                .unwrap();
+            service.dispatch(&paths, "stop", target).await.unwrap();
             std::fs::remove_dir_all(&root).unwrap();
             assert_eq!(
                 state["gemini"]["lifecycle"], "running",
@@ -231,6 +278,7 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
             let mut state = runtime.state.lock().unwrap();
             state.origin = Some(Url::parse(&origin).unwrap());
             state.verified = Some(Instant::now());
+            state.admitted = Some(Instant::now());
         }
         let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
         let client = fixture_client();
@@ -249,8 +297,11 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         assert_eq!(metadata["resource"], resource);
         let metadata: Value = get(oauth::SERVER_METADATA).send().await.unwrap().json().await.unwrap();
         assert_eq!(metadata["issuer"], origin);
+        assert_eq!(metadata["registration_endpoint"], format!("{origin}/oauth/register"));
 
         let redirect = "https://oauth-redirect.googleusercontent.com/r/test-client";
+        assert_eq!(post("/oauth/register").header(header::CONTENT_TYPE, "application/json")
+            .body(" ".repeat(16 * 1024 + 1)).send().await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
         let rejected = post("/oauth/register").json(&json!({"redirect_uris":["https://example.com/r/test-client"]}))
             .send().await.unwrap();
         assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
@@ -283,7 +334,6 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
             ("grant_type", "authorization_code"), ("client_id", id), ("client_secret", secret),
             ("redirect_uri", redirect), ("code", &values["code"]), ("code_verifier", verifier), ("resource", target),
         ]);
-        assert_eq!(exchange(&random().unwrap(), &resource).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
         assert_eq!(exchange(&verifier, "https://other.example/mcp").send().await.unwrap().status(), StatusCode::BAD_REQUEST);
         let (one, two) = futures_util::future::join(exchange(&verifier, &resource).send(), exchange(&verifier, &resource).send()).await;
         let one = one.unwrap();
@@ -295,7 +345,10 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         let access = granted["access_token"].as_str().unwrap();
         let refresh = granted["refresh_token"].as_str().unwrap();
         assert_eq!(mcp().bearer_auth(access).send().await.unwrap().status(), StatusCode::OK);
-        let activity = workspace::admin(&runtime.workspace, "activity", Value::Null, None).unwrap();
+        let rebuilt = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+        assert_ne!(rebuilt.generation, runtime.generation);
+        assert!(rebuilt.oauth.lock().unwrap().client_id(access).is_none());
+        let activity = workspace::admin(&runtime.workspace, "activity", Value::Null, None, "").unwrap();
         assert_eq!(activity["items"][0]["clientId"], id);
         assert_eq!(activity["items"][0]["provider"], "gemini");
         let exchange_refresh = || post("/oauth/token").form(&[
@@ -315,6 +368,121 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         assert!(runtime.snapshot()["mcpUrl"].is_null());
         assert_eq!(mcp().send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
         server.abort();
+    });
+}
+
+#[test]
+#[cfg(windows)]
+fn gemini_named_restores_grants_and_manual_client_replacement_revokes_them() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fixture = WorkspaceFixture::new();
+        let paths = fixture.paths();
+        let origin = "https://mcp.example.com";
+        let redirect = "https://oauth-redirect.googleusercontent.com/r/manual-fixture";
+        let save = |revision, issuer, token| config::save_gemini(&paths, serde_json::from_value(json!({
+            "expectedRevision":revision,"mode":"named","dcr":false,"origin":issuer,"port":8788,"token":token
+        })).unwrap()).unwrap();
+        save(0, origin, "fixture-tunnel-token");
+        let open = || {
+            let profile = config::read_gemini(&paths).unwrap();
+            let runtime = Arc::new(Runtime::configured(
+                Ingress::Named(profile.named.unwrap()), &paths, profile.dcr, profile.revision
+            ).unwrap());
+            {
+                let mut state = runtime.state.lock().unwrap();
+                state.admitted = Some(Instant::now());
+                state.verified = Some(Instant::now());
+            }
+            runtime
+        };
+        let first = open();
+        let credentials = first.oauth.lock().unwrap().manage_client("configure-client", Some(redirect), None).unwrap();
+        let id = credentials["clientId"].as_str().unwrap();
+        let secret = credentials["clientSecret"].as_str().unwrap();
+        let snapshot = first.snapshot();
+        assert_eq!(snapshot["manualClient"]["clientId"], id);
+        assert!(!snapshot.to_string().contains(secret));
+        assert!(first.oauth.lock().unwrap().manage_client("configure-client", Some(redirect), Some(id))
+            .unwrap()["clientSecret"].is_null());
+        let client = fixture_client();
+        let serve = |runtime| async {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            (base, tokio::spawn(tunnel::serve(listener, runtime)))
+        };
+        let (base, server) = serve(first.clone()).await;
+        let get = |path| client.get(format!("{base}{path}")).header(header::HOST, "mcp.example.com");
+        let post = |path| client.post(format!("{base}{path}")).header(header::HOST, "mcp.example.com");
+        let metadata: Value = get(oauth::SERVER_METADATA).send().await.unwrap().json().await.unwrap();
+        assert!(metadata.get("registration_endpoint").is_none());
+        assert_eq!(post("/oauth/register").json(&json!({"redirect_uris":[redirect]})).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+        let verifier = random().unwrap();
+        let challenge = URL_SAFE_NO_PAD.encode(hash(&verifier));
+        let issue_code = || async {
+            let page = get("/oauth/authorize").query(&[
+                ("client_id", id), ("redirect_uri", redirect), ("response_type", "code"),
+                ("code_challenge_method", "S256"), ("code_challenge", &challenge),
+            ]).send().await.unwrap().text().await.unwrap();
+            let session = page.split("name=\"session\" value=\"").nth(1).unwrap().split('"').next().unwrap();
+            let pairing = first.oauth.lock().unwrap().issue_pairing_code().unwrap();
+            let response = post("/oauth/consent").header(header::ORIGIN, origin).form(&[
+                ("session", session), ("pairing_code", pairing.as_str()), ("decision", "allow"),
+            ]).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap()
+                .query_pairs().find(|(key, _)| key == "code").unwrap().1.into_owned()
+        };
+        let exchange = |base: &str, code: &str, verifier: &str| client.post(format!("{base}/oauth/token"))
+            .header(header::HOST, "mcp.example.com").form(&[
+                ("grant_type", "authorization_code"), ("client_id", id), ("client_secret", secret),
+                ("redirect_uri", redirect), ("code", code), ("code_verifier", verifier),
+            ]);
+        let consumed = issue_code().await;
+        assert_eq!(exchange(&base, &consumed, &random().unwrap()).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(exchange(&base, &consumed, &verifier).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let code = issue_code().await;
+        server.abort();
+        save(1, origin, "");
+        let restarted = open();
+        assert!(!first.oauth.lock().unwrap().owns_entry());
+        assert_eq!(first.binding().1, restarted.binding().1);
+        let (base, server) = serve(restarted.clone()).await;
+        let response = exchange(&base, &code, &verifier).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let grant: Value = response.json().await.unwrap();
+        let access = grant["access_token"].as_str().unwrap();
+        let refresh = grant["refresh_token"].as_str().unwrap();
+        let diagnose = restarted.snapshot()["diagnostics"].to_string();
+        for value in [access, refresh, id, secret, code.as_str()] {
+            assert!(!diagnose.contains(value));
+        }
+        server.abort();
+        let restored = open();
+        assert_eq!(restored.oauth.lock().unwrap().client_id(access).as_deref(), Some(id));
+        let (base, server) = serve(restored.clone()).await;
+        let rotate = || client.post(format!("{base}/oauth/token")).header(header::HOST, "mcp.example.com").form(&[
+            ("grant_type", "refresh_token"), ("client_id", id), ("client_secret", secret), ("refresh_token", refresh),
+        ]);
+        let response = rotate().send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let rotated: Value = response.json().await.unwrap();
+        assert_eq!(rotate().send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert!(restored.oauth.lock().unwrap().client_id(access).is_none());
+        let new_access = rotated["access_token"].as_str().unwrap();
+        assert_eq!(restored.oauth.lock().unwrap().client_id(new_access).as_deref(), Some(id));
+        let mut store = restored.oauth.lock().unwrap();
+        let replacement = store.manage_client("replace-client", Some(redirect), Some(id)).unwrap();
+        assert_ne!(replacement["clientId"], id);
+        assert!(store.client_id(new_access).is_none());
+        store.manage_client("revoke-client", None, replacement["clientId"].as_str()).unwrap();
+        assert!(store.manual_client().is_none());
+        drop(store);
+        server.abort();
+        save(2, "https://other.example.com", "");
+        let other = open();
+        assert_ne!(other.binding().1, restored.binding().1);
+        assert!(other.oauth.lock().unwrap().manual_client().is_none());
+        assert!(!restored.oauth.lock().unwrap().owns_entry());
     });
 }
 
