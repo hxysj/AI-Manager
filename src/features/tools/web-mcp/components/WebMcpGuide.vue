@@ -144,7 +144,7 @@
         </section>
 
         <section class="mcp-guide-section">
-          <h3 class="mcp-guide-section-title">注册项目并限制可读目录</h3>
+          <h3 class="mcp-guide-section-title">注册项目并设置目录权限</h3>
           <ol class="mcp-guide-steps">
             <li class="mcp-guide-step">
               在「项目授权」点击「注册目录」，选中本地项目的根目录，再展开列表中的项目。
@@ -154,7 +154,10 @@
               在对应行填写相对于项目根目录的「授权子目录」，例如
               <code>docs/specs</code>，再点「保存授权」。
               留空并保存会授权整个项目。同一项目可同时授权给 ChatGPT 和
-              Gemini，两端的只读范围独立设置。
+              Gemini，两端的目录范围和写入权限独立设置。
+            </li>
+            <li class="mcp-guide-step">
+              默认只读。需要创建、修改或删除文件时，在对应行勾选「允许创建目录、修改和删除文件」，然后点「保存授权」。
             </li>
             <li class="mcp-guide-step">
               在对应行点「撤销」可收回该端权限。「注销项目」会一并撤销两端授权，本地文件会保留。
@@ -176,6 +179,28 @@
               <code>guide.md</code>」。把示例替换成实际项目名和文件名。 若已授权
               <code>docs/specs</code>，该目录下的文件直接写
               <code>guide.md</code>。文件须为不超过 64 KiB 的 UTF-8 文本。
+            </li>
+            <li class="mcp-guide-step">
+              开启写入后，可用 <code>create_directory</code> 创建一级目录， 用
+              <code>write_project_file</code> 创建 UTF-8 文件。
+              修改现有文件前，用 <code>read_files</code> 获取版本，再调用
+              <code>apply_project_patch</code> 精确替换，或用
+              <code>write_project_file</code> 显式覆盖。<code
+                >project_validate</code
+              >
+              可检查 JSON 和 TOML 语法。
+            </li>
+            <li class="mcp-guide-step">
+              用 <code>delete_project_file</code> 删除单个 UTF-8 文件时，传入
+              <code>read_files</code> 返回的最新版本。用
+              <code>git_log</code> 查看授权目录的提交摘要，用
+              <code>git_diff</code>
+              查看指定路径的暂存差异或已跟踪文件的工作区差异。
+            </li>
+            <li class="mcp-guide-step">
+              在 Windows
+              桌面端展开项目并点「打开本机终端」，可在项目根目录手动安装 npm
+              依赖、启动和停止项目、编译、测试或运行 Git 命令。
             </li>
             <li class="mcp-guide-step">
               在「活动记录」点击「刷新记录」，核对调用来源、工具名、项目、时间和结果。

@@ -19,7 +19,10 @@ pub(super) enum Handler {
     Directory,
     Manifest,
     Files(file_tools::Operation),
+    Write(file_tools::WriteOperation),
     TrackedFiles,
+    GitLog,
+    GitDiff,
     Gateway,
 }
 
@@ -33,13 +36,25 @@ pub(super) struct Tool {
 }
 
 impl Tool {
+    fn read_only(&self) -> bool {
+        !matches!(self.handler, Handler::Write(_))
+    }
+
+    pub fn gateway_allowed(&self) -> bool {
+        self.read_only() && !matches!(self.handler, Handler::Gateway)
+    }
+
     fn descriptor(&self) -> Value {
+        let read_only = self.read_only();
         json!({
             "name": self.name, "description": self.description,
             "inputSchema": self.input, "outputSchema": self.output,
             "annotations": {
-                "readOnlyHint": true, "destructiveHint": false,
-                "idempotentHint": true, "openWorldHint": false
+                "readOnlyHint": read_only,
+                "destructiveHint": matches!(self.handler, Handler::Write(
+                    file_tools::WriteOperation::Write | file_tools::WriteOperation::Patch |
+                    file_tools::WriteOperation::Delete)),
+                "idempotentHint": read_only, "openWorldHint": false
             }
         })
     }
@@ -122,7 +137,7 @@ pub(super) fn registry() -> &'static [Tool] {
 }
 
 fn build_registry() -> Vec<Tool> {
-    use file_tools::Operation;
+    use file_tools::{Operation, WriteOperation, WRITE_LIMIT};
     let mut tools = Vec::new();
     let mut add =
         |name, handler, category, description, properties, required: &[&str], output: Value| {
@@ -177,7 +192,7 @@ fn build_registry() -> Vec<Tool> {
         "list_runners",
         Handler::Runners,
         "runtime",
-        "列出 AI Manager 提供的本机只读工作区",
+        "列出 AI Manager 提供的本机工作区",
         json!({"client_id":{"enum":["local"]},"client_ids":array(string(128),1,8),
                "include_projects":flag,"projects_offset":offset,"query":string(200),
                "status":{"enum":["any","online","offline","stale"]},
@@ -198,7 +213,7 @@ fn build_registry() -> Vec<Tool> {
         workspace::PROJECT,
         Handler::Project,
         "projects",
-        "读取已授权项目的名称和授权子目录",
+        "读取已授权项目的名称、授权子目录和文件写入权限",
         json!({"projectId":project,"project":project}),
         &[],
         Value::Null,
@@ -217,7 +232,7 @@ fn build_registry() -> Vec<Tool> {
         Handler::Directory,
         "runtime",
         "列出当前 MCP 连接实际可调用的工具",
-        json!({"category":string(64),"features":{"enum":["read_only"]},"summary_only":flag,"limit":limit,"offset":offset}),
+        json!({"category":string(64),"features":{"enum":["read_only","write"]},"summary_only":flag,"limit":limit,"offset":offset}),
         &[],
         Value::Null,
     );
@@ -281,6 +296,24 @@ fn build_registry() -> Vec<Tool> {
         Value::Null,
     );
     add(
+        "git_log",
+        Handler::GitLog,
+        "git",
+        "分页读取当前分支中涉及授权目录的提交摘要，可指定授权目录内的路径",
+        json!({"project":project,"path":path,"limit":integer(1,50),"offset":offset}),
+        &["project"],
+        Value::Null,
+    );
+    add(
+        "git_diff",
+        Handler::GitDiff,
+        "git",
+        "读取授权路径的 Git 差异。staged=true 返回暂存区补丁；默认比较单个已跟踪 UTF-8 文件与暂存版本",
+        json!({"project":project,"path":path,"staged":flag}),
+        &["project", "path"],
+        Value::Null,
+    );
+    add(
         "read_project_overview",
         Handler::Files(Operation::Overview),
         "files",
@@ -337,12 +370,61 @@ fn build_registry() -> Vec<Tool> {
         &["project", "path", "action"],
         Value::Null,
     );
+    let text = json!({"type":"string","maxLength":WRITE_LIMIT});
+    let revision = integer(1, 9_007_199_254_740_991);
+    add(
+        "write_project_file",
+        Handler::Write(WriteOperation::Write),
+        "files",
+        "创建 UTF-8 文件。覆盖时必须传入 overwrite=true 和 read_files 返回的 read_revision。需要为当前连接开启此项目的文件写入权限",
+        json!({"project":project,"path":path,"content":text,"overwrite":flag,"expected_read_revision":revision}),
+        &["project", "path", "content"],
+        Value::Null,
+    );
+    add(
+        "apply_project_patch",
+        Handler::Write(WriteOperation::Patch),
+        "files",
+        "按已读取版本对单个 UTF-8 文件做精确文本替换。old_text 必须在文件中唯一匹配。需要为当前连接开启此项目的文件写入权限",
+        json!({"project":project,"path":path,"old_text":string(WRITE_LIMIT),"new_text":text,
+               "expected_read_revision":revision}),
+        &["project", "path", "old_text", "new_text", "expected_read_revision"],
+        Value::Null,
+    );
+    add(
+        "create_directory",
+        Handler::Write(WriteOperation::Directory),
+        "files",
+        "在授权目录内创建一级目录，上级目录必须已存在。需要为当前连接开启此项目的文件写入权限",
+        json!({"project":project,"path":path}),
+        &["project", "path"],
+        Value::Null,
+    );
+    add(
+        "delete_project_file",
+        Handler::Write(WriteOperation::Delete),
+        "files",
+        "删除授权目录内单个 UTF-8 文件。需要开启文件写入权限，并传入 read_files 返回的最新 read_revision",
+        json!({"project":project,"path":path,"expected_read_revision":revision}),
+        &["project", "path", "expected_read_revision"],
+        Value::Null,
+    );
+    add(
+        "project_validate",
+        Handler::Files(Operation::Validate),
+        "files",
+        "检查授权目录内单个 JSON 或 TOML 文件的语法，不运行项目脚本",
+        json!({"project":project,"path":path}),
+        &["project", "path"],
+        Value::Null,
+    );
     tools
 }
 
 pub(super) fn directory(args: &Arguments, manifest: bool) -> ToolResult {
     let exact = args.get("tool_name").and_then(Value::as_str);
     let category = args.get("category").and_then(Value::as_str);
+    let features = args.get("features").and_then(Value::as_str);
     let query = ["query", "intent"]
         .iter()
         .filter_map(|key| args.get(*key).and_then(Value::as_str))
@@ -354,6 +436,7 @@ pub(super) fn directory(args: &Arguments, manifest: bool) -> ToolResult {
     let mut matching = registry().iter().filter(|tool| {
         exact.is_none_or(|name| tool.name == name)
             && category.is_none_or(|category| tool.category == category)
+            && features.is_none_or(|feature| (feature == "read_only") == tool.read_only())
             && query
                 .iter()
                 .all(|text| tool.name.contains(text) || tool.description.contains(text))
@@ -390,7 +473,11 @@ pub(super) fn directory(args: &Arguments, manifest: bool) -> ToolResult {
         result["route"] = json!("direct");
     }
     if args.get("include_risk_summary") == Some(&Value::Bool(true)) {
-        result["risk_summary"] = json!({"read_only":true,"project_grant_required_for_files":true});
+        result["risk_summary"] = json!({
+            "read_only": if exact.is_some() { selected[0].read_only() } else { registry().iter().all(Tool::read_only) },
+            "project_grant_required_for_files": true,
+            "explicit_write_grant_required": true
+        });
     }
     if args.get("include_recommended_flows") == Some(&Value::Bool(true)) {
         result["recommended_flows"] =

@@ -267,7 +267,11 @@ impl WebMcp {
                 connections.chatgpt = None;
                 return Ok(Value::Null);
             }
-            "projects" | "register-project" | "set-project-grant" | "unregister-project"
+            "projects"
+            | "register-project"
+            | "set-project-grant"
+            | "unregister-project"
+            | "open-project-terminal"
             | "activity" => {
                 let profile = if action == "set-project-grant" || action == "projects" {
                     config::read(paths)?

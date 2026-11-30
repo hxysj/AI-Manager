@@ -18,6 +18,123 @@ const SCAN_LIMIT: usize = 4_096;
 const TEXT_LIMIT: u64 = 1024 * 1024;
 const ARTIFACT_LIMIT: u64 = 8 * 1024 * 1024;
 const PAGE_BYTES: usize = 64 * 1024;
+pub(super) const WRITE_LIMIT: usize = 32 * 1024;
+const STALE: (&str, &str) = ("stale", "文件版本已变化，请使用 read_files 重新读取");
+
+#[derive(Clone, Copy)]
+pub(super) enum WriteOperation {
+    Write,
+    Patch,
+    Directory,
+    Delete,
+}
+
+pub(super) fn write(
+    operation: WriteOperation,
+    target: &Target<'_>,
+    args: &Arguments,
+    runtime_directory: &Path,
+) -> ToolResult {
+    let path = args["path"].as_str().ok_or(INVALID)?;
+    let destination = target.root.join(relative(path)?);
+    let runtime_directory = runtime_directory
+        .canonicalize()
+        .map_err(|_| ("failed", "无法检查 MCP 数据目录"))?;
+    if destination.starts_with(runtime_directory)
+        || destination
+            .iter()
+            .any(|part| part.eq_ignore_ascii_case(".git"))
+    {
+        return Err(DENIED);
+    }
+    if matches!(operation, WriteOperation::Directory) {
+        project_files::create_directory(&destination).map_err(write_error)?;
+        return Ok(json!({"project":target.id,"path":path,"created":true}));
+    }
+
+    let expected = args.get("expected_read_revision").and_then(Value::as_u64);
+    let overwrite = matches!(operation, WriteOperation::Patch | WriteOperation::Delete)
+        || args.get("overwrite") == Some(&Value::Bool(true));
+    let previous = if overwrite {
+        let expected =
+            expected.ok_or(("invalid", "修改或删除现有文件需要 expected_read_revision"))?;
+        let bytes =
+            project_files::read_bytes(target.root, path, TEXT_LIMIT).map_err(|_| FILE_FAILURE)?;
+        let text =
+            String::from_utf8(bytes).map_err(|_| ("invalid", "仅支持修改 UTF-8 文本文件"))?;
+        if text.contains('\0') {
+            return Err(("invalid", "仅支持修改 UTF-8 文本文件"));
+        }
+        if read_revision(target, path, &text) != expected {
+            return Err(STALE);
+        }
+        Some(text)
+    } else {
+        if expected.is_some() {
+            return Err(("invalid", "新建文件无需传入文件版本"));
+        }
+        None
+    };
+    if matches!(operation, WriteOperation::Delete) {
+        project_files::delete_text(&destination, previous.as_deref().unwrap())
+            .map_err(write_error)?;
+        return Ok(json!({"project":target.id,"path":path,"deleted":true}));
+    }
+    let content = match operation {
+        WriteOperation::Write => checked_text(&args["content"])?.to_owned(),
+        WriteOperation::Patch => {
+            let old_text = checked_text(&args["old_text"])?;
+            let new_text = checked_text(&args["new_text"])?;
+            let previous = previous.as_deref().unwrap();
+            let mut matches = previous.match_indices(old_text);
+            let Some((start, _)) = matches.next() else {
+                return Err(("invalid", "old_text 未找到，请按原文提供要替换的内容"));
+            };
+            // 从首个匹配的下一字符查找，重叠的匹配也算作歧义。
+            let next = start + old_text.chars().next().unwrap().len_utf8();
+            if previous[next..].contains(old_text) {
+                return Err(("invalid", "old_text 匹配多处，请补充上下文"));
+            }
+            let mut content = previous.to_owned();
+            content.replace_range(start..start + old_text.len(), new_text);
+            content
+        }
+        WriteOperation::Directory | WriteOperation::Delete => unreachable!(),
+    };
+    if content.len() as u64 > TEXT_LIMIT {
+        return Err(("invalid", "修改后的文件超过 1 MiB"));
+    }
+    let changed = previous.as_ref() != Some(&content);
+    if changed {
+        project_files::write_text(&destination, previous.as_deref(), &content)
+            .map_err(write_error)?;
+    }
+    Ok(json!({
+        "project":target.id,"path":path,"created":previous.is_none(),"overwritten":overwrite && changed,
+        "changed":changed,"bytes_written":if changed { content.len() } else { 0 },
+        "read_revision":read_revision(target,path,&content),
+        "sha256":format!("{:x}", Sha256::digest(content.as_bytes()))
+    }))
+}
+
+fn checked_text(value: &Value) -> Result<&str, (&'static str, &'static str)> {
+    let text = value.as_str().ok_or(INVALID)?;
+    if text.len() > WRITE_LIMIT || text.contains('\0') {
+        return Err(("invalid", "每段写入内容须为不超过 32 KiB 的 UTF-8 文本"));
+    }
+    Ok(text)
+}
+
+fn write_error(error: io::Error) -> (&'static str, &'static str) {
+    match error.kind() {
+        io::ErrorKind::InvalidData => STALE,
+        io::ErrorKind::AlreadyExists => ("conflict", "目标已存在，新建操作不会覆盖现有文件或目录"),
+        _ => (
+            "failed",
+            "无法修改文件系统，请检查上级目录、文件类型和本地权限",
+        ),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
@@ -29,6 +146,7 @@ pub(super) enum Operation {
     Metadata,
     Chunk,
     Inspect,
+    Validate,
 }
 
 pub(super) fn execute(operation: Operation, target: &Target<'_>, args: &Arguments) -> ToolResult {
@@ -44,7 +162,33 @@ pub(super) fn execute(operation: Operation, target: &Target<'_>, args: &Argument
         Operation::Metadata | Operation::Chunk | Operation::Inspect => {
             artifact(operation, target, &input)
         }
+        Operation::Validate => validate(target, &input),
     }
+}
+
+fn validate(target: &Target<'_>, input: &Value) -> ToolResult {
+    let path = input["path"].as_str().ok_or(INVALID)?;
+    let parsed = relative(path)?;
+    let format = match parsed.extension().and_then(|extension| extension.to_str()) {
+        Some(format @ ("json" | "toml")) => format,
+        _ => return Err(("invalid", "仅支持 .json 和 .toml 文件")),
+    };
+    let bytes =
+        project_files::read_bytes(target.root, path, TEXT_LIMIT).map_err(|_| FILE_FAILURE)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| ("invalid", "检查仅支持 UTF-8 文本文件"))?;
+    // 仅解析文件内容，不执行项目配置、外部程序或插件。
+    let diagnostic = if format == "json" {
+        serde_json::from_str::<Value>(text).err().map(
+            |error| json!({"message":"JSON 语法无效","line":error.line(),"column":error.column()}),
+        )
+    } else {
+        text.parse::<toml_edit::DocumentMut>().err().map(|error| {
+            json!({"message":"TOML 语法无效","byte_offset":error.span().map(|span| span.start)})
+        })
+    };
+    Ok(json!({
+        "project":target.id,"path":path,"format":format,"valid":diagnostic.is_none(),"diagnostic":diagnostic
+    }))
 }
 
 fn relative(path: &str) -> Result<PathBuf, (&'static str, &'static str)> {
@@ -85,6 +229,17 @@ fn read_files(target: &Target<'_>, input: &Value) -> ToolResult {
     Ok(json!({"project":target.id,"items":items,"truncated":truncated}))
 }
 
+fn read_revision(target: &Target<'_>, path: &str, text: &str) -> u64 {
+    let mut digest = Sha256::new();
+    digest.update(target.generation.as_bytes());
+    digest.update(target.grant_revision.to_be_bytes());
+    for field in [target.id, path, text] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field.as_bytes());
+    }
+    (u64::from_be_bytes(digest.finalize()[..8].try_into().unwrap()) & ((1 << 53) - 1)).max(1)
+}
+
 fn file_page(
     target: &Target<'_>,
     item: &Value,
@@ -93,15 +248,7 @@ fn file_page(
     numbers: bool,
     remaining: &mut usize,
 ) -> Value {
-    let mut digest = Sha256::new();
-    digest.update(target.generation.as_bytes());
-    digest.update(target.grant_revision.to_be_bytes());
-    for field in [target.id, path, text] {
-        digest.update((field.len() as u64).to_be_bytes());
-        digest.update(field.as_bytes());
-    }
-    let revision =
-        (u64::from_be_bytes(digest.finalize()[..8].try_into().unwrap()) & ((1 << 53) - 1)).max(1);
+    let revision = read_revision(target, path, text);
     if item["expected_read_revision"]
         .as_u64()
         .is_some_and(|expected| expected != revision)

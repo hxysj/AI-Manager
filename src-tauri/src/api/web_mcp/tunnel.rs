@@ -14,9 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     net::TcpListener,
-    process::{Child, ChildStderr, Command},
+    process::{Child, Command},
     sync::oneshot,
     task::JoinSet,
     time::{self, MissedTickBehavior},
@@ -225,7 +225,6 @@ async fn run(
     mut connector: Connector,
     shutdown: oneshot::Receiver<()>,
 ) {
-    let diagnostics = connector.child.stderr.take();
     let started = Instant::now();
     let work = &connector.work.0;
     let monitor = async {
@@ -281,20 +280,25 @@ async fn run(
     let message = {
         let monitor = monitor.fuse();
         let startup = startup.fuse();
-        let child = connector.child.wait().fuse();
-        let origin = read_origin(diagnostics, &runtime).fuse();
+        let child = async {
+            // Quick Tunnel 的失败原因在 stderr 中，先读完输出再处理退出。
+            if let Some(stderr) = connector.child.stderr.take() {
+                return read_quick_tunnel(stderr, &runtime).await;
+            }
+            match connector.child.wait().await {
+                Ok(_) => "连接器已退出，请核对凭据、组件版本和网络后重试".into(),
+                Err(_) => "无法读取连接器进程状态".into(),
+            }
+        }
+        .fuse();
         let server = serve(listener, runtime.clone()).fuse();
         let shutdown = shutdown.fuse();
-        pin_mut!(monitor, startup, child, origin, server, shutdown);
+        pin_mut!(monitor, startup, child, server, shutdown);
         select! {
-            message = monitor => Some(message),
-            message = startup => Some(message),
-            result = child => Some(match result {
-                Ok(_) => "连接器已退出，请核对凭据、组件版本和网络后重试",
-                Err(_) => "无法读取连接器进程状态",
-            }),
-            () = origin => Some("无法读取 Cloudflare Quick Tunnel 的公网地址"),
-            () = server => Some("本机 MCP 监听已停止"),
+            message = monitor => Some(message.into()),
+            message = startup => Some(message.into()),
+            message = child => Some(message),
+            () = server => Some("本机 MCP 监听已停止".into()),
             _ = shutdown => None,
         }
     };
@@ -302,43 +306,92 @@ async fn run(
         let mut state = runtime.state.lock().unwrap();
         state.verified = None;
         state.admitted = None;
-        state.error = message.map(str::to_string);
+        state.error = message;
     }
     let _ = connector.child.kill().await;
 }
 
-async fn read_origin(stderr: Option<ChildStderr>, runtime: &Runtime) {
-    let Some(stderr) = stderr else {
-        return std::future::pending::<()>().await;
-    };
+async fn read_quick_tunnel(stderr: impl AsyncRead + Unpin, runtime: &Runtime) -> String {
     let mut reader = BufReader::new(stderr);
     let matcher =
         regex::Regex::new(r"\|\s*(https://[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com)\s*\|\s*$")
             .unwrap();
     let mut line = Vec::new();
     let mut resolved = false;
+    let mut message = "Cloudflare Quick Tunnel 在生成公网地址前退出".to_owned();
     loop {
         line.clear();
-        let read = match (&mut reader).take(8192).read_until(b'\n', &mut line).await {
-            Ok(read) => read,
-            Err(_) => return,
-        };
-        if read == 0 {
-            if resolved {
-                std::future::pending::<()>().await;
-            }
-            return;
+        match (&mut reader).take(8192).read_until(b'\n', &mut line).await {
+            Ok(0) => return message,
+            Ok(_) => {}
+            Err(_) => return "无法读取 cloudflared 的运行输出".into(),
         }
-        if !resolved && line.last() == Some(&b'\n') {
-            if let Some(url) = matcher
-                .captures(&String::from_utf8_lossy(&line))
-                .and_then(|captures| captures.get(1))
-                .and_then(|value| Url::parse(value.as_str()).ok())
-            {
-                runtime.state.lock().unwrap().origin = Some(url);
-                resolved = true;
-            }
+        if resolved {
+            continue;
         }
+        let line = String::from_utf8_lossy(&line);
+        if let Some(url) = matcher
+            .captures(&line)
+            .and_then(|captures| captures.get(1))
+            .and_then(|value| Url::parse(value.as_str()).ok())
+        {
+            runtime.state.lock().unwrap().origin = Some(url);
+            message = "Cloudflare Quick Tunnel 连接器已退出".into();
+            resolved = true;
+        } else if let Some(status) = line
+            .split_once("quick tunnel provisioning failed with status ")
+            .and_then(|(_, suffix)| suffix.split([':', ' ', '\r', '\n']).next())
+            .and_then(|status| status.parse::<u16>().ok())
+            .filter(|status| (400..=599).contains(status))
+        {
+            message = if status == 429 {
+                "Cloudflare Quick Tunnel 申请被限流（HTTP 429），请稍后重试".into()
+            } else {
+                format!("Cloudflare Quick Tunnel 申请失败（HTTP {status}）")
+            };
+        } else if line.contains("failed to request quick Tunnel") {
+            message = "无法访问 Cloudflare Quick Tunnel 申请接口，请检查网络后重试".into();
+        } else if line.contains("quick tunnel provisioning failed") {
+            message = "Cloudflare Quick Tunnel 申请失败，请稍后重试".into();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_tunnel_reports_provisioning_errors_before_exit() {
+        let fixture = crate::core::paths::resolve_app_paths(&std::env::temp_dir());
+        let runtime = Runtime::new(Ingress::Public, &fixture).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let message = read_quick_tunnel(
+                    &b"quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed"[..],
+                    &runtime,
+                ).await;
+                assert_eq!(message, "Cloudflare Quick Tunnel 申请被限流（HTTP 429），请稍后重试");
+
+                let message = read_quick_tunnel(
+                    &b"quick tunnel provisioning failed with status 503\r\n"[..],
+                    &runtime,
+                ).await;
+                assert_eq!(message, "Cloudflare Quick Tunnel 申请失败（HTTP 503）");
+                assert!(runtime.state.lock().unwrap().origin.is_none());
+
+                let message = read_quick_tunnel(
+                    &b"INF |  https://example-quick.trycloudflare.com  |\r\n"[..],
+                    &runtime,
+                ).await;
+                assert_eq!(message, "Cloudflare Quick Tunnel 连接器已退出");
+                assert_eq!(
+                    runtime.state.lock().unwrap().origin.as_ref().unwrap().host_str(),
+                    Some("example-quick.trycloudflare.com")
+                );
+            });
     }
 }
 

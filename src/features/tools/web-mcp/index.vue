@@ -377,7 +377,7 @@
           </header>
           <p class="mcp-hint">
             同一项目可同时授权给 ChatGPT 和
-            Gemini。两端各自设置只读范围，子目录留空时授权整个项目。
+            Gemini。两端各自设置目录范围和写入权限，子目录留空时授权整个项目。
           </p>
           <p v-if="!projects.length" class="mcp-empty-projects">
             尚未注册项目。
@@ -385,6 +385,7 @@
           <ProjectGrantList
             v-else
             v-model:grant-roots="grantRoots"
+            v-model:grant-writes="grantWrites"
             :projects="projects"
             :providers="providers"
             :selected-id="projectId"
@@ -392,6 +393,7 @@
             :busy="busy"
             @toggle="toggleProject"
             @save-grant="saveGrant"
+            @open-terminal="openProjectTerminal"
             @unregister="unregisterProject"
           />
         </section>
@@ -582,6 +584,7 @@ const grantCounts = computed(() =>
   )
 )
 const grantRoots = ref({ chatgpt: "", gemini: "" })
+const grantWrites = ref({ chatgpt: false, gemini: false })
 const activity = ref([])
 const nextActivity = ref(null)
 const loadingActivity = ref(false)
@@ -697,16 +700,25 @@ async function loadProjects({ selectId, resetProvider } = {}) {
     syncGrants()
     return
   }
-  // 只同步发生变化的授权，保留另一端正在编辑的子目录。
+  // 只同步发生变化的授权，保留另一端的编辑。
   for (const { id } of providers) {
-    if (id === resetProvider || previous?.[id] !== selectedProject.value?.[id])
-      grantRoots.value[id] = selectedProject.value?.[id] ?? ""
+    if (
+      id === resetProvider ||
+      previous?.[id] !== selectedProject.value?.[id] ||
+      previous?.allowWrite?.[id] !== selectedProject.value?.allowWrite?.[id]
+    )
+      syncGrant(id)
   }
 }
 
+function syncGrant(provider) {
+  grantRoots.value[provider] = selectedProject.value?.[provider] ?? ""
+  grantWrites.value[provider] =
+    selectedProject.value?.allowWrite?.[provider] ?? false
+}
+
 function syncGrants() {
-  for (const { id } of providers)
-    grantRoots.value[id] = selectedProject.value?.[id] ?? ""
+  for (const { id } of providers) syncGrant(id)
 }
 
 function toggleProject(id) {
@@ -727,7 +739,7 @@ async function registerProject() {
   }
 }
 
-function saveGrant(provider, relativeRoot) {
+function saveGrant(provider, relativeRoot, allowWrite = false) {
   const project = selectedProject.value
   if (!project) return
   return run(
@@ -738,10 +750,21 @@ function saveGrant(provider, relativeRoot) {
       provider,
       tunnelId: state.value.chatgptConfig.tunnelId,
       geminiIdentity: state.value.geminiConfig.identity,
-      relativeRoot
+      relativeRoot,
+      allowWrite
     },
     () => loadProjects({ resetProvider: provider })
   )
+}
+
+function openProjectTerminal() {
+  const project = selectedProject.value
+  if (!project) return
+  // 桌面端只传项目标识，终端目录由后端查询。
+  return run("open-project-terminal", {
+    projectId: project.id,
+    expectedRevision: project.revision
+  })
 }
 
 function unregisterProject() {

@@ -31,7 +31,12 @@
           class="mcp-grant-form"
           :aria-label="`${item.name} 项目授权`"
           @submit.prevent="
-            $emit('save-grant', item.id, grantRoots[item.id].trim())
+            $emit(
+              'save-grant',
+              item.id,
+              grantRoots[item.id].trim(),
+              grantWrites[item.id]
+            )
           "
         >
           <div class="mcp-grant-head">
@@ -42,9 +47,12 @@
             >
               {{
                 project[item.id] === null
-                  ? '未授权'
-                  : project[item.id] || '整个项目'
+                  ? "未授权"
+                  : project[item.id] || "整个项目"
               }}
+            </span>
+            <span v-if="project[item.id] !== null" class="mcp-grant-chip">
+              {{ project.allowWrite?.[item.id] ? "可读写" : "只读" }}
             </span>
           </div>
           <div class="mcp-grant-controls">
@@ -78,25 +86,49 @@
               撤销
             </button>
           </div>
+          <label class="mcp-grant-write">
+            <input
+              type="checkbox"
+              :checked="grantWrites[item.id]"
+              :disabled="grantDisabled(item.id)"
+              @change="
+                grantWrites = {
+                  ...grantWrites,
+                  [item.id]: $event.target.checked
+                }
+              "
+            />
+            允许创建目录、修改和删除文件
+          </label>
           <p v-if="item.id === 'chatgpt' && !hasChatgptTunnel" class="mcp-hint">
             先保存 ChatGPT 的 Tunnel ID 和 Runtime API Key。
           </p>
         </form>
-        <button
-          class="mcp-button mcp-remove"
-          type="button"
-          :disabled="busy"
-          @click="$emit('unregister')"
-        >
-          注销项目
-        </button>
+        <div class="mcp-project-actions">
+          <button
+            class="mcp-button"
+            type="button"
+            :disabled="busy"
+            @click="$emit('open-terminal')"
+          >
+            打开本机终端
+          </button>
+          <button
+            class="mcp-button mcp-remove"
+            type="button"
+            :disabled="busy"
+            @click="$emit('unregister')"
+          >
+            注销项目
+          </button>
+        </div>
       </div>
     </li>
   </ul>
 </template>
 
 <script setup>
-import { ChevronDown, Folder } from 'lucide-vue-next'
+import { ChevronDown, Folder } from "lucide-vue-next"
 
 const props = defineProps({
   projects: { type: Array, required: true },
@@ -105,19 +137,20 @@ const props = defineProps({
   hasChatgptTunnel: { type: Boolean, required: true },
   busy: { type: Boolean, required: true }
 })
-const grantRoots = defineModel('grantRoots', { type: Object, required: true })
-defineEmits(['toggle', 'save-grant', 'unregister'])
+const grantRoots = defineModel("grantRoots", { type: Object, required: true })
+const grantWrites = defineModel("grantWrites", { type: Object, required: true })
+defineEmits(["toggle", "save-grant", "open-terminal", "unregister"])
 
 // 区分未授权和空字符串授权，空字符串表示整个项目。
 function grantSummary(project) {
-  if (project.chatgpt !== null && project.gemini !== null) return '已授权两端'
-  if (project.chatgpt !== null) return 'ChatGPT 已授权'
-  if (project.gemini !== null) return 'Gemini 已授权'
-  return '未授权'
+  if (project.chatgpt !== null && project.gemini !== null) return "已授权两端"
+  if (project.chatgpt !== null) return "ChatGPT 已授权"
+  if (project.gemini !== null) return "Gemini 已授权"
+  return "未授权"
 }
 
 function grantDisabled(provider) {
-  return props.busy || (provider === 'chatgpt' && !props.hasChatgptTunnel)
+  return props.busy || (provider === "chatgpt" && !props.hasChatgptTunnel)
 }
 </script>
 
@@ -205,6 +238,18 @@ function grantDisabled(provider) {
       padding: 0 10px 10px;
 
       .mcp-grant-form {
+        .mcp-grant-write {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          width: fit-content;
+          font-size: 12px;
+
+          input {
+            margin: 0;
+          }
+        }
+
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -269,10 +314,19 @@ function grantDisabled(provider) {
         }
       }
 
-      .mcp-remove {
-        .mcp-button-style();
-        align-self: flex-end;
-        color: var(--color-danger);
+      .mcp-project-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 8px;
+
+        .mcp-button {
+          .mcp-button-style();
+
+          &.mcp-remove {
+            color: var(--color-danger);
+          }
+        }
       }
     }
   }

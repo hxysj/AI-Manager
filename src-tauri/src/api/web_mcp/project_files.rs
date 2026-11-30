@@ -5,6 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod write;
+pub(super) use write::{create_directory, delete_text, write_text};
+
 pub(super) fn relative(value: &str) -> Result<PathBuf, ManagerError> {
     if value.len() > 1024 {
         return Err(error("相对路径过长"));
@@ -39,6 +42,14 @@ pub(super) fn directory(path: &Path) -> Result<PathBuf, ManagerError> {
         return Err(error("请选择一个项目文件夹"));
     }
     Ok(path)
+}
+
+pub(super) fn program_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    if let Some(dos_path) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+        return Path::new(dos_path);
+    }
+    path
 }
 
 pub(super) fn read(root: &Path, relative_path: &str) -> Result<String, ManagerError> {
@@ -96,13 +107,18 @@ fn lock_directories(path: &Path) -> io::Result<Vec<File>> {
 
 #[cfg(windows)]
 fn open(path: &Path) -> io::Result<File> {
+    open_windows(path, false)
+}
+
+#[cfg(windows)]
+fn open_windows(path: &Path, delete: bool) -> io::Result<File> {
     use std::os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::{
-        Foundation::HANDLE,
+        Foundation::{GENERIC_READ, HANDLE},
         Storage::FileSystem::{
             GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-            FILE_SHARE_READ,
+            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_NAME_NORMALIZED, FILE_SHARE_READ,
         },
     };
 
@@ -110,7 +126,7 @@ fn open(path: &Path) -> io::Result<File> {
     // 打开目标时保留每级目录的句柄，避免父目录被替换。
     let _parents = lock_directories(path.parent().ok_or_else(deny)?)?;
     let file = fs::OpenOptions::new()
-        .read(true)
+        .access_mode(GENERIC_READ | if delete { DELETE } else { 0 })
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;

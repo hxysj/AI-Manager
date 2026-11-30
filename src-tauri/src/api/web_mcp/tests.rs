@@ -351,6 +351,197 @@ fn git_index_listing_filters_before_applying_the_page() {
 }
 
 #[test]
+fn project_file_writes_require_provider_grants_and_current_revisions() {
+    use std::fs;
+
+    let fixture = WorkspaceFixture::new();
+    let root = fixture.0.join("project");
+    let scope = root.join("docs");
+    fs::create_dir_all(&scope).unwrap();
+    fs::write(root.join("private.txt"), "private").unwrap();
+    fs::hard_link(root.join("private.txt"), scope.join("hard-link.txt")).unwrap();
+    let link = scope.join("linked-directory");
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&root, &link).is_ok();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&root, &link).is_ok();
+
+    let gemini = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+    let chat = |tunnel_id: &str| {
+        Runtime::new(
+            Ingress::Private {
+                credential: random().unwrap(),
+                host: "127.0.0.1:1".into(),
+                tunnel_id: tunnel_id.into(),
+            },
+            &fixture.paths(),
+        )
+        .unwrap()
+    };
+    let chatgpt = chat("test-tunnel");
+    let other_tunnel = chat("other-tunnel");
+    let admin = |action, payload| {
+        workspace::admin(&gemini.workspace, action, payload, Some("test-tunnel"), "")
+    };
+    let registration = admin("register-project", json!({"path":root})).unwrap();
+    let project = &registration["id"];
+    let grant = |provider, revision, relative_root: Value, allow_write| {
+        admin(
+            "set-project-grant",
+            json!({
+                "projectId":project,"expectedRevision":revision,"provider":provider,
+                "relativeRoot":relative_root,"allowWrite":allow_write,"tunnelId":"test-tunnel"
+            }),
+        )
+        .unwrap();
+    };
+    grant("gemini", 1, json!("docs"), false);
+    // 模拟升级前已存在的授权表。
+    rusqlite::Connection::open(&gemini.workspace)
+        .unwrap()
+        .execute("ALTER TABLE project_grants DROP COLUMN allow_write", [])
+        .unwrap();
+    let call = |runtime, name, arguments| {
+        workspace::call(runtime, Some("client"), Some(name), Some(&arguments))
+    };
+    let write = |runtime, path, content, overwrite, expected: Option<u64>| {
+        let mut arguments =
+            json!({"project":project,"path":path,"content":content,"overwrite":overwrite});
+        if let Some(expected) = expected {
+            arguments["expected_read_revision"] = json!(expected);
+        }
+        call(runtime, "write_project_file", arguments)
+    };
+    assert_eq!(
+        admin("projects", json!({})).unwrap()[0]["allowWrite"]["gemini"],
+        false
+    );
+    assert_eq!(write(&gemini, "note.txt", "denied", false, None)["isError"], true);
+    assert!(!scope.join("note.txt").exists());
+    grant("chatgpt", 2, json!("docs"), true);
+    assert_eq!(write(&other_tunnel, "note.txt", "denied", false, None)["isError"], true);
+    assert_eq!(write(&gemini, "note.txt", "denied", false, None)["isError"], true);
+    let escaped = write(&chatgpt, "../private.txt", "denied", false, None);
+    assert_eq!(escaped["isError"], true);
+    assert_eq!(write(&chatgpt, ".git/config", "denied", false, None)["isError"], true);
+    if linked {
+        assert_eq!(write(&chatgpt, "linked-directory/new.txt", "denied", false, None)["isError"], true);
+        assert!(!root.join("new.txt").exists());
+    }
+    assert_eq!(write(&chatgpt, "hard-link.txt", "denied", true, Some(1))["isError"], true);
+
+    let directory = call(&chatgpt, "create_directory", json!({"project":project,"path":"notes"}));
+    assert_eq!(directory["isError"], false, "{directory}");
+    let path = "notes/note.txt";
+    let create = write(&chatgpt, path, "hello", false, None);
+    assert_eq!(create["isError"], false, "{create}");
+    assert_eq!(create["structuredContent"]["created"], true);
+    assert_eq!(write(&chatgpt, path, "must not overwrite", false, None)["isError"], true);
+    let read = call(&chatgpt, "read_files", json!({"project":project,"items":[{"path":path}]}));
+    let revision = read["structuredContent"]["items"][0]["read_revision"].as_u64().unwrap();
+    assert_eq!(create["structuredContent"]["read_revision"], revision);
+    let arguments = json!({"project":project,"path":path,"old_text":"hello","new_text":"modified",
+                           "expected_read_revision":revision});
+    let gateway = call(&chatgpt, "call_runtime_tool", json!({"tool":"apply_project_patch","arguments":arguments}));
+    assert_eq!(gateway["isError"], true);
+    let patch = call(&chatgpt, "apply_project_patch", arguments);
+    assert_eq!(patch["isError"], false, "{patch}");
+    assert_eq!(write(&chatgpt, path, "stale", true, Some(revision))["isError"], true);
+    let revision = patch["structuredContent"]["read_revision"].as_u64().unwrap();
+    assert_eq!(write(&chatgpt, path, "new version", true, Some(revision))["isError"], false);
+    let delete = |runtime, path, revision| {
+        call(runtime, "delete_project_file", json!({
+            "project":project,"path":path,"expected_read_revision":revision
+        }))
+    };
+    assert_eq!(delete(&chatgpt, path, revision)["isError"], true);
+    let disposable = write(&chatgpt, "notes/delete.txt", "temporary", false, None);
+    let revision = disposable["structuredContent"]["read_revision"].as_u64().unwrap();
+    assert_eq!(delete(&gemini, "notes/delete.txt", revision)["isError"], true);
+    assert_eq!(delete(&chatgpt, "notes/delete.txt", revision)["isError"], false);
+    assert!(!scope.join("notes/delete.txt").exists());
+    grant("chatgpt", 3, json!("docs"), false);
+    assert_eq!(write(&chatgpt, "revoked.txt", "denied", false, None)["isError"], true);
+    assert_eq!(fs::read_to_string(scope.join(path)).unwrap(), "new version");
+    assert_eq!(fs::read_to_string(root.join("private.txt")).unwrap(), "private");
+    assert!(!scope.join("revoked.txt").exists());
+
+    fs::write(scope.join("ok.toml"), "key = 1").unwrap();
+    fs::write(scope.join("bad.json"), "{").unwrap();
+    for (path, valid) in [("ok.toml", true), ("bad.json", false)] {
+        let check = call(&gemini, "project_validate", json!({"project":project,"path":path}));
+        assert_eq!(check["structuredContent"]["valid"], valid);
+    }
+    let audit = admin("activity", json!({})).unwrap();
+    let entries = audit["items"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["tool"] == "apply_project_patch"
+        && entry["provider"] == "chatgpt"
+        && entry["outcome"] == "success"
+        && entry["summary"] == path));
+    assert!(entries.iter().any(|entry| entry["tool"] == "write_project_file"
+        && entry["provider"] == "gemini" && entry["outcome"] == "denied"));
+}
+
+#[test]
+fn git_queries_are_bounded_by_the_granted_directory() {
+    use std::{fs, process::Command};
+
+    let Some(executable) = git_tools::git_executable() else {
+        eprintln!("未安装 Git，跳过实际仓库测试");
+        return;
+    };
+    let fixture = WorkspaceFixture::new();
+    let root = fixture.0.join("repository");
+    fs::create_dir_all(root.join("docs")).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new(&executable)
+            .current_dir(&root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .args(["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    };
+    git(&["init", "--quiet"]);
+    fs::write(root.join("docs/guide.txt"), "original\n").unwrap();
+    git(&["add", "--", "docs/guide.txt"]);
+    git(&["commit", "--quiet", "-m", "docs baseline"]);
+    fs::write(root.join("private.txt"), "private\n").unwrap();
+    git(&["add", "--", "private.txt"]);
+    git(&["commit", "--quiet", "-m", "private commit"]);
+    fs::write(root.join("docs/guide.txt"), "staged\n").unwrap();
+    git(&["add", "--", "docs/guide.txt"]);
+    fs::write(root.join("docs/guide.txt"), "working\n").unwrap();
+    git(&["config", "diff.external", "ai-manager-test-unavailable-diff"]);
+    git(&["config", "log.showSignature", "true"]);
+
+    let runtime = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+    let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
+    let registered = admin("register-project", json!({"path":root})).unwrap();
+    let project = &registered["id"];
+    admin("set-project-grant", json!({
+        "projectId":project,"expectedRevision":1,"provider":"gemini","relativeRoot":"docs"
+    })).unwrap();
+    let call = |name, arguments| {
+        workspace::call(&runtime, Some("client"), Some(name), Some(&arguments))
+    };
+    let log = call("git_log", json!({"project":project}));
+    assert_eq!(log["isError"], false, "{log}");
+    assert_eq!(log["structuredContent"]["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(log["structuredContent"]["commits"][0]["subject"], "docs baseline");
+    let staged = call("git_diff", json!({"project":project,"path":"guide.txt","staged":true}));
+    assert_eq!(staged["isError"], false, "{staged}");
+    assert!(staged["structuredContent"]["patch"].as_str().unwrap().contains("+staged"));
+    let working = call("git_diff", json!({"project":project,"path":"guide.txt"}));
+    assert_eq!(working["isError"], false, "{working}");
+    assert_eq!(working["structuredContent"]["added"], "working\n");
+    assert_eq!(call("git_diff", json!({"project":project,"path":"../private.txt","staged":true}))["isError"], true);
+    assert_eq!(call("open-project-terminal", json!({"project":project}))["isError"], true);
+}
+
+#[test]
 #[ignore = "需要公网连接，会按需准备 cloudflared 并临时创建 Quick Tunnel"]
 fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
     tokio::runtime::Builder::new_current_thread()
@@ -443,6 +634,10 @@ fn private_mcp_requires_credentials_and_supports_both_handshakes() {
         let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
         let result: Value = authenticated(request).send().await.unwrap().json().await.unwrap();
         let advertised = result["result"]["tools"].as_array().unwrap();
+        for name in ["write_project_file", "apply_project_patch", "create_directory"] {
+            let tool = advertised.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        }
         for name in ["get_runtime_status", "list_project_files", "search_project_texts", "read_tool_manifest"] {
             assert!(advertised.iter().any(|tool| tool["name"] == name), "缺少工具 {name}");
         }
