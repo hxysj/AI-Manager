@@ -1,303 +1,313 @@
 <template>
   <main class="mcp-panel">
-    <p v-if="error" class="mcp-error" role="alert">{{ error }}</p>
-    <div v-if="state" class="mcp-connections">
-      <section v-for="item in providers" :key="item.id" class="mcp-provider">
-        <header class="mcp-provider-head">
-          <div class="mcp-provider-title">
-            <h2 class="mcp-name">{{ item.name }}</h2>
-            <span class="mcp-mode">{{ item.mode }}</span>
-          </div>
-          <span class="mcp-status" :class="state[item.id].lifecycle">
-            {{ statusLabels[state[item.id].lifecycle] }}
-          </span>
-        </header>
-        <p class="mcp-hint">{{ item.hint }}</p>
-        <p v-if="state[item.id].error" class="mcp-error" role="alert">
-          {{ state[item.id].error }}
-        </p>
-        <p v-if="state[item.id].activityError" class="mcp-error" role="alert">
-          有调用的活动记录写入失败。
-        </p>
-
-        <form
-          v-if="item.id === 'chatgpt'"
-          class="mcp-form"
-          @submit.prevent="save"
+    <p v-if="error" class="mcp-message mcp-error" role="alert">{{ error }}</p>
+    <template v-if="state">
+      <div class="mcp-connections">
+        <section
+          v-for="item in providers"
+          :key="item.id"
+          class="mcp-card mcp-provider"
         >
-          <label class="mcp-field">
-            <span>Tunnel ID</span>
-            <input
-              v-model.trim="tunnelId"
-              class="mcp-input"
-              required
-              autocomplete="off"
-              :disabled="busy || active(item.id)"
-            />
-          </label>
-          <label class="mcp-field">
-            <span>Runtime API Key</span>
-            <input
-              v-model="apiKey"
-              class="mcp-input"
-              type="password"
-              autocomplete="off"
-              :placeholder="
-                state.chatgptConfig.hasApiKey
-                  ? '已保存，同一 Tunnel ID 可留空'
-                  : ''
-              "
-              :disabled="busy || active(item.id)"
-            />
-          </label>
-          <button
-            class="mcp-button"
-            type="submit"
-            :disabled="busy || active(item.id)"
-          >
-            保存
-          </button>
-        </form>
-
-        <div
-          v-if="item.id === 'gemini' && state.gemini.mcpUrl"
-          class="mcp-endpoint"
-        >
-          <code class="mcp-address">{{ state.gemini.mcpUrl }}</code>
-          <button
-            class="mcp-button"
-            type="button"
-            :disabled="busy"
-            @click="copyUrl"
-          >
-            复制地址
-          </button>
-        </div>
-        <div v-if="item.id === 'gemini' && pairingCode" class="mcp-endpoint">
-          <code class="mcp-address" aria-label="一次性授权码">{{
-            pairingCode
-          }}</code>
-          <button class="mcp-button" type="button" @click="copyCode">
-            复制授权码
-          </button>
-        </div>
-
-        <div class="mcp-actions">
-          <button
-            class="mcp-button"
-            :class="{ primary: !active(item.id) }"
-            type="button"
-            :disabled="
-              busy ||
-              (item.id === 'chatgpt' &&
-                !active(item.id) &&
-                (!state.chatgptConfig.hasApiKey ||
-                  tunnelId !== state.chatgptConfig.tunnelId ||
-                  apiKey !== ''))
-            "
-            @click="changeConnection(item.id)"
-          >
-            {{
-              state[item.id].lifecycle === "downloading"
-                ? "取消下载"
-                : active(item.id)
-                  ? "停止连接"
-                  : "启动连接"
-            }}
-          </button>
-          <button
-            v-if="item.id === 'gemini' && state.gemini.mcpUrl"
-            class="mcp-button"
-            type="button"
-            :disabled="busy"
-            @click="generateCode"
-          >
-            生成一次性授权码
-          </button>
-        </div>
-        <div class="mcp-activity">
-          <span v-if="item.id === 'gemini'"
-            >最近授权 {{ formatDateTime(state.gemini.lastAuthorizedAt) }}</span
-          >
-          <span
-            >最近工具调用
-            {{ formatDateTime(state[item.id].lastToolCallAt) }}</span
-          >
-        </div>
-      </section>
-    </div>
-    <section v-if="state" class="mcp-workspace">
-      <header class="mcp-section-head">
-        <h2>项目授权</h2>
-        <button
-          class="mcp-button"
-          type="button"
-          :disabled="busy"
-          @click="registerProject"
-        >
-          注册目录
-        </button>
-      </header>
-      <p class="mcp-hint">
-        先注册本地项目，再为连接保存只读授权。子目录留空时授权整个项目。
-      </p>
-      <label v-if="projects.length" class="mcp-field">
-        <span>项目</span>
-        <select
-          v-model="projectId"
-          class="mcp-input"
-          :disabled="busy"
-          @change="syncGrant"
-        >
-          <option
-            v-for="project in projects"
-            :key="project.id"
-            :value="project.id"
-          >
-            {{ project.name }}
-          </option>
-        </select>
-      </label>
-      <p v-else class="mcp-hint">尚未注册项目。</p>
-      <template v-if="selectedProject">
-        <p class="mcp-project-path">{{ selectedProject.root }}</p>
-        <div class="mcp-grant-state">
-          <span v-for="item in providers" :key="item.id">
-            {{ item.name }} ·
-            {{
-              selectedProject[item.id] === null
-                ? "未授权"
-                : selectedProject[item.id] || "整个项目"
-            }}
-          </span>
-        </div>
-        <form class="mcp-grant-form" @submit.prevent="saveGrant(grantRoot)">
-          <label class="mcp-field">
-            <span>连接</span>
-            <select
-              v-model="grantProvider"
-              class="mcp-input"
-              @change="syncGrant"
-            >
-              <option v-for="item in providers" :key="item.id" :value="item.id">
-                {{ item.name }}
-              </option>
-            </select>
-          </label>
-          <label class="mcp-field">
-            <span>授权子目录</span>
-            <input
-              v-model.trim="grantRoot"
-              class="mcp-input"
-              placeholder="例如 docs/specs"
-              maxlength="1024"
-            />
-          </label>
-          <button
-            class="mcp-button"
-            type="submit"
-            :disabled="
-              busy ||
-              (grantProvider === 'chatgpt' && !state.chatgptConfig.tunnelId)
-            "
-          >
-            保存授权
-          </button>
-          <button
-            class="mcp-button"
-            type="button"
-            :disabled="busy || selectedProject[grantProvider] === null"
-            @click="saveGrant(null)"
-          >
-            撤销授权
-          </button>
-        </form>
-        <p
-          v-if="grantProvider === 'chatgpt' && !state.chatgptConfig.tunnelId"
-          class="mcp-hint"
-        >
-          先在上方保存 ChatGPT 的 Tunnel ID 与 Runtime API Key。
-        </p>
-        <button
-          class="mcp-button"
-          type="button"
-          :disabled="busy"
-          @click="unregisterProject"
-        >
-          注销项目
-        </button>
-      </template>
-    </section>
-
-    <section v-if="state" class="mcp-workspace">
-      <header class="mcp-section-head">
-        <h2>活动记录</h2>
-        <button
-          class="mcp-button"
-          type="button"
-          :disabled="busy || loadingActivity"
-          @click="loadActivity()"
-        >
-          刷新记录
-        </button>
-      </header>
-      <p v-if="!activity.length" class="mcp-hint">
-        {{ loadingActivity ? "正在读取记录…" : "暂无工具调用记录。" }}
-      </p>
-      <div v-else class="mcp-records">
-        <table class="mcp-record-table">
-          <thead>
-            <tr>
-              <th
-                v-for="column in activityColumns"
-                :key="column"
-                class="mcp-record-cell"
-                scope="col"
+          <header class="mcp-provider-head">
+            <span class="mcp-provider-icon" aria-hidden="true">
+              <span
+                v-if="item.id === 'chatgpt'"
+                class="mcp-brand-icon mcp-openai-icon"
+              />
+              <AiIcon v-else name="gemini" class-name="mcp-brand-icon" />
+            </span>
+            <div class="mcp-provider-info">
+              <div class="mcp-provider-title">
+                <h2 class="mcp-title">{{ item.name }}</h2>
+                <span class="mcp-mode">{{ item.mode }}</span>
+              </div>
+              <p class="mcp-hint">{{ item.hint }}</p>
+            </div>
+            <div class="mcp-connection-actions">
+              <button
+                class="mcp-switch"
+                type="button"
+                role="switch"
+                :aria-label="`${item.name} 连接`"
+                :aria-checked="active(item.id)"
+                :title="connectionAction(item.id)"
+                :disabled="
+                  busy ||
+                  (item.id === 'chatgpt' &&
+                    !active(item.id) &&
+                    !chatgptConfigured)
+                "
+                @click="changeConnection(item.id)"
               >
-                {{ column }}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="entry in activity" :key="entry.id">
-              <td class="mcp-record-cell">
-                {{ formatDateTime(entry.startedAt) }}
-              </td>
-              <td class="mcp-record-cell">
-                {{ entry.provider === "chatgpt" ? "ChatGPT" : "Gemini" }}
-              </td>
-              <td class="mcp-record-cell">
-                <code>{{ entry.tool }}</code>
-              </td>
-              <td class="mcp-record-cell">{{ entry.projectName || "—" }}</td>
-              <td class="mcp-record-cell">
-                {{ activityLabels[entry.outcome] }} · {{ entry.durationMs }} ms
-                <small v-if="entry.summary" class="mcp-record-summary">{{
-                  entry.summary
-                }}</small>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                <span class="mcp-switch-track" aria-hidden="true" />
+              </button>
+              <span
+                class="mcp-status"
+                :class="state[item.id].lifecycle"
+                role="status"
+              >
+                {{ statusLabels[state[item.id].lifecycle] }}
+              </span>
+            </div>
+          </header>
+
+          <p
+            v-if="state[item.id].error"
+            class="mcp-message mcp-error"
+            role="alert"
+          >
+            {{ state[item.id].error }}
+          </p>
+          <p
+            v-if="state[item.id].activityError"
+            class="mcp-message mcp-error"
+            role="alert"
+          >
+            有调用的活动记录写入失败。
+          </p>
+
+          <form
+            v-if="item.id === 'chatgpt'"
+            class="mcp-provider-row mcp-credentials"
+            @submit.prevent="save"
+          >
+            <label class="mcp-field">
+              <span class="mcp-field-label"
+                ><KeyRound
+                  :size="15"
+                  class="mcp-label-icon"
+                  aria-hidden="true"
+                />
+                Tunnel ID</span
+              >
+              <input
+                v-model.trim="tunnelId"
+                class="mcp-input"
+                placeholder="请输入 Tunnel ID"
+                required
+                autocomplete="off"
+                :disabled="busy || active(item.id)"
+              />
+            </label>
+            <label class="mcp-field mcp-key-field">
+              <span class="mcp-field-label"
+                ><KeyRound
+                  :size="15"
+                  class="mcp-label-icon"
+                  aria-hidden="true"
+                />
+                Runtime API Key</span
+              >
+              <input
+                v-model="apiKey"
+                class="mcp-input"
+                type="password"
+                autocomplete="off"
+                :placeholder="
+                  state.chatgptConfig.hasApiKey
+                    ? '已保存，同一 Tunnel ID 可留空'
+                    : '请输入 API Key'
+                "
+                :disabled="busy || active(item.id)"
+              />
+            </label>
+            <button
+              class="mcp-button mcp-accent-button"
+              type="submit"
+              :disabled="busy || active(item.id)"
+            >
+              保存
+            </button>
+          </form>
+
+          <div v-else class="mcp-provider-row mcp-endpoint">
+            <span class="mcp-field-label"
+              ><Link2 :size="16" class="mcp-label-icon" aria-hidden="true" />
+              MCP 地址</span
+            >
+            <code v-if="state.gemini.mcpUrl" class="mcp-output">{{
+              state.gemini.mcpUrl
+            }}</code>
+            <span v-else class="mcp-output mcp-output-placeholder">{{
+              active("gemini")
+                ? "等待公网地址就绪"
+                : "启动连接后自动生成公网 MCP 地址"
+            }}</span>
+            <template v-if="state.gemini.mcpUrl">
+              <button
+                class="mcp-button"
+                type="button"
+                :disabled="busy"
+                @click="copyUrl"
+              >
+                <Copy :size="14" aria-hidden="true" /> 复制地址
+              </button>
+              <button
+                class="mcp-button mcp-accent-button"
+                type="button"
+                :disabled="busy"
+                @click="generateCode"
+              >
+                <KeyRound :size="14" aria-hidden="true" /> 生成授权码
+              </button>
+            </template>
+          </div>
+          <div
+            v-if="item.id === 'gemini' && pairingCode"
+            class="mcp-provider-row mcp-endpoint"
+          >
+            <span class="mcp-field-label"
+              ><KeyRound :size="15" class="mcp-label-icon" aria-hidden="true" />
+              一次性授权码</span
+            >
+            <code class="mcp-output">{{ pairingCode }}</code>
+            <button class="mcp-button" type="button" @click="copyCode">
+              <Copy :size="14" aria-hidden="true" /> 复制授权码
+            </button>
+          </div>
+
+          <footer class="mcp-provider-row mcp-observations">
+            <span class="mcp-observation"
+              ><Clock3 :size="16" class="mcp-label-icon" aria-hidden="true" />
+              最近工具调用：
+              <span class="mcp-value">{{
+                formatDateTime(state[item.id].lastToolCallAt)
+              }}</span></span
+            >
+            <span v-if="item.id === 'gemini'" class="mcp-observation"
+              ><Activity :size="16" class="mcp-label-icon" aria-hidden="true" />
+              最近授权：
+              <span class="mcp-value">{{
+                formatDateTime(state.gemini.lastAuthorizedAt)
+              }}</span></span
+            >
+            <span class="mcp-observation"
+              ><Layers :size="16" class="mcp-label-icon" aria-hidden="true" />
+              已授权项目：
+              <span class="mcp-value">{{ grantCounts[item.id] }} 个</span></span
+            >
+          </footer>
+        </section>
       </div>
-      <button
-        v-if="nextActivity"
-        class="mcp-button"
-        type="button"
-        :disabled="loadingActivity"
-        @click="loadActivity(nextActivity)"
-      >
-        加载更早记录
-      </button>
-    </section>
-    <p v-else-if="!error" class="mcp-hint">正在读取连接状态…</p>
+
+      <div class="mcp-workspace">
+        <section class="mcp-card mcp-workspace-card">
+          <header class="mcp-section-head">
+            <h2 class="mcp-title">
+              <Layers :size="19" class="mcp-label-icon" aria-hidden="true" />
+              项目授权
+            </h2>
+            <button
+              class="mcp-button mcp-accent-button"
+              type="button"
+              :disabled="busy"
+              @click="registerProject"
+            >
+              <Plus :size="16" aria-hidden="true" /> 注册目录
+            </button>
+          </header>
+          <p class="mcp-hint">
+            同一项目可同时授权给 ChatGPT 和
+            Gemini。两端各自设置只读范围，子目录留空时授权整个项目。
+          </p>
+          <p v-if="!projects.length" class="mcp-empty-projects">
+            尚未注册项目。
+          </p>
+          <ProjectGrantList
+            v-else
+            v-model:grant-roots="grantRoots"
+            :projects="projects"
+            :providers="providers"
+            :selected-id="projectId"
+            :has-chatgpt-tunnel="Boolean(state.chatgptConfig.tunnelId)"
+            :busy="busy"
+            @toggle="toggleProject"
+            @save-grant="saveGrant"
+            @unregister="unregisterProject"
+          />
+        </section>
+
+        <section class="mcp-card mcp-workspace-card">
+          <header class="mcp-section-head">
+            <h2 class="mcp-title">
+              <Clock3 :size="19" class="mcp-label-icon" aria-hidden="true" />
+              活动记录
+            </h2>
+            <button
+              class="mcp-button mcp-accent-button"
+              type="button"
+              :disabled="busy || loadingActivity"
+              @click="loadActivity()"
+            >
+              <RefreshCw :size="14" aria-hidden="true" /> 刷新记录
+            </button>
+          </header>
+          <p
+            v-if="!activity.length"
+            class="mcp-hint mcp-empty-activity"
+            role="status"
+          >
+            {{ loadingActivity ? "正在读取记录…" : "暂无工具调用记录。" }}
+          </p>
+          <ol v-else class="mcp-records" aria-label="工具调用记录">
+            <li v-for="entry in activity" :key="entry.id" class="mcp-record">
+              <div class="mcp-record-head">
+                <code class="mcp-record-tool">{{ entry.tool }}</code>
+                <span
+                  class="mcp-outcome"
+                  :class="`mcp-outcome-${entry.outcome}`"
+                  >{{ activityLabels[entry.outcome] }}</span
+                >
+              </div>
+              <div class="mcp-record-meta">
+                <span>{{
+                  entry.provider === "chatgpt" ? "ChatGPT" : "Gemini"
+                }}</span>
+                <span v-if="entry.projectName">{{ entry.projectName }}</span>
+                <time :datetime="entry.startedAt">{{
+                  formatDateTime(entry.startedAt)
+                }}</time>
+                <span>{{ entry.durationMs }} ms</span>
+              </div>
+              <p v-if="entry.summary" class="mcp-record-summary">
+                {{ entry.summary }}
+              </p>
+            </li>
+          </ol>
+          <button
+            v-if="nextActivity"
+            class="mcp-button mcp-record-more"
+            type="button"
+            :disabled="loadingActivity"
+            @click="loadActivity(nextActivity)"
+          >
+            加载更早记录
+          </button>
+        </section>
+      </div>
+    </template>
+    <p v-else-if="!error" class="mcp-message mcp-hint" role="status">
+      正在读取连接状态…
+    </p>
   </main>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import {
+  Activity,
+  Clock3,
+  Copy,
+  KeyRound,
+  Layers,
+  Link2,
+  Plus,
+  RefreshCw
+} from "lucide-vue-next"
 import { request } from "@/api/request"
 import { systemApi } from "@/api"
+import AiIcon from "@/components/AiIcon.vue"
+import ProjectGrantList from "@/features/tools/web-mcp/components/ProjectGrantList.vue"
 import { formatDateTime } from "@/utils/formatters"
 import { createMessage } from "@/utils/message"
 
@@ -312,12 +322,12 @@ const providers = [
     id: "gemini",
     name: "Gemini",
     mode: "Cloudflare Quick Tunnel",
-    hint: "在 Gemini 自定义应用中填写公网 MCP 地址。用有效期 5 分钟的本地一次性授权码同意授权，之后 Gemini 用 OAuth 访问令牌调用。"
+    hint: "在 Gemini 自定义应用中填写公网 MCP 地址。用有效期 5 分钟的一次性授权码完成授权，之后 Gemini 用 OAuth 访问令牌调用。"
   }
 ]
 const statusLabels = {
   stopped: "未启动",
-  downloading: "正在下载 cloudflared",
+  downloading: "正在下载连接组件",
   starting: "连接中",
   running: "连接就绪",
   disconnected: "暂时不可用",
@@ -334,12 +344,24 @@ const projectId = ref("")
 const selectedProject = computed(() =>
   projects.value.find((project) => project.id === projectId.value)
 )
-const grantProvider = ref("chatgpt")
-const grantRoot = ref("")
+const chatgptConfigured = computed(
+  () =>
+    state.value?.chatgptConfig.hasApiKey &&
+    tunnelId.value === state.value.chatgptConfig.tunnelId &&
+    apiKey.value === ""
+)
+const grantCounts = computed(() =>
+  Object.fromEntries(
+    providers.map(({ id }) => [
+      id,
+      projects.value.filter((project) => project[id] !== null).length
+    ])
+  )
+)
+const grantRoots = ref({ chatgpt: "", gemini: "" })
 const activity = ref([])
 const nextActivity = ref(null)
 const loadingActivity = ref(false)
-const activityColumns = ["时间", "连接", "工具", "项目", "结果"]
 const activityLabels = {
   success: "成功",
   denied: "拒绝",
@@ -356,6 +378,14 @@ function active(provider) {
   return ["downloading", "starting", "running", "disconnected"].includes(
     state.value[provider].lifecycle
   )
+}
+
+function connectionAction(provider) {
+  if (state.value[provider].lifecycle === "downloading") return "取消下载"
+  if (active(provider)) return "停止连接"
+  if (provider === "chatgpt" && !chatgptConfigured.value)
+    return "请先保存 Tunnel ID 和 Runtime API Key"
+  return "启动连接"
 }
 
 function applyState(next, resetForm = false) {
@@ -401,7 +431,8 @@ async function run(action, payload, onSuccess) {
     const next = await request("web-mcp:state")
     if (mounted) {
       applyState(next, action === "save-chatgpt")
-      if (action === "save-chatgpt") await loadProjects()
+      if (action === "save-chatgpt")
+        await loadProjects({ resetProvider: "chatgpt" })
     }
   } catch (cause) {
     if (mounted) error.value = String(cause)
@@ -411,44 +442,60 @@ async function run(action, payload, onSuccess) {
 }
 
 // 目录授权只通过桌面管理接口保存，空字符串授权整个项目，null 撤销授权。
-async function loadProjects() {
+async function loadProjects({ selectId, resetProvider } = {}) {
   const items = await request("web-mcp:projects")
   if (!mounted) return
+  const previous = selectedProject.value
   projects.value = items
-  if (!selectedProject.value) projectId.value = items[0]?.id || ""
-  syncGrant()
+  if (selectId) projectId.value = selectId
+  if (!selectedProject.value) projectId.value = ""
+  if (previous?.id !== selectedProject.value?.id) {
+    syncGrants()
+    return
+  }
+  // 只同步发生变化的授权，保留另一端正在编辑的子目录。
+  for (const { id } of providers) {
+    if (id === resetProvider || previous?.[id] !== selectedProject.value?.[id])
+      grantRoots.value[id] = selectedProject.value?.[id] ?? ""
+  }
 }
 
-function syncGrant() {
-  grantRoot.value = selectedProject.value?.[grantProvider.value] || ""
+function syncGrants() {
+  for (const { id } of providers)
+    grantRoots.value[id] = selectedProject.value?.[id] ?? ""
+}
+
+function toggleProject(id) {
+  projectId.value = projectId.value === id ? "" : id
+  syncGrants()
 }
 
 async function registerProject() {
   try {
     const path = await systemApi.selectDirectory({ title: "注册 MCP 项目目录" })
     if (path && mounted) {
-      await run("register-project", { path }, async (result) => {
-        projectId.value = result.id
-        await loadProjects()
-      })
+      await run("register-project", { path }, (project) =>
+        loadProjects({ selectId: project.id })
+      )
     }
   } catch (cause) {
     if (mounted) error.value = String(cause)
   }
 }
 
-function saveGrant(relativeRoot) {
+function saveGrant(provider, relativeRoot) {
   const project = selectedProject.value
+  if (!project) return
   return run(
     "set-project-grant",
     {
       projectId: project.id,
       expectedRevision: project.revision,
-      provider: grantProvider.value,
+      provider,
       tunnelId: state.value.chatgptConfig.tunnelId,
       relativeRoot
     },
-    loadProjects
+    () => loadProjects({ resetProvider: provider })
   )
 }
 
@@ -464,7 +511,7 @@ function unregisterProject() {
       projectId: project.id,
       expectedRevision: project.revision
     },
-    loadProjects
+    () => loadProjects()
   )
 }
 
@@ -486,6 +533,7 @@ async function loadActivity(before = null) {
 }
 
 function save() {
+  if (busy.value) return
   const payload = {
     expectedRevision: state.value.chatgptConfig.revision,
     tunnelId: tunnelId.value,
@@ -552,193 +600,405 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="less">
+@import (reference) "@/features/tools/web-mcp/controls.less";
+
 .mcp-panel {
+  --mcp-gap: 20px;
+  display: flex;
   min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px 24px;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--mcp-gap);
+  overflow: auto;
+  padding: 2px 2px 14px;
   color: var(--color-text);
 
-  .mcp-connections {
-    overflow: hidden;
-    background: var(--color-panel);
-    border: 1px solid var(--color-line);
-    border-radius: 12px;
-
-    .mcp-provider {
-      border-inline-start: 3px solid var(--color-primary);
-      padding: 20px 24px;
-
-      & + .mcp-provider {
-        border-top: 1px solid var(--color-line);
-        border-inline-start-color: #0d9468;
-      }
-
-      .mcp-provider-head,
-      .mcp-actions,
-      .mcp-activity,
-      .mcp-form,
-      .mcp-endpoint {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-
-      .mcp-provider-head {
-        justify-content: space-between;
-
-        .mcp-provider-title {
-          display: flex;
-          align-items: baseline;
-          gap: 12px;
-
-          .mcp-name {
-            margin: 0;
-            font-size: 18px;
-          }
-        }
-
-        .mcp-status {
-          border: 1px solid var(--color-line);
-          border-radius: 20px;
-          padding: 3px 10px;
-          white-space: nowrap;
-
-          &.running {
-            color: var(--color-primary);
-            background: var(--color-primary-soft);
-          }
-
-          &.error,
-          &.disconnected {
-            color: #dc5959;
-          }
-        }
-      }
-
-      .mcp-form {
-        align-items: end;
-        margin: 16px 0;
-      }
-
-      .mcp-endpoint {
-        margin: 12px 0;
-        padding: 6px 8px 6px 12px;
-        border-radius: 7px;
-        border: 1px solid var(--color-line);
-        background: var(--color-panel-soft);
-
-        .mcp-address {
-          flex: 1;
-          min-width: 0;
-          overflow-wrap: anywhere;
-          user-select: all;
-        }
-      }
-
-      .mcp-activity {
-        margin-top: 12px;
-      }
-    }
-  }
-
-  .mcp-mode,
-  .mcp-hint,
-  .mcp-activity {
-    color: var(--color-text-muted);
-  }
-
-  .mcp-error {
-    color: #dc5959;
-  }
-
-  .mcp-field {
-    display: flex;
-    flex: 1;
+  .mcp-card {
     min-width: 0;
-    flex-direction: column;
-    gap: 5px;
+    padding: 14px 20px;
+    border: 1px solid var(--color-line);
+    border-radius: 14px;
+    background: var(--color-panel);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  }
 
-    .mcp-input {
-      min-width: 0;
-      height: 34px;
-      padding: 0 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 6px;
-      background: var(--color-panel-soft);
-      color: var(--color-text);
-      font: inherit;
+  .mcp-title {
+    margin: 0;
+    font-size: var(--font-size-lg);
+    letter-spacing: -0.015em;
+    line-height: 1.35;
+  }
+
+  .mcp-hint {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+  }
+
+  .mcp-message {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-sm);
+
+    &.mcp-error {
+      background: var(--color-danger-soft);
+      color: var(--color-danger);
     }
   }
 
   .mcp-button {
-    flex: none;
-    height: 34px;
-    padding: 0 12px;
-    border: 1px solid var(--color-line);
-    border-radius: 6px;
-    background: var(--color-panel);
-    color: var(--color-text);
-    font: inherit;
-    cursor: pointer;
+    .mcp-button-style();
+  }
 
-    &.primary {
-      border-color: var(--color-primary);
-      color: var(--color-primary);
-      background: var(--color-primary-soft);
+  .mcp-field {
+    display: flex;
+    min-width: 0;
+    gap: 6px;
+
+    .mcp-input {
+      .mcp-input-style();
     }
+  }
 
-    &:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
+  .mcp-field-label {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--font-size-sm);
+    white-space: nowrap;
+  }
+
+  .mcp-label-icon {
+    flex: none;
+    color: var(--color-text-muted);
+  }
+
+  .mcp-connections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mcp-gap);
+
+    .mcp-provider {
+      --mcp-control-height: 38px;
+      --mcp-provider-row-padding: 16px;
+      display: flex;
+      flex-direction: column;
+      padding-block: 16px;
+
+      .mcp-provider-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 8px 14px;
+        padding: 3px 0 var(--mcp-provider-row-padding);
+
+        .mcp-provider-icon {
+          display: flex;
+          width: 36px;
+          height: 36px;
+          flex: none;
+          align-items: center;
+          justify-content: center;
+
+          .mcp-brand-icon {
+            width: 100%;
+            height: 100%;
+          }
+
+          .mcp-openai-icon {
+            background-color: currentColor;
+            mask: url("@/assets/ai-icons/openai.svg") center / contain no-repeat;
+          }
+        }
+
+        .mcp-provider-info {
+          min-width: 0;
+          flex: 1 1 146px;
+
+          .mcp-provider-title {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px 8px;
+            margin: 0 0 4px;
+
+            .mcp-mode {
+              padding: 3px 8px;
+              border-radius: 999px;
+              background: var(--color-primary-soft);
+              color: var(--color-primary);
+              font-size: var(--font-size-xs);
+              white-space: nowrap;
+            }
+          }
+        }
+
+        .mcp-connection-actions {
+          display: flex;
+          flex: none;
+          align-items: center;
+          gap: 8px;
+          margin-inline-start: auto;
+
+          .mcp-switch {
+            display: flex;
+            min-height: 32px;
+            padding: 0;
+            align-items: center;
+            justify-content: center;
+            border: 0;
+            border-radius: 999px;
+            background: transparent;
+            cursor: pointer;
+
+            .mcp-switch-track {
+              display: flex;
+              width: 40px;
+              height: 23px;
+              align-items: center;
+              padding: 3px;
+              border-radius: 999px;
+              background: color-mix(
+                in srgb,
+                var(--color-text) 30%,
+                var(--color-panel)
+              );
+              transition: background-color 150ms ease;
+
+              &::before {
+                width: 17px;
+                height: 17px;
+                flex: none;
+                border-radius: 50%;
+                background: #fff;
+                box-shadow: 0 1px 2px rgb(0 0 0 / 14%);
+                content: "";
+                transition: transform 150ms ease;
+              }
+            }
+
+            &[aria-checked="true"] .mcp-switch-track {
+              background: var(--color-primary-solid);
+
+              &::before {
+                transform: translateX(17px);
+              }
+            }
+
+            &:focus-visible {
+              outline: 2px solid var(--color-primary);
+              outline-offset: 2px;
+            }
+
+            &:disabled {
+              opacity: 0.65;
+              cursor: not-allowed;
+            }
+          }
+
+          .mcp-status {
+            color: var(--color-text);
+            font-size: var(--font-size-sm);
+            white-space: nowrap;
+
+            &.running {
+              color: var(--color-success);
+            }
+
+            &.starting,
+            &.downloading {
+              color: var(--color-primary);
+            }
+
+            &.disconnected {
+              color: var(--color-warning);
+            }
+
+            &.error {
+              color: var(--color-danger);
+            }
+          }
+        }
+      }
+
+      .mcp-message {
+        margin-bottom: 8px;
+      }
+
+      .mcp-provider-row {
+        padding: var(--mcp-provider-row-padding) 0;
+        border-top: 1px solid var(--color-line);
+      }
+
+      .mcp-credentials,
+      .mcp-endpoint {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 16px;
+      }
+
+      .mcp-credentials {
+        .mcp-field {
+          flex: 1 1 202px;
+          align-items: center;
+          gap: 12px;
+
+          &.mcp-key-field {
+            flex-basis: 232px;
+          }
+        }
+      }
+
+      .mcp-endpoint {
+        .mcp-output {
+          display: flex;
+          min-width: 0;
+          min-height: var(--mcp-control-height);
+          flex: 1 1 200px;
+          align-items: center;
+          padding: 5px 10px;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          font-size: var(--font-size-sm);
+          overflow-wrap: anywhere;
+          user-select: all;
+
+          &.mcp-output-placeholder {
+            color: var(--color-text-muted);
+            user-select: none;
+          }
+        }
+      }
+
+      .mcp-observations {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 32px;
+        padding-bottom: 5px;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        line-height: 1.5;
+
+        .mcp-observation {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+
+          .mcp-value {
+            color: var(--color-text);
+          }
+        }
+      }
     }
   }
 
   .mcp-workspace {
-    margin-top: 14px;
-    padding: 18px 24px;
-    border: 1px solid var(--color-line);
-    border-radius: 12px;
-    background: var(--color-panel);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: var(--mcp-gap);
 
-    .mcp-section-head,
-    .mcp-grant-form,
-    .mcp-grant-state {
+    .mcp-workspace-card {
       display: flex;
-      align-items: center;
-      gap: 12px;
-    }
+      min-height: 156px;
+      flex: 1 1 290px;
+      flex-direction: column;
+      gap: 10px;
 
-    .mcp-section-head {
-      justify-content: space-between;
-    }
+      .mcp-section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
 
-    .mcp-grant-form {
-      align-items: end;
-      margin: 12px 0;
-    }
+        .mcp-title {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+        }
+      }
 
-    .mcp-project-path {
-      color: var(--color-text-muted);
-      overflow-wrap: anywhere;
-    }
+      .mcp-empty-projects {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 9px;
+        background: var(--color-panel-soft);
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+      }
 
-    .mcp-records {
-      overflow-x: auto;
+      .mcp-empty-activity {
+        display: flex;
+        min-height: 64px;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+      }
 
-      .mcp-record-table {
-        width: 100%;
-        border-collapse: collapse;
-        text-align: left;
+      .mcp-records {
+        display: flex;
+        max-height: 266px;
+        flex-direction: column;
+        overflow-y: auto;
+        margin: 0;
+        padding: 0;
+        list-style: none;
 
-        .mcp-record-cell {
-          padding: 8px;
-          border-bottom: 1px solid var(--color-line);
+        .mcp-record {
+          padding: 9px 3px;
+          border-top: 1px solid var(--color-line);
 
+          .mcp-record-head,
+          .mcp-record-meta {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 8px;
+            overflow-wrap: anywhere;
+          }
+
+          .mcp-record-head {
+            justify-content: space-between;
+
+            .mcp-record-tool {
+              color: var(--color-text);
+              font-size: var(--font-size-sm);
+            }
+
+            .mcp-outcome {
+              padding: 2px 7px;
+              border-radius: 999px;
+              background: var(--color-danger-soft);
+              color: var(--color-danger);
+              font-size: var(--font-size-xs);
+
+              &.mcp-outcome-success {
+                background: var(--color-success-soft);
+                color: var(--color-success);
+              }
+            }
+          }
+
+          .mcp-record-meta,
           .mcp-record-summary {
-            display: block;
+            margin: 4px 0 0;
             color: var(--color-text-muted);
+            font-size: var(--font-size-xs);
           }
         }
+      }
+
+      .mcp-record-more {
+        align-self: flex-start;
       }
     }
   }

@@ -1,5 +1,5 @@
 #[cfg(windows)]
-mod cloudflared;
+mod connector_files;
 mod config;
 mod http;
 mod oauth;
@@ -236,7 +236,7 @@ impl WebMcp {
                     TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
                 let host = listener.local_addr()?.to_string();
                 let (stop, shutdown) = oneshot::channel();
-                let (runtime, task) = match request.provider {
+                let (ingress, profile) = match request.provider {
                     Provider::Chatgpt => {
                         let profile = config::read(paths)?.ok_or_else(|| {
                             error("请先保存 ChatGPT Tunnel ID 和 Runtime API Key")
@@ -244,36 +244,25 @@ impl WebMcp {
                         if request.expected_revision != Some(profile.revision) {
                             return Err(error("ChatGPT 配置已更新，请刷新后启动"));
                         }
-                        let runtime = Arc::new(Runtime::new(
+                        (
                             Ingress::Private {
                                 credential: random()?,
                                 host,
                                 tunnel_id: profile.tunnel_id.clone(),
                             },
-                            paths,
-                        )?);
-                        let child = tunnel::start(
-                            paths,
-                            tunnel::find_on_path("tunnel-client")?,
-                            &runtime,
-                            listener.local_addr()?.port(),
                             Some(profile),
-                        )?;
-                        let task =
-                            tokio::spawn(tunnel::run(listener, runtime.clone(), child, shutdown));
-                        (runtime, task)
+                        )
                     }
-                    Provider::Gemini => {
-                        let runtime = Arc::new(Runtime::new(Ingress::Public, paths)?);
-                        let task = tokio::spawn(tunnel::run_gemini(
-                            paths.clone(),
-                            listener,
-                            runtime.clone(),
-                            shutdown,
-                        ));
-                        (runtime, task)
-                    }
+                    Provider::Gemini => (Ingress::Public, None),
                 };
+                let runtime = Arc::new(Runtime::new(ingress, paths)?);
+                let task = tokio::spawn(tunnel::run_connection(
+                    paths.clone(),
+                    listener,
+                    runtime.clone(),
+                    profile,
+                    shutdown,
+                ));
                 *connection = Some(Connection {
                     runtime,
                     stop,

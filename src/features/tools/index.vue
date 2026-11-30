@@ -33,7 +33,10 @@
     <section
       v-else
       class="tools-view-detail-page"
-      :class="{ 'tools-view-notes': activeTool === 'quick-notes' }"
+      :class="{
+        'tools-view-notes': activeTool === 'quick-notes',
+        'tools-view-mcp': activeTool === 'web-mcp'
+      }"
     >
       <header class="tools-view-detail-head">
         <button
@@ -46,7 +49,11 @@
           工具列表
         </button>
         <div
-          v-if="activeTool === 'port-monitor' || activeTool === 'quick-notes'"
+          v-if="
+            activeTool === 'port-monitor' ||
+            activeTool === 'quick-notes' ||
+            (activeTool === 'web-mcp' && !standalone)
+          "
           class="tools-view-header-divider"
         />
         <div v-if="activeTool === 'git'" class="tools-view-git-badge">
@@ -231,6 +238,16 @@
           </button>
         </div>
         <button
+          v-if="activeTool === 'web-mcp'"
+          class="tools-view-theme tools-view-mcp-manual"
+          type="button"
+          aria-haspopup="dialog"
+          @click="webMcpGuide.open()"
+        >
+          <BookOpen :size="16" aria-hidden="true" />
+          使用手册
+        </button>
+        <button
           v-if="standalone"
           class="tools-view-open-main"
           type="button"
@@ -299,6 +316,8 @@
         :runtime-models="runtimeModels"
         :runtime-profiles="runtimeProfiles"
       />
+
+      <WebMcpGuide v-if="activeTool === 'web-mcp'" ref="webMcpGuide" />
     </section>
   </section>
 </template>
@@ -315,6 +334,7 @@ import {
 import {
   Archive,
   ArrowLeft,
+  BookOpen,
   Database,
   GitBranchIcon,
   Image as ImageIcon,
@@ -329,6 +349,7 @@ import {
   Sun
 } from "lucide-vue-next"
 import { getToolItems } from "@/features/tools/constant"
+import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
 import CodexPetManager from "@/features/tools/codexPetManager/index.vue"
@@ -418,6 +439,8 @@ const imageWorkbenchRef = ref(null)
 const portMonitorRef = ref(null)
 const portAutoRefresh = ref(false)
 const gatewayRef = ref(null)
+// 使用手册由 MCP 模块管理，工具栏只负责打开。
+const webMcpGuide = ref(null)
 const gatewayStatus = ref({ enabled: false, loading: false, busy: false })
 
 const isGatewayActive = computed(() => {
@@ -1186,6 +1209,43 @@ onMounted(() => {
     transform: rotate(360deg);
   }
 }
+
+.tools-view-detail-page.tools-view-mcp {
+  gap: 8px;
+
+  .tools-view-detail-head {
+    padding: 0 2px;
+    border-bottom: 0;
+
+    .tools-view-back {
+      flex: none;
+      border-color: transparent;
+      background: transparent;
+      color: var(--color-text);
+
+      &:hover {
+        background: var(--color-panel-soft);
+      }
+    }
+
+    .tools-view-detail-title {
+      line-height: 1.3;
+    }
+
+    .tools-view-mcp-manual {
+      display: inline-flex;
+      width: auto;
+      flex: none;
+      align-items: center;
+      gap: 6px;
+      padding: 0 9px;
+      font: inherit;
+      font-size: var(--font-size-sm);
+      white-space: nowrap;
+    }
+  }
+}
+
 .tools-view-detail-page.tools-view-notes {
   gap: 16px;
   overflow: clip;

@@ -96,7 +96,7 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       id: "web-mcp",
       label: "网页端 MCP",
       summary:
-        "连接 ChatGPT 和 Gemini 网页端，授权调用 AI Manager 的只读状态工具。",
+        "连接 ChatGPT 和 Gemini 网页端，授权调用 AI Manager 的只读工具。",
       meta: "ChatGPT / Gemini",
       icon: Plug,
       theme: "sky"

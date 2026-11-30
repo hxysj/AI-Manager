@@ -39,7 +39,8 @@ impl Drop for RunFiles {
     }
 }
 
-pub(super) fn find_on_path(executable: &str) -> Result<PathBuf, ManagerError> {
+#[cfg(not(windows))]
+fn find_on_path(executable: &str) -> Result<PathBuf, ManagerError> {
     let name = format!("{executable}{}", env::consts::EXE_SUFFIX);
     env::var_os("PATH")
         .and_then(|path| {
@@ -142,16 +143,21 @@ pub(super) fn start(
     Ok(Connector { child, work })
 }
 
-pub(super) async fn run_gemini(
+pub(super) async fn run_connection(
     paths: AppPaths,
     listener: TcpListener,
     runtime: Arc<Runtime>,
+    profile: Option<config::Profile>,
     mut shutdown: oneshot::Receiver<()>,
 ) {
     #[cfg(windows)]
-    let binary = super::cloudflared::prepare(&paths, &runtime, &mut shutdown).await;
+    let binary = super::connector_files::prepare(&paths, &runtime, &mut shutdown).await;
     #[cfg(not(windows))]
-    let binary = find_on_path("cloudflared").map(Some);
+    let binary = find_on_path(match &runtime.ingress {
+        Ingress::Private { .. } => "tunnel-client",
+        Ingress::Public => "cloudflared",
+    })
+    .map(Some);
     let connector = (|| {
         let Some(binary) = binary? else {
             return Ok(None);
@@ -159,7 +165,7 @@ pub(super) async fn run_gemini(
         if !matches!(shutdown.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
             return Ok(None);
         }
-        start(&paths, binary, &runtime, listener.local_addr()?.port(), None).map(Some)
+        start(&paths, binary, &runtime, listener.local_addr()?.port(), profile).map(Some)
     })();
     {
         let mut state = runtime.state.lock().unwrap();

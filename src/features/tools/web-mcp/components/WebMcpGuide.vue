@@ -1,0 +1,311 @@
+<template>
+  <dialog
+    ref="guideDialog"
+    class="mcp-guide"
+    aria-labelledby="web-mcp-guide-title"
+    @click.self="guideDialog.close()"
+  >
+    <div class="mcp-guide-body">
+      <header class="mcp-guide-head">
+        <h2 id="web-mcp-guide-title" class="mcp-guide-title">
+          网页端 MCP 使用手册
+        </h2>
+        <form class="mcp-guide-actions" method="dialog">
+          <button
+            class="mcp-guide-close"
+            type="submit"
+            aria-label="关闭使用手册"
+            autofocus
+          >
+            <X :size="18" aria-hidden="true" />
+          </button>
+        </form>
+      </header>
+      <div class="mcp-guide-content">
+        <section class="mcp-guide-section">
+          <h3 class="mcp-guide-section-title">两端凭据填在哪里</h3>
+          <p class="mcp-guide-text">
+            ChatGPT 网页端选择 Tunnel ID。Runtime API Key 只填在 AI Manager 的
+            ChatGPT 卡片，由本机隧道客户端使用。
+          </p>
+          <p class="mcp-guide-text">
+            Gemini 网页端填写完整 MCP 地址。一次性授权码填在跳转后的 AI Manager
+            授权页，之后 Gemini 自动使用 OAuth 访问令牌。
+          </p>
+        </section>
+
+        <section class="mcp-guide-section">
+          <h3 class="mcp-guide-section-title">连接 ChatGPT</h3>
+          <ol class="mcp-guide-steps">
+            <li class="mcp-guide-step">
+              在
+              <a
+                class="mcp-guide-link"
+                href="https://platform.openai.com/settings/organization/tunnels"
+                @click.prevent="openLink"
+                >OpenAI Platform 的 Tunnels 设置</a
+              >
+              中创建或复用 Secure MCP Tunnel。
+              核对关联的 ChatGPT 工作空间，记下 Tunnel ID。
+            </li>
+            <li class="mcp-guide-step">
+              在
+              <a
+                class="mcp-guide-link"
+                href="https://platform.openai.com/settings/organization/api-keys"
+                @click.prevent="openLink"
+                >OpenAI Platform 的 API Keys 设置</a
+              >
+              中创建用于运行隧道的受限密钥，授予 Tunnels 的 Read 和 Use 权限。
+              创建或编辑隧道时，管理者需有 Read 和 Manage 权限。
+            </li>
+            <li class="mcp-guide-step">
+              在 ChatGPT 卡片填入 Tunnel ID 和 Runtime API Key
+              并「保存」，再打开开关。 Windows 版按需在后台下载并校验 OpenAI
+              的隧道运行组件，等待「连接就绪」即可。
+            </li>
+            <li class="mcp-guide-step">
+              打开
+              <a
+                class="mcp-guide-link"
+                href="https://chatgpt.com/plugins"
+                @click.prevent="openLink"
+                >ChatGPT 插件页</a
+              >，切换到已关联的工作空间，添加自定义 MCP 服务。 在
+              Connection 中选择 Tunnel，再选择或填入同一个 Tunnel ID。
+              如果表单要求选择 Authentication，此连接使用 No
+              Auth。按网页提示创建并连接应用。
+              若没有创建入口，检查开发者模式及工作空间权限。
+            </li>
+          </ol>
+          <p class="mcp-guide-text">
+            这套配置适用于个人连接。ChatGPT 的项目授权绑定 Tunnel ID，更换 ID
+            后需为当前隧道重新保存项目授权。
+          </p>
+        </section>
+
+        <section class="mcp-guide-section">
+          <h3 class="mcp-guide-section-title">连接 Gemini</h3>
+          <ol class="mcp-guide-steps">
+            <li class="mcp-guide-step">
+              打开 Gemini 卡片的连接开关。Windows 版在需要时会后台下载并校验
+              cloudflared。 等到「连接就绪」，点击「复制地址」，保留完整的
+              <code>https://…/mcp</code>。
+            </li>
+            <li class="mcp-guide-step">
+              在
+              <a
+                class="mcp-guide-link"
+                href="https://gemini.google.com/apps"
+                @click.prevent="openLink"
+                >Gemini 的 Connected Apps 设置</a
+              >
+              中找到 Custom apps，粘贴 MCP 地址并继续。
+              入口可用性以 Google 对账号和地区的要求为准。
+            </li>
+            <li class="mcp-guide-step">
+              核对跳转后的授权页域名与卡片上的 MCP 地址域名一致。 回到 AI
+              Manager 点击「生成授权码」，在授权页填入并点击「授权」。
+              授权码有效期为 5 分钟，只能使用一次。过期后可重新生成。
+            </li>
+          </ol>
+          <p class="mcp-guide-text">
+            Quick Tunnel 重启后如果地址变化，用新地址在 Gemini 重新添加并授权。
+          </p>
+        </section>
+
+        <section class="mcp-guide-section">
+          <h3 class="mcp-guide-section-title">注册项目并限制可读目录</h3>
+          <ol class="mcp-guide-steps">
+            <li class="mcp-guide-step">
+              在「项目授权」点击「注册目录」，选中本地项目的根目录，再展开列表中的项目。
+              注册完成后，还要给需要使用的网页端保存授权。
+            </li>
+            <li class="mcp-guide-step">
+              在对应行填写相对于项目根目录的「授权子目录」，例如
+              <code>docs/specs</code>，再点「保存授权」。
+              留空并保存会授权整个项目。同一项目可同时授权给 ChatGPT 和
+              Gemini，两端的只读范围独立设置。
+            </li>
+            <li class="mcp-guide-step">
+              在对应行点「撤销」可收回该端权限。「注销项目」会一并撤销两端授权，本地文件会保留。
+            </li>
+          </ol>
+        </section>
+
+        <section class="mcp-guide-section">
+          <h3 class="mcp-guide-section-title">首次调用与活动记录</h3>
+          <ol class="mcp-guide-steps">
+            <li class="mcp-guide-step">
+              在网页端新建对话并选中刚添加的应用，发送「请调用 AI Manager 的
+              <code>get_runtime_status</code>
+              查看服务状态」。这一步可在授权项目之前完成。
+            </li>
+            <li class="mcp-guide-step">
+              授权后，发送「请用 AI Manager
+              列出已授权项目，并读取『项目名』授权目录内的
+              <code>guide.md</code>」。把示例替换成实际项目名和文件名。 若已授权
+              <code>docs/specs</code>，该目录下的文件直接写
+              <code>guide.md</code>。文件须为不超过 64 KiB 的 UTF-8 文本。
+            </li>
+            <li class="mcp-guide-step">
+              在「活动记录」点击「刷新记录」，核对调用来源、工具名、项目、时间和结果。
+              以网页端返回的工具结果和对应的成功记录确认调用。
+            </li>
+          </ol>
+        </section>
+
+        <section class="mcp-guide-section">
+          <h3 class="mcp-guide-section-title">暂停与排查</h3>
+          <p class="mcp-guide-text">
+            关闭对应卡片的开关可暂停该端访问。要移除网页端入口，在 ChatGPT 或
+            Gemini 的应用管理中断开或移除该应用。
+          </p>
+          <p class="mcp-guide-text">
+            连接失败时，先看卡片报错。下载失败时，确认能访问 GitHub 后重试。
+            ChatGPT 检查工作空间、Tunnel ID 和密钥权限。Gemini
+            授权失败时，核对当前地址并重新生成授权码。
+          </p>
+          <p class="mcp-guide-text">
+            工具返回无权限时，展开项目检查当前网页端是否已保存授权，并确认文件路径相对于授权目录。
+            分享报错时请省略密钥和授权码。
+          </p>
+        </section>
+      </div>
+    </div>
+  </dialog>
+</template>
+
+<script setup>
+import { ref } from "vue"
+import { X } from "lucide-vue-next"
+import { systemApi } from "@/api"
+import { createMessage } from "@/utils/message"
+
+const guideDialog = ref(null)
+
+// 使用系统浏览器打开设置页，避免桌面窗口跳出使用手册。
+async function openLink(event) {
+  const url = event.currentTarget.href
+  try {
+    await systemApi.openExternal({ url })
+  } catch (error) {
+    createMessage.error(error.message || String(error))
+  }
+}
+
+// 浏览器管理模态焦点和 Esc 关闭，关闭后焦点回到手册按钮。
+defineExpose({ open: () => guideDialog.value.showModal() })
+</script>
+
+<style scoped lang="less">
+.mcp-guide {
+  width: 660px;
+  max-width: calc(100% - 32px);
+  max-height: calc(100dvh - 36px);
+  padding: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  box-shadow: var(--shadow-panel);
+  overflow: hidden;
+
+  &[open] {
+    display: flex;
+  }
+
+  &::backdrop {
+    background: rgb(15 23 42 / 28%);
+  }
+
+  .mcp-guide-body {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+
+    .mcp-guide-head {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 20px;
+      border-bottom: 1px solid var(--color-line);
+
+      .mcp-guide-title {
+        margin: 0;
+        font-size: var(--font-size-base);
+      }
+
+      .mcp-guide-actions {
+        .mcp-guide-close {
+          display: flex;
+          width: 34px;
+          height: 34px;
+          align-items: center;
+          justify-content: center;
+          padding: 0;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel);
+          color: var(--color-text-muted);
+          cursor: pointer;
+
+          &:hover {
+            border-color: var(--color-line-strong);
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+        }
+      }
+    }
+
+    .mcp-guide-content {
+      display: flex;
+      min-height: 0;
+      flex-direction: column;
+      gap: 16px;
+      overflow: auto;
+      padding: 14px 20px 20px;
+
+      .mcp-guide-section {
+        .mcp-guide-section-title {
+          margin: 0 0 6px;
+        }
+
+        .mcp-guide-text,
+        .mcp-guide-steps {
+          margin: 0;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-sm);
+          line-height: 1.65;
+        }
+
+        .mcp-guide-steps {
+          padding-inline-start: 22px;
+
+          .mcp-guide-step {
+            .mcp-guide-link {
+              color: var(--color-primary);
+              text-decoration: underline;
+              text-underline-offset: 3px;
+            }
+
+            & + .mcp-guide-step {
+              margin-top: 4px;
+            }
+          }
+        }
+
+        .mcp-guide-text + .mcp-guide-text,
+        .mcp-guide-steps + .mcp-guide-text {
+          margin-top: 4px;
+        }
+      }
+    }
+  }
+}
+</style>
