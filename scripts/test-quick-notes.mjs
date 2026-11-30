@@ -159,6 +159,7 @@ const toNotes=(payload=null)=>{request.value=payload;route.value='notes'}
 const holidayDays={
  2026:[
   {date:'2026-10-01',name:'国庆节',isOffDay:true},
+  {date:'2026-10-02',name:'国庆节',isOffDay:true},
   {date:'2026-10-10',name:'国庆节',isOffDay:false}
  ],
  2027:[{date:'2027-01-01',name:'元旦',isOffDay:true}]
@@ -205,14 +206,62 @@ async function test(){
  assert(countEntries()===entriesBeforeChange+2&&countUsage()===usageBeforeChange,'事项变更没有让其他月份的事项缓存失效')
  period(2025,1);await settle()
  assert(day('2025-01-01').getAttribute('aria-label').includes('放假'),'公开接口不可用时未显示随应用发布的节假日')
+ // 有无年度放假数据，日期格都应展示公历和农历节日。
+ for(const [year,month,date,name] of [
+  [2025,1,'2025-01-01','元旦节'],
+  [2026,2,'2026-02-10','小年（北方）'],
+  [2026,2,'2026-02-11','小年（南方）'],
+  [2026,2,'2026-02-14','情人节'],
+  [2026,2,'2026-02-16','除夕'],
+  [2026,2,'2026-02-17','春节'],
+  [2026,3,'2026-03-03','元宵节'],
+  [2026,3,'2026-03-08','妇女节'],
+  [2026,3,'2026-03-20','龙头节'],
+  [2026,4,'2026-04-05','清明节'],
+  [2026,5,'2026-05-01','劳动节'],
+  [2026,5,'2026-05-10','母亲节'],
+  [2026,6,'2026-06-01','儿童节'],
+  [2026,6,'2026-06-19','端午节'],
+  [2026,6,'2026-06-21','父亲节'],
+  [2026,8,'2026-08-19','七夕节'],
+  [2026,8,'2026-08-27','中元节'],
+  [2026,9,'2026-09-10','教师节'],
+  [2026,9,'2026-09-25','中秋节'],
+  [2026,10,'2026-10-18','重阳节'],
+  [2026,11,'2026-11-26','感恩节'],
+  [2026,12,'2026-12-22','冬至'],
+  [2026,12,'2026-12-24','平安夜'],
+  [2026,12,'2026-12-25','圣诞节']
+ ]){
+  period(year,month);await settle()
+  assert(day(date).querySelector('.calendar-festival')?.textContent.split('、').includes(name),'日期格缺少'+name)
+ }
+ const christmas=day('2026-12-25')
+ assert(christmas.getAttribute('aria-label').includes('圣诞节')&&!christmas.querySelector('.calendar-schedule-label'),'圣诞节的无障碍名称或排班有误')
+ christmas.click();await settle()
+ assert(document.querySelector('.calendar-almanac').textContent.includes('圣诞节'),'日期详情缺少节日')
+ button('周视图').click();await settle()
+ assert(day('2026-12-25')?.querySelector('.calendar-festival')?.textContent==='圣诞节','周视图缺少节日')
+ button('列表').click();await settle()
+ assert([...document.querySelectorAll('.calendar-list-festival')].some(item=>item.textContent==='圣诞节'),'列表遗漏无事项的节日')
+ button('月视图').click();await settle()
  period(2026,10);await settle()
  assert(day('2026-10-01').getAttribute('aria-label').includes('放假，国庆节'),'公休日未显示')
  assert(day('2026-10-10').getAttribute('aria-label').includes('补班，国庆节'),'出厂的双休规则覆盖了公共补班')
+ assert(day('2026-10-01').querySelector('.calendar-festival').title==='国庆节','节日标签重复或混入了纪念日')
+ assert(day('2026-10-02').querySelector('.calendar-festival').title==='国庆节','连休日的节日标签有误')
+ assert(day('2026-10-10').querySelector('.calendar-festival').title==='国庆节','补班日的节日标签有误')
  day('2026-10-10').click();await settle()
  assert(document.querySelector('.calendar-almanac').textContent.includes('调休补班'),'日期详情没有标明公共调休补班')
+ assert(!document.querySelector('.calendar-almanac').textContent.includes('辛亥革命纪念日'),'日期详情显示了纪念日')
  button('列表').click();await settle()
  assert([...document.querySelectorAll('.calendar-list-schedule')].some(row=>row.textContent.includes('调休补班')),'列表遗漏公共调休补班')
+ const festivalLabels=[...document.querySelectorAll('.calendar-list-festival')].map(row=>row.textContent)
+ assert(festivalLabels.filter(label=>label==='国庆节').length===3&&festivalLabels.includes('重阳节'),'列表的节日标签有误')
  button('月视图').click();await settle()
+ period(2027,1);await settle()
+ assert(day('2027-01-01').querySelector('.calendar-festival').title==='元旦','联网的元旦名称重复')
+ period(2026,10);await settle()
  const ruleCount=state.calendarRules.length
  state.calendarRules.push(
   {id:'test-week',title:'周四上班',kind:'work',calendar:'solar',repeat:'weekly',weekdays:[3],enabled:true,priority:100},
@@ -238,7 +287,8 @@ async function test(){
  assert(almanac.querySelector('.almanac-expanded'),'宜忌展开按钮没有显示完整条目')
  almanac.querySelector('.almanac-toggle').click();await settle()
  day('2026-11-18').click();await settle()
- assert(day('2026-11-18').querySelector('.calendar-lunar').textContent==='初十','农历日期错误')
+ assert(day('2026-11-20').querySelector('.calendar-lunar').textContent==='十二','普通日期的农历标签错误')
+ assert(day('2026-11-18').getAttribute('aria-label').includes('农历初十')&&!day('2026-11-18').querySelector('.calendar-festival'),'日期格缺少农历信息或显示了十成节')
  const rightClick=async date=>{
   const cell=day(date),rect=cell.getBoundingClientRect()
   cell.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:rect.left+8,clientY:rect.top+8}))

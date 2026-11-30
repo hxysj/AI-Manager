@@ -28,7 +28,13 @@
         <dd class="almanac-text">{{ activities.avoid }}</dd>
       </div>
     </dl>
-    <div v-if="schedule || nextHoliday" class="almanac-holiday">
+    <div
+      v-if="festivalLabel || schedule || nextHoliday"
+      class="almanac-holiday"
+    >
+      <span v-if="festivalLabel" class="almanac-holiday-row">
+        <CalendarDays :size="13" />{{ festivalLabel }}
+      </span>
       <span v-if="schedule" class="almanac-holiday-row">
         <CalendarDays :size="13" />
         {{ schedule.title
@@ -51,10 +57,16 @@ import { CalendarDays, ChevronDown, Clock3 } from "lucide-vue-next"
 
 const props = defineProps({
   lunarDate: { type: Object, required: true },
+  festivals: { type: Array, default: () => [] },
   schedule: { type: Object, default: null },
   nextHoliday: { type: Object, default: null }
 })
 const expanded = ref(false)
+
+// 排班行已显示同名节日时，只在节日行补充其余名称。
+const festivalLabel = computed(() =>
+  props.festivals.filter((name) => name !== props.schedule?.title).join("、")
+)
 
 // 黄历宜忌与公历日期一同切换，展开时可看完整条目。
 const activities = computed(() => ({

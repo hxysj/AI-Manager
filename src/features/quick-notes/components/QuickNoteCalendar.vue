@@ -137,7 +137,19 @@
                 ? { '--calendar-day-color': day.schedule.color }
                 : {}
             "
-            :aria-label="`${day.key}，农历${day.lunar}${day.scheduleLabel ? `，${day.scheduleLabel}` : ''}${day.schedule?.source === 'public' ? `，${day.schedule.title}` : ''}${day.leaves.length ? `，${leaveSummary(day)}` : ''}，${day.entries.length} 项事项${day.usage ? `，${day.usage.requestCount} 次模型请求` : ''}`"
+            :aria-label="
+              [
+                day.key,
+                `农历${day.lunar}`,
+                day.scheduleLabel,
+                day.festivalLabel,
+                day.leaves.length && leaveSummary(day),
+                `${day.entries.length} 项事项`,
+                day.usage && `${day.usage.requestCount} 次模型请求`
+              ]
+                .filter(Boolean)
+                .join('，')
+            "
             :aria-current="day.key === today ? 'date' : undefined"
             :aria-pressed="day.key === selectedDate"
             @click="selectDate(day.key)"
@@ -145,7 +157,12 @@
             @keydown.shift.f10.prevent="openDayMenu($event, day)"
           >
             <span class="calendar-number">{{ day.number }}</span>
-            <span class="calendar-lunar">{{ day.lunar }}</span>
+            <span
+              class="calendar-lunar"
+              :class="{ 'calendar-festival': day.festivalLabel }"
+              :title="day.festivalLabel || undefined"
+              >{{ day.festivalLabel || day.lunar }}</span
+            >
             <span
               v-if="
                 day.leaves.length ||
@@ -217,7 +234,11 @@
               @contextmenu.prevent="openDayMenu($event, day)"
               @keydown.shift.f10.prevent="openDayMenu($event, day)"
             >
-              {{ day.key.slice(5) }}<span>农历 {{ day.lunar }}</span>
+              {{ day.key.slice(5) }}
+              <span class="calendar-list-lunar">农历 {{ day.lunar }}</span>
+              <span v-if="day.festivalLabel" class="calendar-list-festival">{{
+                day.festivalLabel
+              }}</span>
             </button>
             <span v-if="day.usage" class="calendar-list-usage">
               <BarChart3 :size="14" />模型用量 ·
@@ -227,7 +248,7 @@
               v-if="day.schedule?.source === 'public'"
               class="calendar-list-schedule"
             >
-              <CalendarDays :size="14" />{{ day.schedule.title }} ·
+              <CalendarDays :size="14" />
               {{
                 day.schedule.kind === "workday" ? "调休补班" : day.scheduleLabel
               }}
@@ -320,6 +341,7 @@
       <CalendarAlmanac
         v-if="selectedDay"
         :lunar-date="selectedDay.lunarDate"
+        :festivals="selectedDay.festivals"
         :schedule="selectedDay.schedule"
         :next-holiday="nextHoliday"
       />
@@ -612,6 +634,18 @@ const dayMenuPosition = ref({})
 const leaveEditor = shallowRef(null)
 let leaveTrigger
 const weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+const additionalLunarFestivals = new Set([
+  "上巳节",
+  "中元节",
+  "寒衣节",
+  "下元节"
+])
+const weekdayObservances = new Set([
+  "全国中小学生安全教育日",
+  "全国助残日",
+  "全民国防教育日",
+  "世界住房日"
+])
 const years = computed(() =>
   Array.from({ length: 21 }, (_, index) => year.value - 10 + index)
 )
@@ -695,11 +729,30 @@ const calendarDates = computed(() => {
       12
     )
     const key = localInput(date.getTime()).slice(0, 10)
-    const lunarDate = Solar.fromYmd(
+    const solarDate = Solar.fromYmd(
       date.getFullYear(),
       date.getMonth() + 1,
       date.getDate()
-    ).getLunar()
+    )
+    const lunarDate = solarDate.getLunar()
+    const festivals = [
+      ...lunarDate.getFestivals(),
+      ...solarDate
+        .getFestivals()
+        .filter((name) => !weekdayObservances.has(name)),
+      ...lunarDate
+        .getOtherFestivals()
+        .filter((name) => additionalLunarFestivals.has(name))
+    ]
+    const solarTerm = lunarDate.getJieQi()
+    if (solarTerm === "清明") festivals.unshift("清明节")
+    if (solarTerm === "冬至") festivals.push(solarTerm)
+    // 南北方小年分别在腊月廿四和廿三，公历日期随农历换算。
+    if (lunarDate.getMonth() === 12) {
+      const lunarDay = lunarDate.getDay()
+      if (lunarDay === 23) festivals.push("小年（北方）")
+      if (lunarDay === 24) festivals.push("小年（南方）")
+    }
     return {
       date,
       key,
@@ -707,6 +760,7 @@ const calendarDates = computed(() => {
       outside: date.getMonth() !== month.value,
       weekend: index % 7 > 4,
       lunarDate,
+      festivals,
       lunar:
         lunarDate.getDay() === 1
           ? `${lunarDate.getMonthInChinese()}月`
@@ -716,14 +770,24 @@ const calendarDates = computed(() => {
 })
 const scheduledDays = computed(() =>
   calendarDates.value.map(({ date, ...day }) => {
+    const publicSchedule = props.publicHolidays.get(day.key)
     const { schedule, leaves } = calendarDay(
       date,
       props.rules,
       day.lunarDate,
-      props.publicHolidays.get(day.key)
+      publicSchedule
     )
+    // 年度安排的名称也显示在连休和补班日期，合并当天同名节日。
+    const festivalNames = new Set(day.festivals)
+    if (publicSchedule) {
+      if (publicSchedule.title === "元旦") festivalNames.delete("元旦节")
+      festivalNames.add(publicSchedule.title)
+    }
+    const festivals = [...festivalNames]
     return {
       ...day,
+      festivals,
+      festivalLabel: festivals.join("、"),
       schedule,
       leaves,
       // 日期格只展示简短状态，规则名称保留在标签悬浮提示和规则设置中。
@@ -753,6 +817,7 @@ const listDays = computed(() =>
       (day.entries.length ||
         day.leaves.length ||
         day.usage ||
+        day.festivalLabel ||
         day.schedule?.source === "public")
   )
 )
@@ -1159,6 +1224,10 @@ onBeforeUnmount(() => clearInterval(clock))
             font-variant-numeric: tabular-nums;
           }
           .calendar-lunar {
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
             font-size: 11px;
             line-height: 1.2;
             color: color-mix(
@@ -1166,6 +1235,9 @@ onBeforeUnmount(() => clearInterval(clock))
               currentColor 52%,
               var(--color-text-muted)
             );
+            &.calendar-festival {
+              color: var(--color-danger);
+            }
           }
           .calendar-week-entries {
             display: flex;
@@ -1256,8 +1328,12 @@ onBeforeUnmount(() => clearInterval(clock))
             color: var(--color-primary);
             font: inherit;
             cursor: pointer;
-            :deep(span) {
+            .calendar-list-lunar {
               color: var(--color-text-muted);
+              font-size: 10px;
+            }
+            .calendar-list-festival {
+              color: var(--color-danger);
               font-size: 10px;
             }
           }
