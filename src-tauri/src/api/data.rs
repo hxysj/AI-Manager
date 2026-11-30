@@ -324,9 +324,15 @@ pub async fn push_cloud_backup(
     let url = build_webdav_file_url(&cloud_sync)?;
     let collect_started = Instant::now();
     let backup = collect_data_backup_payload(paths, app_settings, BackupScope::Cloud).await?;
-    let mut hasher = Sha256::new();
-    serde_json::to_writer(&mut hasher, &backup)?;
-    let data_hash: [u8; 32] = hasher.finalize().into();
+    // 哈希与打包都在阻塞线程完成，避免在请求线程上处理大份备份。
+    let (backup, data_hash) = tokio::task::spawn_blocking(move || {
+        let mut hasher = Sha256::new();
+        serde_json::to_writer(&mut hasher, &backup)?;
+        let data_hash: [u8; 32] = hasher.finalize().into();
+        Ok::<_, ManagerError>((backup, data_hash))
+    })
+    .await
+    .map_err(|error| ManagerError::System(error.to_string()))??;
     let collect_ms = collect_started.elapsed().as_millis();
 
     let verify_started = Instant::now();
@@ -352,7 +358,10 @@ pub async fn push_cloud_backup(
         // 上传前清除旧记录，避免失败后复用旧的云端状态。
         cache.cloud_uploads.remove(&cloud_sync.provider);
         let pack_started = Instant::now();
-        let content = seal_data_backup(backup, BackupScope::Cloud)?;
+        let content =
+            tokio::task::spawn_blocking(move || seal_data_backup(backup, BackupScope::Cloud))
+                .await
+                .map_err(|error| ManagerError::System(error.to_string()))??;
         result["backupMetrics"]["packMs"] = json!(pack_started.elapsed().as_millis());
         result["backupMetrics"]["uploadedBytes"] = json!(content.len());
         let upload_started = Instant::now();
@@ -479,13 +488,20 @@ async fn collect_data_backup_payload(
     app_settings: &AppSettings,
     scope: BackupScope,
 ) -> Result<Value, ManagerError> {
-    let mut payload = json!({"version": 1});
-    payload["runtimeProviderKeys"] = export_provider_keys(paths)?;
-    payload["workspaceEntries"] = Value::Array(collect_backup_entries(paths, scope).await?);
-    let service_credentials = service_credentials::collect(paths)?;
-    if !service_credentials.is_empty() {
-        payload[service_credentials::FIELD] = serde_json::to_value(service_credentials)?;
-    }
+    let paths = paths.clone();
+    // 一次任务完成数据库快照与工作区扫描，避免逐文件往返线程池。
+    let mut payload = tokio::task::spawn_blocking(move || {
+        let mut payload = json!({"version": 1});
+        payload["runtimeProviderKeys"] = export_provider_keys(&paths)?;
+        payload["workspaceEntries"] = Value::Array(collect_backup_entries(&paths, scope)?);
+        let service_credentials = service_credentials::collect(&paths)?;
+        if !service_credentials.is_empty() {
+            payload[service_credentials::FIELD] = serde_json::to_value(service_credentials)?;
+        }
+        Ok::<_, ManagerError>(payload)
+    })
+    .await
+    .map_err(|error| ManagerError::System(error.to_string()))??;
     payload["codexPetEntries"] = Value::Array(collect_codex_pet_entries(app_settings, scope).await?);
 
     if scope == BackupScope::Local {
@@ -849,10 +865,7 @@ async fn rebuild_state_after_restore(
     sessions::refresh_sessions_state(paths, state).await
 }
 
-async fn collect_backup_entries(
-    paths: &AppPaths,
-    scope: BackupScope,
-) -> Result<Vec<Value>, ManagerError> {
+fn collect_backup_entries(paths: &AppPaths, scope: BackupScope) -> Result<Vec<Value>, ManagerError> {
     skill_store::initialize(paths)?;
     rule_store::initialize(paths)?;
     if !crate::core::service_provider_store::active(paths)? { provider_store::initialize(paths)?; }
@@ -878,7 +891,7 @@ async fn collect_backup_entries(
                 .unwrap_or(&source_path),
         )
         .replace('\\', "/");
-        let source_entries = collect_directory_entries(&source_path, scope, &root_name).await?;
+        let source_entries = collect_directory_entries(&source_path, scope, &root_name)?;
 
         entries.push(json!({
           "path": root_name,
@@ -920,28 +933,32 @@ async fn collect_codex_pet_entries(
         }
     }
     pet_dirs.sort();
-    let mut entries = Vec::new();
-
-    for pet_dir in pet_dirs {
-        let pet_id = pet_dir
-            .file_name()
-            .map(|value| value.to_string_lossy().to_string())
-            .unwrap_or_default();
-
-        entries.push(json!({
-          "path": pet_id,
-          "type": "dir"
-        }));
-        for mut entry in
-            collect_directory_entries(&pet_dir, scope, &format!("pets/{pet_id}")).await?
-        {
-            let child_path = string_value(entry.get("path"));
-            entry["path"] = json!(format!("{}/{}", pet_id, child_path));
-            entries.push(entry);
-        }
+    if pet_dirs.is_empty() {
+        return Ok(Vec::new());
     }
+    tokio::task::spawn_blocking(move || {
+        let mut entries = Vec::new();
+        for pet_dir in pet_dirs {
+            let pet_id = pet_dir
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default();
 
-    Ok(sanitize_codex_pet_entries(entries))
+            entries.push(json!({
+              "path": pet_id,
+              "type": "dir"
+            }));
+            for mut entry in collect_directory_entries(&pet_dir, scope, &format!("pets/{pet_id}"))?
+            {
+                let child_path = string_value(entry.get("path"));
+                entry["path"] = json!(format!("{}/{}", pet_id, child_path));
+                entries.push(entry);
+            }
+        }
+        Ok(sanitize_codex_pet_entries(entries))
+    })
+    .await
+    .map_err(|error| ManagerError::System(error.to_string()))?
 }
 
 fn codex_pets_backup_dir(app_settings: &AppSettings) -> Option<PathBuf> {
@@ -1128,7 +1145,7 @@ fn is_cloud_backup_entry(entry_path: &str, is_dir: bool) -> bool {
                 .any(|suffix| file_name.ends_with(suffix)))
 }
 
-async fn collect_directory_entries(
+fn collect_directory_entries(
     root_path: &Path,
     scope: BackupScope,
     prefix: &str,
@@ -1139,73 +1156,52 @@ async fn collect_directory_entries(
         return Ok(entries);
     }
 
-    collect_directory_entries_inner(root_path, root_path, &mut entries, scope, prefix).await?;
-    Ok(entries)
-}
-
-async fn collect_directory_entries_inner(
-    root_path: &Path,
-    current_path: &Path,
-    entries: &mut Vec<Value>,
-    scope: BackupScope,
-    prefix: &str,
-) -> Result<(), ManagerError> {
-    let mut children = std::fs::read_dir(current_path)?.collect::<Result<Vec<_>, _>>()?;
-
-    children.sort_by(|left, right| {
-        left.file_name()
-            .to_string_lossy()
-            .cmp(&right.file_name().to_string_lossy())
-    });
-
-    for child in children {
+    let sorted_children = |path: &Path| -> Result<_, std::io::Error> {
+        let mut children = std::fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+        children.sort_by_cached_key(|child| child.file_name().to_string_lossy().into_owned());
+        Ok(children.into_iter())
+    };
+    // 保持按名称深度优先的输出顺序，目录深度不再增加调用栈。
+    let mut pending = vec![sorted_children(root_path)?];
+    while let Some(children) = pending.last_mut() {
+        let Some(child) = children.next() else {
+            pending.pop();
+            continue;
+        };
         let child_path = child.path();
         let relative_path =
             path_text(child_path.strip_prefix(root_path).unwrap_or(&child_path)).replace('\\', "/");
-        let stat = std::fs::symlink_metadata(&child_path)?;
+        let file_type = child.file_type()?;
 
         if scope == BackupScope::Cloud
-            && (stat.file_type().is_symlink()
-                || !is_cloud_backup_entry(&format!("{prefix}/{relative_path}"), stat.is_dir()))
+            && (file_type.is_symlink()
+                || !is_cloud_backup_entry(&format!("{prefix}/{relative_path}"), file_type.is_dir()))
         {
             continue;
         }
 
-        if stat.file_type().is_symlink() {
+        if file_type.is_symlink() {
             entries.push(json!({
               "path": relative_path,
               "type": "symlink",
               "target": path_text(std::fs::read_link(&child_path)?)
             }));
-            continue;
-        }
-
-        if stat.is_dir() {
+        } else if file_type.is_dir() {
             entries.push(json!({
               "path": relative_path,
               "type": "dir"
             }));
-            Box::pin(collect_directory_entries_inner(
-                root_path,
-                &child_path,
-                entries,
-                scope,
-                prefix,
-            ))
-            .await?;
-            continue;
-        }
-
-        if stat.is_file() {
+            pending.push(sorted_children(&child_path)?);
+        } else if file_type.is_file() {
             entries.push(json!({
               "path": relative_path,
               "type": "file",
-              "content": base64::engine::general_purpose::STANDARD.encode(tokio::fs::read(&child_path).await?)
+              "content": base64::engine::general_purpose::STANDARD.encode(std::fs::read(&child_path)?)
             }));
         }
     }
 
-    Ok(())
+    Ok(entries)
 }
 
 fn parse_backup(content: &str) -> Result<Value, ManagerError> {
@@ -2842,7 +2838,7 @@ fn encrypt_backup_payload(payload: &Value, scope: BackupScope) -> Result<String,
                 "云备份原始数据超过 1 GiB，请缩减 Skill 资源后重试".to_string(),
             ));
         }
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(&content)?;
         content = encoder.finish()?;
     }
@@ -4933,13 +4929,7 @@ mod tests {
             "session",
         )
         .unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let entries = runtime
-            .block_on(collect_backup_entries(&paths, BackupScope::Local))
-            .unwrap();
+        let entries = collect_backup_entries(&paths, BackupScope::Local).unwrap();
         let entry_paths = entries
             .iter()
             .map(|entry| entry["path"].as_str().unwrap_or_default().to_string())
@@ -5347,9 +5337,8 @@ mod tests {
                 BackupScope::Local,
             ))
             .unwrap();
-        let backup_workspace_entries = runtime
-            .block_on(collect_backup_entries(&source_paths, BackupScope::Local))
-            .unwrap();
+        let backup_workspace_entries =
+            collect_backup_entries(&source_paths, BackupScope::Local).unwrap();
 
         let current_enabled_pet = target_codex_path.join("pets").join("enabled-locally");
         let current_disabled_pet =

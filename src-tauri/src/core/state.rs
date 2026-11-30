@@ -106,6 +106,19 @@ impl AppState {
         channel: &str,
         payload: Option<Value>,
     ) -> Result<Value, ManagerError> {
+        // 上传独立进入备份流程，避开通用业务分发的深调用栈。
+        if channel == "data:cloud-push" {
+            let mut manager = self.manager.lock().await;
+            let manager = &mut *manager;
+            return data::push_cloud_backup(
+                &manager.paths,
+                &mut manager.app_settings,
+                &mut manager.state,
+                &mut manager.data_backup_cache,
+                payload.unwrap_or_else(|| json!({})),
+            )
+            .await;
+        }
         let calendar_usage = channel == "usage:stats"
             && payload.as_ref().is_some_and(|value| value["statsScope"] == "calendar");
         if calendar_usage || channel == "quick-notes:calendar-entries" {
@@ -1022,16 +1035,6 @@ impl ManagerState {
             "data:local-backup-restore" => {
                 data::restore_local_backup(
                     &self.user_data_path,
-                    &self.paths,
-                    &mut self.app_settings,
-                    &mut self.state,
-                    &mut self.data_backup_cache,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "data:cloud-push" => {
-                data::push_cloud_backup(
                     &self.paths,
                     &mut self.app_settings,
                     &mut self.state,
