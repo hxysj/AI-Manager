@@ -325,7 +325,10 @@
       class="calendar-agenda"
       aria-label="当日事项"
     >
-      <header class="calendar-agenda-head">
+      <header
+        class="calendar-agenda-head"
+        :style="{ '--calendar-agenda-color': selectedDayColor }"
+      >
         <span class="calendar-date-caption"
           >{{ selectedDate === today ? "今天" : "所选日期" }} ·
           {{ selectedWeekday }}</span
@@ -827,6 +830,11 @@ const leaveDayCount = computed(
 const selectedDay = computed(() =>
   days.value.find((day) => day.key === selectedDate.value)
 )
+const selectedDayColor = computed(() => {
+  const day = selectedDay.value
+  if (day?.leaves.length) return "var(--calendar-leave-color)"
+  return day?.scheduleLabel ? day.schedule.color : undefined
+})
 const nextHoliday = computed(() => {
   if (props.publicHolidays.get(selectedDate.value)?.kind === "holiday")
     return null
@@ -1400,6 +1408,7 @@ onBeforeUnmount(() => clearInterval(clock))
     min-height: 464px;
     gap: 12px;
     .calendar-agenda-head {
+      --calendar-agenda-color: #256bc8;
       position: relative;
       display: flex;
       flex-direction: column;
@@ -1412,8 +1421,17 @@ onBeforeUnmount(() => clearInterval(clock))
       isolation: isolate;
       border-radius: var(--calendar-card-radius);
       background:
-        radial-gradient(ellipse at 100% 100%, #83b6ff 0%, transparent 64%),
-        linear-gradient(121deg, #1252ad 0%, #256bc8 60%, #448cec 100%);
+        radial-gradient(
+          ellipse at 100% 100%,
+          color-mix(in srgb, var(--calendar-agenda-color) 62%, #fff) 0%,
+          transparent 56%
+        ),
+        linear-gradient(
+          121deg,
+          color-mix(in srgb, var(--calendar-agenda-color) 54%, #15171b) 0%,
+          color-mix(in srgb, var(--calendar-agenda-color) 68%, #15171b) 58%,
+          var(--calendar-agenda-color) 100%
+        );
       color: #fff;
       .calendar-date-caption {
         font-size: var(--font-size-sm);
@@ -1436,9 +1454,9 @@ onBeforeUnmount(() => clearInterval(clock))
         transform: translateY(-50%) rotate(13deg);
         border: 1px solid #ffffff57;
         border-radius: 14px;
-        background: linear-gradient(145deg, #eaf4ff4d, #eaf4ff0d);
-        box-shadow: 4px 5px 0 #214e9926;
-        color: #eaf4ffd9;
+        background: linear-gradient(145deg, #ffffff4d, #ffffff0d);
+        box-shadow: 4px 5px 0 #00000026;
+        color: #ffffffd9;
       }
     }
     .calendar-section-title {
