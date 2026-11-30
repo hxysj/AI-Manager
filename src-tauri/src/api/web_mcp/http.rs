@@ -1,4 +1,4 @@
-use super::{hash, oauth, Ingress, Runtime};
+use super::{hash, oauth, workspace, Ingress, Runtime};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
 use http::{header, HeaderMap, Method, StatusCode};
@@ -12,14 +12,13 @@ pub(super) const PROBE: &str = "/.well-known/ai-manager-connection";
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 const VERSIONS: [&str; 3] = ["2025-06-18", LEGACY, MODERN];
-const TOOL: &str = "get_runtime_status";
 
 pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) -> Reply {
     let (request, body) = request.into_parts();
     let path = request.uri.path();
     let headers = &request.headers;
     let public = match &runtime.ingress {
-        Ingress::Private { credential, host } => {
+        Ingress::Private { credential, host, .. } => {
             if single(headers, "host") != Some(host) || headers.contains_key("origin") {
                 return empty(StatusCode::FORBIDDEN);
             }
@@ -65,7 +64,7 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
         let Some(token) = bearer(headers).filter(|value| value.len() == 43) else {
             return oauth::challenge(origin, false);
         };
-        if !runtime.oauth.lock().unwrap().accepts(token) {
+        if runtime.oauth.lock().unwrap().client_id(token).is_none() {
             return oauth::challenge(origin, true);
         }
     }
@@ -102,16 +101,30 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
         },
         Err(status) => return empty(status),
     };
-    if let Some(origin) = &public {
-        let state = runtime.state.lock().unwrap();
-        if !state.ready() {
+    if message["method"] != "tools/call" {
+        return authenticated_rpc(&runtime, public.as_ref(), headers, message);
+    }
+    tokio::task::spawn_blocking(move || {
+        authenticated_rpc(&runtime, public.as_ref(), &request.headers, message)
+    })
+    .await
+    .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn authenticated_rpc(runtime: &Runtime, public: Option<&url::Url>, headers: &HeaderMap, message: Value) -> Reply {
+    let client = if let Some(origin) = public {
+        if !runtime.state.lock().unwrap().ready() {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         }
-        if !bearer(headers).is_some_and(|token| runtime.oauth.lock().unwrap().accepts(token)) {
+        let client = bearer(headers).and_then(|token| runtime.oauth.lock().unwrap().client_id(token));
+        if client.is_none() {
             return oauth::challenge(origin, true);
         }
-    }
-    rpc(&runtime, headers, message)
+        client
+    } else {
+        None
+    };
+    rpc(runtime, client.as_deref(), headers, message)
 }
 
 pub(super) fn subtle_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
@@ -122,7 +135,7 @@ pub(super) fn subtle_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
     std::hint::black_box(difference) == 0
 }
 
-fn rpc(runtime: &Runtime, headers: &HeaderMap, message: Value) -> Reply {
+fn rpc(runtime: &Runtime, client_id: Option<&str>, headers: &HeaderMap, message: Value) -> Reply {
     let id = message.get("id").unwrap_or(&Value::Null);
     let Some(method) = message["method"]
         .as_str()
@@ -216,24 +229,8 @@ fn rpc(runtime: &Runtime, headers: &HeaderMap, message: Value) -> Reply {
             "capabilities":{"tools":{}}
         }),
         "ping" => json!({}),
-        "tools/list" => json!({"tools":[{
-            "name":TOOL,"description":"读取 AI Manager MCP 服务的当前状态",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-            "outputSchema":{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]},
-            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
-        }]}),
-        "tools/call"
-            if params["name"] == TOOL
-                && params.get("arguments").is_none_or(|arguments| {
-                    arguments
-                        .as_object()
-                        .is_some_and(|arguments| arguments.is_empty())
-                }) =>
-        {
-            runtime.state.lock().unwrap().last_tool_call = Some(chrono::Utc::now().to_rfc3339());
-            json!({"content":[{"type":"text","text":"AI Manager MCP 服务已就绪"}],"structuredContent":{"status":"ready"},"isError":false})
-        }
-        "tools/call" => return rpc_error(StatusCode::OK, id, -32602, "Invalid tool or arguments"),
+        "tools/list" => workspace::definitions(),
+        "tools/call" => workspace::call(runtime, client_id, params["name"].as_str(), params.get("arguments")),
         _ => return rpc_error(StatusCode::OK, id, -32601, "Method not found"),
     };
     if modern {

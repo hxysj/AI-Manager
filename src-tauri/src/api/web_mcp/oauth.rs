@@ -71,17 +71,17 @@ impl Store {
         Ok(code)
     }
 
-    pub(super) fn accepts(&self, token: &str) -> bool {
+    pub(super) fn client_id(&self, token: &str) -> Option<String> {
         let digest = hash(token);
         let now = Instant::now();
-        self.grants.iter().any(|grant| {
+        self.grants.iter().find(|grant| {
             grant.access == digest
                 && grant.expires > now
                 && self
                     .clients
                     .get(&grant.client)
                     .is_some_and(|client| client.expires > now)
-        })
+        }).map(|grant| grant.client.clone())
     }
 
     fn prune(&mut self) {
@@ -375,7 +375,7 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
         r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>授权 Gemini 连接 AI Manager</title>
 <style>body{{font:16px/1.6 system-ui,sans-serif;margin:10vh auto;padding:0 24px;max-width:34rem;color:#14243d;background:#f5f7fa}}main{{padding:24px;background:white;border:1px solid #d5deec;border-radius:14px}}label,input{{display:block}}input{{box-sizing:border-box;width:100%;margin:8px 0 16px;padding:8px;font:inherit}}button{{padding:7px 14px;margin-right:8px;font:inherit}}</style>
-<main><h1>授权 Gemini 连接 AI Manager</h1><p>Gemini 将获得读取 MCP 服务状态的权限。</p>
+<main><h1>授权 Gemini 连接 AI Manager</h1><p>Gemini 可以读取 MCP 服务状态，以及桌面端授予 Gemini 的项目目录。项目范围可在桌面端查看和撤销。</p>
 <form method="post" action="/oauth/consent"><input type="hidden" name="session" value="{session}">
 <label>从 AI Manager 工具箱生成一次性授权码<input type="password" name="pairing_code" autocomplete="off" maxlength="43" required></label>
 <button name="decision" value="allow">授权</button><button name="decision" value="deny" formnovalidate>拒绝</button></form></main></html>"#

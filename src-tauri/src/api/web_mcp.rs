@@ -3,9 +3,11 @@ mod cloudflared;
 mod config;
 mod http;
 mod oauth;
+mod project_files;
 #[cfg(test)]
 mod tests;
 mod tunnel;
+mod workspace;
 
 use crate::core::{error::ManagerError, paths::AppPaths};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -14,6 +16,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
     sync::{Arc, Mutex as SyncMutex},
     time::{Duration, Instant},
 };
@@ -30,6 +33,15 @@ use uuid::Uuid;
 enum Provider {
     Chatgpt,
     Gemini,
+}
+
+impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Chatgpt => "chatgpt",
+            Self::Gemini => "gemini",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -58,7 +70,11 @@ struct Connection {
 }
 
 enum Ingress {
-    Private { credential: String, host: String },
+    Private {
+        credential: String,
+        host: String,
+        tunnel_id: String,
+    },
     Public,
 }
 
@@ -66,6 +82,7 @@ struct Runtime {
     generation: Uuid,
     ingress: Ingress,
     nonce: String,
+    workspace: PathBuf,
     state: SyncMutex<Observation>,
     oauth: SyncMutex<oauth::Store>,
 }
@@ -78,6 +95,7 @@ struct Observation {
     error: Option<String>,
     last_authorized: Option<String>,
     last_tool_call: Option<String>,
+    activity_error: bool,
 }
 
 impl Observation {
@@ -88,14 +106,22 @@ impl Observation {
 }
 
 impl Runtime {
-    fn new(ingress: Ingress) -> Result<Self, ManagerError> {
+    fn new(ingress: Ingress, paths: &AppPaths) -> Result<Self, ManagerError> {
         Ok(Self {
             generation: Uuid::new_v4(),
             ingress,
             nonce: random()?,
+            workspace: config::directory(paths).join("workspace.sqlite"),
             state: Default::default(),
             oauth: Default::default(),
         })
+    }
+
+    fn binding(&self) -> (Provider, &str) {
+        match &self.ingress {
+            Ingress::Private { tunnel_id, .. } => (Provider::Chatgpt, tunnel_id),
+            Ingress::Public => (Provider::Gemini, ""),
+        }
     }
 
     fn snapshot(&self) -> Value {
@@ -118,6 +144,7 @@ impl Runtime {
             "mcpUrl": state.origin.as_ref().filter(|_| ready).and_then(|origin| origin.join("/mcp").ok()),
             "lastAuthorizedAt": state.last_authorized,
             "lastToolCallAt": state.last_tool_call,
+            "activityError": state.activity_error,
             "error": state.error
         })
     }
@@ -161,6 +188,26 @@ impl WebMcp {
                 connections.chatgpt = None;
                 return Ok(Value::Null);
             }
+            "projects" | "register-project" | "set-project-grant" | "unregister-project"
+            | "activity" => {
+                let profile = if action == "set-project-grant" || action == "projects" {
+                    config::read(paths)?
+                } else {
+                    None
+                };
+                let storage = config::directory(paths).join("workspace.sqlite");
+                let action = action.to_owned();
+                return tokio::task::spawn_blocking(move || {
+                    workspace::admin(
+                        &storage,
+                        &action,
+                        payload,
+                        profile.as_ref().map(|entry| entry.tunnel_id.as_str()),
+                    )
+                })
+                .await
+                .map_err(|_| error("项目或活动操作被中断"))?;
+            }
             _ => {}
         }
 
@@ -188,16 +235,8 @@ impl WebMcp {
                 let listener =
                     TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
                 let host = listener.local_addr()?.to_string();
-                let ingress = match request.provider {
-                    Provider::Chatgpt => Ingress::Private {
-                        credential: random()?,
-                        host,
-                    },
-                    Provider::Gemini => Ingress::Public,
-                };
-                let runtime = Arc::new(Runtime::new(ingress)?);
                 let (stop, shutdown) = oneshot::channel();
-                let task = match request.provider {
+                let (runtime, task) = match request.provider {
                     Provider::Chatgpt => {
                         let profile = config::read(paths)?.ok_or_else(|| {
                             error("请先保存 ChatGPT Tunnel ID 和 Runtime API Key")
@@ -205,6 +244,14 @@ impl WebMcp {
                         if request.expected_revision != Some(profile.revision) {
                             return Err(error("ChatGPT 配置已更新，请刷新后启动"));
                         }
+                        let runtime = Arc::new(Runtime::new(
+                            Ingress::Private {
+                                credential: random()?,
+                                host,
+                                tunnel_id: profile.tunnel_id.clone(),
+                            },
+                            paths,
+                        )?);
                         let child = tunnel::start(
                             paths,
                             tunnel::find_on_path("tunnel-client")?,
@@ -212,14 +259,20 @@ impl WebMcp {
                             listener.local_addr()?.port(),
                             Some(profile),
                         )?;
-                        tokio::spawn(tunnel::run(listener, runtime.clone(), child, shutdown))
+                        let task =
+                            tokio::spawn(tunnel::run(listener, runtime.clone(), child, shutdown));
+                        (runtime, task)
                     }
-                    Provider::Gemini => tokio::spawn(tunnel::run_gemini(
-                        paths.clone(),
-                        listener,
-                        runtime.clone(),
-                        shutdown,
-                    )),
+                    Provider::Gemini => {
+                        let runtime = Arc::new(Runtime::new(Ingress::Public, paths)?);
+                        let task = tokio::spawn(tunnel::run_gemini(
+                            paths.clone(),
+                            listener,
+                            runtime.clone(),
+                            shutdown,
+                        ));
+                        (runtime, task)
+                    }
                 };
                 *connection = Some(Connection {
                     runtime,

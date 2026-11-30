@@ -16,6 +16,90 @@ fn fixture_client() -> Client {
         .unwrap()
 }
 
+struct WorkspaceFixture(std::path::PathBuf);
+
+impl WorkspaceFixture {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("ai-manager-mcp-workspace-{}", Uuid::new_v4())))
+    }
+
+    fn paths(&self) -> AppPaths {
+        crate::core::paths::resolve_app_paths(&self.0)
+    }
+}
+
+impl Drop for WorkspaceFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
+    let fixture = WorkspaceFixture::new();
+    let paths = fixture.paths();
+    let project = fixture.0.join("project");
+    let docs = project.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(project.join("private.txt"), "project-private").unwrap();
+    std::fs::write(docs.join("guide.txt"), "authorized-document").unwrap();
+    let outside = fixture.0.join("outside.txt");
+    std::fs::write(&outside, "outside-project").unwrap();
+    std::fs::hard_link(&outside, docs.join("link.txt")).unwrap();
+    let gemini = Runtime::new(Ingress::Public, &paths).unwrap();
+    let chat = |tunnel_id: &str| {
+        Runtime::new(Ingress::Private {
+            credential: random().unwrap(),
+            host: "127.0.0.1:1".into(),
+            tunnel_id: tunnel_id.into(),
+        }, &paths).unwrap()
+    };
+    let chatgpt = chat("tunnel-a");
+    let other_tunnel = chat("tunnel-b");
+    let admin = |action, payload| workspace::admin(&gemini.workspace, action, payload, Some("tunnel-a"));
+    let registered = admin("register-project", json!({"path":project})).unwrap();
+    assert_eq!(admin("register-project", json!({"path":project})).unwrap(), registered);
+    let id = &registered["id"];
+    let projects = |runtime| workspace::call(runtime, None, Some(workspace::LIST), None);
+    assert_eq!(projects(&gemini)["structuredContent"]["projects"], json!([]));
+    assert_eq!(projects(&chatgpt)["structuredContent"]["projects"], json!([]));
+    let edit = |provider, revision, scope: Value| {
+        admin("set-project-grant", json!({
+            "projectId":id,"expectedRevision":revision,"provider":provider,
+            "relativeRoot":scope,"tunnelId":"tunnel-a"
+        }))
+    };
+    assert!(edit("gemini", 1, json!("../")).is_err());
+    edit("gemini", 1, json!("docs")).unwrap();
+    assert!(edit("chatgpt", 1, json!("")).is_err());
+    edit("chatgpt", 2, json!("")).unwrap();
+    assert_eq!(projects(&gemini)["structuredContent"]["projects"][0]["relativeRoot"], "docs");
+    assert_eq!(projects(&other_tunnel)["structuredContent"]["projects"], json!([]));
+    let read = |runtime, path: &str| {
+        workspace::call(runtime, Some("verified-client"), Some(workspace::READ),
+            Some(&json!({"projectId":id,"path":path})))
+    };
+    assert_eq!(read(&gemini, "guide.txt")["structuredContent"]["text"], "authorized-document");
+    for path in ["../private.txt", "C:\\private.txt", "guide.txt:secret", "link.txt"] {
+        assert_eq!(read(&gemini, path)["isError"], true);
+    }
+    assert_eq!(read(&chatgpt, "private.txt")["structuredContent"]["text"], "project-private");
+    assert_eq!(read(&other_tunnel, "private.txt")["isError"], true);
+    edit("gemini", 3, Value::Null).unwrap();
+    assert_eq!(read(&gemini, "guide.txt")["isError"], true);
+    admin("unregister-project", json!({"projectId":id,"expectedRevision":4})).unwrap();
+    assert!(docs.join("guide.txt").is_file());
+    assert_eq!(projects(&chatgpt)["structuredContent"]["projects"], json!([]));
+    let activity = admin("activity", Value::Null).unwrap();
+    let entries = activity["items"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["outcome"] == "denied"));
+    assert!(entries.iter().any(|entry| entry["clientId"] == "verified-client"
+        && entry["projectId"] == *id && entry["outcome"] == "success"));
+    assert!(!activity.to_string().contains("authorized-document"));
+    assert!(!activity.to_string().contains("project-private"));
+    assert!(!activity.to_string().contains("outside-project"));
+}
+
 #[test]
 #[ignore = "需要公网连接，会按需准备 cloudflared 并临时创建 Quick Tunnel"]
 fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
@@ -92,7 +176,12 @@ fn private_mcp_requires_credentials_and_supports_both_handshakes() {
         let host = listener.local_addr().unwrap().to_string();
         let base = format!("http://{host}");
         let credential = random().unwrap();
-        let runtime = Arc::new(Runtime::new(Ingress::Private { credential: credential.clone(), host }).unwrap());
+        let fixture = WorkspaceFixture::new();
+        let runtime = Arc::new(Runtime::new(Ingress::Private {
+            credential: credential.clone(),
+            host,
+            tunnel_id: "test-tunnel".into(),
+        }, &fixture.paths()).unwrap());
         let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
         let client = fixture_client();
         let init = json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25"}});
@@ -136,7 +225,8 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         let base = format!("http://{}", listener.local_addr().unwrap());
         let host = "fixture.trycloudflare.com";
         let origin = format!("https://{host}");
-        let runtime = Arc::new(Runtime::new(Ingress::Public).unwrap());
+        let fixture = WorkspaceFixture::new();
+        let runtime = Arc::new(Runtime::new(Ingress::Public, &fixture.paths()).unwrap());
         {
             let mut state = runtime.state.lock().unwrap();
             state.origin = Some(Url::parse(&origin).unwrap());
@@ -205,6 +295,9 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         let access = granted["access_token"].as_str().unwrap();
         let refresh = granted["refresh_token"].as_str().unwrap();
         assert_eq!(mcp().bearer_auth(access).send().await.unwrap().status(), StatusCode::OK);
+        let activity = workspace::admin(&runtime.workspace, "activity", Value::Null, None).unwrap();
+        assert_eq!(activity["items"][0]["clientId"], id);
+        assert_eq!(activity["items"][0]["provider"], "gemini");
         let exchange_refresh = || post("/oauth/token").form(&[
             ("grant_type", "refresh_token"), ("client_id", id), ("client_secret", secret), ("refresh_token", refresh),
         ]);
