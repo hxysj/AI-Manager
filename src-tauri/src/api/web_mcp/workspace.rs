@@ -1,4 +1,8 @@
-use super::{error, project_files, ManagerError, Provider, Runtime};
+use super::{
+    error, file_tools, git_tools, project_files,
+    tools::{self, Arguments, Handler, Target, ToolResult, DENIED, INVALID},
+    ManagerError, Provider, Runtime,
+};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -179,23 +183,214 @@ pub(super) fn admin(
 }
 
 pub(super) fn definitions() -> Value {
-    let read_only = json!({"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false});
-    let project = json!({"type":"string","description":"从 list_projects 返回的项目 ID"});
-    json!({"tools":[
-        {"name":STATUS,"description":"读取 AI Manager MCP 服务的当前状态",
-         "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-         "outputSchema":{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]},
-         "annotations":read_only},
-        {"name":LIST,"description":"列出当前连接获准访问的项目",
-         "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-         "annotations":read_only},
-        {"name":PROJECT,"description":"获取已授权项目的名称和可访问子目录",
-         "inputSchema":{"type":"object","properties":{"projectId":project},"required":["projectId"],"additionalProperties":false},
-         "annotations":read_only},
-        {"name":READ,"description":"读取已授权目录内不超过 64 KiB 的 UTF-8 文件",
-         "inputSchema":{"type":"object","properties":{"projectId":project,"path":{"type":"string","description":"相对于授权目录的文件路径"}}, "required":["projectId","path"],"additionalProperties":false},
-         "annotations":read_only}
-    ]})
+    tools::definitions()
+}
+
+fn list_projects(
+    db: &Connection,
+    provider: Provider,
+    binding: &str,
+    args: &Arguments,
+) -> Result<Value, ManagerError> {
+    let limit = tools::number(args.get("limit"), 100);
+    let offset = tools::number(args.get("offset"), 0);
+    let mut stmt = db.prepare(
+        "SELECT p.id,p.name,g.relative_root FROM projects p JOIN project_grants g ON g.project_id=p.id
+         WHERE g.provider=?1 AND g.binding=?2
+           AND (?3 IS NULL OR p.id=?3)
+           AND (?4 IS NULL OR instr(lower(p.name), lower(?4)) > 0)
+           AND (?5 IS NULL OR g.relative_root=?5)
+         ORDER BY p.name COLLATE NOCASE, p.id LIMIT ?6 OFFSET ?7",
+    )?;
+    let mut items = stmt
+        .query_map(
+            params![
+                provider.name(),
+                binding,
+                args.get("project").and_then(Value::as_str),
+                args.get("query").and_then(Value::as_str),
+                args.get("relativeRoot").and_then(Value::as_str),
+                limit + 1,
+                offset
+            ],
+            |row| {
+                Ok(json!({
+                    "projectId":row.get::<_, String>(0)?,"name":row.get::<_, String>(1)?,
+                    "relativeRoot":row.get::<_, String>(2)?
+                }))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let next = (items.len() > limit).then_some(offset + limit);
+    items.truncate(limit);
+    Ok(json!({
+        "projects":items,"count":items.len(),"offset":offset,"limit":limit,
+        "next_offset":next,"truncated":next.is_some()
+    }))
+}
+
+fn list_runners(
+    db: &Connection,
+    provider: Provider,
+    binding: &str,
+    args: &Arguments,
+) -> Result<Value, ManagerError> {
+    let ids_match = args
+        .get("client_ids")
+        .and_then(Value::as_array)
+        .is_none_or(|ids| ids.iter().any(|id| id == "local"));
+    let query_matches = args
+        .get("query")
+        .and_then(Value::as_str)
+        .is_none_or(|query| {
+            "local".contains(&query.to_lowercase()) || "本机工作区".contains(query)
+        });
+    let online = !matches!(
+        args.get("status").and_then(Value::as_str),
+        Some("offline" | "stale")
+    );
+    let include = ids_match && query_matches && online;
+    let offset = tools::number(args.get("offset"), 0);
+    let mut runners = Vec::new();
+    if include && offset == 0 {
+        let mut runner = json!({
+            "client_id":"local","name":"本机工作区","status":"online",
+            "kind":"in_process","capabilities":["project_read","file_read"]
+        });
+        if args.get("include_projects") == Some(&Value::Bool(true)) {
+            let mut filters = Arguments::new();
+            if let Some(offset) = args.get("projects_offset") {
+                filters.insert("offset".into(), offset.clone());
+            }
+            let page = list_projects(db, provider, binding, &filters)?;
+            runner["projects"] = page["projects"].clone();
+            runner["projects_next_offset"] = page["next_offset"].clone();
+        }
+        runners.push(runner);
+    }
+    Ok(json!({
+        "runners":runners,"count":runners.len(),"matched_count":usize::from(include),
+        "offset":offset,"limit":tools::number(args.get("limit"), 100),
+        "has_more":false,"truncated":false
+    }))
+}
+
+fn resolve_workspace(
+    db: &Connection,
+    provider: Provider,
+    binding: &str,
+    args: &Arguments,
+) -> Result<ToolResult, ManagerError> {
+    let mut filters = args.clone();
+    if let Some(path) = filters.remove("path") {
+        let path = path.as_str().unwrap();
+        if project_files::relative(path).is_err() {
+            return Ok(Err(DENIED));
+        }
+        filters.insert("relativeRoot".into(), json!(path.replace('\\', "/")));
+    }
+    let page = list_projects(db, provider, binding, &filters)?;
+    let candidates = &page["projects"];
+    let count = candidates.as_array().unwrap().len();
+    let truncated = page["truncated"] == true;
+    let resolution = match (count, truncated) {
+        (0, _) => "not_found",
+        (1, false) => "resolved",
+        _ => "ambiguous",
+    };
+    Ok(Ok(json!({
+        "resolution":resolution,"source":"project_grants","client_id":"local","connected":true,
+        "matched_count":count,"truncated":truncated,"candidates":candidates,
+        "workspace": if resolution == "resolved" { &candidates[0] } else { &Value::Null }
+    })))
+}
+
+fn project_call(
+    db: &Connection,
+    runtime: &Runtime,
+    handler: Handler,
+    args: &Arguments,
+    project: &mut Option<(String, String)>,
+) -> Result<ToolResult, ManagerError> {
+    let selector = match (args.get("projectId"), args.get("project")) {
+        (Some(id), None) | (None, Some(id)) => id,
+        _ => return Ok(Err(INVALID)),
+    };
+    let Some(id) = selector.as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
+        return Ok(Err(INVALID));
+    };
+    let id = id.to_string();
+    let (provider, binding) = runtime.binding();
+    let grant = db
+        .query_row(
+            "SELECT p.name,p.root,g.relative_root,p.revision
+             FROM project_grants g JOIN projects p ON p.id=g.project_id
+             WHERE g.project_id=?1 AND g.provider=?2 AND g.binding=?3",
+            params![id, provider.name(), binding],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((name, root, scope, grant_revision)) = grant else {
+        return Ok(Err(("denied", "当前连接没有该项目的授权")));
+    };
+    *project = Some((id.clone(), name.clone()));
+    if matches!(handler, Handler::Project) {
+        return Ok(Ok(json!({"projectId":id,"name":name,"relativeRoot":scope})));
+    }
+    let project_root = PathBuf::from(root);
+    let mut directory = project_root.clone();
+    if !scope.is_empty() {
+        directory.push(project_files::relative(&scope)?);
+    }
+    let target = Target {
+        id: &id,
+        root: &directory,
+        project_root: &project_root,
+        scope: &scope,
+        grant_revision,
+        generation: runtime.generation,
+    };
+    let result = match handler {
+        Handler::LegacyRead => {
+            let path = args["path"].as_str().unwrap();
+            if project_files::relative(path).is_err() {
+                Err(DENIED)
+            } else {
+                project_files::read(target.root, path)
+                    .map(|text| json!({"projectId":id,"text":text}))
+                    .map_err(|_| ("failed", "无法读取文件，请检查授权目录、文件类型和大小"))
+            }
+        }
+        Handler::Files(operation) => file_tools::execute(operation, &target, args),
+        Handler::TrackedFiles => git_tools::list_tracked(&target, args),
+        _ => unreachable!(),
+    };
+    Ok(result)
+}
+
+fn audit_outcome(tool: &str, result: &ToolResult) -> (&'static str, Option<&'static str>) {
+    match result {
+        Err((outcome @ ("denied" | "invalid"), message)) => (outcome, Some(message)),
+        Err((_, message)) => ("failed", Some(message)),
+        Ok(value) if tool == "read_files" => {
+            let statuses = value["items"].as_array().unwrap();
+            if statuses.iter().all(|item| item["status"] == "denied") {
+                ("denied", Some("文件路径必须位于授权目录内"))
+            } else if statuses.iter().any(|item| item["status"] != "ok") {
+                ("failed", Some("至少一项文件读取失败或版本已变化"))
+            } else {
+                ("success", None)
+            }
+        }
+        Ok(_) => ("success", None),
+    }
 }
 
 pub(super) fn call(
@@ -207,84 +402,52 @@ pub(super) fn call(
     let started = Instant::now();
     let started_at = chrono::Utc::now().to_rfc3339();
     let (provider, binding) = runtime.binding();
-    let tool = match name {
-        Some(STATUS) => STATUS,
-        Some(LIST) => LIST,
-        Some(PROJECT) => PROJECT,
-        Some(READ) => READ,
-        _ => "unknown",
-    };
-    let empty = serde_json::Map::new();
-    let args = arguments.map_or(Some(&empty), Value::as_object);
+    let mut definition = tools::registry()
+        .iter()
+        .find(|tool| Some(tool.name) == name);
+    let empty = json!({});
+    let mut input = arguments.unwrap_or(&empty);
+    let mut tool = definition.map_or("unknown", |tool| tool.name);
     let mut project = None;
-    let mut result = if tool == STATUS && args.is_some_and(|args| args.is_empty()) {
-        Ok(json!({"status":"ready"}))
-    } else {
-        Err(("invalid", "工具名称或参数无效"))
-    };
+    let mut result = Err(INVALID);
+    if tool == tools::GATEWAY && definition.is_some_and(|tool| tool.accepts(input)) {
+        let target = input["tool"].as_str();
+        input = &input["arguments"];
+        definition = tools::registry()
+            .iter()
+            .find(|tool| Some(tool.name) == target && !matches!(tool.handler, Handler::Gateway));
+        if let Some(target) = definition {
+            tool = target.name;
+        } else {
+            result = Err(DENIED);
+        }
+    }
+    let handler = definition
+        .filter(|tool| tool.accepts(input))
+        .map(|tool| tool.handler);
     let saved = (|| -> Result<(), ManagerError> {
         let mut db = open(&runtime.workspace)?;
         // 读取期间保留事务，撤销与读取按数据库事务顺序生效。
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(args) = args {
-            if tool == LIST && args.is_empty() {
-                let mut stmt = tx.prepare(
-                    "SELECT p.id,p.name,g.relative_root FROM projects p JOIN project_grants g ON g.project_id=p.id
-                     WHERE g.provider=?1 AND g.binding=?2 ORDER BY p.name COLLATE NOCASE, p.id",
-                )?;
-                let items = stmt
-                    .query_map(params![provider.name(), binding], |row| {
-                        Ok(json!({
-                            "projectId":row.get::<_, String>(0)?,"name":row.get::<_, String>(1)?,
-                            "relativeRoot":row.get::<_, String>(2)?
-                        }))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                result = Ok(json!({"projects":items}));
-            } else if matches!(tool, PROJECT | READ)
-                && args.len() == if tool == READ { 2 } else { 1 }
-            {
-                let id = args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .and_then(|id| Uuid::parse_str(id).ok());
-                let relative_path = args.get("path").and_then(Value::as_str);
-                if let Some(id) = id.filter(|_| tool == PROJECT || relative_path.is_some()) {
-                    let id = id.to_string();
-                    let grant = tx.query_row(
-                        "SELECT p.name,p.root,g.relative_root FROM project_grants g JOIN projects p ON p.id=g.project_id
-                         WHERE g.project_id=?1 AND g.provider=?2 AND g.binding=?3",
-                        params![id, provider.name(), binding],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
-                    ).optional()?;
-                    result = Err(("denied", "当前连接没有该项目的授权"));
-                    if let Some((name, root, scope)) = grant {
-                        project = Some((id.clone(), name.clone()));
-                        result = if let Some(path) = relative_path {
-                            let mut directory = PathBuf::from(root);
-                            if !scope.is_empty() {
-                                directory.push(project_files::relative(&scope)?);
-                            }
-                            if project_files::relative(path).is_err() {
-                                Err(("denied", "文件路径必须位于授权目录内"))
-                            } else {
-                                project_files::read(&directory, path)
-                                    .map(|text| json!({"projectId":id,"text":text}))
-                                    .map_err(|_| {
-                                        ("failed", "无法读取文件，请检查授权目录、文件类型和大小")
-                                    })
-                            }
-                        } else {
-                            Ok(json!({"projectId":id,"name":name,"relativeRoot":scope}))
-                        };
-                    }
+        if let Some(handler) = handler {
+            let args = input.as_object().unwrap();
+            match handler {
+                Handler::Status => result = Ok(json!({"status":"ready"})),
+                Handler::Gateway => {}
+                Handler::Projects => result = Ok(list_projects(&tx, provider, binding, args)?),
+                Handler::Runners => result = Ok(list_runners(&tx, provider, binding, args)?),
+                Handler::Resolve => result = resolve_workspace(&tx, provider, binding, args)?,
+                Handler::Directory => result = tools::directory(args, false),
+                Handler::Manifest => result = tools::directory(args, true),
+                Handler::Project
+                | Handler::LegacyRead
+                | Handler::Files(_)
+                | Handler::TrackedFiles => {
+                    result = project_call(&tx, runtime, handler, args, &mut project)?;
                 }
             }
         }
-        let (outcome, summary) = match &result {
-            Ok(_) => ("success", None),
-            Err((outcome, message)) => (*outcome, Some(*message)),
-        };
+        let (outcome, summary) = audit_outcome(tool, &result);
         tx.execute(
             "INSERT INTO activity (id,started_at,duration_ms,provider,generation,client_id,tool,project_id,project_name,outcome,summary)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -302,12 +465,15 @@ pub(super) fn call(
     let mut state = runtime.state.lock().unwrap();
     if saved.is_err() {
         state.activity_error = true;
-        if tool != STATUS {
+        if matches!(handler, Some(Handler::Status)) {
+            result = Ok(json!({"status":"ready"}));
+        } else {
             result = Err(("failed", "项目权限或活动记录暂时不可用"));
         }
     }
     if matches!(provider, Provider::Gemini) {
-        let detail = result.as_ref().err().map(|(outcome, _)| *outcome);
+        let (outcome, _) = audit_outcome(tool, &result);
+        let detail = (outcome != "success").then_some(outcome);
         state.record("tool", Some(200), detail);
     }
     match result {

@@ -1,11 +1,14 @@
 mod config;
 #[cfg(windows)]
 mod connector_files;
+mod file_tools;
+mod git_tools;
 mod http;
 mod oauth;
 mod project_files;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod tunnel;
 mod workspace;
 

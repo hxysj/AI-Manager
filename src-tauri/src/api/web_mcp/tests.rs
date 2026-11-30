@@ -150,6 +150,207 @@ fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
 }
 
 #[test]
+fn project_tools_share_the_manifest_grant_and_audit() {
+    let fixture = WorkspaceFixture::new();
+    let root = fixture.0.join("project");
+    let docs = root.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(root.join("private.txt"), "marker-private").unwrap();
+    let guide = docs.join("guide.txt");
+    std::fs::write(&guide, "first\nmarker-public\nthird\n").unwrap();
+    std::fs::write(docs.join("artifact.bin"), [1, 2, 3]).unwrap();
+    let runtime = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+    let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
+    let registered = admin("register-project", json!({"path":root})).unwrap();
+    let project = &registered["id"];
+    let call =
+        |name, arguments| workspace::call(&runtime, Some("client"), Some(name), Some(&arguments));
+    let read = |item| call("read_files", json!({"project":project,"items":[item]}));
+    let gateway = |tool, arguments| {
+        call(
+            "call_runtime_tool",
+            json!({"tool":tool,"arguments":arguments}),
+        )
+    };
+
+    let manifest = call("read_tool_manifest", json!({"tool_name":"read_files"}));
+    let listed = workspace::definitions();
+    let descriptor = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "read_files")
+        .unwrap();
+    assert_eq!(
+        manifest["structuredContent"]["tool"]["inputSchema"],
+        descriptor["inputSchema"]
+    );
+    assert_eq!(
+        manifest["structuredContent"]["tool"]["outputSchema"],
+        descriptor["outputSchema"]
+    );
+    let item = json!({"path":"guide.txt","limit":1});
+    assert_eq!(read(item.clone())["isError"], true);
+    assert_eq!(
+        gateway("read_files", json!({"project":project,"items":[item]}))["isError"],
+        true
+    );
+    assert_eq!(gateway("call_runtime_tool", json!({}))["isError"], true);
+    assert_eq!(gateway("run_shell", json!({}))["isError"], true);
+
+    let grant = |revision, scope| {
+        admin(
+        "set-project-grant",
+        json!({"projectId":project,"expectedRevision":revision,"provider":"gemini","relativeRoot":scope}),
+    )
+    .unwrap()
+    };
+    let resolve = || {
+        call(
+            "resolve_workspace",
+            json!({"client_id":"local","path":"docs"}),
+        )
+    };
+    assert_eq!(resolve()["structuredContent"]["resolution"], "not_found");
+    grant(1, json!("docs"));
+    assert_eq!(
+        resolve()["structuredContent"]["workspace"]["projectId"],
+        *project
+    );
+    let runners = call("list_runners", json!({"include_projects":true}));
+    assert_eq!(
+        runners["structuredContent"]["runners"][0]["projects"][0]["projectId"],
+        *project
+    );
+    assert_eq!(
+        read(json!({"path":"guide.txt","unexpected":true}))["isError"],
+        true
+    );
+    let page = read(item);
+    let entry = &page["structuredContent"]["items"][0];
+    assert_eq!(entry["text"], "first\n");
+    assert_eq!(entry["next_line"], 2);
+    let versioned = json!({"path":"guide.txt","start_line":2,"limit":1,"expected_read_revision":entry["read_revision"]});
+    assert_eq!(
+        read(versioned.clone())["structuredContent"]["items"][0]["text"],
+        "marker-public\n"
+    );
+    assert_eq!(
+        read(json!({"path":"../private.txt"}))["structuredContent"]["items"][0]["status"],
+        "denied"
+    );
+    let result = call(
+        "search_project_texts",
+        json!({"project":project,"queries":[{"pattern":"marker","pattern_mode":"literal"}]}),
+    );
+    assert_eq!(result["structuredContent"]["results"][0]["count"], 1);
+    assert_eq!(
+        result["structuredContent"]["results"][0]["matches"][0]["path"],
+        "guide.txt"
+    );
+    let page = call("list_project_files", json!({"project":project,"limit":1}));
+    assert_eq!(
+        page["structuredContent"]["entries"][0]["path"],
+        "artifact.bin"
+    );
+    assert_eq!(page["structuredContent"]["next_offset"], 1);
+    let metadata = call(
+        "read_project_artifact_metadata",
+        json!({"project":project,"path":"artifact.bin"}),
+    );
+    let digest = &metadata["structuredContent"]["sha256"];
+    let chunk = || {
+        call(
+            "read_project_artifact_chunk",
+            json!({"project":project,"path":"artifact.bin","offset":1,"length":1,"expected_sha256":digest}),
+        )
+    };
+    assert_eq!(chunk()["structuredContent"]["content_base64"], "Ag==");
+    assert_eq!(chunk()["structuredContent"]["next_offset"], 2);
+    std::fs::write(docs.join("artifact.bin"), [1, 4, 3]).unwrap();
+    assert_eq!(chunk()["isError"], true);
+    std::fs::write(&guide, "replacement\n").unwrap();
+    let stale = read(versioned);
+    assert_eq!(stale["structuredContent"]["items"][0]["status"], "stale");
+    assert!(stale["structuredContent"]["items"][0].get("text").is_none());
+    let through_gateway = gateway(
+        "read_files",
+        json!({"project":project,"items":[{"path":"guide.txt"}]}),
+    );
+    assert_eq!(
+        through_gateway["structuredContent"]["items"][0]["text"],
+        "replacement\n"
+    );
+    grant(2, Value::Null);
+    assert_eq!(read(json!({"path":"guide.txt"}))["isError"], true);
+    assert_eq!(resolve()["structuredContent"]["resolution"], "not_found");
+    let activity = admin("activity", Value::Null).unwrap();
+    let entries = activity["items"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["tool"] == "read_files"
+        && entry["outcome"] == "success"
+        && entry["projectId"] == *project));
+    assert!(entries.iter().any(|entry| entry["tool"] == "read_files"
+        && entry["outcome"] == "denied"
+        && entry["projectId"] == *project));
+    assert!(!activity.to_string().contains("replacement"));
+}
+
+#[test]
+fn git_index_listing_filters_before_applying_the_page() {
+    use sha1::{Digest, Sha1};
+
+    let fixture = WorkspaceFixture::new();
+    let root = fixture.0.join("project");
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let mut index = b"DIRC".to_vec();
+    index.extend(2u32.to_be_bytes());
+    index.extend(4u32.to_be_bytes());
+    for path in [
+        "docs-old/private.txt",
+        "docs/a.txt",
+        "docs/b.txt",
+        "private.txt",
+    ] {
+        let start = index.len();
+        index.extend([0; 60]);
+        index.extend((path.len() as u16).to_be_bytes());
+        index.extend(path.as_bytes());
+        index.push(0);
+        index.resize(start + (index.len() - start).next_multiple_of(8), 0);
+    }
+    let checksum = Sha1::digest(&index);
+    index.extend_from_slice(&checksum);
+    std::fs::write(root.join(".git/index"), index).unwrap();
+    let runtime = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+    let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
+    let registered = admin("register-project", json!({"path":root})).unwrap();
+    let project = &registered["id"];
+    admin(
+        "set-project-grant",
+        json!({
+            "projectId":project,"expectedRevision":1,"provider":"gemini","relativeRoot":"docs"
+        }),
+    )
+    .unwrap();
+    let list = |offset| {
+        workspace::call(
+            &runtime,
+            Some("client"),
+            Some("list_project_tracked_files"),
+            Some(&json!({"project":project,"limit":1,"offset":offset})),
+        )
+    };
+    let first = list(0);
+    assert_eq!(first["structuredContent"]["entries"], json!(["a.txt"]));
+    assert_eq!(first["structuredContent"]["total_entries"], 2);
+    assert_eq!(first["structuredContent"]["next_offset"], 1);
+    let second = list(1);
+    assert_eq!(second["structuredContent"]["entries"], json!(["b.txt"]));
+    assert_eq!(second["structuredContent"]["next_offset"], Value::Null);
+}
+
+#[test]
 #[ignore = "需要公网连接，会按需准备 cloudflared 并临时创建 Quick Tunnel"]
 fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
     tokio::runtime::Builder::new_current_thread()
@@ -241,7 +442,17 @@ fn private_mcp_requires_credentials_and_supports_both_handshakes() {
         assert_eq!(authenticated(request).send().await.unwrap().status(), StatusCode::ACCEPTED);
         let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
         let result: Value = authenticated(request).send().await.unwrap().json().await.unwrap();
-        assert_eq!(result["result"]["tools"][0]["name"], "get_runtime_status");
+        let advertised = result["result"]["tools"].as_array().unwrap();
+        for name in ["get_runtime_status", "list_project_files", "search_project_texts", "read_tool_manifest"] {
+            assert!(advertised.iter().any(|tool| tool["name"] == name), "缺少工具 {name}");
+        }
+        let request = json!({"jsonrpc":"2.0","id":"list-modern","method":"tools/list","params":{
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}
+        }});
+        let modern: Value = authenticated(request)
+            .header("Mcp-Protocol-Version", "2026-07-28").header("Mcp-Method", "tools/list")
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(modern["result"]["tools"], result["result"]["tools"]);
         let request = json!({"jsonrpc":"2.0","id":3,"method":"server/discover","params":{"_meta":{
             "io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}
         }}});
