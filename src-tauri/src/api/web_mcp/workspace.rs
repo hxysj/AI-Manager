@@ -113,14 +113,28 @@ pub(super) fn admin(
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| error("项目名称无法读取"))?;
             let root = root.to_str().ok_or_else(|| error("项目路径无法保存"))?;
-            db.execute(
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let new_id = Uuid::new_v4().to_string();
+            let inserted = tx.execute(
                 "INSERT INTO projects (id,name,root) VALUES (?1,?2,?3) ON CONFLICT(root) DO NOTHING",
-                params![Uuid::new_v4().to_string(), name, root],
+                params![new_id, name, root],
             )?;
-            let id: String =
-                db.query_row("SELECT id FROM projects WHERE root=?1", [root], |row| {
+            let id = if inserted == 1 {
+                // 仅在首次注册时授予项目根目录的读写权限，重复注册保留已有授权。
+                tx.execute(
+                    "INSERT INTO project_grants (project_id,provider,binding,relative_root,allow_write)
+                     SELECT ?1,'gemini',?2,'',1
+                     UNION ALL
+                     SELECT ?1,'chatgpt',?3,'',1 WHERE ?3 IS NOT NULL",
+                    params![new_id, gemini_identity, tunnel_id],
+                )?;
+                new_id
+            } else {
+                tx.query_row("SELECT id FROM projects WHERE root=?1", [root], |row| {
                     row.get(0)
-                })?;
+                })?
+            };
+            tx.commit()?;
             Ok(json!({"id":id}))
         }
         "open-project-terminal" => {

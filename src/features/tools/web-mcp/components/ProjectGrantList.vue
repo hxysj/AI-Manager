@@ -31,12 +31,7 @@
           class="mcp-grant-form"
           :aria-label="`${item.name} 项目授权`"
           @submit.prevent="
-            $emit(
-              'save-grant',
-              item.id,
-              grantRoots[item.id].trim(),
-              grantWrites[item.id]
-            )
+            $emit('save-grant', item.id, grantRoots[item.id].trim())
           "
         >
           <div class="mcp-grant-head">
@@ -86,20 +81,6 @@
               撤销
             </button>
           </div>
-          <label class="mcp-grant-write">
-            <input
-              type="checkbox"
-              :checked="grantWrites[item.id]"
-              :disabled="grantDisabled(item.id)"
-              @change="
-                grantWrites = {
-                  ...grantWrites,
-                  [item.id]: $event.target.checked
-                }
-              "
-            />
-            允许创建目录、修改和删除文件
-          </label>
           <p v-if="item.id === 'chatgpt' && !hasChatgptTunnel" class="mcp-hint">
             先保存 ChatGPT 的 Tunnel ID 和 Runtime API Key。
           </p>
@@ -138,7 +119,6 @@ const props = defineProps({
   busy: { type: Boolean, required: true }
 })
 const grantRoots = defineModel("grantRoots", { type: Object, required: true })
-const grantWrites = defineModel("grantWrites", { type: Object, required: true })
 defineEmits(["toggle", "save-grant", "open-terminal", "unregister"])
 
 // 区分未授权和空字符串授权，空字符串表示整个项目。
@@ -238,18 +218,6 @@ function grantDisabled(provider) {
       padding: 0 10px 10px;
 
       .mcp-grant-form {
-        .mcp-grant-write {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          width: fit-content;
-          font-size: 12px;
-
-          input {
-            margin: 0;
-          }
-        }
-
         display: flex;
         flex-direction: column;
         gap: 8px;

@@ -316,27 +316,6 @@
             </button>
           </div>
 
-          <details
-            v-if="item.id === 'gemini' && diagnostics.length"
-            class="mcp-provider-row mcp-advanced"
-          >
-            <summary class="mcp-field-label">连接诊断</summary>
-            <ul class="mcp-diagnostics">
-              <li
-                v-for="entry in diagnostics"
-                :key="entry.key"
-                class="mcp-diagnostic"
-              >
-                <span>{{ entry.label }}</span>
-                <span v-if="entry.status">{{ `HTTP ${entry.status}` }}</span>
-                <span v-if="entry.detail">{{
-                  diagnosticDetails[entry.detail] || entry.detail
-                }}</span>
-                <time :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
-              </li>
-            </ul>
-          </details>
-
           <footer class="mcp-provider-row mcp-observations">
             <span class="mcp-observation"
               ><Clock3 :size="16" class="mcp-label-icon" aria-hidden="true" />
@@ -357,6 +336,15 @@
               已授权项目：
               <span class="mcp-value">{{ grantCounts[item.id] }} 个</span></span
             >
+            <button
+              v-if="item.id === 'gemini'"
+              class="mcp-button"
+              type="button"
+              aria-haspopup="dialog"
+              @click="diagnosticsOpen = true"
+            >
+              <Activity :size="14" aria-hidden="true" /> 连接诊断
+            </button>
           </footer>
         </section>
       </div>
@@ -378,8 +366,8 @@
             </button>
           </header>
           <p class="mcp-hint">
-            同一项目可同时授权给 ChatGPT 和
-            Gemini。两端各自设置目录范围和写入权限，子目录留空时授权整个项目。
+            新注册的项目默认向 Gemini 和已配置隧道的 ChatGPT
+            开放整个项目的读写权限。展开项目可调整授权范围或撤销授权。
           </p>
           <p v-if="!projects.length" class="mcp-empty-projects">
             尚未注册项目。
@@ -387,7 +375,6 @@
           <ProjectGrantList
             v-else
             v-model:grant-roots="grantRoots"
-            v-model:grant-writes="grantWrites"
             :projects="projects"
             :providers="providers"
             :selected-id="projectId"
@@ -462,6 +449,33 @@
     <p v-else-if="!error" class="mcp-message mcp-hint" role="status">
       正在读取连接状态…
     </p>
+    <BaseModal
+      v-if="diagnosticsOpen"
+      class="mcp-diagnostics-modal"
+      title="Gemini 连接诊断"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Gemini 连接诊断"
+      @close="diagnosticsOpen = false"
+    >
+      <p v-if="!diagnostics.length" class="mcp-hint" role="status">
+        暂无连接诊断记录。
+      </p>
+      <ul v-else class="mcp-diagnostics">
+        <li
+          v-for="entry in diagnostics"
+          :key="entry.key"
+          class="mcp-diagnostic"
+        >
+          <span>{{ entry.label }}</span>
+          <span v-if="entry.status">{{ `HTTP ${entry.status}` }}</span>
+          <span v-if="entry.detail">{{
+            diagnosticDetails[entry.detail] || entry.detail
+          }}</span>
+          <time :datetime="entry.at">{{ formatDateTime(entry.at) }}</time>
+        </li>
+      </ul>
+    </BaseModal>
   </main>
 </template>
 
@@ -480,6 +494,7 @@ import {
 import { request } from "@/api/request"
 import { systemApi } from "@/api"
 import AiIcon from "@/components/AiIcon.vue"
+import BaseModal from "@/components/BaseModal.vue"
 import ProjectGrantList from "@/features/tools/web-mcp/components/ProjectGrantList.vue"
 import { formatDateTime } from "@/utils/formatters"
 import { createMessage } from "@/utils/message"
@@ -531,6 +546,8 @@ const geminiDirty = computed(() => {
 const manualClient = computed(() => state.value?.gemini.manualClient)
 const redirectUri = ref("")
 const clientSecret = ref("")
+// 弹窗复用状态轮询获取的诊断记录。
+const diagnosticsOpen = ref(false)
 const diagnosticLabels = {
   ingress: "公网转发",
   resourceMetadata: "资源发现",
@@ -590,7 +607,6 @@ const grantCounts = computed(() =>
   )
 )
 const grantRoots = ref({ chatgpt: "", gemini: "" })
-const grantWrites = ref({ chatgpt: false, gemini: false })
 const activity = ref([])
 const nextActivity = ref(null)
 const loadingActivity = ref(false)
@@ -707,19 +723,13 @@ async function loadProjects({ selectId, resetProvider } = {}) {
   }
   // 只同步发生变化的授权，保留另一端的编辑。
   for (const { id } of providers) {
-    if (
-      id === resetProvider ||
-      previous?.[id] !== selectedProject.value?.[id] ||
-      previous?.allowWrite?.[id] !== selectedProject.value?.allowWrite?.[id]
-    )
+    if (id === resetProvider || previous?.[id] !== selectedProject.value?.[id])
       syncGrant(id)
   }
 }
 
 function syncGrant(provider) {
   grantRoots.value[provider] = selectedProject.value?.[provider] ?? ""
-  grantWrites.value[provider] =
-    selectedProject.value?.allowWrite?.[provider] ?? false
 }
 
 function syncGrants() {
@@ -744,7 +754,8 @@ async function registerProject() {
   }
 }
 
-function saveGrant(provider, relativeRoot, allowWrite = false) {
+// 保存目录授权时启用读写，撤销时移除该端授权。
+function saveGrant(provider, relativeRoot) {
   const project = selectedProject.value
   if (!project) return
   return run(
@@ -756,7 +767,7 @@ function saveGrant(provider, relativeRoot, allowWrite = false) {
       tunnelId: state.value.chatgptConfig.tunnelId,
       geminiIdentity: state.value.geminiConfig.identity,
       relativeRoot,
-      allowWrite
+      allowWrite: relativeRoot !== null
     },
     () => loadProjects({ resetProvider: provider })
   )
@@ -950,6 +961,29 @@ onBeforeUnmount(() => {
     color: var(--color-text-muted);
     font-size: var(--font-size-sm);
     line-height: 1.55;
+  }
+
+  .mcp-diagnostics-modal {
+    :deep(.base-modal__panel) {
+      width: min(600px, 100%);
+    }
+
+    .mcp-diagnostics {
+      margin: 0;
+      padding: 0;
+      overflow: auto;
+      list-style: none;
+
+      .mcp-diagnostic {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        padding: 5px 0;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        overflow-wrap: anywhere;
+      }
+    }
   }
 
   .mcp-message {
@@ -1166,23 +1200,8 @@ onBeforeUnmount(() => {
         }
 
         .mcp-credentials,
-        .mcp-endpoint,
-        .mcp-diagnostics {
+        .mcp-endpoint {
           margin: 10px 0 0;
-        }
-
-        .mcp-diagnostics {
-          padding: 0;
-          list-style: none;
-
-          .mcp-diagnostic {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 4px 12px;
-            padding: 5px 0;
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-          }
         }
       }
 

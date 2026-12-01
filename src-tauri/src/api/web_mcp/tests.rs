@@ -81,14 +81,13 @@ fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
     );
     let id = &registered["id"];
     let projects = |runtime| workspace::call(runtime, None, Some(workspace::LIST), None);
-    assert_eq!(
-        projects(&gemini)["structuredContent"]["projects"],
-        json!([])
-    );
-    assert_eq!(
-        projects(&chatgpt)["structuredContent"]["projects"],
-        json!([])
-    );
+    for runtime in [&gemini, &chatgpt] {
+        let listed = projects(runtime);
+        let grant = &listed["structuredContent"]["projects"][0];
+        assert_eq!(grant["projectId"], *id);
+        assert_eq!(grant["relativeRoot"], "");
+        assert_eq!(grant["allowWrite"], true);
+    }
     let edit = |provider, revision, scope: Value| {
         admin(
             "set-project-grant",
@@ -136,6 +135,10 @@ fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
     );
     assert_eq!(read(&other_tunnel, "private.txt")["isError"], true);
     edit("gemini", 3, Value::Null).unwrap();
+    assert_eq!(
+        admin("register-project", json!({"path":project})).unwrap(),
+        registered
+    );
     assert_eq!(read(&gemini, "guide.txt")["isError"], true);
     admin(
         "unregister-project",
@@ -174,6 +177,10 @@ fn project_tools_share_the_manifest_grant_and_audit() {
     let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
     let registered = admin("register-project", json!({"path":root})).unwrap();
     let project = &registered["id"];
+    let defaults = admin("projects", Value::Null).unwrap();
+    assert_eq!(defaults[0]["chatgpt"], Value::Null);
+    assert_eq!(defaults[0]["gemini"], "");
+    assert_eq!(defaults[0]["allowWrite"]["gemini"], true);
     let call =
         |name, arguments| workspace::call(&runtime, Some("client"), Some(name), Some(&arguments));
     let read = |item| call("read_files", json!({"project":project,"items":[item]}));
@@ -200,6 +207,14 @@ fn project_tools_share_the_manifest_grant_and_audit() {
         manifest["structuredContent"]["tool"]["outputSchema"],
         descriptor["outputSchema"]
     );
+    let grant = |revision, scope| {
+        admin(
+        "set-project-grant",
+        json!({"projectId":project,"expectedRevision":revision,"provider":"gemini","relativeRoot":scope}),
+    )
+    .unwrap()
+    };
+    grant(1, Value::Null);
     let item = json!({"path":"guide.txt","limit":1});
     assert_eq!(read(item.clone())["isError"], true);
     assert_eq!(
@@ -209,13 +224,6 @@ fn project_tools_share_the_manifest_grant_and_audit() {
     assert_eq!(gateway("call_runtime_tool", json!({}))["isError"], true);
     assert_eq!(gateway("run_shell", json!({}))["isError"], true);
 
-    let grant = |revision, scope| {
-        admin(
-        "set-project-grant",
-        json!({"projectId":project,"expectedRevision":revision,"provider":"gemini","relativeRoot":scope}),
-    )
-    .unwrap()
-    };
     let resolve = || {
         call(
             "resolve_workspace",
@@ -223,7 +231,7 @@ fn project_tools_share_the_manifest_grant_and_audit() {
         )
     };
     assert_eq!(resolve()["structuredContent"]["resolution"], "not_found");
-    grant(1, json!("docs"));
+    grant(2, json!("docs"));
     assert_eq!(
         resolve()["structuredContent"]["workspace"]["projectId"],
         *project
@@ -292,7 +300,7 @@ fn project_tools_share_the_manifest_grant_and_audit() {
         through_gateway["structuredContent"]["items"][0]["text"],
         "replacement\n"
     );
-    grant(2, Value::Null);
+    grant(3, Value::Null);
     assert_eq!(read(json!({"path":"guide.txt"}))["isError"], true);
     assert_eq!(resolve()["structuredContent"]["resolution"], "not_found");
     let activity = admin("activity", Value::Null).unwrap();

@@ -295,13 +295,15 @@ impl WebMcp {
             | "unregister-project"
             | "open-project-terminal"
             | "activity" => {
-                let profile = if action == "set-project-grant" || action == "projects" {
+                let uses_grants =
+                    matches!(action, "projects" | "register-project" | "set-project-grant");
+                let profile = if uses_grants {
                     config::read(paths)?
                 } else {
                     None
                 };
                 let storage = config::directory(paths).join("workspace.sqlite");
-                let named = if matches!(action, "projects" | "set-project-grant") {
+                let named = if uses_grants {
                     config::read_gemini(paths)?.named.map(|named| named.id)
                 } else {
                     None
