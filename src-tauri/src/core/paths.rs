@@ -86,6 +86,14 @@ pub struct PublicPaths {
     pub sessions_dir: String,
     pub session_recycle_dir: String,
     pub storage_dir: String,
+    #[serde(default)]
+    pub antigravity_config_directories: Vec<AntigravityConfigDirectory>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AntigravityConfigDirectory {
+    pub label: String,
+    pub path: String,
 }
 
 pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
@@ -194,6 +202,7 @@ pub async fn ensure_app_directories(paths: &AppPaths) -> Result<(), std::io::Err
 }
 
 pub fn public_paths(paths: &AppPaths) -> PublicPaths {
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
     PublicPaths {
         workspace_root: paths.workspace_root.clone(),
         skills_dir: paths.skills_dir.clone(),
@@ -203,7 +212,46 @@ pub fn public_paths(paths: &AppPaths) -> PublicPaths {
         sessions_dir: paths.sessions_dir.clone(),
         session_recycle_dir: paths.session_recycle_dir.clone(),
         storage_dir: paths.storage_dir.clone(),
+        antigravity_config_directories: antigravity_config_directories(
+            &home_path(),
+            app_data.as_deref(),
+        ),
     }
+}
+
+fn antigravity_config_directories(
+    home: &Path,
+    app_data: Option<&Path>,
+) -> Vec<AntigravityConfigDirectory> {
+    // 只展示本机已存在的用户设置和共享 MCP 配置目录。
+    let mut directories = Vec::new();
+    if let Some(app_data) = app_data.filter(|path| path.is_absolute()) {
+        for name in ["Antigravity", "Antigravity IDE"] {
+            let path = app_data.join(name).join("User");
+            if path.is_dir() {
+                directories.push(AntigravityConfigDirectory {
+                    label: format!("{name} 用户设置"),
+                    path: path_text(path),
+                });
+            }
+        }
+    }
+    if home.is_absolute() {
+        let gemini = home.join(".gemini");
+        for (folder, file, label) in [
+            ("config", "mcp_config.json", "共享 MCP 配置"),
+            ("antigravity-cli", "settings.json", "Antigravity CLI 用户设置"),
+        ] {
+            let path = gemini.join(folder);
+            if path.join(file).is_file() {
+                directories.push(AntigravityConfigDirectory {
+                    label: label.into(),
+                    path: path_text(path),
+                });
+            }
+        }
+    }
+    directories
 }
 
 pub fn portable_home_prefix() -> PathBuf {
@@ -227,8 +275,36 @@ pub fn path_text(path: impl AsRef<Path>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_app_paths;
+    use super::{antigravity_config_directories, path_text, resolve_app_paths};
     use std::path::Path;
+
+    #[test]
+    fn detects_antigravity_configuration_directories() {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let root = temp.join(format!("ai-manager-antigravity-paths-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let roaming = root.join("roaming");
+        let desktop = roaming.join("Antigravity").join("User");
+        let gemini = home.join(".gemini");
+        let mcp = gemini.join("config");
+        let cli = gemini.join("antigravity-cli");
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::create_dir_all(&mcp).unwrap();
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(mcp.join("mcp_config.json"), "{}").unwrap();
+
+        let paths = antigravity_config_directories(&home, Some(&roaming));
+        assert_eq!(
+            paths.iter().map(|item| item.path.clone()).collect::<Vec<_>>(),
+            [path_text(&desktop), path_text(&mcp)]
+        );
+
+        std::fs::write(cli.join("settings.json"), "{}").unwrap();
+        let paths = antigravity_config_directories(&home, Some(&roaming));
+        assert_eq!(paths.last().unwrap().path, path_text(cli));
+        assert_eq!(root.canonicalize().unwrap().parent(), Some(temp.as_path()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn resolves_lan_share_paths_under_workspace() {

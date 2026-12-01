@@ -228,6 +228,9 @@
         <SettingsView
           v-else-if="activeView === 'settings'"
           :app-settings="state.appSettings"
+          :antigravity-config-directories="
+            state.paths?.antigravityConfigDirectories
+          "
           :cli-targets="state.cliTargets"
           :providers="state.providers"
           :codex-accounts="state.codexAccounts"

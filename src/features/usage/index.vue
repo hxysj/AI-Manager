@@ -166,9 +166,17 @@
         >
           <TokenCount :value="summary.cacheReadTokens" />
         </span>
-        <small class="usage-metric-note"
-          >命中率 {{ formatPercent(summary.cacheHitRate) }}</small
+        <small
+          class="usage-metric-note"
+          :title="summaryCoverage('cacheHitRate')"
         >
+          {{
+            summary.unknownFields?.cacheHitRate && summary.cacheHitRate !== null
+              ? "已知命中率"
+              : "命中率"
+          }}
+          {{ formatPercent(summary.cacheHitRate) }}
+        </small>
       </article>
       <article
         class="usage-view__metric"
@@ -384,11 +392,49 @@
               "
               >{{ item.model || "未识别模型" }}</span
             >
-            <span><TokenCount :value="normalizeInput(item)" /></span>
-            <span><TokenCount :value="item.outputTokens" /></span>
-            <span><TokenCount :value="item.cacheReadTokens" /></span>
-            <span><TokenCount :value="actualTokens(item)" /></span>
-            <span>{{ formatCost(item.totalCostUsd) }}</span>
+            <span
+              :title="
+                normalizeInput(item) === null
+                  ? usageMissingReason(item)
+                  : undefined
+              "
+            >
+              <TokenCount :value="normalizeInput(item)" />
+            </span>
+            <span
+              :title="
+                item.outputTokens === null
+                  ? usageMissingReason(item)
+                  : undefined
+              "
+            >
+              <TokenCount :value="item.outputTokens" />
+            </span>
+            <span
+              :title="
+                item.cacheReadTokens === null
+                  ? usageMissingReason(item)
+                  : undefined
+              "
+            >
+              <TokenCount :value="item.cacheReadTokens" />
+            </span>
+            <span
+              :title="
+                actualTokens(item) === null
+                  ? usageMissingReason(item)
+                  : undefined
+              "
+            >
+              <TokenCount :value="actualTokens(item)" />
+            </span>
+            <span :title="costMissingLabel(item) || undefined">
+              {{
+                item.totalCostUsd === null
+                  ? costMissingLabel(item) || "未知"
+                  : formatCost(item.totalCostUsd)
+              }}
+            </span>
           </div>
         </div>
         <div class="usage-view__pager">
@@ -852,7 +898,10 @@ const usageLogCsvColumns = [
   ["输出", (item) => item.outputTokens],
   ["缓存", (item) => item.cacheReadTokens],
   ["总量", (item) => actualTokens(item)],
-  ["费用", (item) => formatCost(item.totalCostUsd)]
+  // 数值列保留空值和原始金额，币种单列，方便表格筛选和求和。
+  ["费用", (item) => costInDisplayCurrency(item.totalCostUsd)],
+  ["费用币种", () => displayCurrency.value],
+  ["费用缺失原因", (item) => costMissingLabel(item)]
 ]
 const defaultDateTimeRange = [
   new Date(2000, 0, 1, 0, 0, 0),
@@ -2723,7 +2772,28 @@ function resizeCharts() {
 // 保留现有统计卡片，通过提示说明缺失用量，避免把已知小计误认为完整总量。
 function summaryCoverage(field) {
   const count = summary.value.unknownFields?.[field] || 0
+  if (field === "cacheHitRate" && count) {
+    return `仅按同时记录了输入和缓存的请求计算，有 ${count} 次请求缺少数据。`
+  }
   return count ? `汇总已记录的数值；另有 ${count} 次请求的该项数据未知。` : ""
+}
+
+function usageMissingReason(item) {
+  // 请求状态用于解释缺失用量，避免把失败或取消视为零消耗。
+  if (item.state === "failed") return "请求失败，未获取完整用量"
+  if (item.state === "cancelled") return "请求已取消，未获取完整用量"
+  return "网关未获取完整用量"
+}
+
+function costMissingLabel(item) {
+  if (item.totalCostUsd !== null) return ""
+  return (
+    {
+      "missing-usage": "缺少用量",
+      "missing-price-fields": "单价不全",
+      "missing-model-price": "未配置价格"
+    }[item.costMissingReason] || ""
+  )
 }
 
 function normalizeInput(item) {
@@ -2758,12 +2828,16 @@ function formatPercent(value) {
   return `${(Number(value || 0) * 100).toFixed(1)}%`
 }
 
+function costInDisplayCurrency(value) {
+  if (value == null) return null
+  return displayCurrency.value === "CNY"
+    ? Number(value) * exchangeRate.value
+    : Number(value)
+}
+
 function formatCost(value) {
   if (value === null) return "未知"
-  const cost =
-    displayCurrency.value === "CNY"
-      ? Number(value || 0) * exchangeRate.value
-      : Number(value || 0)
+  const cost = costInDisplayCurrency(value)
   const symbol = displayCurrency.value === "CNY" ? "￥" : "$"
 
   if (!cost) {

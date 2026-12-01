@@ -949,9 +949,9 @@ onBeforeUnmount(() => {
     }
   }
   .screenshot-history {
-    display: flex;
-    flex-wrap: wrap;
-    align-content: flex-start;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    align-content: start;
     gap: 14px;
     overflow-y: auto;
     flex: 1;
@@ -960,7 +960,6 @@ onBeforeUnmount(() => {
     .screenshot-card {
       display: flex;
       flex-direction: column;
-      width: 240px;
       height: 225px;
       border: 1px solid var(--color-line);
       border-radius: 10px;

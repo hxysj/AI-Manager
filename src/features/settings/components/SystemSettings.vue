@@ -337,6 +337,9 @@ async function saveSetting(key, value, toolId = "") {
 
 <style scoped lang="less">
 .system-settings {
+  --system-settings-blue: #2563eb;
+  --system-settings-blue-soft: #eff6ff;
+
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -375,8 +378,8 @@ async function saveSetting(key, value, toolId = "") {
           align-items: center;
           justify-content: center;
           border-radius: 14px;
-          background: var(--color-primary-soft);
-          color: var(--color-primary);
+          background: var(--system-settings-blue-soft);
+          color: var(--system-settings-blue);
         }
 
         .system-settings-text {
@@ -414,7 +417,7 @@ async function saveSetting(key, value, toolId = "") {
               border: 0;
               border-radius: 4px;
               background: transparent;
-              color: var(--color-primary);
+              color: var(--system-settings-blue);
               cursor: pointer;
             }
           }
@@ -452,7 +455,7 @@ async function saveSetting(key, value, toolId = "") {
           }
 
           &.system-settings-switch--active {
-            background: var(--color-primary);
+            background: var(--system-settings-blue);
 
             .system-settings-switch-thumb {
               transform: translateX(20px);
@@ -468,20 +471,20 @@ async function saveSetting(key, value, toolId = "") {
           padding: 4px;
           border: 1px solid var(--color-line);
           border-radius: 8px;
-          background: var(--color-panel-soft);
+          background: var(--color-panel);
 
           .system-settings-choice {
             padding: 6px 10px;
             border: none;
             border-radius: 6px;
             background: transparent;
-            color: var(--color-text-muted);
+            color: var(--color-text);
             font-size: 13px;
             cursor: pointer;
 
             &.system-settings-choice--active {
-              background: var(--color-primary-soft);
-              color: var(--color-primary);
+              background: var(--system-settings-blue-soft);
+              color: var(--system-settings-blue);
             }
           }
         }
@@ -491,7 +494,7 @@ async function saveSetting(key, value, toolId = "") {
           align-items: center;
           gap: 6px;
           padding: 7px 12px;
-          border: 1px solid var(--color-danger);
+          border: 1px solid var(--color-danger-line);
           border-radius: 8px;
           background: var(--color-danger-soft);
           color: var(--color-danger);
@@ -514,18 +517,18 @@ async function saveSetting(key, value, toolId = "") {
         border: 1px solid var(--color-line);
         border-radius: 8px;
         background: var(--color-panel);
-        color: var(--color-text-muted);
+        color: var(--color-text);
         cursor: pointer;
 
         &:has(:checked) {
-          border-color: var(--color-primary);
-          background: var(--color-primary-soft);
-          color: var(--color-primary);
+          border-color: var(--system-settings-blue);
+          background: var(--system-settings-blue-soft);
+          color: var(--system-settings-blue);
         }
 
         .system-settings-tool-checkbox {
           margin: 0;
-          accent-color: var(--color-primary);
+          accent-color: var(--system-settings-blue);
         }
 
         .system-settings-tool-label {

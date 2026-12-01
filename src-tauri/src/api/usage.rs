@@ -31,6 +31,8 @@ struct Summary {
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_creation_tokens: u64,
+    cache_hit_read_tokens: u64,
+    cache_hit_base_tokens: u64,
     actual_tokens: u64,
     total_cost_usd: f64,
     last_used_at: u64,
@@ -1714,10 +1716,14 @@ fn calculate_cost_usd(
 
 fn append_usage_summary(summary: &mut Summary, log: &Value) {
     summary.request_count += 1;
-    summary.input_tokens += normalize_billable_input(log);
+    let input = normalize_billable_input(log);
+    let cached = to_number(log.get("cacheReadTokens"));
+    let cache_creation = to_number(log.get("cacheCreationTokens"));
+    summary.input_tokens += input;
     summary.output_tokens += to_number(log.get("outputTokens"));
-    summary.cache_read_tokens += to_number(log.get("cacheReadTokens"));
-    summary.cache_creation_tokens += to_number(log.get("cacheCreationTokens"));
+    summary.cache_read_tokens += cached;
+    summary.cache_creation_tokens += cache_creation;
+    append_cache_hit_sample(summary, log, input, cached, cache_creation);
     summary.actual_tokens += to_actual_tokens(log);
     summary.total_cost_usd += price_number(log.get("totalCostUsd"), 0.0);
     if log["dataSource"] == "service-gateway" {
@@ -1745,10 +1751,14 @@ fn append_priced_usage_summary(
 
 fn append_skill_log_summary(summary: &mut Summary, log: &Value) {
     summary.request_count += 1;
-    summary.input_tokens += normalize_billable_input(log);
+    let input = normalize_billable_input(log);
+    let cached = to_number(log.get("cacheReadTokens"));
+    let cache_creation = to_number(log.get("cacheCreationTokens"));
+    summary.input_tokens += input;
     summary.output_tokens += to_number(log.get("outputTokens"));
-    summary.cache_read_tokens += to_number(log.get("cacheReadTokens"));
-    summary.cache_creation_tokens += to_number(log.get("cacheCreationTokens"));
+    summary.cache_read_tokens += cached;
+    summary.cache_creation_tokens += cache_creation;
+    append_cache_hit_sample(summary, log, input, cached, cache_creation);
     summary.actual_tokens += if number_value(log.get("actualTokens"), 0) > 0 {
         number_value(log.get("actualTokens"), 0)
     } else {
@@ -1760,11 +1770,27 @@ fn append_skill_log_summary(summary: &mut Summary, log: &Value) {
         .max(number_value(log.get("createdAt"), 0));
 }
 
+fn append_cache_hit_sample(
+    summary: &mut Summary,
+    log: &Value,
+    input: u64,
+    cached: u64,
+    cache_creation: u64,
+) {
+    // 命中率的分子和分母必须覆盖同一批请求，缺少任一项时跳过该次计算。
+    if log["dataSource"] == "service-gateway"
+        && (log["inputTokens"].is_null() || log["cacheReadTokens"].is_null())
+    {
+        *summary.unknown_fields.entry("cacheHitRate".into()).or_default() += 1;
+        return;
+    }
+    summary.cache_hit_read_tokens += cached;
+    summary.cache_hit_base_tokens += input + cached + cache_creation;
+}
+
 fn finalize_summary(summary: Summary) -> Value {
-    let cache_base =
-        summary.input_tokens + summary.cache_read_tokens + summary.cache_creation_tokens;
-    let cache_hit_rate = if cache_base > 0 {
-        round_to(summary.cache_read_tokens as f64 / cache_base as f64, 4)
+    let cache_hit_rate = if summary.cache_hit_base_tokens > 0 {
+        round_to(summary.cache_hit_read_tokens as f64 / summary.cache_hit_base_tokens as f64, 4)
     } else {
         0.0
     };
@@ -1785,9 +1811,6 @@ fn finalize_summary(summary: Summary) -> Value {
         if *count == summary.request_count {
             result[field] = Value::Null;
         }
-    }
-    if summary.unknown_fields.contains_key("inputTokens") || summary.unknown_fields.contains_key("cacheReadTokens") {
-        result["cacheHitRate"] = Value::Null;
     }
     result["unknownFields"] = json!(summary.unknown_fields);
     result
@@ -3699,6 +3722,8 @@ fn create_empty_summary() -> Summary {
         output_tokens: 0,
         cache_read_tokens: 0,
         cache_creation_tokens: 0,
+        cache_hit_read_tokens: 0,
+        cache_hit_base_tokens: 0,
         actual_tokens: 0,
         total_cost_usd: 0.0,
         last_used_at: 0,

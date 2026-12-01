@@ -213,11 +213,17 @@ pub(super) fn enrich(log: &Value, pricing: &Value, index: &HashMap<String, Value
             log["servicePricing"]["usagePricingSnapshot"]["exchangeRate"].as_f64()
                 .unwrap_or_else(|| price_number(pricing.get("exchangeRate"), DEFAULT_EXCHANGE_RATE)));
         json!({"totalCostUsd":converted})
-    } else if complete && !["inputPriceMicros", "outputPriceMicros", "cachedInputPriceMicros"]
-        .iter().any(|key| log["servicePricing"][*key].is_number())
-        && find_model_pricing(log, index).is_some() {
+    } else if !complete {
+        result["costMissingReason"] = json!("missing-usage");
+        json!({})
+    } else if ["inputPriceMicros", "outputPriceMicros", "cachedInputPriceMicros"]
+        .iter().any(|key| log["servicePricing"][*key].is_number()) {
+        result["costMissingReason"] = json!("missing-price-fields");
+        json!({})
+    } else if find_model_pricing(log, index).is_some() {
         calculate_cost_usd(log, pricing, index)
     } else {
+        result["costMissingReason"] = json!("missing-model-price");
         json!({})
     };
     for key in ["inputCostUsd", "outputCostUsd", "cacheReadCostUsd", "cacheCreationCostUsd", "totalCostUsd"] {
@@ -437,6 +443,7 @@ mod tests {
         assert_eq!(first["summary"]["requestCount"],1);
         assert!(first["summary"]["actualTokens"].is_null());
         assert!(first["summary"]["totalCostUsd"].is_null());
+        assert!(first["summary"]["cacheHitRate"].is_null());
         let c = database::open(&f.paths).unwrap();
         c.execute("UPDATE service_gateway_attempts SET input_tokens=100,output_tokens=20,cached_input_tokens=10,
             estimated_cost_micros=2000000 WHERE id='unknown'", []).unwrap();
@@ -446,6 +453,25 @@ mod tests {
         assert_eq!(next["summary"]["totalCostUsd"],2.0);
         c.execute("UPDATE service_gateway_attempts SET estimated_cost_micros=3000000 WHERE id='unknown'", []).unwrap();
         assert_eq!(f.stats(filter)["summary"]["totalCostUsd"],3.0);
+    }
+
+    #[test]
+    fn service_usage_cache_rate_counts_only_requests_with_paired_usage() {
+        let f = Fixture::new();
+        f.request("complete", "codex", 100, Some(100), Some(20));
+        f.request("cache-only", "codex", 200, None, None);
+        let c = database::open(&f.paths).unwrap();
+        c.execute("UPDATE service_gateway_attempts SET cached_input_tokens=80 WHERE id='cache-only'", []).unwrap();
+        let stats = f.stats(json!({"appType":"codex","includeAllLogs":true}));
+        assert_eq!(stats["summary"]["cacheReadTokens"], 90);
+        assert_eq!(stats["summary"]["cacheHitRate"], 0.1);
+        assert_eq!(stats["summary"]["unknownFields"]["cacheHitRate"], 1);
+        let complete = stats["logs"].as_array().unwrap().iter()
+            .find(|log| log["requestId"] == "service:complete").unwrap();
+        assert_eq!(complete["costMissingReason"], "missing-model-price");
+        let incomplete = stats["logs"].as_array().unwrap().iter()
+            .find(|log| log["requestId"] == "service:cache-only").unwrap();
+        assert_eq!(incomplete["costMissingReason"], "missing-usage");
     }
 
     #[test]

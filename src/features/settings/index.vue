@@ -33,425 +33,525 @@
     </nav>
 
     <div class="settings-view__content">
-      <div v-if="activeTab === 'directories'" class="settings-view__tab-panel">
-        <section class="settings-view__panel">
-          <div class="settings-view__panel-header">
-            <div>
-              <h2>Data 目录</h2>
-              <span>当前运行目录：{{ appSettings.dataPath }}</span>
-            </div>
-            <button type="button" @click="$emit('open-path', draft.dataPath)">
-              <FolderOpen :size="16" />
-              打开
-            </button>
-          </div>
-
-          <label class="settings-view__field">
-            <span>Data 存放位置</span>
-            <div class="settings-view__input-row">
-              <input
-                v-model.trim="draft.dataPath"
-                type="text"
-                @change="saveChanges({ dataPath: draft.dataPath })"
-                @keydown.enter="$event.target.blur()"
-              />
-              <button
-                type="button"
-                @click="selectDirectory('dataPath', draft.dataPath)"
+      <section
+        v-if="activeTab === 'directories'"
+        class="settings-view__panel settings-feature-panel"
+        aria-label="目录设置"
+      >
+        <div class="settings-feature-list">
+          <article
+            v-for="item in directoryItems"
+            :key="item.id"
+            class="settings-feature-card settings-directory-card"
+          >
+            <div class="settings-directory-heading">
+              <div class="settings-feature-main">
+                <div class="settings-feature-icon" aria-hidden="true">
+                  <component :is="item.icon" :size="24" />
+                </div>
+                <div class="settings-feature-copy">
+                  <h3 class="settings-feature-title">{{ item.title }}</h3>
+                  <p class="settings-feature-description">
+                    {{ item.description }}
+                  </p>
+                </div>
+              </div>
+              <span
+                v-if="item.id !== 'dataPath'"
+                class="settings-directory-status"
+                :class="{ 'settings-directory-detected': item.installed }"
               >
-                选择
-              </button>
-              <button type="button" @click="resetDataPath">
-                <RotateCcw :size="15" />
-              </button>
+                {{ item.installed ? "已检测" : "未检测" }}
+              </span>
             </div>
-          </label>
 
-          <p v-if="appSettings.restartRequired" class="settings-view__warning">
-            Data 目录已更新，重启应用后生效。
-          </p>
-          <p class="settings-view__hint">
-            启动配置保存于：{{ appSettings.settingsFilePath }}
-          </p>
-        </section>
-
-        <section class="settings-view__panel">
-          <div class="settings-view__panel-header">
-            <div>
-              <h2>CLI 配置目录</h2>
-              <span>保存后会重新检测 CLI、Skill 挂载和 Session 索引。</span>
-            </div>
-          </div>
-
-          <div class="settings-view__cli-list">
-            <article
-              v-for="item in cliItems"
-              :key="item.id"
-              class="settings-view__cli-card"
-            >
-              <div class="settings-view__cli-title">
-                <div>
-                  <span data-emphasis>{{ item.name }}</span>
-                  <small>{{ item.statusText }}</small>
-                </div>
-                <span
-                  :class="[
-                    'settings-view__cli-status',
-                    { 'settings-view__cli-status--offline': !item.installed }
-                  ]"
-                >
-                  {{ item.installed ? "已检测" : "未检测" }}
-                </span>
-              </div>
-
-              <label class="settings-view__field">
-                <span>{{ item.name }} 配置目录</span>
-                <div class="settings-view__input-row">
-                  <input
-                    v-model.trim="draft.cliConfigPaths[item.id]"
-                    type="text"
-                    @change="
-                      saveChanges({
-                        cliConfigPaths: {
-                          [item.id]: draft.cliConfigPaths[item.id]
-                        }
-                      })
-                    "
-                    @keydown.enter="$event.target.blur()"
-                  />
-                  <button
-                    type="button"
-                    @click="
-                      selectDirectory(item.id, draft.cliConfigPaths[item.id])
-                    "
-                  >
-                    选择
-                  </button>
-                  <button type="button" @click="resetCliPath(item.id)">
-                    <RotateCcw :size="15" />
-                  </button>
-                  <button
-                    type="button"
-                    @click="$emit('open-path', draft.cliConfigPaths[item.id])"
-                  >
-                    <FolderOpen :size="15" />
-                  </button>
-                </div>
+            <div class="settings-view__field">
+              <label
+                class="settings-directory-label"
+                :for="`settings-path-${item.id}`"
+              >
+                目录路径
               </label>
-
-              <div class="settings-view__cli-meta">
-                <span
-                  >配置目录：{{ item.detectedPath || item.defaultPath }}</span
-                >
-                <span>Skill 目录：{{ item.skillsPath || "未检测" }}</span>
-                <span>版本：{{ item.version || "未检测" }}</span>
+              <div class="settings-directory-path-row">
+                <input
+                  :id="`settings-path-${item.id}`"
+                  class="settings-directory-input"
+                  v-model.trim="item.paths[item.id]"
+                  type="text"
+                  spellcheck="false"
+                  :placeholder="item.defaultPath"
+                  @change="saveDirectoryPath(item.id, item.paths[item.id])"
+                  @keydown.enter="$event.target.blur()"
+                />
+                <div class="settings-feature-actions">
+                  <div class="settings-feature-buttons">
+                    <button
+                      class="settings-feature-btn"
+                      type="button"
+                      :aria-label="`选择${item.title}`"
+                      @click="selectDirectory(item.id, item.paths[item.id])"
+                    >
+                      <FolderOpen :size="15" />选择
+                    </button>
+                    <button
+                      class="settings-feature-btn"
+                      type="button"
+                      :aria-label="`恢复${item.title}默认值`"
+                      title="恢复默认目录"
+                      @click="saveDirectoryPath(item.id, item.defaultPath)"
+                    >
+                      <RotateCcw :size="15" />默认
+                    </button>
+                    <button
+                      class="settings-feature-btn"
+                      type="button"
+                      :aria-label="`打开${item.title}`"
+                      :disabled="!item.paths[item.id]"
+                      @click="$emit('open-path', item.paths[item.id])"
+                    >
+                      <ExternalLink :size="15" />打开
+                    </button>
+                  </div>
+                </div>
               </div>
-            </article>
-          </div>
-        </section>
-      </div>
-
-      <section v-else-if="activeTab === 'data'" class="settings-view__panel">
-        <div class="settings-view__data-list">
-          <article class="settings-view__data-card">
-            <div class="settings-view__data-copy">
-              <span data-emphasis>导出到本地文件</span>
-              <span>选择保存位置，生成加密的 .aimbackup 本地备份文件。</span>
             </div>
-            <button type="button" @click="$emit('export-data')">
-              <Download :size="16" />
-              导出
-            </button>
+
+            <dl class="settings-directory-meta">
+              <div
+                v-if="item.id === 'dataPath'"
+                class="settings-directory-meta-row"
+              >
+                <dt class="settings-directory-meta-label">启动配置</dt>
+                <dd class="settings-directory-meta-value">
+                  {{ appSettings.settingsFilePath || "未记录" }}
+                </dd>
+              </div>
+              <template v-else>
+                <div
+                  v-if="
+                    item.detectedPath &&
+                    item.detectedPath !== item.paths[item.id]
+                  "
+                  class="settings-directory-meta-row"
+                >
+                  <dt class="settings-directory-meta-label">检测到的目录</dt>
+                  <dd class="settings-directory-meta-value">
+                    {{ item.detectedPath }}
+                  </dd>
+                </div>
+                <div class="settings-directory-meta-row">
+                  <dt class="settings-directory-meta-label">Skill 目录</dt>
+                  <dd class="settings-directory-meta-value">
+                    {{ item.skillsPath || "未检测" }}
+                  </dd>
+                </div>
+              </template>
+            </dl>
+            <p
+              v-if="item.id === 'dataPath' && appSettings.restartRequired"
+              class="settings-view__warning"
+              role="status"
+            >
+              Data 目录已更新，重启应用后生效。
+            </p>
+          </article>
+          <article
+            v-if="antigravityConfigDirectories.length"
+            class="settings-feature-card settings-directory-card"
+          >
+            <div class="settings-feature-main">
+              <div class="settings-feature-icon" aria-hidden="true">
+                <FolderOpen :size="24" />
+              </div>
+              <div class="settings-feature-copy">
+                <h3 class="settings-feature-title">Antigravity 配置目录</h3>
+              </div>
+            </div>
+            <div
+              v-for="(directory, index) in antigravityConfigDirectories"
+              :key="directory.path"
+              class="settings-view__field"
+            >
+              <label
+                class="settings-directory-label"
+                :for="`settings-antigravity-path-${index}`"
+              >
+                {{ directory.label }}
+              </label>
+              <div class="settings-directory-path-row">
+                <input
+                  :id="`settings-antigravity-path-${index}`"
+                  class="settings-directory-input"
+                  type="text"
+                  :value="directory.path"
+                  readonly
+                />
+                <div class="settings-feature-actions">
+                  <div class="settings-feature-buttons">
+                    <button
+                      class="settings-feature-btn"
+                      type="button"
+                      :aria-label="`打开${directory.label}`"
+                      @click="$emit('open-path', directory.path)"
+                    >
+                      <ExternalLink :size="15" />打开
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section
+        v-else-if="activeTab === 'data'"
+        class="settings-view__panel settings-feature-panel"
+      >
+        <div class="settings-feature-list">
+          <article
+            v-for="action in backupFileActions"
+            :key="action.event"
+            class="settings-feature-card"
+          >
+            <div class="settings-feature-main">
+              <div class="settings-feature-icon" aria-hidden="true">
+                <component :is="action.icon" :size="24" />
+              </div>
+              <div class="settings-feature-copy">
+                <h3 class="settings-feature-title">{{ action.title }}</h3>
+                <p class="settings-feature-description">
+                  {{ action.description }}
+                </p>
+              </div>
+            </div>
+            <div class="settings-feature-divider" aria-hidden="true"></div>
+            <div class="settings-feature-actions">
+              <div class="settings-feature-buttons">
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  :disabled="pending"
+                  @click="$emit(action.event)"
+                >
+                  <component :is="action.icon" :size="15" />
+                  {{ action.label }}
+                </button>
+              </div>
+            </div>
           </article>
 
-          <article class="settings-view__data-card">
-            <div class="settings-view__data-copy">
-              <span data-emphasis>从本地备份文件恢复</span>
-              <span
-                >选择 .aimbackup
-                文件，预览冲突后再恢复并保留本机启用状态。</span
-              >
+          <article class="settings-feature-card">
+            <div class="settings-feature-main">
+              <div class="settings-feature-icon" aria-hidden="true">
+                <HardDrive :size="24" />
+              </div>
+              <div class="settings-feature-copy">
+                <h3 class="settings-feature-title">本地自动备份</h3>
+                <p class="settings-feature-description">
+                  {{ draft.localBackup.enabled ? "已启用" : "已暂停" }} ·
+                  {{ localBackups.length }} 份备份
+                </p>
+                <p class="settings-feature-description">
+                  {{
+                    draft.localBackup.lastBackupAt
+                      ? `上次备份 ${formatBackupTime(draft.localBackup.lastBackupAt)}`
+                      : "尚未备份"
+                  }}
+                </p>
+              </div>
             </div>
-            <button type="button" @click="$emit('restore-data')">
-              <Upload :size="16" />
-              恢复
-            </button>
+            <div class="settings-feature-divider" aria-hidden="true"></div>
+            <div class="settings-feature-actions">
+              <div class="settings-feature-buttons">
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  :disabled="pending"
+                  @click="$emit('local-backup-now')"
+                >
+                  <Download :size="15" />立即备份
+                </button>
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  aria-haspopup="dialog"
+                  @click="activeDataSettings = 'localBackup'"
+                >
+                  <Settings :size="15" />管理备份
+                </button>
+              </div>
+              <div class="settings-feature-switch-row">
+                <button
+                  class="settings-feature-switch"
+                  :class="{
+                    'settings-feature-switch-active': draft.localBackup.enabled
+                  }"
+                  type="button"
+                  role="switch"
+                  aria-label="启用本地自动备份"
+                  :aria-checked="draft.localBackup.enabled"
+                  :disabled="pending"
+                  @click="toggleLocalBackup"
+                >
+                  <span class="settings-feature-switch-thumb"></span>
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <article
+            v-for="syncItem in cloudSyncItems"
+            :key="syncItem.settingKey"
+            class="settings-feature-card"
+          >
+            <div class="settings-feature-main">
+              <div class="settings-feature-icon" aria-hidden="true">
+                <Cloud :size="24" />
+              </div>
+              <div class="settings-feature-copy">
+                <h3 class="settings-feature-title">{{ syncItem.label }}同步</h3>
+                <p class="settings-feature-description">
+                  {{
+                    draft[syncItem.settingKey].lastUpdatedAt
+                      ? `上次同步 ${formatCloudSyncTime(draft[syncItem.settingKey].lastUpdatedAt)}`
+                      : "尚未同步"
+                  }}
+                </p>
+              </div>
+            </div>
+            <div class="settings-feature-divider" aria-hidden="true"></div>
+            <div class="settings-feature-actions">
+              <div class="settings-feature-buttons">
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  :disabled="pending"
+                  :aria-label="`推送到${syncItem.label}`"
+                  @click="emitCloudSync('push-cloud-data', syncItem)"
+                >
+                  <UploadCloud :size="15" />推送
+                </button>
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  :disabled="pending"
+                  :aria-label="`查看${syncItem.label}备份`"
+                  @click="emitCloudSync('inspect-cloud-data', syncItem)"
+                >
+                  <Eye :size="15" />查看
+                </button>
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  :disabled="pending"
+                  :aria-label="`从${syncItem.label}恢复`"
+                  @click="emitCloudSync('pull-cloud-data', syncItem)"
+                >
+                  <DownloadCloud :size="15" />恢复
+                </button>
+                <button
+                  class="settings-feature-btn"
+                  type="button"
+                  aria-haspopup="dialog"
+                  :aria-label="`配置${syncItem.label}`"
+                  @click="activeDataSettings = syncItem.settingKey"
+                >
+                  <Settings :size="15" />配置
+                </button>
+              </div>
+            </div>
           </article>
         </div>
 
-        <section class="settings-view__cloud">
-          <div class="settings-view__cloud-header">
-            <div>
-              <span data-emphasis>本地自动备份</span>
-              <span
-                >按固定间隔生成本地加密备份，超过保留数量后删除最久的备份。</span
-              >
-            </div>
-            <span class="settings-view__cloud-time">
-              上次备份：{{ formatBackupTime(draft.localBackup.lastBackupAt) }}
-            </span>
-          </div>
-
-          <div class="settings-view__local-toggle">
-            <div class="settings-view__choice-group">
-              <label
-                :class="[
-                  'settings-view__choice',
-                  { 'settings-view__choice--active': draft.localBackup.enabled }
-                ]"
-              >
+        <BaseModal
+          v-if="activeDataSettings === 'localBackup'"
+          class="settings-data-modal"
+          title="管理本地备份"
+          description="按设定间隔生成加密备份，超出保留数量后清理最早的备份。"
+          role="dialog"
+          aria-modal="true"
+          aria-label="管理本地备份"
+          @close="activeDataSettings = ''"
+        >
+          <div class="settings-data-details">
+            <div class="settings-data-fields">
+              <label class="settings-view__field">
+                <span>备份间隔（分钟）</span>
                 <input
-                  v-model="draft.localBackup.enabled"
-                  type="radio"
-                  name="local-backup-enabled"
-                  :value="true"
+                  v-model.number="draft.localBackup.intervalMinutes"
+                  type="number"
+                  required
+                  min="1"
+                  step="1"
                   @change="
+                    $event.target.reportValidity() &&
                     saveChanges({
-                      localBackup: { enabled: draft.localBackup.enabled }
+                      localBackup: {
+                        intervalMinutes: draft.localBackup.intervalMinutes
+                      }
                     })
                   "
+                  @keydown.enter="$event.target.blur()"
                 />
-                <span>启用</span>
               </label>
-              <label
-                :class="[
-                  'settings-view__choice',
-                  {
-                    'settings-view__choice--active': !draft.localBackup.enabled
-                  }
-                ]"
-              >
+              <label class="settings-view__field">
+                <span>最多保留（份）</span>
                 <input
-                  v-model="draft.localBackup.enabled"
-                  type="radio"
-                  name="local-backup-enabled"
-                  :value="false"
+                  v-model.number="draft.localBackup.maxCount"
+                  type="number"
+                  required
+                  min="1"
+                  step="1"
                   @change="
+                    $event.target.reportValidity() &&
                     saveChanges({
-                      localBackup: { enabled: draft.localBackup.enabled }
+                      localBackup: { maxCount: draft.localBackup.maxCount }
                     })
                   "
+                  @keydown.enter="$event.target.blur()"
                 />
-                <span>暂停</span>
               </label>
             </div>
-          </div>
 
-          <div class="settings-view__cloud-grid">
-            <label class="settings-view__field">
-              <span>备份间隔（分钟）</span>
-              <input
-                v-model.number="draft.localBackup.intervalMinutes"
-                type="number"
-                required
-                min="1"
-                step="1"
-                @change="
-                  $event.target.reportValidity() &&
-                  saveChanges({
-                    localBackup: {
-                      intervalMinutes: draft.localBackup.intervalMinutes
-                    }
-                  })
-                "
-                @keydown.enter="$event.target.blur()"
-              />
-            </label>
-            <label class="settings-view__field">
-              <span>最多保留（份）</span>
-              <input
-                v-model.number="draft.localBackup.maxCount"
-                type="number"
-                required
-                min="1"
-                step="1"
-                @change="
-                  $event.target.reportValidity() &&
-                  saveChanges({
-                    localBackup: { maxCount: draft.localBackup.maxCount }
-                  })
-                "
-                @keydown.enter="$event.target.blur()"
-              />
-            </label>
-          </div>
+            <div class="settings-view__backup-directory">
+              <span>{{ localBackupDirectory || "尚未创建本地备份目录" }}</span>
+              <button
+                type="button"
+                :disabled="!localBackupDirectory"
+                @click="$emit('open-path', localBackupDirectory)"
+              >
+                <FolderOpen :size="16" />
+                打开目录
+              </button>
+            </div>
 
-          <div class="settings-view__backup-directory">
-            <span>{{ localBackupDirectory || "尚未创建本地备份目录" }}</span>
-            <button
-              type="button"
-              :disabled="!localBackupDirectory"
-              @click="$emit('open-path', localBackupDirectory)"
-            >
-              <FolderOpen :size="16" />
-              打开目录
-            </button>
-          </div>
-
-          <div class="settings-view__cloud-actions">
-            <button
-              type="button"
-              :disabled="pending"
-              @click="$emit('local-backup-now')"
-            >
-              <Download :size="16" />
-              立即备份
-            </button>
-            <button
-              type="button"
-              :disabled="pending"
-              @click="$emit('local-backups-refresh')"
-            >
-              <RotateCcw :size="16" />
-              刷新列表
-            </button>
-          </div>
-
-          <div class="settings-view__backup-list">
-            <article
-              v-if="!localBackups.length"
-              class="settings-view__backup-empty"
-            >
-              暂无本地备份。
-            </article>
-            <article
-              v-for="backup in localBackups"
-              :key="backup.id"
-              class="settings-view__backup-item"
-            >
-              <div>
-                <span data-emphasis>{{ backup.fileName }}</span>
-                <span
-                  >{{ formatBackupTime(backup.createdAt) }} ·
-                  {{ formatBackupSize(backup.size) }}</span
-                >
-              </div>
+            <div class="settings-data-actions">
               <button
                 type="button"
                 :disabled="pending"
-                @click="$emit('local-backup-restore', backup)"
+                @click="$emit('local-backups-refresh')"
               >
-                <Upload :size="16" />
-                恢复
+                <RotateCcw :size="16" />
+                刷新列表
               </button>
-            </article>
-          </div>
-        </section>
-
-        <section
-          v-for="syncItem in cloudSyncItems"
-          :key="syncItem.settingKey"
-          class="settings-view__cloud"
-        >
-          <div class="settings-view__cloud-header">
-            <div>
-              <span data-emphasis>{{ syncItem.label }}同步</span>
-              <span>{{ syncItem.description }}</span>
             </div>
-            <span class="settings-view__cloud-time">
-              上次同步：{{
-                formatCloudSyncTime(draft[syncItem.settingKey].lastUpdatedAt)
-              }}
-            </span>
-          </div>
 
-          <div class="settings-view__cloud-grid">
-            <label class="settings-view__field">
-              <span>WebDAV 地址</span>
-              <input
-                v-model.trim="draft[syncItem.settingKey].webdavUrl"
-                type="text"
-                @change="
-                  saveChanges({
-                    [syncItem.settingKey]: {
-                      webdavUrl: draft[syncItem.settingKey].webdavUrl
-                    }
-                  })
-                "
-                @keydown.enter="$event.target.blur()"
-              />
-            </label>
-            <label class="settings-view__field">
-              <span>备份文件名</span>
-              <input
-                v-model.trim="draft[syncItem.settingKey].fileName"
-                type="text"
-                @change="
-                  saveChanges({
-                    [syncItem.settingKey]: {
-                      fileName: draft[syncItem.settingKey].fileName
-                    }
-                  })
-                "
-                @keydown.enter="$event.target.blur()"
-              />
-            </label>
-            <label class="settings-view__field">
-              <span>{{ syncItem.accountLabel }}</span>
-              <input
-                v-model.trim="draft[syncItem.settingKey].username"
-                type="text"
-                @change="
-                  saveChanges({
-                    [syncItem.settingKey]: {
-                      username: draft[syncItem.settingKey].username
-                    }
-                  })
-                "
-                @keydown.enter="$event.target.blur()"
-              />
-            </label>
-            <label class="settings-view__field">
-              <span>应用密码</span>
-              <el-input
-                v-model="draft[syncItem.settingKey].password"
-                type="password"
-                show-password
-                @change="
-                  saveChanges({
-                    [syncItem.settingKey]: {
-                      password: draft[syncItem.settingKey].password
-                    }
-                  })
-                "
-              />
-            </label>
+            <div class="settings-view__backup-list">
+              <article
+                v-if="!localBackups.length"
+                class="settings-view__backup-empty"
+              >
+                暂无本地备份。
+              </article>
+              <article
+                v-for="backup in localBackups"
+                :key="backup.id"
+                class="settings-view__backup-item"
+              >
+                <div>
+                  <span data-emphasis>{{ backup.fileName }}</span>
+                  <span
+                    >{{ formatBackupTime(backup.createdAt) }} ·
+                    {{ formatBackupSize(backup.size) }}</span
+                  >
+                </div>
+                <button
+                  type="button"
+                  :disabled="pending"
+                  @click="$emit('local-backup-restore', backup)"
+                >
+                  <Upload :size="16" />
+                  恢复
+                </button>
+              </article>
+            </div>
           </div>
+        </BaseModal>
 
-          <div class="settings-view__cloud-actions">
-            <button
-              type="button"
-              :disabled="pending"
-              @click="emitCloudSync('push-cloud-data', syncItem)"
-            >
-              <UploadCloud :size="16" />
-              推送到{{ syncItem.label }}
-            </button>
-            <button
-              type="button"
-              :disabled="pending"
-              @click="emitCloudSync('inspect-cloud-data', syncItem)"
-            >
-              <Eye :size="16" />
-              查看云端备份
-            </button>
-            <button
-              type="button"
-              :disabled="pending"
-              @click="emitCloudSync('pull-cloud-data', syncItem)"
-            >
-              <DownloadCloud :size="16" />
-              从{{ syncItem.label }}恢复
-            </button>
+        <BaseModal
+          v-if="activeCloudSettings"
+          class="settings-data-modal"
+          :title="`${activeCloudSettings.label}同步配置`"
+          :description="activeCloudSettings.description"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`${activeCloudSettings.label}同步配置`"
+          @close="activeDataSettings = ''"
+        >
+          <div class="settings-data-details">
+            <div class="settings-data-fields">
+              <label class="settings-view__field">
+                <span>WebDAV 地址</span>
+                <input
+                  v-model.trim="draft[activeCloudSettings.settingKey].webdavUrl"
+                  type="text"
+                  @change="
+                    saveChanges({
+                      [activeCloudSettings.settingKey]: {
+                        webdavUrl:
+                          draft[activeCloudSettings.settingKey].webdavUrl
+                      }
+                    })
+                  "
+                  @keydown.enter="$event.target.blur()"
+                />
+              </label>
+              <label class="settings-view__field">
+                <span>备份文件名</span>
+                <input
+                  v-model.trim="draft[activeCloudSettings.settingKey].fileName"
+                  type="text"
+                  @change="
+                    saveChanges({
+                      [activeCloudSettings.settingKey]: {
+                        fileName: draft[activeCloudSettings.settingKey].fileName
+                      }
+                    })
+                  "
+                  @keydown.enter="$event.target.blur()"
+                />
+              </label>
+              <label class="settings-view__field">
+                <span>{{ activeCloudSettings.accountLabel }}</span>
+                <input
+                  v-model.trim="draft[activeCloudSettings.settingKey].username"
+                  type="text"
+                  @change="
+                    saveChanges({
+                      [activeCloudSettings.settingKey]: {
+                        username: draft[activeCloudSettings.settingKey].username
+                      }
+                    })
+                  "
+                  @keydown.enter="$event.target.blur()"
+                />
+              </label>
+              <label class="settings-view__field">
+                <span>应用密码</span>
+                <el-input
+                  v-model="draft[activeCloudSettings.settingKey].password"
+                  type="password"
+                  show-password
+                  @change="
+                    saveChanges({
+                      [activeCloudSettings.settingKey]: {
+                        password: draft[activeCloudSettings.settingKey].password
+                      }
+                    })
+                  "
+                />
+              </label>
+            </div>
           </div>
-        </section>
+        </BaseModal>
       </section>
 
       <section
         v-else-if="activeTab === 'agents'"
-        class="settings-view__panel settings-agent-panel"
+        class="settings-view__panel settings-feature-panel"
       >
-        <div class="settings-agent-list">
+        <div class="settings-feature-list">
           <LocalModelExtension />
           <AssistantExtension
             :model-value="draft.agents.assistant"
@@ -468,7 +568,7 @@
             :runtime-models="runtimeModels"
           />
           <article
-            class="settings-agent-card"
+            class="settings-feature-card"
             tabindex="0"
             role="button"
             aria-label="进入划词翻译配置"
@@ -476,20 +576,20 @@
             @keydown.enter="showTranslationConfigModal = true"
             @keydown.space.prevent="showTranslationConfigModal = true"
           >
-            <div class="settings-agent-main">
-              <div class="settings-agent-icon"><Languages :size="24" /></div>
-              <div class="settings-agent-copy">
-                <h3 class="settings-agent-title">划词翻译</h3>
-                <p class="settings-agent-description">
+            <div class="settings-feature-main">
+              <div class="settings-feature-icon"><Languages :size="24" /></div>
+              <div class="settings-feature-copy">
+                <h3 class="settings-feature-title">划词翻译</h3>
+                <p class="settings-feature-description">
                   选中文本后右键翻译，支持查看翻译历史和消耗记录。
                 </p>
               </div>
             </div>
-            <div class="settings-agent-divider"></div>
-            <div class="settings-agent-actions" @click.stop @keydown.stop>
-              <div class="settings-agent-buttons">
+            <div class="settings-feature-divider"></div>
+            <div class="settings-feature-actions" @click.stop @keydown.stop>
+              <div class="settings-feature-buttons">
                 <button
-                  class="settings-agent-btn"
+                  class="settings-feature-btn"
                   type="button"
                   @click="showTranslationHistoryModal = true"
                 >
@@ -497,7 +597,7 @@
                   <span>使用记录</span>
                 </button>
                 <button
-                  class="settings-agent-btn"
+                  class="settings-feature-btn"
                   type="button"
                   @click="showTranslationConfigModal = true"
                 >
@@ -505,11 +605,11 @@
                   <span>配置</span>
                 </button>
               </div>
-              <div class="settings-agent-switch-row">
+              <div class="settings-feature-switch-row">
                 <button
-                  class="settings-agent-switch"
+                  class="settings-feature-switch"
                   :class="{
-                    'settings-agent-switch--active':
+                    'settings-feature-switch-active':
                       draft.agents.translation.enabled
                   }"
                   type="button"
@@ -519,7 +619,7 @@
                   :disabled="pending"
                   @click="toggleTranslationAgent"
                 >
-                  <span class="settings-agent-switch-thumb"></span>
+                  <span class="settings-feature-switch-thumb"></span>
                 </button>
               </div>
             </div>
@@ -593,20 +693,25 @@ import { computed, nextTick, reactive, ref, watch } from "vue"
 import {
   ChevronRight,
   Clock,
+  Cloud,
   Download,
   DownloadCloud,
+  ExternalLink,
   Eye,
   FolderOpen,
+  HardDrive,
   Languages,
   Monitor,
   Puzzle,
   RefreshCw,
   RotateCcw,
   Settings,
+  Terminal,
   Upload,
   UploadCloud
 } from "lucide-vue-next"
 import { systemApi } from "@/api"
+import BaseModal from "@/components/BaseModal.vue"
 import { desktopPets, getDesktopPet } from "@/constants/desktop-pets"
 import SystemSettings from "@/features/settings/components/SystemSettings.vue"
 import ScreenshotExtension from "@/features/settings/components/ScreenshotExtension.vue"
@@ -623,6 +728,7 @@ const props = defineProps({
     type: Object,
     required: true
   },
+  antigravityConfigDirectories: { type: Array, default: () => [] },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] },
@@ -667,10 +773,29 @@ const emit = defineEmits([
 
 const activeTab = ref("directories")
 const activeAgent = ref("")
+const activeDataSettings = ref("")
 const showTranslationConfigModal = ref(false)
 const showTranslationHistoryModal = ref(false)
 // 浏览详情不改变待启动的桌宠，启动后再由已保存配置同步选择。
 const activeDesktopPetId = ref("")
+
+// 两种文件操作共用功能卡片，分别沿用各自的导出和恢复入口。
+const backupFileActions = [
+  {
+    event: "export-data",
+    icon: Download,
+    title: "导出到本地文件",
+    description: "选择保存位置，生成加密的 .aimbackup 文件。",
+    label: "导出"
+  },
+  {
+    event: "restore-data",
+    icon: Upload,
+    title: "从本地备份文件恢复",
+    description: "打开 .aimbackup 文件，预览差异后选择要恢复的项目。",
+    label: "恢复"
+  }
+]
 
 // 两个 WebDAV 服务保留独立配置，避免切换同步目标时覆盖凭据。
 const cloudSyncItems = [
@@ -691,6 +816,9 @@ const cloudSyncItems = [
     defaultUrl: "https://app.koofr.net/dav/Koofr/AI-Manager"
   }
 ]
+const activeCloudSettings = computed(() =>
+  cloudSyncItems.find((item) => item.settingKey === activeDataSettings.value)
+)
 
 const draft = reactive({
   desktop: { enabled: false, petId: "" },
@@ -854,24 +982,33 @@ function handleToggleMaster(val) {
   }
 }
 
-const cliItems = computed(() => {
-  return Object.entries(cliNames).map(([id, name]) => {
+// 路径卡片直接绑定现有草稿，检测信息仍由 CLI 状态提供。
+const directoryItems = computed(() => [
+  {
+    id: "dataPath",
+    title: "Data 目录",
+    icon: HardDrive,
+    description: "应用工作区和本地数据的存放位置。",
+    paths: draft,
+    defaultPath: props.appSettings.defaultDataPath || ""
+  },
+  ...Object.entries(cliNames).map(([id, name]) => {
     const detected = props.cliTargets.find((item) => item.id === id)
-
     return {
       id,
-      name,
+      title: `${name} 配置目录`,
+      icon: Terminal,
+      description: detected?.version
+        ? `版本 ${detected.version}`
+        : "保存后重新检测 CLI、Skill 和会话索引。",
+      paths: draft.cliConfigPaths,
+      defaultPath: props.appSettings.defaultCliConfigPaths?.[id] || "",
       installed: Boolean(detected?.installed),
-      statusText: detected?.installed
-        ? "配置目录或二进制已找到"
-        : "未发现配置目录与可执行文件",
       detectedPath: detected?.configPath || "",
-      skillsPath: detected?.skillsPath || "",
-      version: detected?.version || "",
-      defaultPath: props.appSettings.defaultCliConfigPaths?.[id] || ""
+      skillsPath: detected?.skillsPath || ""
     }
   })
-})
+])
 
 function syncDraft() {
   const nextDraft = {
@@ -959,25 +1096,16 @@ async function selectDirectory(key, currentPath) {
     return
   }
 
-  if (key === "dataPath") {
-    draft.dataPath = selectedPath
-    saveChanges({ dataPath: selectedPath })
-    return
-  }
-
-  draft.cliConfigPaths[key] = selectedPath
-  saveChanges({ cliConfigPaths: { [key]: selectedPath } })
+  saveDirectoryPath(key, selectedPath)
 }
 
-function resetDataPath() {
-  draft.dataPath = props.appSettings.defaultDataPath
-  saveChanges({ dataPath: draft.dataPath })
-}
-
-function resetCliPath(key) {
-  draft.cliConfigPaths[key] =
-    props.appSettings.defaultCliConfigPaths?.[key] || ""
-  saveChanges({ cliConfigPaths: { [key]: draft.cliConfigPaths[key] } })
+function saveDirectoryPath(key, path) {
+  // 目录输入、选择和恢复默认共用原有保存与回填流程。
+  return saveChanges(
+    key === "dataPath"
+      ? { dataPath: path }
+      : { cliConfigPaths: { [key]: path } }
+  )
 }
 
 function toggleTranslationAgent() {
@@ -985,6 +1113,12 @@ function toggleTranslationAgent() {
   saveChanges({
     agents: { translation: { enabled: draft.agents.translation.enabled } }
   })
+}
+
+function toggleLocalBackup() {
+  // 开关与原有自动保存流程使用同一份草稿。
+  draft.localBackup.enabled = !draft.localBackup.enabled
+  saveChanges({ localBackup: { enabled: draft.localBackup.enabled } })
 }
 
 watch(
@@ -1166,12 +1300,9 @@ watch(
   }
 
   &__check-update,
-  &__panel-header button,
-  &__input-row button,
-  &__data-card button,
   &__backup-directory button,
   &__backup-item button,
-  &__cloud-actions button {
+  .settings-data-actions button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1193,7 +1324,7 @@ watch(
     }
   }
 
-  &__cloud-actions button:disabled,
+  .settings-data-actions button:disabled,
   &__backup-directory button:disabled,
   &__backup-item button:disabled {
     cursor: not-allowed;
@@ -1218,33 +1349,6 @@ watch(
     padding-right: 4px;
   }
 
-  &__tab-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  &__panel-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-  }
-
-  &__panel-header h2 {
-    margin: 0 0 5px;
-    font-size: var(--font-size-lg);
-    line-height: 1.35;
-  }
-
-  &__panel-header span:not([data-emphasis]),
-  &__hint {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    line-height: 1.5;
-    word-break: break-all;
-  }
-
   &__field {
     display: flex;
     flex-direction: column;
@@ -1258,23 +1362,6 @@ watch(
     text-transform: uppercase;
   }
 
-  &__input-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    gap: 8px;
-  }
-
-  &__input-row input {
-    min-width: 0;
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 7px;
-    background: var(--color-panel);
-    color: var(--color-text);
-    font-size: var(--font-size-sm);
-  }
-
   &__field input {
     min-width: 0;
     height: 32px;
@@ -1284,11 +1371,6 @@ watch(
     background: var(--color-panel);
     color: var(--color-text);
     font-size: var(--font-size-sm);
-  }
-
-  &__input-row button {
-    min-width: 32px;
-    padding: 0 10px;
   }
 
   &__warning {
@@ -1301,186 +1383,28 @@ watch(
     font-size: var(--font-size-sm);
   }
 
-  &__hint {
-    margin: 0;
-  }
+  .settings-data-modal {
+    :deep(.base-modal__panel) {
+      width: min(680px, 100%);
+    }
 
-  &__cli-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
+    .settings-data-details {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow: auto;
 
-  &__data-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
+      .settings-data-fields {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
 
-  &__cli-card {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 13px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-  }
-
-  &__cli-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  &__cli-title div {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__cli-title [data-emphasis] {
-    font-size: var(--font-size-base);
-    line-height: 1.35;
-  }
-
-  &__cli-title small {
-    color: var(--color-text-soft);
-    font-size: var(--font-size-sm);
-    line-height: 1.45;
-    text-align: right;
-    word-break: break-all;
-  }
-
-  &__cli-title div small {
-    text-align: left;
-  }
-
-  &__cli-status {
-    flex: 0 0 auto;
-    padding: 4px 8px;
-    border-radius: 999px;
-    background: var(--color-success-soft);
-    color: var(--color-success);
-    font-size: var(--font-size-xs);
-  }
-
-  &__cli-status--offline {
-    background: var(--color-panel-soft);
-    color: var(--color-text-muted);
-  }
-
-  &__cli-meta {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    color: var(--color-text-soft);
-    font-size: var(--font-size-sm);
-    line-height: 1.45;
-    word-break: break-all;
-  }
-
-  &__data-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 13px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-  }
-
-  &__choice-group {
-    display: flex;
-    flex: none;
-    gap: 6px;
-    padding: 4px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-  }
-
-  &__choice {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 6px;
-    color: var(--color-text-muted);
-    cursor: pointer;
-    font-size: var(--font-size-sm);
-  }
-
-  &__choice input {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  &__choice--active {
-    background: var(--color-primary-soft);
-    color: var(--color-primary);
-  }
-
-  &__cloud {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 13px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-  }
-
-  &__cloud-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-  }
-
-  &__cloud-header div {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__cloud-header [data-emphasis] {
-    font-size: var(--font-size-base);
-    line-height: 1.35;
-  }
-
-  &__cloud-header span:not([data-emphasis]) {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    line-height: 1.5;
-  }
-
-  &__cloud-time {
-    flex: none;
-    padding-top: 1px;
-    color: var(--color-text-soft);
-    font-size: var(--font-size-sm);
-  }
-
-  &__cloud-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
-
-  &__cloud-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-
-  &__local-toggle {
-    display: flex;
-    justify-content: flex-start;
+      .settings-data-actions {
+        display: flex;
+        justify-content: flex-end;
+      }
+    }
   }
 
   &__backup-directory {
@@ -1558,32 +1482,15 @@ watch(
     line-height: 1.45;
   }
 
-  &__data-copy {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
+  .settings-feature-panel {
+    flex: none;
 
-  &__data-copy [data-emphasis] {
-    font-size: var(--font-size-base);
-    line-height: 1.35;
-  }
-
-  &__data-copy span:not([data-emphasis]) {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    line-height: 1.5;
-  }
-
-  .settings-agent-panel {
-    min-height: 0;
-
-    .settings-agent-list {
+    .settings-feature-list {
       display: flex;
       flex-direction: column;
       gap: 24px;
 
-      .settings-agent-card {
+      .settings-feature-card {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1592,14 +1499,20 @@ watch(
         border-radius: 16px;
         background: var(--color-panel);
         box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-        cursor: pointer;
         transition:
           box-shadow 0.2s ease,
           transform 0.2s ease;
 
         &:hover {
           box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06);
-          transform: translateY(-1px);
+        }
+
+        &[role="button"] {
+          cursor: pointer;
+
+          &:hover {
+            transform: translateY(-1px);
+          }
         }
 
         &:focus-visible {
@@ -1607,14 +1520,85 @@ watch(
           outline-offset: 2px;
         }
 
-        .settings-agent-main {
+        &.settings-directory-card {
+          align-items: stretch;
+          flex-direction: column;
+          gap: 12px;
+          padding: 18px 24px;
+
+          .settings-directory-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+
+            .settings-directory-status {
+              flex: none;
+              padding: 4px 8px;
+              border-radius: 999px;
+              background: var(--color-panel-soft);
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+
+              &.settings-directory-detected {
+                background: var(--color-success-soft);
+                color: var(--color-success);
+              }
+            }
+          }
+
+          .settings-view__field {
+            .settings-directory-label {
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+            }
+
+            .settings-directory-path-row {
+              display: flex;
+              align-items: center;
+              gap: 10px;
+
+              .settings-directory-input {
+                min-width: 0;
+                flex: 1;
+              }
+            }
+          }
+
+          .settings-directory-meta {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            margin: 0;
+            color: var(--color-text-muted);
+            font-size: var(--font-size-xs);
+
+            .settings-directory-meta-row {
+              display: flex;
+              align-items: baseline;
+              gap: 10px;
+
+              .settings-directory-meta-label {
+                flex: none;
+              }
+
+              .settings-directory-meta-value {
+                min-width: 0;
+                margin: 0;
+                overflow-wrap: anywhere;
+              }
+            }
+          }
+        }
+
+        .settings-feature-main {
           display: flex;
           align-items: center;
           gap: 18px;
           min-width: 0;
           flex: 1;
 
-          .settings-agent-icon {
+          .settings-feature-icon {
             display: flex;
             width: 52px;
             height: 52px;
@@ -1626,20 +1610,20 @@ watch(
             color: #2563eb;
           }
 
-          .settings-agent-copy {
+          .settings-feature-copy {
             display: flex;
             min-width: 0;
             flex-direction: column;
             gap: 4px;
 
-            .settings-agent-title {
+            .settings-feature-title {
               margin: 0;
               font-size: 18px;
               color: var(--color-text);
               letter-spacing: -0.01em;
             }
 
-            .settings-agent-description {
+            .settings-feature-description {
               margin: 0;
               color: var(--color-text-muted);
               font-size: 13px;
@@ -1648,7 +1632,7 @@ watch(
           }
         }
 
-        .settings-agent-divider {
+        .settings-feature-divider {
           width: 1px;
           height: 54px;
           flex-shrink: 0;
@@ -1656,18 +1640,18 @@ watch(
           background: var(--color-line);
         }
 
-        .settings-agent-actions {
+        .settings-feature-actions {
           display: flex;
           align-items: center;
           gap: 16px;
           flex: none;
 
-          .settings-agent-switch-row {
+          .settings-feature-switch-row {
             display: flex;
             align-items: center;
             gap: 10px;
 
-            .settings-agent-switch {
+            .settings-feature-switch {
               position: relative;
               width: 44px;
               height: 24px;
@@ -1684,15 +1668,15 @@ watch(
                 cursor: not-allowed;
               }
 
-              &.settings-agent-switch--active {
+              &.settings-feature-switch-active {
                 background: #2563eb;
 
-                .settings-agent-switch-thumb {
+                .settings-feature-switch-thumb {
                   transform: translateX(20px);
                 }
               }
 
-              .settings-agent-switch-thumb {
+              .settings-feature-switch-thumb {
                 display: block;
                 width: 20px;
                 height: 20px;
@@ -1702,19 +1686,14 @@ watch(
                 transition: transform 0.2s ease;
               }
             }
-
-            .settings-agent-switch-label {
-              color: var(--color-text);
-              font-size: 15px;
-            }
           }
 
-          .settings-agent-buttons {
+          .settings-feature-buttons {
             display: flex;
             align-items: center;
             gap: 10px;
 
-            .settings-agent-btn {
+            .settings-feature-btn {
               display: inline-flex;
               align-items: center;
               gap: 6px;
@@ -1724,14 +1703,20 @@ watch(
               background: var(--color-panel);
               color: var(--color-text);
               font-size: 13px;
+              white-space: nowrap;
               cursor: pointer;
               transition:
                 background 0.15s ease,
                 border-color 0.15s ease;
 
-              &:hover {
+              &:not(:disabled):hover {
                 background: var(--color-panel-soft);
                 border-color: var(--color-line-strong);
+              }
+
+              &:disabled {
+                cursor: not-allowed;
+                opacity: 0.56;
               }
             }
           }
