@@ -616,7 +616,7 @@ fn connection_start_choices_are_independent_and_restored_after_shutdown() {
 
 #[test]
 #[cfg(windows)]
-fn gemini_auto_restore_failure_can_be_disabled() {
+fn gemini_auto_restore_failure_can_be_retried_without_stopping() {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let fixture = WorkspaceFixture::new();
         let paths = fixture.paths();
@@ -633,8 +633,30 @@ fn gemini_auto_restore_failure_can_be_disabled() {
         let state = service.dispatch(&paths, "state", Value::Null).await.unwrap();
         assert_eq!(state["gemini"]["lifecycle"], "error");
         assert_eq!(state["gemini"]["startRequested"], true);
+        assert_eq!(state["gemini"]["canRetry"], true);
         assert!(state["gemini"]["error"].as_str().unwrap().contains("无法监听本机 MCP 端口"));
-        service.dispatch(&paths, "stop", json!({"provider":"gemini"})).await.unwrap();
+
+        drop(listener);
+        // 阻止连接器下载，测试只验证本机重试流程。
+        std::fs::write(config::directory(&paths).join("connectors"), []).unwrap();
+        service.dispatch(&paths, "start", json!({
+            "provider":"gemini","expectedRevision":1
+        })).await.unwrap();
+        let failed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let state = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+                if state["gemini"]["canRetry"] == true {
+                    break state;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(failed["gemini"]["generation"].is_string());
+        assert_eq!(failed["gemini"]["startRequested"], true);
+        assert_eq!(config::saved_start_revision(&paths, Provider::Gemini).unwrap(), Some(1));
+        service.dispatch(&paths, "stop", json!({
+            "provider":"gemini","generation":failed["gemini"]["generation"]
+        })).await.unwrap();
         assert_eq!(config::saved_start_revision(&paths, Provider::Gemini).unwrap(), None);
     });
 }

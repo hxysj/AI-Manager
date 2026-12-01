@@ -87,8 +87,17 @@ impl Launch {
 
     fn snapshot(&self) -> Value {
         match &self.connection {
-            Ok(connection) => connection.runtime.snapshot(),
-            Err(error) => json!({"startRequested":true,"lifecycle":"error","error":error}),
+            Ok(connection) => {
+                let mut snapshot = connection.runtime.snapshot();
+                // 等连接任务释放端口并退出后，才能重新启动。
+                if connection.task.is_finished() && snapshot["lifecycle"] == "error" {
+                    snapshot["canRetry"] = json!(true);
+                }
+                snapshot
+            }
+            Err(error) => {
+                json!({"startRequested":true,"lifecycle":"error","error":error,"canRetry":true})
+            }
         }
     }
 

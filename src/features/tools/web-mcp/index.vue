@@ -27,6 +27,15 @@
             </div>
             <div class="mcp-connection-actions">
               <button
+                v-if="item.id === 'gemini' && state.gemini.canRetry"
+                class="mcp-button"
+                type="button"
+                :disabled="busy || geminiDirty"
+                @click="startConnection(item.id)"
+              >
+                重试连接
+              </button>
+              <button
                 class="mcp-switch"
                 type="button"
                 role="switch"
@@ -878,6 +887,11 @@ function connection(provider) {
 
 function changeConnection(provider) {
   if (active(provider)) return run("stop", connection(provider))
+  return startConnection(provider)
+}
+
+// 重试沿用当前配置和连接代次，直接重新启动。
+function startConnection(provider) {
   const payload = connection(provider)
   payload.expectedRevision = state.value[`${provider}Config`].revision
   return run("start", payload)
