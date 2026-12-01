@@ -447,21 +447,23 @@ pub async fn pull_cloud_backup(
     let choices = payload.get("choices").cloned().unwrap_or_else(|| json!({}));
     let last_updated_at = now_millis();
 
-    set_cloud_sync_settings(app_settings, cloud_sync.clone());
+    let mut restored_settings = app_settings.clone();
+    set_cloud_sync_settings(&mut restored_settings, cloud_sync.clone());
     let refresh_skills = restore_data_backup_content(
         paths,
-        app_settings,
+        &mut restored_settings,
         &string_value(draft.get("content")),
         &choices,
     )
     .await?;
-    cache.delete_restore_backup_draft(&restore_id);
-    cloud_sync_settings_mut(app_settings, &cloud_sync.provider).last_updated_at = last_updated_at;
+    cloud_sync_settings_mut(&mut restored_settings, &cloud_sync.provider).last_updated_at = last_updated_at;
     write_json_file(
-        Path::new(&app_settings.settings_file_path),
-        &serialize_app_settings(app_settings),
+        Path::new(&restored_settings.settings_file_path),
+        &serialize_app_settings(&restored_settings),
     )
     .await?;
+    *app_settings = restored_settings;
+    cache.delete_restore_backup_draft(&restore_id);
     rebuild_state_after_restore(paths, app_settings, state, refresh_skills).await?;
 
     Ok(json!({
@@ -749,7 +751,7 @@ async fn append_codex_pets_restore_preview(
                 &preview_path,
                 "added",
                 "",
-                "",
+                &backup_file_preview_summary(entry),
             ));
             continue;
         }
@@ -877,7 +879,15 @@ async fn restore_data_backup_content(
         .map(decrypt_backup_data)
         .transpose()?;
     let service_credentials = service_credentials::decode(&backup)?;
-    let mcp = decode_web_mcp_backup(&backup)?;
+    let mcp = decode_web_mcp_backup(&backup)?.map(|mut mcp| {
+        if choice_text(&choices, WEB_MCP_CHATGPT_CHOICE) == "skip" {
+            mcp.chatgpt = None;
+        }
+        if choice_text(&choices, WEB_MCP_GEMINI_CHOICE) == "skip" {
+            mcp.gemini_mcp_url = None;
+        }
+        mcp
+    });
 
     ensure_app_directories(paths).await?;
     let (workspace_entries, codex_pet_entries) = prepare_pet_restore_entries(
@@ -904,6 +914,11 @@ async fn restore_data_backup_content(
         || restored_paths.contains("storage/ai-manager.db");
     let current_restore_json_values =
         read_current_restore_json_values(paths, &workspace_entries).await?;
+    let selective = choices.values().any(|choice| choice == "skip");
+    if selective {
+        // 先合并数据库，关联数据不完整时避免先写入备份文件。
+        restore_database_entries(paths, &workspace_entries, &choices, &service_credentials).await?;
+    }
     restore_directory_entries(
         paths,
         workspace_entries
@@ -920,7 +935,9 @@ async fn restore_data_backup_content(
     skill_store::initialize(paths)?;
     rule_store::initialize(paths)?;
     if !service_mode { provider_store::initialize(paths)?; }
-    restore_database_entries(paths, &workspace_entries, &choices, &service_credentials).await?;
+    if !selective {
+        restore_database_entries(paths, &workspace_entries, &choices, &service_credentials).await?;
+    }
     if let Some(runtime_provider_keys) = runtime_provider_keys {
         merge_provider_keys(paths, &runtime_provider_keys, &choices).await?;
     }
@@ -1523,6 +1540,7 @@ async fn create_restore_preview(
     let current_restore_json_values = read_current_restore_json_values(paths, &entries).await?;
     let mut added = Vec::new();
     let mut conflicts = Vec::new();
+    let mut local_only = Vec::new();
 
     for entry in entries
         .iter()
@@ -1535,9 +1553,11 @@ async fn create_restore_preview(
                 .decode(string_value(entry.get("content")))
                 .map_err(|error| ManagerError::System(error.to_string()))?;
 
-            for difference in database::preview_rows(paths, &backup_content)? {
+            for difference in database::preview_rows_with_local(paths, &backup_content)? {
                 let item = create_database_row_restore_preview(&entry_path, &difference)?;
-                if difference.current.is_some() {
+                if difference.backup.is_none() {
+                    local_only.push(item);
+                } else if difference.current.is_some() {
                     conflicts.push(item);
                 } else {
                     added.push(item);
@@ -1574,7 +1594,7 @@ async fn create_restore_preview(
                 &entry_path,
                 "added",
                 "",
-                "",
+                &backup_file_preview_summary(entry),
             ));
             continue;
         }
@@ -1616,7 +1636,7 @@ async fn create_restore_preview(
                 &entry_path,
                 "added",
                 "",
-                "",
+                &string_value(entry.get("target")),
             ));
             continue;
         }
@@ -1642,6 +1662,7 @@ async fn create_restore_preview(
     Ok(json!({
       "added": added,
       "conflicts": conflicts,
+      "localOnly": local_only,
       "addedCount": added.len(),
       "conflictCount": conflicts.len()
     }))
@@ -1760,6 +1781,10 @@ async fn restore_directory_entries(
         .filter(|item| item.get("type").and_then(Value::as_str) == Some("file"))
     {
         let entry_path = string_value(entry.get("path"));
+        let choice = choice_text(choices, &create_restore_file_key(&entry_path));
+        if choice == "skip" {
+            continue;
+        }
         let target_path = assert_backup_path(root_path, &entry_path)?;
 
         if is_mergeable_restore_json_path(&entry_path) {
@@ -1782,7 +1807,7 @@ async fn restore_directory_entries(
             .as_ref()
             .map(|value| sha256_bytes(value) != sha256_bytes(&backup_content))
             .unwrap_or(false)
-            && choice_text(choices, &create_restore_file_key(&entry_path)) != "backup"
+            && choice != "backup"
         {
             continue;
         }
@@ -1798,6 +1823,10 @@ async fn restore_directory_entries(
         .filter(|item| item.get("type").and_then(Value::as_str) == Some("symlink"))
     {
         let entry_path = string_value(entry.get("path"));
+        let choice = choice_text(choices, &create_restore_file_key(&entry_path));
+        if choice == "skip" {
+            continue;
+        }
         let target_path = assert_backup_path(root_path, &entry_path)?;
         let backup_target = string_value(entry.get("target"));
         validate_backup_symlink_target(root_path, &target_path, &backup_target)?;
@@ -1810,9 +1839,7 @@ async fn restore_directory_entries(
                 String::new()
             };
 
-            if current_target != backup_target
-                && choice_text(choices, &create_restore_file_key(&entry_path)) != "backup"
-            {
+            if current_target != backup_target && choice != "backup" {
                 continue;
             }
 
@@ -1861,12 +1888,16 @@ async fn restore_codex_pet_entries(
             .map_err(|error| ManagerError::System(error.to_string()))?;
         let current_content = read_current_file(&root_path, &entry_path).await?;
         let preview_path = codex_pet_backup_entry_path(&entry_path);
+        let choice = choice_text(choices, &create_restore_file_key(&preview_path));
+        if choice == "skip" {
+            continue;
+        }
 
         if current_content
             .as_ref()
             .map(|content| sha256_bytes(content) != sha256_bytes(&backup_content))
             .unwrap_or(false)
-            && choice_text(choices, &create_restore_file_key(&preview_path)) != "backup"
+            && choice != "backup"
         {
             continue;
         }
@@ -2007,10 +2038,12 @@ fn merge_json_backup_value(
                     .position(|current| provider_store::codex_accounts_match(current, item))
             });
 
+            let choice = choice_text(choices, &create_restore_choice_key(entry_path, &item_key));
+            if choice == "skip" {
+                continue;
+            }
             if let Some(next_index) = next_index {
-                if choice_text(choices, &create_restore_choice_key(entry_path, &item_key))
-                    == "backup"
-                {
+                if choice == "backup" {
                     next_items[next_index] =
                         merge_restore_value(entry_path, &next_items[next_index], item);
                 }
@@ -2039,10 +2072,8 @@ fn merge_json_backup_value(
         let mut next_value = current_value.as_object().cloned().unwrap_or_default();
 
         for (item_key, value) in backup_object {
-            if !next_value.contains_key(item_key)
-                || choice_text(choices, &create_restore_choice_key(entry_path, item_key))
-                    == "backup"
-            {
+            let choice = choice_text(choices, &create_restore_choice_key(entry_path, item_key));
+            if choice != "skip" && (!next_value.contains_key(item_key) || choice == "backup") {
                 let current_item = next_value.get(item_key).cloned().unwrap_or(Value::Null);
                 next_value.insert(
                     item_key.clone(),
@@ -3253,9 +3284,12 @@ async fn merge_provider_keys(
         let mut merged = restore_provider_key_records(&current[&provider_id]);
         for key in restore_provider_key_records(&backup) {
             let key_id = string_value(key.get("id"));
+            let choice = choice_text(choices, &provider_key_choice_key(&provider_id, &key_id));
+            if choice == "skip" {
+                continue;
+            }
             if let Some(index) = merged.iter().position(|item| item["id"] == key_id) {
-                if choice_text(choices, &provider_key_choice_key(&provider_id, &key_id)) == "backup"
-                {
+                if choice == "backup" {
                     merged[index] = key;
                 }
             } else {
@@ -3792,11 +3826,7 @@ fn create_restore_preview_item(
       } else {
           String::new()
       },
-      "backupContent": if status == "conflict" {
-          normalize_restore_value(entry_path, value)?
-      } else {
-          String::new()
-      }
+      "backupContent": normalize_restore_value(entry_path, value)?
     }))
 }
 
@@ -3826,6 +3856,13 @@ fn create_restore_file_preview_item(
     })
 }
 
+fn backup_file_preview_summary(entry: &Value) -> String {
+    let content = entry["content"].as_str().unwrap_or_default();
+    let padding = content.bytes().rev().take_while(|byte| *byte == b'=').count();
+    let size = (content.len() / 4 * 3).saturating_sub(padding);
+    format!("文件大小：{size} 字节")
+}
+
 fn format_restore_file_content(content: &[u8]) -> String {
     match std::str::from_utf8(content) {
         Ok(content) => content.to_string(),
@@ -3841,6 +3878,7 @@ fn create_database_row_restore_preview(
     entry_path: &str,
     difference: &database::RestoreRowDifference,
 ) -> Result<Value, ManagerError> {
+    let value = difference.backup.as_ref().or(difference.current.as_ref());
     let name = [
         "name",
         "displayName",
@@ -3852,8 +3890,7 @@ fn create_database_row_restore_preview(
     ]
     .iter()
     .find_map(|field| {
-        difference
-            .backup
+        value?
             .get(*field)
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
@@ -3871,9 +3908,9 @@ fn create_database_row_restore_preview(
         "name": name,
         "path": format!("{entry_path}/{}/{}", difference.table, difference.row_key),
         "groupPath": format!("{entry_path}/{}", difference.table),
-        "status": if difference.current.is_some() { "conflict" } else { "added" },
+        "status": if difference.backup.is_none() { "local-only" } else if difference.current.is_some() { "conflict" } else { "added" },
         "currentContent": difference.current.as_ref().map(serde_json::to_string_pretty).transpose()?.unwrap_or_default(),
-        "backupContent": serde_json::to_string_pretty(&difference.backup)?
+        "backupContent": difference.backup.as_ref().map(serde_json::to_string_pretty).transpose()?.unwrap_or_default()
     }))
 }
 
@@ -4152,6 +4189,11 @@ mod tests {
                 assert!(added.iter().any(|row| row["key"] == WEB_MCP_CHATGPT_CHOICE));
                 assert!(added.iter().any(|row| row["key"] == WEB_MCP_GEMINI_CHOICE));
                 assert!(!preview.to_string().contains("fixture-mcp-backup-key"));
+                let choices = json!({ (WEB_MCP_CHATGPT_CHOICE): "skip", (WEB_MCP_GEMINI_CHOICE): "backup" });
+                restore_data_backup_content(&target, &mut settings, &backup, &choices).await.unwrap();
+                let restored = web_mcp::collect_backup(&target).unwrap();
+                assert!(restored.chatgpt.is_none());
+                assert_eq!(restored.gemini_mcp_url.as_deref(), saved["geminiMcpUrl"].as_str());
                 restore_data_backup_content(&target, &mut settings, &backup, &json!({})).await.unwrap();
                 let state = web_mcp::WebMcp::default()
                     .dispatch(&target, "state", serde_json::Value::Null).await.unwrap();
@@ -4231,7 +4273,13 @@ mod tests {
                     assert!(!inspection.contains(secret));
                 }
                 assert!(inspection.contains("配置中心凭据"));
-                assert!(preview["added"].as_array().unwrap().iter().any(|row| row["type"] == "Google 登录凭据"));
+                let google_credential = preview["added"].as_array().unwrap().iter()
+                    .find(|row| row["type"] == "Google 登录凭据").unwrap();
+                let choices = json!({ (google_credential["key"].as_str().unwrap()): "skip" });
+                restore_data_backup_content(&restored, &mut settings, &backup, &choices).await.unwrap();
+                let c = database::open(&restored).unwrap();
+                assert!(store::google_tokens(&c, google_id).is_err());
+                drop(c);
                 restore_data_backup_content(&restored, &mut settings, &backup, &json!({})).await.unwrap();
                 let c = database::open(&restored).unwrap();
                 assert!(!store::table_exists(&c, "providers").unwrap());
@@ -5638,10 +5686,16 @@ mod tests {
                 json!({"id": "same", "cli": "codex", "name": "相同", "enabled": true})
             ], &[], &[], &keys).unwrap();
             let backup = encrypt_backup_payload(&json!({
-                "version": 1, "createdAt": 1, "workspaceEntries": [{
-                    "path": "storage/ai-manager.db", "type": "file",
-                    "content": base64::engine::general_purpose::STANDARD.encode(&database_content)
-                }], "runtimeProviderKeys": super::encrypt_backup_data(&backup_keys).unwrap()
+                "version": 1, "createdAt": 1, "workspaceEntries": [
+                    {
+                        "path": "storage/ai-manager.db", "type": "file",
+                        "content": base64::engine::general_purpose::STANDARD.encode(&database_content)
+                    },
+                    {
+                        "path": "prompts/backup-only.md", "type": "file",
+                        "content": base64::engine::general_purpose::STANDARD.encode(b"backup")
+                    }
+                ], "runtimeProviderKeys": super::encrypt_backup_data(&backup_keys).unwrap()
             }), scope).unwrap();
             let preview = runtime
                 .block_on(preview_data_backup_restore_content(
@@ -5649,11 +5703,32 @@ mod tests {
                 ))
                 .unwrap();
             assert_eq!(preview["conflictCount"], 3);
-            assert_eq!(preview["addedCount"], 2);
+            assert_eq!(preview["addedCount"], 3);
+            let local_only = preview["localOnly"].as_array().unwrap();
+            assert_eq!(local_only.len(), 1);
+            assert_eq!(local_only[0]["key"], database::row_choice_key("providers", "local-only"));
+            assert_eq!(local_only[0]["status"], "local-only");
+            assert_eq!(local_only[0]["backupContent"], "");
             for item in preview["conflicts"].as_array().unwrap() {
                 assert!(!item.to_string().contains("local-shared-secret"));
                 assert!(!item.to_string().contains("backup-shared-secret"));
             }
+            let choices = preview["added"].as_array().unwrap().iter()
+                .map(|item| (item["key"].as_str().unwrap().to_owned(), json!("skip")))
+                .collect::<Map<_, _>>();
+            runtime
+                .block_on(restore_data_backup_content(
+                    &paths, &mut settings, &backup, &json!(choices),
+                ))
+                .unwrap();
+            assert_eq!(provider_store::read_providers(&paths).unwrap().len(), 4);
+            assert_eq!(
+                super::export_provider_keys(&paths).unwrap()["conflict-a"]["apiKeys"]
+                    .as_array().unwrap().len(),
+                2
+            );
+            let backup_file = Path::new(&paths.prompts_dir).join("backup-only.md");
+            assert!(!backup_file.exists());
             runtime
                 .block_on(restore_data_backup_content(
                     &paths,
@@ -5662,6 +5737,7 @@ mod tests {
                     &json!({}),
                 ))
                 .unwrap();
+            assert_eq!(std::fs::read(&backup_file).unwrap(), b"backup");
             let providers = provider_store::read_providers(&paths).unwrap();
             assert_eq!(providers.len(), 5);
             assert_eq!(providers[0]["name"], "本机 A");

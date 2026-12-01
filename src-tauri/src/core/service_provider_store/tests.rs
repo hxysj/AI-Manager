@@ -1983,6 +1983,117 @@ fn service_quick_switch_uses_default_directory_and_restores_original() {
 }
 
 #[test]
+fn service_binding_backup_merges_between_primary_key_schemas() {
+    let use_composite_key = |connection: &Connection| {
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys=OFF;
+                CREATE TABLE composite_bindings (
+                    provider_id TEXT NOT NULL REFERENCES service_provider_configs(id) ON DELETE RESTRICT,
+                    agent_type TEXT NOT NULL CHECK(length(agent_type)>0),
+                    enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+                    default_model_id TEXT,
+                    options_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(options_json) AND json_type(options_json)='object'),
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(provider_id,agent_type),
+                    FOREIGN KEY(provider_id,default_model_id) REFERENCES service_provider_models(provider_id,id) ON DELETE RESTRICT
+                ) STRICT;
+                INSERT INTO composite_bindings
+                    SELECT provider_id,agent_type,enabled,default_model_id,options_json,revision,updated_at
+                    FROM service_provider_agent_bindings;
+                DROP TABLE service_provider_agent_bindings;
+                ALTER TABLE composite_bindings RENAME TO service_provider_agent_bindings;
+                PRAGMA foreign_keys=ON;",
+            )
+            .unwrap();
+    };
+    let source = Fixture::new();
+    let provider = source.provider();
+    let source_connection = database::open(&source.paths).unwrap();
+    source_connection
+        .execute(
+            "UPDATE service_provider_agent_bindings SET options_json='{\"syncModelList\":false}'
+             WHERE agent_type='codex'",
+            [],
+        )
+        .unwrap();
+    let id_backup = database::backup(&source.paths).unwrap();
+    use_composite_key(&source_connection);
+    let composite_backup = database::backup(&source.paths).unwrap();
+
+    for (backup, composite_target) in [(&composite_backup, false), (&id_backup, true)] {
+        let target = Fixture::new();
+        database::restore_merged(&target.paths, &id_backup, &Map::new()).unwrap();
+        let connection = database::open(&target.paths).unwrap();
+        if composite_target {
+            use_composite_key(&connection);
+        } else {
+            connection
+                .execute(
+                    "UPDATE service_provider_agent_bindings SET id='local-binding' WHERE agent_type='codex'",
+                    [],
+                )
+                .unwrap();
+        }
+        assert!(database::preview_rows(&target.paths, &id_backup)
+            .unwrap()
+            .iter()
+            .all(|difference| difference.table != "service_provider_agent_bindings"));
+        connection
+            .execute_batch(
+                "UPDATE service_provider_agent_bindings SET enabled=1,options_json='{}' WHERE agent_type='codex';
+                 DELETE FROM service_provider_agent_bindings WHERE agent_type='claude';",
+            )
+            .unwrap();
+
+        let preview = database::preview_rows(&target.paths, backup).unwrap();
+        let bindings = preview
+            .iter()
+            .filter(|difference| difference.table == "service_provider_agent_bindings")
+            .collect::<Vec<_>>();
+        assert_eq!(bindings.len(), 2);
+        let conflict = bindings.iter().find(|difference| difference.current.is_some()).unwrap();
+        assert_eq!(conflict.backup.as_ref().unwrap()["agent_type"], "codex");
+        assert_eq!(conflict.row_key, json!([provider, "codex"]).to_string());
+        assert!(bindings.iter().any(|difference| difference.current.is_none()
+            && difference.backup.as_ref().unwrap()["agent_type"] == "claude"));
+        let choice_key = database::row_choice_key(&conflict.table, &conflict.row_key);
+        database::restore_merged(
+            &target.paths,
+            backup,
+            &Map::from_iter([(choice_key, json!("backup"))]),
+        )
+        .unwrap();
+
+        let bindings = query(
+            &connection,
+            "SELECT agent_type, enabled, options_json FROM service_provider_agent_bindings ORDER BY agent_type",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bindings,
+            vec![
+                json!({"agent_type": "claude", "enabled": 0, "options_json": "{}"}),
+                json!({"agent_type": "codex", "enabled": 1, "options_json": "{\"syncModelList\":false}"}),
+            ]
+        );
+        if !composite_target {
+            let binding_id: String = connection
+                .query_row(
+                    "SELECT id FROM service_provider_agent_bindings WHERE agent_type='codex'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(binding_id, "local-binding");
+        }
+        assert!(query(&connection, "PRAGMA foreign_key_check", &[]).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn service_business_backup_omits_secrets_and_restores_natural_model_relationships() {
     let source = Fixture::new();
     let provider = source.provider();
@@ -2022,13 +2133,24 @@ fn service_business_backup_omits_secrets_and_restores_natural_model_relationship
     );
     let target = Fixture::new();
     service_provider::switch_backend(&target.paths, "service").unwrap();
+    let skip_provider = database::row_choice_key("service_provider_configs", &provider);
+    let error = database::restore_merged(
+        &target.paths,
+        &bytes,
+        &Map::from_iter([(skip_provider, json!("skip"))]),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("缺少关联数据"));
+    let target_c = database::open(&target.paths).unwrap();
+    assert!(query(&target_c, "SELECT id FROM service_provider_models", &[])
+        .unwrap()
+        .is_empty());
     database::restore_merged(
         &target.paths,
         &bytes,
         &Map::from_iter([("*".into(), json!("backup"))]),
     )
     .unwrap();
-    let target_c = database::open(&target.paths).unwrap();
     let mut fk = target_c.prepare("PRAGMA foreign_key_check").unwrap();
     assert!(!fk.exists([]).unwrap());
     assert!(credential(&target_c, &provider).is_err());
@@ -2113,7 +2235,7 @@ fn service_account_config_backup_omits_local_fields_and_restore_preserves_local_
     let preview = database::preview_rows(&target.paths,&tampered).unwrap();
     assert!(!preview.is_empty());
     for difference in preview {
-        assert!(!difference.backup.to_string().contains("foreign-secret"));
+        assert!(!difference.backup.unwrap().to_string().contains("foreign-secret"));
         assert!(!difference.current.unwrap_or(Value::Null).to_string().contains("local-access"));
     }
     database::restore_merged(&target.paths,&tampered,&choices).unwrap();

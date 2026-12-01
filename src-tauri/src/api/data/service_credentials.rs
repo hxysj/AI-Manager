@@ -236,6 +236,9 @@ pub(super) fn merge(
     let current = read(c, true)?;
     for credential in backup {
         let key = credential.choice_key();
+        if super::choice_text(choices, &key) == "skip" {
+            continue;
+        }
         let provider_id = &credential.provider_id;
         let existing = current.iter().find(|item| item.choice_key() == key);
         let use_backup = super::choice_text(choices, &key) == "backup"

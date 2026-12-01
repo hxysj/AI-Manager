@@ -1,1438 +1,884 @@
 <template>
   <BaseModal
-    title="确认恢复配置"
+    class="restore-dialog"
+    title="选择要恢复的内容"
     :description="description"
+    role="dialog"
+    aria-modal="true"
+    aria-label="选择要恢复的内容"
     @close="handleClose"
   >
-    <form class="restore-preview-modal" @submit.prevent="submit">
+    <form class="restore-form" @submit.prevent="submit">
       <div class="restore-toolbar">
-        <div class="restore-stats">
-          <span class="restore-stat restore-stat-added">
-            <span class="restore-stat-value">{{
-              restoreAddedItems.length
-            }}</span>
-            <span class="restore-stat-label">新增</span>
-          </span>
-          <span class="restore-stat restore-stat-conflict">
-            <span class="restore-stat-value">{{
-              restoreConflictItems.length
-            }}</span>
-            <span class="restore-stat-label">冲突</span>
-          </span>
-          <span class="restore-stat restore-stat-current">
-            <span class="restore-stat-value">{{
-              restoreCurrentChoiceCount
-            }}</span>
-            <span class="restore-stat-label">保留当前</span>
-          </span>
-          <span class="restore-stat restore-stat-backup">
-            <span class="restore-stat-value">{{
-              restoreBackupChoiceCount
-            }}</span>
-            <span class="restore-stat-label">使用备份</span>
-          </span>
-        </div>
-
-        <div v-if="restoreConflictItems.length" class="restore-toolbar-actions">
+        <div class="restore-filters" role="group" aria-label="差异类型">
           <button
-            class="restore-mini-button restore-mini-button-current"
+            v-for="filter in filters"
+            :key="filter.id"
+            class="restore-filter"
             type="button"
-            :disabled="loading"
-            @click="chooseAllRestoreConflicts('current')"
+            :aria-pressed="activeFilter === filter.id"
+            :title="
+              filter.id === 'local-only'
+                ? '仅显示本次对照的数据库记录'
+                : undefined
+            "
+            @click="activeFilter = filter.id"
           >
-            全部保留当前
-          </button>
-          <button
-            class="restore-mini-button restore-mini-button-backup"
-            type="button"
-            :disabled="loading"
-            @click="chooseAllRestoreConflicts('backup')"
-          >
-            全部使用备份
+            {{ filter.label }}
+            <span class="restore-filter-count">{{ filter.count }}</span>
           </button>
         </div>
+        <label v-if="items.length" class="restore-search">
+          <Search :size="15" aria-hidden="true" />
+          <input
+            v-model="searchText"
+            type="search"
+            placeholder="搜索项目"
+            aria-label="搜索恢复项目"
+          />
+        </label>
       </div>
 
-      <p class="restore-notice">
-        自动合并双方数据：本机独有项不变，备份独有项自动新增；以下选择只影响对应冲突项，不替换整类数据。已有项目保留本机启用状态，新增
-        Provider、官方账号和 Skill 默认禁用。
-      </p>
-
-      <div class="restore-body">
-        <aside class="restore-nav">
-          <button
-            v-for="tab in restoreNavigationItems"
-            :key="tab.id"
-            :class="[
-              'restore-nav-button',
-              {
-                'restore-nav-button-active': restoreSelectedRoot === tab.id
-              }
-            ]"
-            type="button"
-            @click="restoreSelectedRoot = tab.id"
-          >
-            <span class="restore-nav-main">
-              <span class="restore-nav-name">{{ tab.label }}</span>
-              <span class="restore-nav-total">{{ tab.totalCount }} 项</span>
-            </span>
-            <span v-if="tab.path" class="restore-nav-path">{{ tab.path }}</span>
-            <span class="restore-nav-counts">
-              <span v-if="tab.addedCount" class="restore-nav-count">
-                新增 {{ tab.addedCount }}
-              </span>
-              <span v-if="tab.conflictCount" class="restore-nav-count">
-                冲突 {{ tab.conflictCount }}
-              </span>
-            </span>
-          </button>
+      <div v-if="items.length" class="restore-workspace">
+        <aside class="restore-entries" aria-label="恢复项目">
+          <label class="restore-select-all">
+            <input
+              type="checkbox"
+              :checked="allVisibleSelected"
+              :indeterminate="visibleSelectedCount > 0 && !allVisibleSelected"
+              :disabled="loading || !selectableItems.length"
+              @change="selectVisible($event.target.checked)"
+            />
+            <span
+              >全选
+              <span class="restore-entry-count"
+                >（{{ selectableItems.length }} 项）</span
+              ></span
+            >
+          </label>
+          <div class="restore-list">
+            <div
+              v-for="item in visibleItems"
+              :key="item.key"
+              class="restore-entry"
+              :class="{ 'restore-entry-active': activeItem?.key === item.key }"
+            >
+              <input
+                v-model="selectedKeys"
+                type="checkbox"
+                :value="item.key"
+                :aria-label="`${item.status === 'local-only' ? '本地保留' : '恢复'} ${item.type} ${item.name}`"
+                :disabled="loading || item.status === 'local-only'"
+              />
+              <button
+                class="restore-entry-button"
+                type="button"
+                :aria-current="
+                  activeItem?.key === item.key ? 'true' : undefined
+                "
+                :title="item.name"
+                @click="activeKey = item.key"
+              >
+                <span class="restore-entry-name">{{ item.name }}</span>
+                <span class="restore-entry-meta">
+                  <span class="restore-entry-type">{{ item.type }}</span>
+                  <span
+                    v-if="item.status === 'added'"
+                    class="restore-entry-added"
+                    >{{ cloud ? "仅云端" : "仅备份" }}</span
+                  >
+                  <span v-else-if="item.status === 'local-only'">仅本地</span>
+                </span>
+              </button>
+            </div>
+          </div>
         </aside>
 
-        <section class="restore-panel">
-          <div class="restore-list">
-            <section
-              v-if="restoreFilteredAddedItems.length"
-              class="restore-section"
+        <section v-if="activeItem" class="restore-detail" aria-label="项目差异">
+          <header class="restore-detail-header">
+            <div class="restore-detail-title">
+              <h3 data-emphasis class="restore-name">{{ activeItem.name }}</h3>
+              <p class="restore-path" :title="activeItem.path">
+                {{ activeItem.path }}
+              </p>
+            </div>
+            <label
+              v-if="
+                activeItem.status === 'conflict' &&
+                changedRows.length < compareRows.length
+              "
+              class="restore-show-same"
             >
-              <div class="restore-section-head">
-                <span data-emphasis class="restore-section-title">将新增</span>
-                <span class="restore-section-count">
-                  {{ restoreFilteredAddedItems.length }} 项
-                </span>
+              <input v-model="showSame" type="checkbox" />
+              显示相同内容
+            </label>
+          </header>
+          <div :key="activeItem.key" class="restore-detail-content">
+            <div class="restore-comparison" tabindex="0" aria-label="对照内容">
+              <div data-emphasis class="restore-column-head">
+                <Laptop :size="19" aria-hidden="true" />
+                <span class="restore-column-label">本地（当前）</span>
               </div>
-              <section
-                v-for="group in restoreFilteredAddedGroups"
-                :key="group.path"
-                class="restore-group"
+              <div
+                data-emphasis
+                class="restore-column-head restore-column-backup"
               >
-                <div class="restore-group-head">
-                  <span data-emphasis class="restore-group-title">{{
-                    group.path
+                <component
+                  :is="cloud ? Cloud : Archive"
+                  :size="19"
+                  aria-hidden="true"
+                />
+                <span class="restore-column-label">{{
+                  cloud ? `云端（${backupLabel}）` : backupLabel
+                }}</span>
+              </div>
+              <template v-if="activeItem.status !== 'conflict'">
+                <div
+                  class="restore-cell"
+                  :class="{
+                    'restore-cell-missing': activeItem.status === 'added'
+                  }"
+                >
+                  {{
+                    activeItem.status === "added"
+                      ? "本地没有此项目"
+                      : activeItem.currentContent || "空内容"
+                  }}
+                </div>
+                <div
+                  class="restore-cell restore-cell-backup"
+                  :class="{
+                    'restore-cell-missing': activeItem.status === 'local-only'
+                  }"
+                >
+                  {{
+                    activeItem.status === "local-only"
+                      ? `${backupSide}没有此项目`
+                      : activeItem.backupContent || "空内容"
+                  }}
+                </div>
+              </template>
+              <template v-for="row in visibleCompareRows" :key="row.key">
+                <div
+                  v-for="side in ['current', 'backup']"
+                  :key="side"
+                  class="restore-cell"
+                  :class="{
+                    'restore-cell-backup': side === 'backup',
+                    'restore-cell-different': row.changed
+                  }"
+                >
+                  <span v-if="row.field" class="restore-field">{{
+                    row.field
                   }}</span>
-                  <span class="restore-group-count">
-                    {{ group.items.length }} 项
+                  <span
+                    class="restore-value"
+                    :class="{ 'restore-cell-missing': row[side] === undefined }"
+                    :title="row.field === '过期时间' ? row[side] : undefined"
+                  >
+                    {{ formatCompareValue(row.field, row[side]) }}
                   </span>
                 </div>
-                <div class="restore-tree">
-                  <template v-for="row in group.rows" :key="row.key">
-                    <div
-                      v-if="row.kind === 'dir'"
-                      class="restore-tree-folder"
-                      :style="{ paddingLeft: `${row.depth * 18 + 10}px` }"
-                    >
-                      <span data-emphasis class="restore-tree-folder-name">{{
-                        row.name
-                      }}</span>
-                      <span class="restore-tree-folder-count">
-                        {{ row.itemCount }} 项
-                      </span>
-                    </div>
-                    <article
-                      v-else
-                      class="restore-item restore-tree-item"
-                      :style="{ marginLeft: `${row.depth * 18}px` }"
-                    >
-                      <span data-emphasis class="restore-item-name"
-                        >{{ row.item.type }}：{{ row.item.name }}</span
-                      >
-                      <span class="restore-item-path">{{
-                        row.relativePath
-                      }}</span>
-                    </article>
-                  </template>
-                </div>
-              </section>
-            </section>
-
-            <section
-              v-if="restoreFilteredConflictItems.length"
-              class="restore-section"
-            >
-              <div class="restore-section-head">
-                <span data-emphasis class="restore-section-title"
-                  >需要决策</span
-                >
-                <span class="restore-section-count">
-                  {{ restoreFilteredConflictItems.length }} 项
-                </span>
-              </div>
-              <section
-                v-for="group in restoreFilteredConflictGroups"
-                :key="group.path"
-                class="restore-group"
+              </template>
+              <p
+                v-if="
+                  activeItem.status === 'conflict' && !visibleCompareRows.length
+                "
+                class="restore-compare-empty"
               >
-                <div class="restore-group-head">
-                  <span data-emphasis class="restore-group-title">{{
-                    group.path
-                  }}</span>
-                  <div class="restore-group-actions">
-                    <span class="restore-group-count">
-                      {{ group.items.length }} 项
-                    </span>
-                    <button
-                      class="restore-mini-button restore-mini-button-current"
-                      type="button"
-                      :disabled="loading"
-                      @click="chooseRestoreItems(group.items, 'current')"
-                    >
-                      保留当前
-                    </button>
-                    <button
-                      class="restore-mini-button restore-mini-button-backup"
-                      type="button"
-                      :disabled="loading"
-                      @click="chooseRestoreItems(group.items, 'backup')"
-                    >
-                      使用备份
-                    </button>
-                  </div>
-                </div>
-                <div class="restore-tree">
-                  <template v-for="row in group.rows" :key="row.key">
-                    <div
-                      v-if="row.kind === 'dir'"
-                      class="restore-tree-folder"
-                      :style="{ paddingLeft: `${row.depth * 18 + 10}px` }"
-                    >
-                      <span data-emphasis class="restore-tree-folder-name">{{
-                        row.name
-                      }}</span>
-                      <div class="restore-directory-actions">
-                        <span class="restore-tree-folder-count">
-                          {{ row.itemCount }} 项
-                        </span>
-                        <button
-                          class="restore-mini-button restore-mini-button-current"
-                          type="button"
-                          :disabled="loading"
-                          @click="chooseRestoreItems(row.items, 'current')"
-                        >
-                          保留当前
-                        </button>
-                        <button
-                          class="restore-mini-button restore-mini-button-backup"
-                          type="button"
-                          :disabled="loading"
-                          @click="chooseRestoreItems(row.items, 'backup')"
-                        >
-                          使用备份
-                        </button>
-                      </div>
-                    </div>
-                    <article
-                      v-else
-                      class="restore-conflict restore-tree-item"
-                      :style="{ marginLeft: `${row.depth * 18}px` }"
-                    >
-                      <div class="restore-conflict-head">
-                        <div class="restore-conflict-info">
-                          <span data-emphasis class="restore-item-name"
-                            >{{ row.item.type }}：{{ row.item.name }}</span
-                          >
-                          <span class="restore-item-path">{{
-                            row.relativePath
-                          }}</span>
-                        </div>
-                        <button
-                          class="restore-compare-button"
-                          type="button"
-                          :disabled="loading"
-                          @click="toggleRestoreCompare(row.item)"
-                        >
-                          对比
-                        </button>
-                      </div>
-
-                      <div class="restore-choice-row">
-                        <label
-                          :class="[
-                            'restore-choice',
-                            {
-                              'restore-choice-active':
-                                restoreChoices[row.item.key] === 'current'
-                            }
-                          ]"
-                        >
-                          <input
-                            v-model="restoreChoices[row.item.key]"
-                            class="restore-choice-input"
-                            type="radio"
-                            :name="`restore-${row.item.key}`"
-                            value="current"
-                            :disabled="loading"
-                          />
-                          <span class="restore-choice-title">保留当前</span>
-                          <span class="restore-choice-desc"
-                            >不覆盖本机数据</span
-                          >
-                        </label>
-                        <label
-                          :class="[
-                            'restore-choice',
-                            'restore-choice-backup',
-                            {
-                              'restore-choice-active':
-                                restoreChoices[row.item.key] === 'backup'
-                            }
-                          ]"
-                        >
-                          <input
-                            v-model="restoreChoices[row.item.key]"
-                            class="restore-choice-input"
-                            type="radio"
-                            :name="`restore-${row.item.key}`"
-                            value="backup"
-                            :disabled="loading"
-                          />
-                          <span class="restore-choice-title">使用备份</span>
-                          <span class="restore-choice-desc">恢复备份版本</span>
-                        </label>
-                      </div>
-                    </article>
-                  </template>
-                </div>
-              </section>
-            </section>
-
-            <div
-              v-if="
-                !restoreFilteredAddedItems.length &&
-                !restoreFilteredConflictItems.length
-              "
-              class="restore-empty"
-            >
-              当前导航项没有差异。
+                此项目可显示的内容相同。
+              </p>
+            </div>
+            <div class="restore-difference-note">
+              <Info :size="17" aria-hidden="true" />
+              <span data-emphasis class="restore-difference-title">{{
+                differenceNote.title
+              }}</span>
+              <span class="restore-difference-text">{{
+                differenceNote.text
+              }}</span>
             </div>
           </div>
         </section>
+        <div v-else class="restore-empty">
+          {{
+            activeFilter === "local-only" && !searchText
+              ? "本次对照的数据库没有仅本地的记录"
+              : "没有匹配的项目"
+          }}
+        </div>
+      </div>
+      <div v-else class="restore-empty restore-empty-preview">
+        本机与此备份没有可恢复的差异
       </div>
 
-      <div class="restore-actions">
-        <button
-          class="restore-action-button"
-          type="button"
-          :disabled="loading"
-          @click="handleClose"
-        >
-          取消
-        </button>
-        <button
-          class="restore-action-button restore-action-button-primary"
-          type="submit"
-          :disabled="loading || !restoreCanSubmit"
-        >
-          {{ loading ? "恢复中..." : "确认恢复" }}
-        </button>
-      </div>
+      <footer class="restore-footer">
+        <div class="restore-summary" aria-live="polite">
+          <span v-if="selectedKeys.size" data-emphasis
+            >覆盖 {{ selectedConflictCount }} 项 · 新增
+            {{ selectedKeys.size - selectedConflictCount }} 项</span
+          >
+          <span class="restore-hint">{{
+            selectedKeys.size
+              ? "有关联的项目请一起勾选。"
+              : "勾选要恢复的项目，本机独有项目会保留。"
+          }}</span>
+        </div>
+        <div class="restore-actions">
+          <button
+            class="restore-action"
+            type="button"
+            :disabled="loading"
+            @click="handleClose"
+          >
+            取消
+          </button>
+          <button
+            class="restore-action restore-action-primary"
+            type="submit"
+            :disabled="loading || !selectedKeys.size"
+          >
+            {{ loading ? "恢复中…" : `恢复 ${selectedKeys.size} 项` }}
+          </button>
+        </div>
+      </footer>
     </form>
-  </BaseModal>
-
-  <BaseModal
-    v-if="restoreCompareItem"
-    title="检查恢复差异"
-    :description="restoreCompareDescription"
-    @close="closeRestoreCompare"
-  >
-    <div class="restore-preview-modal restore-preview-modal-compare">
-      <div class="restore-compare-summary">
-        已标记 {{ restoreCompareChangedCount }} 处不同
-      </div>
-      <div class="restore-compare restore-compare-dialog">
-        <section class="restore-compare-panel">
-          <span data-emphasis class="restore-compare-title">当前内容</span>
-          <div
-            ref="restoreCurrentCompareCodeRef"
-            class="restore-compare-code"
-            @scroll="syncRestoreCompareScroll('current')"
-          >
-            <div
-              v-for="row in restoreCompareRows"
-              :key="`current-${row.index}`"
-              :class="[
-                'restore-compare-line',
-                `restore-compare-line-${row.currentStatus}`
-              ]"
-            >
-              <span class="restore-compare-number">{{
-                row.currentLineNumber
-              }}</span>
-              <span class="restore-compare-marker">{{
-                row.currentMarker
-              }}</span>
-              <span class="restore-compare-text">{{ row.currentText }}</span>
-            </div>
-          </div>
-        </section>
-        <section class="restore-compare-panel">
-          <span data-emphasis class="restore-compare-title">备份内容</span>
-          <div
-            ref="restoreBackupCompareCodeRef"
-            class="restore-compare-code"
-            @scroll="syncRestoreCompareScroll('backup')"
-          >
-            <div
-              v-for="row in restoreCompareRows"
-              :key="`backup-${row.index}`"
-              :class="[
-                'restore-compare-line',
-                `restore-compare-line-${row.backupStatus}`
-              ]"
-            >
-              <span class="restore-compare-number">{{
-                row.backupLineNumber
-              }}</span>
-              <span class="restore-compare-marker">{{ row.backupMarker }}</span>
-              <span class="restore-compare-text">{{ row.backupText }}</span>
-            </div>
-          </div>
-        </section>
-      </div>
-      <div class="restore-actions">
-        <button
-          class="restore-action-button restore-action-button-primary"
-          type="button"
-          @click="closeRestoreCompare"
-        >
-          确定
-        </button>
-      </div>
-    </div>
   </BaseModal>
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from "vue"
+import { computed, ref, watch } from "vue"
+import { Archive, Cloud, Info, Laptop, Search } from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
+import { formatDateTime } from "@/utils/formatters.js"
 
 const props = defineProps({
-  preview: {
-    type: Object,
-    required: true
-  },
-  description: {
-    type: String,
-    default: ""
-  },
-  loading: {
-    type: Boolean,
-    default: false
-  }
+  preview: { type: Object, required: true },
+  description: { type: String, default: "" },
+  backupLabel: { type: String, default: "本地备份" },
+  cloud: { type: Boolean, default: false },
+  loading: { type: Boolean, default: false }
 })
-
 const emit = defineEmits(["close", "submit"])
 
-const restoreSelectedRoot = ref("all")
-const restoreCompareKey = ref("")
-const restoreCurrentCompareCodeRef = ref(null)
-const restoreBackupCompareCodeRef = ref(null)
-const restoreChoices = reactive({})
+const activeFilter = ref("all")
+const searchText = ref("")
+const activeKey = ref("")
+const selectedKeys = ref(new Set())
+const showSame = ref(false)
 
-let syncingRestoreCompareScroll = false
-
-const restoreAddedItems = computed(() => {
-  return props.preview?.added || []
+const conflicts = computed(() => props.preview.conflicts || [])
+const additions = computed(() => props.preview.added || [])
+const localOnly = computed(() => props.preview.localOnly || [])
+const restorableItems = computed(() => [...conflicts.value, ...additions.value])
+const items = computed(() => [...restorableItems.value, ...localOnly.value])
+const backupSide = computed(() => (props.cloud ? "云端" : "备份"))
+const filters = computed(() => [
+  { id: "all", label: "全部", count: items.value.length },
+  { id: "conflict", label: "有差异", count: conflicts.value.length },
+  {
+    id: "added",
+    label: `仅${backupSide.value}`,
+    count: additions.value.length
+  },
+  { id: "local-only", label: "仅本地", count: localOnly.value.length }
+])
+const visibleItems = computed(() => {
+  const query = searchText.value.trim().toLowerCase()
+  return items.value.filter(
+    (item) =>
+      (activeFilter.value === "all" || activeFilter.value === item.status) &&
+      (!query ||
+        `${item.name} ${item.type} ${item.path}`.toLowerCase().includes(query))
+  )
 })
+const activeItem = computed(
+  () =>
+    visibleItems.value.find((item) => item.key === activeKey.value) ||
+    visibleItems.value[0]
+)
+const selectableItems = computed(() =>
+  visibleItems.value.filter((item) => item.status !== "local-only")
+)
+const visibleSelectedCount = computed(
+  () =>
+    selectableItems.value.filter((item) => selectedKeys.value.has(item.key))
+      .length
+)
+const allVisibleSelected = computed(
+  () =>
+    selectableItems.value.length > 0 &&
+    visibleSelectedCount.value === selectableItems.value.length
+)
+const selectedConflictCount = computed(
+  () =>
+    conflicts.value.filter((item) => selectedKeys.value.has(item.key)).length
+)
+const compareRows = computed(() => {
+  const item = activeItem.value
+  if (item?.status !== "conflict") return []
 
-const restoreConflictItems = computed(() => {
-  return props.preview?.conflicts || []
+  // 配置对象按字段对齐，新增或删除字段时不影响其他字段的对照。
+  const currentObject = readCompareObject(item.currentContent)
+  const backupObject = readCompareObject(item.backupContent)
+  if (currentObject && backupObject) {
+    const fields = new Set([
+      ...Object.keys(currentObject),
+      ...Object.keys(backupObject)
+    ])
+    return Array.from(fields, (field) => {
+      const current = Object.hasOwn(currentObject, field)
+        ? JSON.stringify(currentObject[field], null, 2)
+        : undefined
+      const backup = Object.hasOwn(backupObject, field)
+        ? JSON.stringify(backupObject[field], null, 2)
+        : undefined
+      return { key: field, field, current, backup, changed: current !== backup }
+    })
+  }
+
+  const currentLines = (item.currentContent || "").split(/\r?\n/)
+  const backupLines = (item.backupContent || "").split(/\r?\n/)
+  return Array.from(
+    { length: Math.max(currentLines.length, backupLines.length) },
+    (_, index) => ({
+      key: index,
+      current: currentLines[index],
+      backup: backupLines[index],
+      changed: currentLines[index] !== backupLines[index]
+    })
+  )
 })
-
-const restoreFilteredAddedItems = computed(() => {
-  return filterRestoreItemsByRoot(restoreAddedItems.value)
-})
-
-const restoreFilteredConflictItems = computed(() => {
-  return filterRestoreItemsByRoot(restoreConflictItems.value)
-})
-
-const restoreFilteredAddedGroups = computed(() => {
-  return groupRestoreItems(restoreFilteredAddedItems.value)
-})
-
-const restoreFilteredConflictGroups = computed(() => {
-  return groupRestoreItems(restoreFilteredConflictItems.value)
-})
-
-const restoreCurrentChoiceCount = computed(() => {
-  return restoreConflictItems.value.filter(
-    (item) => restoreChoices[item.key] === "current"
-  ).length
-})
-
-const restoreBackupChoiceCount = computed(() => {
-  return restoreConflictItems.value.filter(
-    (item) => restoreChoices[item.key] === "backup"
-  ).length
-})
-
-const restoreNavigationItems = computed(() => {
-  const roots = new Map()
-
-  // 导航按实际同步数据的最外层路径聚合，避免固定分类掩盖大量子项。
-  for (const [items, countKey] of [
-    [restoreAddedItems.value, "addedCount"],
-    [restoreConflictItems.value, "conflictCount"]
-  ]) {
-    for (const item of items) {
-      const rootPath = getRestoreItemRoot(item)
-
-      if (!roots.has(rootPath)) {
-        roots.set(rootPath, {
-          id: rootPath,
-          label: getRestoreRootLabel(rootPath),
-          path: rootPath,
-          addedCount: 0,
-          conflictCount: 0
-        })
+const changedRows = computed(() =>
+  compareRows.value.filter((row) => row.changed)
+)
+const visibleCompareRows = computed(() =>
+  showSame.value ? compareRows.value : changedRows.value
+)
+const differenceNote = computed(() => {
+  switch (activeItem.value?.status) {
+    case "added":
+      return {
+        title: `仅${backupSide.value}`,
+        text: "勾选后将在本地新增此项目。"
       }
-      roots.get(rootPath)[countKey] += 1
+    case "local-only":
+      return { title: "仅本地", text: "恢复时会保留此项目。" }
+    default: {
+      const fields = changedRows.value.map((row) => row.field).filter(Boolean)
+      if (fields.length) {
+        const fieldSummary = fields.slice(0, 3).join("、")
+        return {
+          title: "检测到差异",
+          text:
+            fields.length > 3
+              ? `${fieldSummary}等 ${fields.length} 个字段不同。`
+              : `${fieldSummary}不同。`
+        }
+      }
+      return {
+        title: "检测到差异",
+        text: changedRows.value.length
+          ? `共 ${changedRows.value.length} 行不同。`
+          : "勾选后使用备份内容。"
+      }
     }
   }
-
-  return [
-    {
-      id: "all",
-      label: "全部同步数据",
-      path: "",
-      addedCount: restoreAddedItems.value.length,
-      conflictCount: restoreConflictItems.value.length,
-      totalCount:
-        restoreAddedItems.value.length + restoreConflictItems.value.length
-    },
-    ...Array.from(roots.values())
-      .sort((left, right) => left.path.localeCompare(right.path))
-      .map((item) => ({
-        ...item,
-        totalCount: item.addedCount + item.conflictCount
-      }))
-  ]
-})
-
-const restoreCompareItem = computed(() => {
-  return (
-    restoreConflictItems.value.find(
-      (item) => item.key === restoreCompareKey.value
-    ) || null
-  )
-})
-
-const restoreCompareRows = computed(() => {
-  if (!restoreCompareItem.value) {
-    return []
-  }
-
-  return createRestoreCompareRows(
-    restoreCompareItem.value.currentContent,
-    restoreCompareItem.value.backupContent
-  )
-})
-
-const restoreCompareChangedCount = computed(() => {
-  return restoreCompareRows.value.filter((item) => item.status !== "same")
-    .length
-})
-
-const restoreCompareDescription = computed(() => {
-  if (!restoreCompareItem.value) {
-    return ""
-  }
-
-  return `${restoreCompareItem.value.type}：${
-    restoreCompareItem.value.name
-  } · ${restoreCompareItem.value.path}`
-})
-
-const restoreCanSubmit = computed(() => {
-  return Boolean(
-    restoreAddedItems.value.length || restoreConflictItems.value.length
-  )
 })
 
 watch(
   () => props.preview,
   () => {
-    resetRestoreState()
-  },
-  { immediate: true }
+    activeFilter.value = "all"
+    searchText.value = ""
+    activeKey.value = ""
+    selectedKeys.value = new Set()
+    showSame.value = false
+  }
 )
 
-function resetRestoreState() {
-  restoreSelectedRoot.value = "all"
-  restoreCompareKey.value = ""
-
-  for (const key of Object.keys(restoreChoices)) {
-    delete restoreChoices[key]
+function readCompareObject(content) {
+  if (!content?.trimStart().startsWith("{")) return null
+  try {
+    return JSON.parse(content)
+  } catch {
+    return null
   }
+}
 
-  for (const item of props.preview?.conflicts || []) {
-    restoreChoices[item.key] = "current"
+function formatCompareValue(field, value) {
+  if (value === undefined) return "—"
+  // 凭据过期时间可能使用秒或毫秒，仅格式化展示值，原始值用于判定差异。
+  if (field === "过期时间" && /^\d{10}(\d{3})?$/.test(value)) {
+    return formatDateTime(Number(value) * (value.length === 10 ? 1000 : 1))
+  }
+  return value
+}
+
+function selectVisible(checked) {
+  for (const item of selectableItems.value) {
+    if (checked) selectedKeys.value.add(item.key)
+    else selectedKeys.value.delete(item.key)
   }
 }
 
 function handleClose() {
-  if (props.loading) {
-    return
-  }
-
-  emit("close")
+  if (!props.loading) emit("close")
 }
 
 function submit() {
-  if (props.loading || !restoreCanSubmit.value) {
-    return
-  }
-
-  emit("submit", {
-    choices: { ...restoreChoices }
-  })
-}
-
-function toggleRestoreCompare(item) {
-  restoreCompareKey.value = item.key
-}
-
-function closeRestoreCompare() {
-  restoreCompareKey.value = ""
-}
-
-function syncRestoreCompareScroll(source) {
-  if (syncingRestoreCompareScroll) {
-    return
-  }
-
-  const currentElement = restoreCurrentCompareCodeRef.value
-  const backupElement = restoreBackupCompareCodeRef.value
-  const sourceElement = source === "current" ? currentElement : backupElement
-  const targetElement = source === "current" ? backupElement : currentElement
-
-  if (!sourceElement || !targetElement) {
-    return
-  }
-
-  const sourceScrollHeight =
-    sourceElement.scrollHeight - sourceElement.clientHeight
-  const targetScrollHeight =
-    targetElement.scrollHeight - targetElement.clientHeight
-  const sourceScrollWidth =
-    sourceElement.scrollWidth - sourceElement.clientWidth
-  const targetScrollWidth =
-    targetElement.scrollWidth - targetElement.clientWidth
-
-  syncingRestoreCompareScroll = true
-  targetElement.scrollTop = sourceScrollHeight
-    ? (sourceElement.scrollTop / sourceScrollHeight) * targetScrollHeight
-    : sourceElement.scrollTop
-  targetElement.scrollLeft = sourceScrollWidth
-    ? (sourceElement.scrollLeft / sourceScrollWidth) * targetScrollWidth
-    : sourceElement.scrollLeft
-  requestAnimationFrame(() => {
-    syncingRestoreCompareScroll = false
-  })
-}
-
-function formatRestoreCompareContent(value) {
-  if (value === undefined || value === null || value === "") {
-    return "空内容"
-  }
-
-  return String(value)
-}
-
-function getRestoreItemPath(item) {
-  return String(item.groupPath || item.path || "根目录").replace(/\\/g, "/")
-}
-
-function getRestoreItemRoot(item) {
-  const itemPath = String(item.path || item.groupPath || "根目录").replace(
-    /\\/g,
-    "/"
+  if (props.loading || !selectedKeys.value.size) return
+  // 未勾选的新增项也要显式跳过，避免走旧版自动合并逻辑。
+  const choices = Object.fromEntries(
+    restorableItems.value.map((item) => [
+      item.key,
+      selectedKeys.value.has(item.key) ? "backup" : "skip"
+    ])
   )
-  const groupPath = String(item.groupPath || "").replace(/\\/g, "/")
-
-  if (groupPath === "storage/ai-manager.db") {
-    return groupPath
-  }
-
-  const pathParts = itemPath.split("/").filter(Boolean)
-
-  if (
-    pathParts.length > 1 &&
-    ["storage", "skills", "prompts", "pets-disabled", "codex-pets"].includes(
-      pathParts[0]
-    )
-  ) {
-    return pathParts.slice(0, 2).join("/")
-  }
-
-  return pathParts[0] || "根目录"
-}
-
-function getRestoreRootLabel(rootPath) {
-  const labels = {
-    "app-settings.json": "云同步设置",
-    "storage/ai-manager.db": "主数据库",
-    "storage/providers.json": "Provider",
-    "storage/codex-accounts.json": "Codex 官方账号",
-    "storage/skills.json": "Skill 索引",
-    "storage/rules.json": "Prompt 索引"
-  }
-
-  if (labels[rootPath]) {
-    return labels[rootPath]
-  }
-  if (rootPath.startsWith("skills/")) {
-    return `Skill · ${rootPath.slice("skills/".length)}`
-  }
-  if (rootPath.startsWith("prompts/")) {
-    return `Prompt · ${rootPath.slice("prompts/".length)}`
-  }
-  if (rootPath.startsWith("codex-pets/")) {
-    return `启用宠物 · ${rootPath.slice("codex-pets/".length)}`
-  }
-  if (rootPath.startsWith("pets-disabled/")) {
-    return `禁用宠物 · ${rootPath.slice("pets-disabled/".length)}`
-  }
-
-  return rootPath
-}
-
-function filterRestoreItemsByRoot(items) {
-  if (restoreSelectedRoot.value === "all") {
-    return items
-  }
-
-  return items.filter(
-    (item) => getRestoreItemRoot(item) === restoreSelectedRoot.value
-  )
-}
-
-function groupRestoreItems(items) {
-  const groups = new Map()
-
-  for (const item of items) {
-    const groupPath = item.groupPath || item.path || "根目录"
-
-    if (!groups.has(groupPath)) {
-      groups.set(groupPath, {
-        path: groupPath,
-        items: []
-      })
-    }
-
-    groups.get(groupPath).items.push(item)
-  }
-
-  return Array.from(groups.values()).map((group) => ({
-    ...group,
-    rows: createRestoreTreeRows(group.path, group.items)
-  }))
-}
-
-function createRestoreTreeRows(groupPath, items) {
-  const rows = []
-  const dirKeys = new Set()
-  const normalizedGroupPath = groupPath === "根目录" ? "" : groupPath
-  const itemInfos = items.map((item) => {
-    const normalizedPath = String(item.path || "").replace(/\\/g, "/")
-    const relativePath =
-      normalizedGroupPath &&
-      normalizedPath.startsWith(`${normalizedGroupPath}/`)
-        ? normalizedPath.slice(normalizedGroupPath.length + 1)
-        : normalizedPath
-
-    return {
-      item,
-      relativePath,
-      parts: relativePath.split("/").filter(Boolean)
-    }
-  })
-  const dirCounts = new Map()
-
-  for (const itemInfo of itemInfos) {
-    itemInfo.parts.slice(0, -1).forEach((part, index) => {
-      const key = itemInfo.parts.slice(0, index + 1).join("/")
-
-      dirCounts.set(key, (dirCounts.get(key) || 0) + 1)
-    })
-  }
-
-  for (const itemInfo of itemInfos) {
-    itemInfo.parts.slice(0, -1).forEach((part, index) => {
-      const key = itemInfo.parts.slice(0, index + 1).join("/")
-
-      if (dirKeys.has(key)) {
-        return
-      }
-
-      dirKeys.add(key)
-      rows.push({
-        key: `dir:${groupPath}:${key}`,
-        kind: "dir",
-        name: part,
-        depth: index,
-        itemCount: dirCounts.get(key) || 0,
-        items: itemInfos
-          .filter(
-            (targetInfo) =>
-              targetInfo.parts.slice(0, index + 1).join("/") === key
-          )
-          .map((targetInfo) => targetInfo.item)
-      })
-    })
-
-    rows.push({
-      key: itemInfo.item.key,
-      kind: "item",
-      item: itemInfo.item,
-      relativePath: itemInfo.relativePath,
-      depth: Math.max(itemInfo.parts.length - 1, 0)
-    })
-  }
-
-  return rows
-}
-
-function chooseRestoreItems(items, choice) {
-  for (const item of items) {
-    restoreChoices[item.key] = choice
-  }
-}
-
-function chooseAllRestoreConflicts(choice) {
-  chooseRestoreItems(restoreConflictItems.value, choice)
-}
-
-function createRestoreCompareRows(currentContent, backupContent) {
-  const currentLines =
-    formatRestoreCompareContent(currentContent).split(/\r?\n/)
-  const backupLines = formatRestoreCompareContent(backupContent).split(/\r?\n/)
-  const maxLength = Math.max(currentLines.length, backupLines.length)
-  const rows = []
-
-  for (let index = 0; index < maxLength; index += 1) {
-    const currentText = currentLines[index]
-    const backupText = backupLines[index]
-    const hasCurrent = index < currentLines.length
-    const hasBackup = index < backupLines.length
-
-    if (hasCurrent && hasBackup && currentText === backupText) {
-      rows.push({
-        index: rows.length,
-        status: "same",
-        currentStatus: "same",
-        backupStatus: "same",
-        currentLineNumber: index + 1,
-        backupLineNumber: index + 1,
-        currentMarker: "",
-        backupMarker: "",
-        currentText,
-        backupText
-      })
-      continue
-    }
-
-    rows.push({
-      index: rows.length,
-      status: "changed",
-      currentStatus: hasCurrent ? "current-only" : "empty",
-      backupStatus: hasBackup ? "backup-only" : "empty",
-      currentLineNumber: hasCurrent ? index + 1 : "",
-      backupLineNumber: hasBackup ? index + 1 : "",
-      currentMarker: hasCurrent ? "当前" : "缺少",
-      backupMarker: hasBackup ? "备份" : "缺少",
-      currentText: hasCurrent ? currentText : "",
-      backupText: hasBackup ? backupText : ""
-    })
-  }
-
-  return rows
+  emit("submit", { choices })
 }
 </script>
 
 <style scoped lang="less">
-.restore-preview-modal {
-  display: flex;
-  height: min(640px, calc(100vh - 180px));
-  min-height: 0;
-  flex-direction: column;
-  gap: 12px;
-}
+.restore-dialog {
+  :deep(.base-modal__backdrop) {
+    backdrop-filter: blur(4px);
+  }
 
-.restore-preview-modal-compare {
-  height: min(680px, calc(100vh - 180px));
-}
+  :deep(.base-modal__panel) {
+    --restore-gutter: 26px;
+    width: min(1480px, 100%);
+    border-radius: 14px;
 
-.restore-toolbar {
-  display: flex;
-  flex: none;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel-soft);
-
-  .restore-stats {
-    display: flex;
-    min-width: 0;
-    align-items: stretch;
-    gap: 8px;
-
-    .restore-stat {
-      display: flex;
-      width: 96px;
-      flex-direction: column;
-      justify-content: center;
-      gap: 2px;
-      padding: 8px 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
-
-      .restore-stat-value {
-        color: var(--color-text);
-        font-size: var(--font-size-lg);
-        line-height: 1.1;
-      }
-
-      .restore-stat-label {
-        color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
-        line-height: 1.2;
-      }
+    .base-modal__header {
+      padding: 24px var(--restore-gutter) 18px;
     }
 
-    .restore-stat-added {
-      border-color: var(--color-success-line);
-      background: var(--color-success-soft);
-    }
-
-    .restore-stat-conflict {
-      border-color: var(--color-warning-line);
-      background: var(--color-warning-soft);
-    }
-
-    .restore-stat-current {
-      border-color: var(--color-line-strong);
-      background: var(--color-panel-soft);
-    }
-
-    .restore-stat-backup {
-      border-color: var(--color-info-line);
-      background: var(--color-primary-soft);
+    .base-modal__content {
+      padding: 0 var(--restore-gutter) 20px;
     }
   }
 
-  .restore-toolbar-actions {
+  .restore-form {
     display: flex;
-    flex: none;
-    align-items: center;
-    gap: 8px;
-  }
-}
-
-.restore-notice {
-  flex: none;
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-base);
-  line-height: 1.6;
-}
-
-.restore-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  gap: 12px;
-
-  .restore-nav {
-    display: flex;
-    width: 240px;
-    flex: none;
-    flex-direction: column;
-    gap: 8px;
-    overflow: auto;
-    padding-right: 4px;
-
-    .restore-nav-button {
-      display: flex;
-      min-height: 76px;
-      flex-direction: column;
-      align-items: stretch;
-      justify-content: center;
-      gap: 6px;
-      padding: 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel-soft);
-      color: var(--color-text);
-      cursor: pointer;
-      text-align: left;
-
-      .restore-nav-main {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-
-        .restore-nav-name {
-          min-width: 0;
-          overflow: hidden;
-          font-size: var(--font-size-base);
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .restore-nav-total {
-          flex: none;
-          color: var(--color-text-muted);
-          font-size: var(--font-size-xs);
-        }
-      }
-
-      .restore-nav-counts {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 5px;
-
-        .restore-nav-count {
-          padding: 2px 6px;
-          border-radius: 999px;
-          background: var(--color-panel);
-          color: var(--color-text-muted);
-          font-size: var(--font-size-xs);
-          line-height: 1.4;
-        }
-      }
-
-      .restore-nav-path {
-        overflow: hidden;
-        color: var(--color-text-soft);
-        font-family: Consolas, "Courier New", monospace;
-        font-size: var(--font-size-xs);
-        line-height: 1.35;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
-
-    .restore-nav-button:hover {
-      border-color: var(--color-line-strong);
-      background: var(--color-panel);
-    }
-
-    .restore-nav-button-active {
-      border-color: var(--color-info-line);
-      background: var(--color-primary-soft);
-      box-shadow: inset 3px 0 0 var(--color-primary);
-    }
-  }
-
-  .restore-panel {
-    display: flex;
-    min-width: 0;
+    height: min(740px, calc(100vh - 154px));
     min-height: 0;
-    flex: 1;
     flex-direction: column;
-    overflow: hidden;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
+    gap: 14px;
 
-    .restore-list {
+    input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      flex: none;
+      margin: 0;
+      accent-color: var(--color-primary-solid);
+      cursor: pointer;
+    }
+
+    .restore-toolbar {
       display: flex;
-      flex: 1;
-      min-height: 0;
-      flex-direction: column;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
       gap: 12px;
-      overflow: auto;
-      padding: 12px;
+      flex-wrap: wrap;
 
-      .restore-section {
+      .restore-filters {
         display: flex;
-        flex-direction: column;
-        gap: 10px;
+        overflow: hidden;
+        border: 1px solid var(--color-line);
+        border-radius: 999px;
 
-        .restore-section-head {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
+        .restore-filter {
+          min-height: 36px;
+          padding: 5px 13px;
+          border: 0;
+          background: transparent;
+          color: var(--color-text);
+          cursor: pointer;
+          white-space: nowrap;
 
-          .restore-section-title {
-            color: var(--color-text);
-            font-size: var(--font-size-base);
+          & + .restore-filter {
+            border-left: 1px solid var(--color-line);
           }
 
-          .restore-section-count {
+          &[aria-pressed="true"] {
+            background: color-mix(
+              in srgb,
+              var(--color-primary-soft),
+              var(--color-primary) 14%
+            );
+            color: var(--color-primary);
+          }
+
+          &:focus-visible {
+            outline-offset: -3px;
+          }
+
+          .restore-filter-count {
+            margin-left: 3px;
             color: var(--color-text-muted);
+            font-variant-numeric: tabular-nums;
+          }
+        }
+      }
+
+      .restore-search {
+        display: flex;
+        width: 23%;
+        min-width: 155px;
+        min-height: 38px;
+        align-items: center;
+        gap: 7px;
+        padding: 0 13px;
+        border: 1px solid var(--color-line);
+        border-radius: 999px;
+        color: var(--color-text-muted);
+
+        &:focus-within {
+          border-color: var(--color-primary);
+        }
+
+        input {
+          width: 100%;
+          min-width: 0;
+          padding: 4px 0;
+          border: 0;
+          outline: 0;
+          background: transparent;
+          color: var(--color-text);
+        }
+      }
+    }
+
+    .restore-workspace {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+      overflow: hidden;
+      border-block: 1px solid var(--color-line);
+
+      .restore-entries {
+        display: flex;
+        width: 28%;
+        min-width: 0;
+        flex: none;
+        flex-direction: column;
+        border-inline: 1px solid var(--color-line);
+        border-radius: 10px 0 0 10px;
+        background: var(--color-panel-soft);
+
+        .restore-select-all {
+          display: flex;
+          min-height: 44px;
+          flex: none;
+          align-items: center;
+          gap: 8px;
+          padding: 0 13px;
+          border-bottom: 1px solid var(--color-line);
+          color: var(--color-text-muted);
+          cursor: pointer;
+          font-size: var(--font-size-sm);
+
+          .restore-entry-count {
+            white-space: nowrap;
+          }
+        }
+
+        .restore-list {
+          flex: 1;
+          overflow: auto;
+          padding: 4px 7px 8px 0;
+
+          .restore-entry {
+            display: flex;
+            min-width: 0;
+            align-items: center;
+            gap: 10px;
+            padding-left: 11px;
+            border-left: 3px solid transparent;
+            border-radius: 6px 9px 9px 6px;
+
+            &:hover,
+            &.restore-entry-active {
+              background: var(--color-primary-soft);
+            }
+
+            &.restore-entry-active {
+              border-left-color: var(--color-primary);
+            }
+
+            .restore-entry-button {
+              display: flex;
+              min-width: 0;
+              flex: 1;
+              flex-direction: column;
+              gap: 3px;
+              padding: 10px 7px 10px 0;
+              border: 0;
+              background: transparent;
+              color: var(--color-text);
+              cursor: pointer;
+              text-align: left;
+
+              .restore-entry-name {
+                overflow: hidden;
+                font-size: var(--font-size-base);
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+
+              .restore-entry-meta {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                color: var(--color-text-muted);
+                font-size: var(--font-size-xs);
+
+                .restore-entry-type {
+                  min-width: 0;
+                  overflow: hidden;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+
+                .restore-entry-added {
+                  flex: none;
+                  color: var(--color-success);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      .restore-detail {
+        display: flex;
+        min-width: 0;
+        min-height: 0;
+        flex: 1;
+        flex-direction: column;
+        padding: 0 0 0 17px;
+
+        .restore-detail-header {
+          display: flex;
+          flex: none;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 8px 0 9px;
+
+          .restore-detail-title {
+            min-width: 0;
+
+            .restore-name {
+              margin: 0;
+              font-size: var(--font-size-lg);
+              overflow-wrap: anywhere;
+            }
+
+            .restore-path {
+              overflow: hidden;
+              margin: 4px 0 0;
+              color: var(--color-text-muted);
+              font-size: var(--font-size-sm);
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+          }
+
+          .restore-show-same {
+            display: flex;
+            flex: none;
+            align-items: center;
+            gap: 6px;
+            color: var(--color-text-muted);
+            cursor: pointer;
             font-size: var(--font-size-sm);
           }
         }
+
+        .restore-detail-content {
+          display: flex;
+          min-height: 0;
+          flex: 1;
+          flex-direction: column;
+          gap: 8px;
+          padding-bottom: 6px;
+
+          .restore-comparison {
+            display: grid;
+            min-height: 0;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-content: start;
+            overflow: auto;
+            border: 1px solid var(--color-line);
+            border-radius: 11px;
+            background: var(--color-panel-soft);
+
+            .restore-column-head {
+              display: flex;
+              min-width: 0;
+              min-height: 39px;
+              align-items: center;
+              gap: 8px;
+              padding: 8px 14px;
+              border-bottom: 1px solid var(--color-line);
+              color: var(--color-text);
+
+              &.restore-column-backup {
+                border-left: 1px solid var(--color-line);
+                background: var(--color-primary-soft);
+                color: var(--color-primary);
+              }
+
+              .restore-column-label {
+                min-width: 0;
+                overflow-wrap: anywhere;
+              }
+            }
+
+            .restore-cell {
+              min-width: 0;
+              padding: 7px 16px;
+              border-top: 1px solid transparent;
+              color: var(--color-text);
+              font-size: var(--font-size-sm);
+              line-height: 1.4;
+              overflow-wrap: anywhere;
+              white-space: pre-wrap;
+
+              &:nth-child(n + 5) {
+                border-top-color: var(--color-line);
+              }
+
+              &.restore-cell-backup {
+                border-left: 1px solid var(--color-line);
+                background: var(--color-primary-soft);
+              }
+
+              &.restore-cell-backup.restore-cell-different {
+                background: color-mix(
+                  in srgb,
+                  var(--color-primary-soft),
+                  var(--color-primary) 5%
+                );
+              }
+
+              &.restore-cell-missing,
+              .restore-cell-missing {
+                color: var(--color-text-muted);
+              }
+
+              .restore-field {
+                display: block;
+                margin-bottom: 2px;
+                color: var(--color-text-muted);
+              }
+
+              .restore-value {
+                font-family: Consolas, monospace;
+                font-size: var(--font-size-base);
+              }
+            }
+
+            .restore-compare-empty {
+              grid-column: 1 / -1;
+              padding: 0 14px;
+              color: var(--color-text-muted);
+            }
+          }
+
+          .restore-difference-note {
+            display: flex;
+            min-height: 38px;
+            flex: none;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 13px;
+            border-radius: 8px;
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+            font-size: var(--font-size-sm);
+
+            .restore-difference-title {
+              flex: none;
+              color: var(--color-text);
+            }
+
+            .restore-difference-text {
+              min-width: 0;
+              color: var(--color-text);
+              overflow-wrap: anywhere;
+            }
+          }
+        }
       }
     }
-  }
-}
 
-.restore-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-
-  .restore-group-head {
-    display: flex;
-    min-height: 36px;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-
-    .restore-group-title {
-      min-width: 0;
-      overflow: hidden;
-      color: var(--color-text);
-      font-size: var(--font-size-sm);
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .restore-group-count {
-      flex: none;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-sm);
-    }
-
-    .restore-group-actions {
+    .restore-empty {
       display: flex;
-      flex: none;
-      align-items: center;
-      gap: 6px;
-    }
-  }
-}
-
-.restore-tree {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-
-  .restore-tree-folder {
-    display: flex;
-    min-height: 28px;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    border-left: 2px solid var(--color-line-strong);
-    color: var(--color-text);
-    font-size: var(--font-size-sm);
-
-    .restore-tree-folder-name {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .restore-tree-folder-count {
-      flex: none;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-xs);
-    }
-
-    .restore-directory-actions {
-      display: flex;
-      flex: none;
-      align-items: center;
-      gap: 6px;
-    }
-  }
-
-  .restore-tree-item {
-    position: relative;
-  }
-
-  .restore-tree-item::before {
-    position: absolute;
-    top: -8px;
-    bottom: 13px;
-    left: -10px;
-    width: 8px;
-    border-bottom: 1px solid var(--color-line-strong);
-    border-left: 1px solid var(--color-line-strong);
-    content: "";
-  }
-}
-
-.restore-item,
-.restore-conflict {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel-soft);
-
-  .restore-item-name {
-    color: var(--color-text);
-    font-size: var(--font-size-base);
-    line-height: 1.35;
-  }
-
-  .restore-item-path {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    line-height: 1.45;
-    word-break: break-all;
-  }
-}
-
-.restore-conflict {
-  background: var(--color-panel);
-
-  .restore-conflict-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-
-    .restore-conflict-info {
-      display: flex;
-      min-width: 0;
-      flex-direction: column;
-      gap: 2px;
-    }
-  }
-
-  .restore-choice-row {
-    display: flex;
-    gap: 8px;
-
-    .restore-choice {
-      position: relative;
-      display: flex;
-      min-width: 0;
       flex: 1;
-      flex-direction: column;
-      gap: 2px;
-      padding: 8px 10px 8px 30px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel-soft);
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
       color: var(--color-text-muted);
-      cursor: pointer;
+    }
 
-      .restore-choice-input {
-        position: absolute;
-        top: 10px;
-        left: 10px;
-        width: 14px;
-        height: 14px;
-        margin: 0;
-        accent-color: var(--color-primary);
-      }
+    .restore-empty-preview {
+      border: 1px solid var(--color-line);
+      border-radius: 9px;
+      background: var(--color-panel-soft);
+    }
 
-      .restore-choice-title {
+    .restore-footer {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-top: 2px;
+
+      .restore-summary {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
         color: var(--color-text);
         font-size: var(--font-size-sm);
-        line-height: 1.25;
+
+        .restore-hint {
+          color: var(--color-text-muted);
+        }
       }
 
-      .restore-choice-desc {
-        overflow: hidden;
-        font-size: var(--font-size-xs);
-        line-height: 1.25;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+      .restore-actions {
+        display: flex;
+        flex: none;
+        gap: 8px;
+        margin-left: auto;
+
+        .restore-action {
+          min-height: 39px;
+          padding: 0 19px;
+          border: 1px solid var(--color-line);
+          border-radius: 8px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          cursor: pointer;
+
+          &.restore-action-primary {
+            border-color: var(--color-primary-solid);
+            background: var(--color-primary-solid);
+            color: #fff;
+          }
+
+          &:disabled {
+            cursor: not-allowed;
+            opacity: 0.55;
+          }
+        }
       }
     }
-
-    .restore-choice-backup.restore-choice-active {
-      border-color: var(--color-info-line);
-      background: var(--color-primary-soft);
-    }
-
-    .restore-choice-active {
-      border-color: var(--color-line-strong);
-      background: var(--color-panel-soft);
-      box-shadow: inset 0 0 0 1px rgba(63, 114, 175, 0.14);
-    }
   }
-}
-
-.restore-mini-button,
-.restore-compare-button {
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  background: var(--color-panel);
-  color: var(--color-primary);
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-}
-
-.restore-mini-button:disabled,
-.restore-compare-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.52;
-}
-
-.restore-mini-button-current {
-  color: var(--color-text-muted);
-}
-
-.restore-mini-button-backup {
-  border-color: var(--color-info-line);
-  color: var(--color-primary);
-}
-
-.restore-empty {
-  display: flex;
-  min-height: 140px;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--color-line);
-  border-radius: 8px;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-base);
-}
-
-.restore-actions {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  gap: 10px;
-  padding-top: 4px;
-}
-
-.restore-action-button {
-  height: 40px;
-  padding: 0 16px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel-soft);
-  color: var(--color-primary);
-  cursor: pointer;
-}
-
-.restore-action-button:hover {
-  border-color: var(--color-line-strong);
-  background: var(--color-primary-soft);
-}
-
-.restore-action-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.52;
-}
-
-.restore-action-button-primary {
-  border-color: var(--color-primary);
-  background: var(--color-primary-solid);
-  color: #ffffff;
-}
-
-.restore-action-button-primary:hover {
-  border-color: var(--color-primary);
-  background: var(--color-primary-solid);
-}
-
-.restore-compare {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 4px;
-}
-
-.restore-compare-dialog {
-  flex: 1;
-  min-height: 0;
-  margin-top: 0;
-}
-
-.restore-compare-panel {
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  flex-direction: column;
-  gap: 6px;
-
-  .restore-compare-title {
-    color: var(--color-text);
-    font-size: var(--font-size-sm);
-  }
-}
-
-.restore-compare-summary {
-  grid-column: 1 / -1;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
-.restore-compare-code {
-  flex: 1;
-  max-height: 260px;
-  min-height: 0;
-  overflow: auto;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-  color: var(--color-text);
-  font-family: "JetBrains Mono", "Consolas", monospace;
-  font-size: var(--font-size-sm);
-  line-height: 1.55;
-}
-
-.restore-compare-dialog {
-  .restore-compare-code {
-    max-height: none;
-  }
-}
-
-.restore-compare-line {
-  display: grid;
-  grid-template-columns: 38px 54px minmax(0, 1fr);
-  gap: 6px;
-  min-height: 22px;
-  padding: 2px 8px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.restore-compare-line-current-only {
-  background: var(--color-danger-soft);
-}
-
-.restore-compare-line-backup-only {
-  background: var(--color-primary-soft);
-}
-
-.restore-compare-line-empty {
-  background: var(--color-panel-soft);
-  color: var(--color-text-soft);
-}
-
-.restore-compare-number {
-  color: var(--color-text-soft);
-  text-align: right;
-  user-select: none;
-}
-
-.restore-compare-marker {
-  color: var(--color-text-muted);
-  user-select: none;
-}
-
-.restore-compare-text {
-  min-width: 0;
 }
 </style>

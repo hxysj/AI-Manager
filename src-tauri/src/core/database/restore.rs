@@ -7,14 +7,24 @@ pub struct RestoreRowDifference {
     pub table: String,
     pub row_key: String,
     pub current: Option<Value>,
-    pub backup: Value,
+    pub backup: Option<Value>,
 }
 
 pub fn row_choice_key(table: &str, row_key: &str) -> String {
     format!("database-row:storage/ai-manager.db:{table}:{row_key}")
 }
 
+#[cfg(test)]
 pub fn preview_rows(
+    paths: &AppPaths,
+    content: &[u8],
+) -> Result<Vec<RestoreRowDifference>, ManagerError> {
+    preview_rows_with_local(paths, content).map(|rows| {
+        rows.into_iter().filter(|row| row.backup.is_some()).collect()
+    })
+}
+
+pub fn preview_rows_with_local(
     paths: &AppPaths,
     content: &[u8],
 ) -> Result<Vec<RestoreRowDifference>, ManagerError> {
@@ -24,9 +34,10 @@ pub fn preview_rows(
         let mut differences = Vec::new();
         for table in read_restorable_tables(&connection)? {
             let columns = read_common_columns(&connection, &table)?;
-            let key_column = primary_key(&connection, &table)?;
-            let mut current = read_rows(&connection, "main", &table, &columns, &key_column)?;
-            let mut backup = read_rows(&connection, "restore_source", &table, &columns, &key_column)?
+            let key_columns = merge_key_columns(&connection, &table)?;
+            let mut current = read_rows(&connection, "main", &table, &columns, &key_columns)?;
+            let mut current_only = current.keys().cloned().collect::<HashSet<_>>();
+            let mut backup = read_rows(&connection, "restore_source", &table, &columns, &key_columns)?
                 .into_iter()
                 .collect::<Vec<_>>();
             backup.sort_by(|left, right| {
@@ -38,6 +49,9 @@ pub fn preview_rows(
             });
             for (row_key, mut row) in backup {
                 let existing = existing_row(&current, &table, &row_key, &row);
+                if let Some((key, _)) = existing {
+                    current_only.remove(key);
+                }
                 if !preserve_takeover_routing(
                     &takeovers,
                     &table,
@@ -56,12 +70,21 @@ pub fn preview_rows(
                         table: table.clone(),
                         row_key: row_key.clone(),
                         current: current_value,
-                        backup,
+                        backup: Some(backup),
                     });
                 }
                 if existing.is_none() {
                     current.insert(row_key, row);
                 }
+            }
+            for row_key in current_only {
+                let value = comparable_row(&connection, &table, &current[&row_key])?;
+                differences.push(RestoreRowDifference {
+                    table: table.clone(),
+                    row_key,
+                    current: Some(value),
+                    backup: None,
+                });
             }
         }
         differences.sort_by(|left, right| {
@@ -148,7 +171,6 @@ fn existing_row<'a>(
     current.get_key_value(row_key).or_else(|| {
         let fields: &[&str]=match table {
             "service_provider_models"=>&["provider_id","upstream_model_id"],
-            "service_provider_agent_bindings"=>&["provider_id","agent_type"],
             "service_agent_model_routes"=>&["provider_id","agent_type","client_model_name"],
             _=>&[]
         };
@@ -174,7 +196,11 @@ fn existing_row<'a>(
     })
 }
 
-fn primary_key(connection: &Connection, table: &str) -> Result<String, ManagerError> {
+fn merge_key_columns(connection: &Connection, table: &str) -> Result<Vec<String>, ManagerError> {
+    // Agent 授权始终按服务商和 Agent 唯一识别，兼容带 id 和使用联合主键的表。
+    if table == "service_provider_agent_bindings" {
+        return Ok(vec!["provider_id".into(), "agent_type".into()]);
+    }
     let mut statement = connection.prepare(&format!(
         "PRAGMA main.table_info({})",
         quote_identifier(table)
@@ -185,14 +211,14 @@ fn primary_key(connection: &Connection, table: &str) -> Result<String, ManagerEr
         })?
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .filter(|(_, index)| *index > 0)
+        .filter_map(|(column, index)| (index > 0).then_some(column))
         .collect::<Vec<_>>();
     if keys.len() != 1 {
         return Err(ManagerError::System(format!(
             "数据表 {table} 缺少可合并的唯一标识。"
         )));
     }
-    Ok(keys[0].0.clone())
+    Ok(keys)
 }
 
 fn read_rows(
@@ -200,7 +226,7 @@ fn read_rows(
     schema: &str,
     table: &str,
     columns: &[String],
-    key_column: &str,
+    key_columns: &[String],
 ) -> Result<HashMap<String, Map<String, Value>>, ManagerError> {
     let sql = format!(
         "SELECT {} FROM {schema}.{} {}",
@@ -231,15 +257,22 @@ fn read_rows(
             };
             value.insert(column.clone(), item);
         }
-        let key = value
-            .get(key_column)
-            .ok_or_else(|| ManagerError::System(format!("备份数据表 {table} 缺少主键。")))?;
-        result.insert(
-            key.as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| key.to_string()),
-            value,
-        );
+        let key_field = |column: &str| {
+            value.get(column).ok_or_else(|| {
+                ManagerError::System(format!("恢复数据表 {schema}.{table} 缺少标识字段 {column}。"))
+            })
+        };
+        let key = if let [column] = key_columns {
+            let field = key_field(column)?;
+            field.as_str().map(str::to_string).unwrap_or_else(|| field.to_string())
+        } else {
+            let fields = key_columns
+                .iter()
+                .map(|column| key_field(column))
+                .collect::<Result<Vec<_>, _>>()?;
+            json!(fields).to_string()
+        };
+        result.insert(key, value);
     }
     Ok(result)
 }
@@ -254,6 +287,9 @@ fn comparable_row(
     if table.starts_with("service_"){
         for field in ["created_at","updated_at","revision"]{value.remove(field);}
         if ["service_provider_configs","service_provider_agent_bindings"].contains(&table){value.remove("enabled");}
+    }
+    if table == "service_provider_agent_bindings" {
+        value.remove("id");
     }
     if table == "service_provider_configs" {
         for column in crate::core::service_provider_store::ACCOUNT_LOCAL_COLUMNS {
@@ -301,10 +337,13 @@ pub(super) fn merge_table(
     table: &str,
     takeovers: &[(String, String)],
 ) -> Result<(), ManagerError> {
-    let columns = read_common_columns(transaction, table)?;
-    let key_column = primary_key(transaction, table)?;
-    let mut current = read_rows(transaction, "main", table, &columns, &key_column)?;
-    let mut backup = read_rows(transaction, "restore_source", table, &columns, &key_column)?
+    let mut columns = read_common_columns(transaction, table)?;
+    let key_columns = merge_key_columns(transaction, table)?;
+    if table == "service_provider_agent_bindings" {
+        columns.retain(|column| column != "id");
+    }
+    let mut current = read_rows(transaction, "main", table, &columns, &key_columns)?;
+    let mut backup = read_rows(transaction, "restore_source", table, &columns, &key_columns)?
         .into_iter()
         .collect::<Vec<_>>();
     backup.sort_by(|left, right| {
@@ -324,9 +363,15 @@ pub(super) fn merge_table(
         .iter()
         .map(|column| quote_identifier(column))
         .collect::<Vec<_>>();
-    let updates = quoted_columns
+    let conflict_columns = key_columns
         .iter()
-        .filter(|column| **column != quote_identifier(&key_column))
+        .map(|column| quote_identifier(column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let updates = columns
+        .iter()
+        .filter(|column| !key_columns.contains(column))
+        .map(|column| quote_identifier(column))
         .map(|column| format!("{column} = excluded.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -335,7 +380,7 @@ pub(super) fn merge_table(
         quote_identifier(table),
         quoted_columns.join(", "),
         vec!["?"; columns.len()].join(", "),
-        quote_identifier(&key_column)
+        conflict_columns
     );
     for (row_key, mut row) in backup {
         let existing = existing_row(&current, table, &row_key, &row);
@@ -346,13 +391,19 @@ pub(super) fn merge_table(
         if !preserve_takeover_routing(takeovers, table, existing, &mut row) {
             continue;
         }
-        let selected = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM restore_choices WHERE choice_key IN (?1, '*'))",
-            [row_choice_key(table, &row_key)],
-            |row| row.get::<_, bool>(0),
-        )?;
+        let choice = transaction
+            .query_row(
+                "SELECT choice FROM restore_choices WHERE choice_key IN (?1, '*')
+                 ORDER BY (choice_key = ?1) DESC LIMIT 1",
+                [row_choice_key(table, &row_key)],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if choice.as_deref() == Some("skip") {
+            continue;
+        }
         if let Some(existing) = existing {
-            if !selected
+            if choice.as_deref() != Some("backup")
                 || comparable_row(transaction, table, existing)?
                     == comparable_row(transaction, table, &row)?
             {
@@ -366,7 +417,9 @@ pub(super) fn merge_table(
             next_order += 1;
         }
         // 关联历史和本机激活态继续使用本机主键，备份只更新业务字段。
-        row.insert(key_column.clone(), json!(target_key));
+        if let [key_column] = key_columns.as_slice() {
+            row.insert(key_column.clone(), json!(target_key));
+        }
         // 跨设备恢复只带回提醒规则，保留本机计划或暂停新增规则，避免两台设备同时通知。
         if table=="quick_note_reminders" {
             row.insert("enabled".into(),existing.and_then(|old|old.get("enabled")).cloned().unwrap_or(json!(0)));

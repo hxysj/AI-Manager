@@ -317,6 +317,8 @@
       v-if="restorePreview"
       :preview="restorePreview"
       :description="restorePreviewDescription"
+      :backup-label="restoreBackupLabel"
+      :cloud="restoreSource?.type === 'cloud'"
       :loading="pending"
       @close="closeRestorePreview"
       @submit="confirmRestore"
@@ -832,15 +834,20 @@ const currentPlaceholder = computed(() => {
   return placeholderMap[activeView.value] || placeholderMap.sessions
 })
 
-const restorePreviewDescription = computed(() => {
-  const sourceName =
-    restoreSource.value?.type === "cloud"
-      ? restoreSource.value.fileName
-      : restoreSource.value?.type === "local"
-        ? restoreSource.value.fileName || "本地自动备份"
-        : restoreSource.value?.filePath || "本地备份"
+// 区分本机正在使用的数据和各种备份来源。
+const restoreBackupLabel = computed(() => {
+  if (restoreSource.value?.type !== "cloud") return "本地备份"
+  return restoreSource.value.cloudSync?.provider === "koofr"
+    ? "Koofr 云备份"
+    : "坚果云备份"
+})
 
-  return `从 ${sourceName} 兼容合并配置数据。`
+const restorePreviewDescription = computed(() => {
+  const source = restoreSource.value
+  const fileName = source?.fileName || source?.filePath?.split(/[\\/]/).pop()
+  return fileName
+    ? `${restoreBackupLabel.value} · ${fileName}`
+    : restoreBackupLabel.value
 })
 
 const cloudBackupDescription = computed(() => {

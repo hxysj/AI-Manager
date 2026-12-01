@@ -13,7 +13,9 @@ use std::time::Duration;
 #[cfg(test)]
 mod legacy_tests;
 mod restore;
-pub use restore::{preview_rows, row_choice_key, RestoreRowDifference};
+#[cfg(test)]
+pub use restore::preview_rows;
+pub use restore::{preview_rows_with_local, row_choice_key, RestoreRowDifference};
 
 // 仅跨设备恢复的业务数据进入备份，接管实例、网关令牌和受管文件账本只保留表结构。
 const BACKUP_INCLUDED_TABLES: [&str; 18] = [
@@ -332,17 +334,20 @@ fn restore_tables(
         let transaction = connection.transaction()?;
         transaction.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
         transaction.execute_batch(
-            "CREATE TEMP TABLE restore_choices(choice_key TEXT PRIMARY KEY);
+            "CREATE TEMP TABLE restore_choices(choice_key TEXT PRIMARY KEY, choice TEXT NOT NULL);
             CREATE TEMP TABLE restore_applied(table_name TEXT NOT NULL, row_key TEXT NOT NULL);",
         )?;
         if let Some(choices) = choices {
             for (key, choice) in choices {
-                if choice == "backup" {
-                    transaction.execute("INSERT INTO restore_choices VALUES (?1)", [key])?;
+                if let Some(choice @ ("backup" | "skip")) = choice.as_str() {
+                    transaction.execute(
+                        "INSERT INTO restore_choices VALUES (?1, ?2)",
+                        [key.as_str(), choice],
+                    )?;
                 }
             }
         } else {
-            transaction.execute("INSERT INTO restore_choices VALUES ('*')", [])?;
+            transaction.execute("INSERT INTO restore_choices VALUES ('*', 'backup')", [])?;
         }
         let takeovers = restore::read_takeover_bindings(&transaction)?;
 
@@ -359,7 +364,15 @@ fn restore_tables(
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![now_millis().to_string()],
         )?;
-        transaction.commit()?;
+        transaction.commit().map_err(|error| match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+                    && choices.is_some_and(|choices| choices.values().any(|choice| choice == "skip")) =>
+            {
+                ManagerError::System("所选项目缺少关联数据，请同时勾选对应的服务商、模型或便签等关联项目后重试。".into())
+            }
+            error => error.into(),
+        })?;
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     })
