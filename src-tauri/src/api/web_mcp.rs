@@ -66,15 +66,44 @@ pub struct WebMcp {
 
 #[derive(Default)]
 struct Connections {
-    chatgpt: Option<Connection>,
-    gemini: Option<Connection>,
+    chatgpt: Option<Launch>,
+    gemini: Option<Launch>,
+}
+
+struct Launch {
+    revision: u64,
+    connection: Result<Connection, String>,
+}
+
+impl Launch {
+    fn connection(&self) -> Option<&Connection> {
+        self.connection.as_ref().ok()
+    }
+
+    fn is_active(&self) -> bool {
+        self.connection()
+            .is_some_and(|connection| !connection.task.is_finished())
+    }
+
+    fn snapshot(&self) -> Value {
+        match &self.connection {
+            Ok(connection) => connection.runtime.snapshot(),
+            Err(error) => json!({"startRequested":true,"lifecycle":"error","error":error}),
+        }
+    }
+
+    async fn stop(self) {
+        if let Ok(connection) = self.connection {
+            let _ = connection.stop.send(());
+            let _ = connection.task.await;
+        }
+    }
 }
 
 struct Connection {
     runtime: Arc<Runtime>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
-    chatgpt_revision: Option<u64>,
 }
 
 enum Ingress {
@@ -193,6 +222,7 @@ impl Runtime {
             "starting"
         };
         json!({
+            "startRequested": true,
             "lifecycle": lifecycle,
             "generation": self.generation.to_string(),
             "mcpUrl": state.origin.as_ref().filter(|_| ready).and_then(|origin| origin.join("/mcp").ok()),
@@ -220,10 +250,10 @@ impl WebMcp {
                 let api_key = profile.as_ref().and_then(|profile| profile.api_key().ok());
                 let gemini = config::read_gemini(paths)?;
                 return Ok(json!({
-                    "chatgpt": connections.chatgpt.as_ref().map(|connection| connection.runtime.snapshot())
-                        .unwrap_or_else(|| json!({"lifecycle":"stopped"})),
-                    "gemini": connections.gemini.as_ref().map(|connection| connection.runtime.snapshot())
-                        .unwrap_or_else(|| json!({"lifecycle":"stopped"})),
+                    "chatgpt": connections.chatgpt.as_ref().map(Launch::snapshot)
+                        .unwrap_or_else(|| json!({"startRequested":false,"lifecycle":"stopped"})),
+                    "gemini": connections.gemini.as_ref().map(Launch::snapshot)
+                        .unwrap_or_else(|| json!({"startRequested":false,"lifecycle":"stopped"})),
                     "chatgptConfig": {
                         "revision": profile.as_ref().map_or(0, |profile| profile.revision),
                         "tunnelId": profile.as_ref().map(|profile| profile.tunnel_id.as_str()),
@@ -241,11 +271,7 @@ impl WebMcp {
                 }));
             }
             "save-gemini" => {
-                if connections
-                    .gemini
-                    .as_ref()
-                    .is_some_and(|current| !current.task.is_finished())
-                {
+                if connections.gemini.as_ref().is_some_and(Launch::is_active) {
                     return Err(error("请先停止 Gemini 连接"));
                 }
                 config::save_gemini(paths, serde_json::from_value(payload)?)?;
@@ -253,11 +279,7 @@ impl WebMcp {
                 return Ok(Value::Null);
             }
             "save-chatgpt" => {
-                if connections
-                    .chatgpt
-                    .as_ref()
-                    .is_some_and(|connection| !connection.task.is_finished())
-                {
+                if connections.chatgpt.as_ref().is_some_and(Launch::is_active) {
                     return Err(error("请先停止 ChatGPT 连接"));
                 }
                 config::save(
@@ -302,87 +324,35 @@ impl WebMcp {
 
         let request: Action =
             serde_json::from_value(payload).map_err(|_| error("连接操作参数无效"))?;
-        let connection = match request.provider {
+        let launch = match request.provider {
             Provider::Chatgpt => &mut connections.chatgpt,
             Provider::Gemini => &mut connections.gemini,
         };
-        if connection
+        if launch
             .as_ref()
-            .map(|current| current.runtime.generation)
+            .and_then(Launch::connection)
+            .map(|connection| connection.runtime.generation)
             != request.generation
         {
             return Err(error("连接状态已更新，请刷新后重试"));
         }
         match action {
             "start" => {
-                if connection
-                    .as_ref()
-                    .is_some_and(|current| !current.task.is_finished())
-                {
+                if launch.as_ref().is_some_and(Launch::is_active) {
                     return Err(error("连接已启动"));
                 }
-                let gemini = if matches!(request.provider, Provider::Gemini) {
-                    let profile = config::read_gemini(paths)?;
-                    if request.expected_revision.unwrap_or(0) != profile.revision {
-                        return Err(error("Gemini 配置已更新，请刷新后启动"));
-                    }
-                    profile
-                } else {
-                    config::GeminiProfile::default()
-                };
-                let port = gemini.named.as_ref().map_or(0, |named| named.port);
-                let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-                    .await
-                    .map_err(|cause| error(format!("无法监听本机 MCP 端口 {port}（{cause}）")))?;
-                let host = listener.local_addr()?.to_string();
-                let (stop, shutdown) = oneshot::channel();
-                let (ingress, profile) = match request.provider {
-                    Provider::Chatgpt => {
-                        let profile = config::read(paths)?.ok_or_else(|| {
-                            error("请先保存 ChatGPT Tunnel ID 和 Runtime API Key")
-                        })?;
-                        if request.expected_revision != Some(profile.revision) {
-                            return Err(error("ChatGPT 配置已更新，请刷新后启动"));
-                        }
-                        (
-                            Ingress::Private {
-                                credential: random()?,
-                                host,
-                                tunnel_id: profile.tunnel_id.clone(),
-                            },
-                            Some(profile),
-                        )
-                    }
-                    Provider::Gemini => {
-                        (gemini.named.map_or(Ingress::Public, Ingress::Named), None)
-                    }
-                };
-                let runtime = Arc::new(Runtime::configured(
-                    ingress,
-                    paths,
-                    gemini.dcr,
-                    gemini.revision,
-                )?);
-                let chatgpt_revision = profile.as_ref().map(|profile| profile.revision);
-                let task = tokio::spawn(tunnel::run_connection(
-                    paths.clone(),
-                    listener,
-                    runtime.clone(),
-                    profile,
-                    shutdown,
-                ));
-                *connection = Some(Connection {
-                    runtime,
-                    stop,
-                    task,
-                    chatgpt_revision,
+                let connection =
+                    Self::start(paths, request.provider, request.expected_revision, true).await?;
+                *launch = Some(Launch {
+                    revision: request.expected_revision.unwrap_or(0),
+                    connection: Ok(connection),
                 });
                 Ok(Value::Null)
             }
             "stop" => {
-                if let Some(current) = connection.take() {
-                    let _ = current.stop.send(());
-                    let _ = current.task.await;
+                if launch.is_some() {
+                    config::set_start_revision(paths, request.provider, None)?;
+                    launch.take().unwrap().stop().await;
                 }
                 Ok(Value::Null)
             }
@@ -390,8 +360,9 @@ impl WebMcp {
             | "revoke-client"
                 if matches!(request.provider, Provider::Gemini) =>
             {
-                let current = connection
+                let current = launch
                     .as_ref()
+                    .and_then(Launch::connection)
                     .ok_or_else(|| error("请先启动 Gemini 连接"))?;
                 let state = current.runtime.state.lock().unwrap();
                 let origin = state
@@ -416,14 +387,88 @@ impl WebMcp {
         }
     }
 
+    async fn start(
+        paths: &AppPaths,
+        provider: Provider,
+        expected_revision: Option<u64>,
+        remember: bool,
+    ) -> Result<Connection, ManagerError> {
+        let gemini = if matches!(provider, Provider::Gemini) {
+            let profile = config::read_gemini(paths)?;
+            if expected_revision.unwrap_or(0) != profile.revision {
+                return Err(error("Gemini 配置已更新，请刷新后启动"));
+            }
+            profile
+        } else {
+            config::GeminiProfile::default()
+        };
+        let port = gemini.named.as_ref().map_or(0, |named| named.port);
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .await
+            .map_err(|cause| error(format!("无法监听本机 MCP 端口 {port}（{cause}）")))?;
+        let (ingress, profile) = match provider {
+            Provider::Chatgpt => {
+                let profile = config::read(paths)?
+                    .ok_or_else(|| error("请先保存 ChatGPT Tunnel ID 和 Runtime API Key"))?;
+                if expected_revision != Some(profile.revision) {
+                    return Err(error("ChatGPT 配置已更新，请刷新后启动"));
+                }
+                (
+                    Ingress::Private {
+                        credential: random()?,
+                        host: listener.local_addr()?.to_string(),
+                        tunnel_id: profile.tunnel_id.clone(),
+                    },
+                    Some(profile),
+                )
+            }
+            Provider::Gemini => (gemini.named.map_or(Ingress::Public, Ingress::Named), None),
+        };
+        let runtime = Arc::new(Runtime::configured(ingress, paths, gemini.dcr, gemini.revision)?);
+        if remember {
+            config::set_start_revision(paths, provider, Some(expected_revision.unwrap_or(0)))?;
+        }
+        let (stop, shutdown) = oneshot::channel();
+        let task = tokio::spawn(tunnel::run_connection(
+            paths.clone(),
+            listener,
+            runtime.clone(),
+            profile,
+            shutdown,
+        ));
+        Ok(Connection { runtime, stop, task })
+    }
+
+    pub(crate) async fn restore(&self, paths: &AppPaths) {
+        let mut connections = self.inner.lock().await;
+        for provider in [Provider::Chatgpt, Provider::Gemini] {
+            let launch = match provider {
+                Provider::Chatgpt => &mut connections.chatgpt,
+                Provider::Gemini => &mut connections.gemini,
+            };
+            if launch.is_some() {
+                continue;
+            }
+            match config::saved_start_revision(paths, provider) {
+                Ok(Some(revision)) => {
+                    let connection = Self::start(paths, provider, Some(revision), false)
+                        .await
+                        .map_err(|cause| cause.to_string());
+                    *launch = Some(Launch { revision, connection });
+                }
+                Ok(None) => {}
+                Err(cause) => eprintln!("读取 {} 启动状态失败：{cause}", provider.name()),
+            }
+        }
+    }
+
     pub(crate) async fn reconcile_chatgpt(&self, paths: &AppPaths) -> Result<(), ManagerError> {
         let mut connections = self.inner.lock().await;
         if let Some(current) = connections.chatgpt.as_ref() {
             let saved_revision = config::read(paths)?.map(|profile| profile.revision);
-            if current.chatgpt_revision != saved_revision {
+            if Some(current.revision) != saved_revision {
                 if let Some(current) = connections.chatgpt.take() {
-                    let _ = current.stop.send(());
-                    let _ = current.task.await;
+                    current.stop().await;
                 }
             }
         }
@@ -432,12 +477,12 @@ impl WebMcp {
 
     pub async fn shutdown(&self) {
         let mut connections = self.inner.lock().await;
-        for connection in [connections.chatgpt.take(), connections.gemini.take()]
+        // 应用退出只回收运行资源，保留用户之前选择的启停状态。
+        for launch in [connections.chatgpt.take(), connections.gemini.take()]
             .into_iter()
             .flatten()
         {
-            let _ = connection.stop.send(());
-            let _ = connection.task.await;
+            launch.stop().await;
         }
     }
 }

@@ -315,18 +315,22 @@ pub(super) async fn handle(
         }
         "/oauth/register" => "registration",
         "/oauth/authorize" => "authorize",
-        "/oauth/consent" => "callback",
+        "/oauth/consent" => "consent",
         "/oauth/token" => "token",
         "/oauth/revoke" => "revocation",
         _ => return empty(StatusCode::NOT_FOUND),
     };
     let response = handle_request(runtime, origin, request, body).await;
-    // 记录固定错误标识；请求字段及 Location 可能包含授权码或 state。
-    runtime.state.lock().unwrap().record(
-        stage,
-        Some(response.status().as_u16()),
-        response.extensions().get::<&'static str>().copied(),
-    );
+    // 回跳页面可能包含授权码，只记录状态和固定标识。重复提交的错误保留在提交阶段。
+    let status = Some(response.status().as_u16());
+    let detail = response.extensions().get::<&'static str>().copied();
+    let mut state = runtime.state.lock().unwrap();
+    if stage == "consent" && response.status() == StatusCode::OK {
+        state.record(stage, status, None);
+        state.record("callback", status, detail);
+    } else {
+        state.record(stage, status, detail);
+    }
     response
 }
 
@@ -407,6 +411,12 @@ fn process(store: &mut Store, origin: &Url, request: &Parts, body: &[u8]) -> Rep
             .is_some()
             || fields.len() > 24
         {
+            if path == "/oauth/consent" {
+                return consent_error(
+                    "invalid_consent_form",
+                    "授权表单无效。请返回 Gemini 重新发起连接。",
+                );
+            }
             return oauth_error("invalid_request");
         }
     }
@@ -606,15 +616,7 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
             expires: now() + 300,
         },
     );
-    let page = format!(
-        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>授权 Gemini 连接 AI Manager</title>
-<style>body{{font:16px/1.6 system-ui,sans-serif;margin:10vh auto;padding:0 24px;max-width:34rem;color:#14243d;background:#f5f7fa}}main{{padding:24px;background:white;border:1px solid #d5deec;border-radius:14px}}label,input{{display:block}}input{{box-sizing:border-box;width:100%;margin:8px 0 16px;padding:8px;font:inherit}}button{{padding:7px 14px;margin-right:8px;font:inherit}}</style>
-<main><h1>授权 Gemini 连接 AI Manager</h1><p>Gemini 可以读取 MCP 服务状态，以及桌面端授予 Gemini 的项目目录。项目范围可在桌面端查看和撤销。</p>
-<form method="post" action="/oauth/consent"><input type="hidden" name="session" value="{session}">
-<label>从 AI Manager 工具箱生成一次性授权码<input type="password" name="pairing_code" autocomplete="off" maxlength="43" required></label>
-<button name="decision" value="allow">授权</button><button name="decision" value="deny" formnovalidate>拒绝</button></form></main></html>"#
-    );
+    let page = include_str!("consent.html").replace("{session}", &session);
     let mut response = reply(
         StatusCode::OK,
         "text/html; charset=utf-8",
@@ -624,11 +626,8 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
     response
         .headers_mut()
         .insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
-    let google = GOOGLE_CALLBACK_HOSTS
-        .map(|host| format!("https://{host}"))
-        .join(" ");
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
-        format!("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {google}; frame-ancestors 'none'; base-uri 'none'").parse().unwrap());
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
     response
 }
 
@@ -636,10 +635,16 @@ fn consent(store: &mut Store, fields: &Fields, issuer: &str) -> Reply {
     let session = field(fields, "session");
     let decision = field(fields, "decision");
     if !matches!(decision, "allow" | "deny") {
-        return oauth_error("invalid_request");
+        return consent_error(
+            "invalid_consent_form",
+            "授权表单缺少有效的操作。请返回授权页，点击「授权」或「拒绝」。",
+        );
     }
     let Some(pending) = store.pending.get(session) else {
-        return oauth_error("invalid_request");
+        return consent_error(
+            "invalid_consent_session",
+            "授权会话已失效或已提交。请返回 Gemini 重新发起连接，再生成一次性授权码。",
+        );
     };
     if !store.data.clients.contains_key(&pending.client) {
         return oauth_error("invalid_client");
@@ -688,15 +693,39 @@ fn consent(store: &mut Store, fields: &Fields, issuer: &str) -> Reply {
             .codes
             .insert(URL_SAFE_NO_PAD.encode(hash(&code)), pending);
     }
-    let mut response = empty(StatusCode::SEE_OTHER);
-    response
-        .headers_mut()
-        .insert(header::LOCATION, callback.as_str().parse().unwrap());
-    response.extensions_mut().insert(if decision == "allow" {
-        "location_sent"
+    let (message, detail) = if decision == "allow" {
+        ("AI Manager 已确认授权。", "callback_page_sent")
     } else {
-        "access_denied"
-    });
+        ("你已拒绝授权。", "access_denied")
+    };
+    // 使用普通页面导航返回 Gemini，避免浏览器把跨站回跳继续作为表单提交检查。
+    let destination = callback
+        .as_str()
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let page = format!(
+        r#"<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>返回 Gemini</title>
+<meta http-equiv="refresh" content="0;url={destination}">
+<main><p>{message} 正在返回 Gemini。</p>
+<p>如果页面没有跳转，请点击 <a href="{destination}" rel="noreferrer">返回 Gemini</a>。</p></main></html>"#
+    );
+    let mut response = reply(StatusCode::OK, "text/html; charset=utf-8", Bytes::from(page));
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,
+        "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
+    response.extensions_mut().insert(detail);
+    response
+}
+
+fn consent_error(detail: &'static str, message: &'static str) -> Reply {
+    let mut response = reply(
+        StatusCode::BAD_REQUEST,
+        "text/plain; charset=utf-8",
+        Bytes::from_static(message.as_bytes()),
+    );
+    response.extensions_mut().insert(detail);
     response
 }
 

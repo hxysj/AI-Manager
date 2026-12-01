@@ -308,7 +308,10 @@ pub fn run() {
             create_tray(app.handle())?;
             app::start_update_checker(app.handle().clone());
             if let Some(state) = app.handle().try_state::<AppState>() {
-                let snapshot = tauri::async_runtime::block_on(state.state_snapshot());
+                let snapshot = tauri::async_runtime::block_on(async {
+                    state.restore_web_mcp().await;
+                    state.state_snapshot().await
+                });
                 update_tray_menu(app.handle(), &snapshot)?;
             }
             let app_handle = app.handle().clone();

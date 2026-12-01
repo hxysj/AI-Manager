@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>授权 Gemini 连接 AI Manager</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family:
+          "Bahnschrift", "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
+        line-height: 1.55;
+        color: #14213a;
+        background: #f1f5fa;
+        --muted: #516481;
+        --line: #dbe5ed;
+        --primary: #2f5f91;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100svh;
+        margin: 0;
+        padding: 24px 16px;
+        background: radial-gradient(ellipse at top, #e2ebf6, #f3f6fa 72%);
+      }
+
+      .consent-card {
+        width: 100%;
+        max-width: 500px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 24px;
+        background: #fff;
+        box-shadow:
+          0 20px 60px #172c4a14,
+          0 3px 10px #172c4a08;
+      }
+
+      .consent-header {
+        padding: 28px 28px 26px;
+        color: #fff;
+        background:
+          radial-gradient(ellipse at 100% 0, #315573, transparent 74%), #152841;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 0 20px;
+        color: #dbe9fc;
+        font-size: 0.9rem;
+        letter-spacing: 0.025em;
+      }
+
+      .brand-mark {
+        display: inline-flex;
+        flex: 0 0 28px;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border: 1px solid #b5d4ff59;
+        border-radius: 8px;
+        background: #c0dbff1a;
+        color: #dbe9fc;
+        letter-spacing: 0;
+      }
+
+      .consent-title {
+        margin: 0;
+        font-size: 1.75rem;
+        line-height: 1.25;
+      }
+
+      .consent-content {
+        padding: 24px 28px 22px;
+      }
+
+      .permissions {
+        padding: 15px 16px;
+        margin-bottom: 23px;
+        border: 1px solid #e4ecf4;
+        border-radius: 12px;
+        background: #f4f7fb;
+      }
+
+      .permissions-title {
+        margin: 0;
+        font-size: 0.95rem;
+      }
+
+      .permissions-list {
+        margin: 8px 0;
+        padding-inline-start: 1.15em;
+        font-size: 0.9rem;
+      }
+
+      .permissions-list li + li {
+        margin-top: 3px;
+      }
+      .permissions-list li::marker {
+        color: var(--primary);
+      }
+
+      .help {
+        margin: 8px 0 0;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+
+      .field-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 2px 10px;
+        margin-bottom: 8px;
+      }
+
+      .field-label {
+        font-size: 0.95rem;
+      }
+
+      .field-expiry {
+        color: var(--muted);
+        font-size: 0.82rem;
+      }
+
+      .code-input {
+        width: 100%;
+        min-height: 48px;
+        padding: 10px 13px;
+        border: 1px solid #aebfd1;
+        border-radius: 10px;
+        background: #fff;
+        color: inherit;
+        font: inherit;
+      }
+
+      .code-input::placeholder {
+        color: var(--muted);
+      }
+      .code-input:focus {
+        border-color: var(--primary);
+      }
+
+      .consent-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 10px;
+        padding: 16px 28px;
+        border-top: 1px solid var(--line);
+        background: #fafcfe;
+      }
+
+      .action-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        min-width: 88px;
+        min-height: 44px;
+        padding: 8px 16px;
+        border: 1px solid #c8d6e0;
+        border-radius: 9px;
+        background: #fff;
+        color: #233751;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      .action-button:hover {
+        background: #eef3f8;
+      }
+
+      .action-primary {
+        min-width: 120px;
+        border-color: var(--primary);
+        background: var(--primary);
+        color: #fff;
+      }
+
+      .action-primary:hover {
+        background: #254e7a;
+      }
+
+      .code-input:focus-visible,
+      .action-button:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="consent-card" aria-labelledby="consent-title">
+      <header class="consent-header">
+        <p class="brand">
+          <span class="brand-mark" aria-hidden="true">↔</span>AI Manager
+        </p>
+        <h1 class="consent-title" id="consent-title">授权 Gemini 连接</h1>
+      </header>
+      <div class="consent-content">
+        <section class="permissions" aria-labelledby="permissions-title">
+          <h2 class="permissions-title" id="permissions-title">
+            Gemini 可访问
+          </h2>
+          <ul class="permissions-list">
+            <li>MCP 服务状态</li>
+            <li>已授予 Gemini 的项目目录</li>
+          </ul>
+          <p class="help">可在 AI Manager 桌面端查看或撤销项目权限。</p>
+        </section>
+        <form method="post" action="/oauth/consent" id="authorize-form">
+          <input type="hidden" name="session" value="{session}" />
+          <input type="hidden" name="decision" value="allow" />
+          <div class="field-heading">
+            <label class="field-label" for="pairing-code">一次性授权码</label>
+            <span class="field-expiry" id="code-expiry">5 分钟内有效</span>
+          </div>
+          <input
+            class="code-input"
+            id="pairing-code"
+            type="password"
+            name="pairing_code"
+            aria-describedby="code-expiry code-help"
+            placeholder="粘贴授权码"
+            autocomplete="off"
+            spellcheck="false"
+            maxlength="43"
+            required
+          />
+          <p class="help" id="code-help">
+            在 AI Manager 的 Web MCP 页面点击「生成授权码」。
+          </p>
+        </form>
+      </div>
+      <footer class="consent-actions">
+        <form method="post" action="/oauth/consent">
+          <input type="hidden" name="session" value="{session}" />
+          <input type="hidden" name="decision" value="deny" />
+          <button class="action-button" type="submit">拒绝</button>
+        </form>
+        <button
+          class="action-button action-primary"
+          type="submit"
+          form="authorize-form"
+        >
+          授权 <span aria-hidden="true">→</span>
+        </button>
+      </footer>
+    </main>
+  </body>
+</html>

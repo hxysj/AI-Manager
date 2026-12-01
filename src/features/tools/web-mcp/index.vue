@@ -277,9 +277,11 @@
             >
             <code v-if="geminiUrl" class="mcp-output">{{ geminiUrl }}</code>
             <span v-else class="mcp-output mcp-output-placeholder">{{
-              active("gemini")
-                ? "等待公网地址就绪"
-                : "启动连接后显示公网 MCP 地址"
+              state.gemini.lifecycle === "error"
+                ? "公网地址未就绪"
+                : active("gemini")
+                  ? "等待公网地址就绪"
+                  : "启动连接后显示公网 MCP 地址"
             }}</span>
             <template v-if="state.gemini.mcpUrl">
               <button
@@ -536,17 +538,21 @@ const diagnosticLabels = {
   challenge: "MCP 认证质询",
   registration: "动态注册",
   authorize: "浏览器授权",
-  callback: "回调响应",
+  consent: "提交授权",
+  callback: "回跳页面",
   token: "令牌交换",
   revocation: "令牌撤销",
   bearer: "访问令牌验证",
   tool: "工具调用"
 }
 const diagnosticDetails = {
-  location_sent: "已返回 Google 回跳地址，待确认浏览器到达",
+  callback_page_sent: "已发送返回 Gemini 的页面，等待 Gemini 换取令牌",
+  access_denied: "已拒绝授权",
   network_error: "公网探测失败",
   unexpected_response: "返回内容与当前入口不匹配",
   http_error: "检查 Cloudflare 转发或边缘策略",
+  invalid_consent_form: "浏览器提交的授权表单无效",
+  invalid_consent_session: "授权会话已失效或已提交，请从 Gemini 重新发起连接",
   invalid_pairing_code: "一次性授权码无效或已过期",
   token_accepted: "访问令牌通过验证",
   failed: "工具执行失败",
@@ -601,9 +607,8 @@ let reading = false
 let epoch = 0
 
 function active(provider) {
-  return ["downloading", "starting", "running", "disconnected"].includes(
-    state.value[provider].lifecycle
-  )
+  // 开关显示记住的启停状态，连接失败时也可关闭自动恢复。
+  return state.value[provider].startRequested
 }
 
 function connectionAction(provider) {

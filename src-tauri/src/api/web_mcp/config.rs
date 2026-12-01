@@ -1,4 +1,4 @@
-use super::{error, AppPaths, ManagerError, Url, Uuid};
+use super::{error, AppPaths, ManagerError, Provider, Url, Uuid};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -232,9 +232,55 @@ fn open_connections(paths: &AppPaths) -> Result<Connection, ManagerError> {
         );
         CREATE TABLE IF NOT EXISTS gemini_endpoint (
             id INTEGER PRIMARY KEY CHECK(id=1), mcp_url TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS connection_start (
+            provider TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL
         );",
     )?;
     Ok(db)
+}
+
+pub(super) fn saved_start_revision(
+    paths: &AppPaths,
+    provider: Provider,
+) -> Result<Option<u64>, ManagerError> {
+    if !directory(paths).join("connections.sqlite").try_exists()? {
+        return Ok(None);
+    }
+    let revision: Option<u64> = open_connections(paths)?
+        .query_row(
+            "SELECT revision FROM connection_start WHERE provider=?1",
+            [provider.name()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(revision) = revision else {
+        return Ok(None);
+    };
+    // 只恢复上次启动时确认过的配置，备份替换配置后需手动开启。
+    let current = match provider {
+        Provider::Chatgpt => read(paths)?.map(|profile| profile.revision),
+        Provider::Gemini => Some(read_gemini(paths)?.revision),
+    };
+    Ok((current == Some(revision)).then_some(revision))
+}
+
+pub(super) fn set_start_revision(
+    paths: &AppPaths,
+    provider: Provider,
+    revision: Option<u64>,
+) -> Result<(), ManagerError> {
+    let db = open_connections(paths)?;
+    if let Some(revision) = revision {
+        db.execute(
+            "INSERT INTO connection_start (provider, revision) VALUES (?1, ?2)
+             ON CONFLICT(provider) DO UPDATE SET revision=excluded.revision",
+            params![provider.name(), revision],
+        )?;
+    } else {
+        db.execute("DELETE FROM connection_start WHERE provider=?1", [provider.name()])?;
+    }
+    Ok(())
 }
 
 fn query_gemini_url(db: &Connection) -> Result<Option<String>, ManagerError> {

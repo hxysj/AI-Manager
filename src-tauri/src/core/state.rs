@@ -56,6 +56,11 @@ impl AppState {
         self.assistant.shutdown().await;
     }
 
+    pub async fn restore_web_mcp(&self) {
+        let paths = self.manager.lock().await.paths.clone();
+        self.web_mcp.restore(&paths).await;
+    }
+
     pub async fn shutdown_web_mcp(&self) {
         self.web_mcp.shutdown().await;
     }

@@ -16,6 +16,17 @@ fn fixture_client() -> Client {
         .unwrap()
 }
 
+async fn callback_url(response: reqwest::Response) -> Url {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+    let page = response.text().await.unwrap();
+    let destination = page.split(r#"<a href=""#).nth(1).unwrap().split('"').next().unwrap();
+    // 自动回跳和手动链接必须指向同一个经过转义的 Gemini 回调。
+    assert!(page.contains(&format!(r#"content="0;url={destination}""#)));
+    Url::parse(&destination.replace("&amp;", "&")).unwrap()
+}
+
 struct WorkspaceFixture(std::path::PathBuf);
 
 impl WorkspaceFixture {
@@ -542,6 +553,85 @@ fn git_queries_are_bounded_by_the_granted_directory() {
 }
 
 #[test]
+#[cfg(windows)]
+fn connection_start_choices_are_independent_and_restored_after_shutdown() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fixture = WorkspaceFixture::new();
+        let paths = fixture.paths();
+        let service = WebMcp::default();
+        service.dispatch(&paths, "save-chatgpt", json!({
+            "expectedRevision": 0,
+            "tunnelId": "tunnel_0123456789abcdef0123456789abcdef",
+            "apiKey": "test-runtime-key"
+        })).await.unwrap();
+        let previous_url = "https://old-quick-tunnel.trycloudflare.com/mcp";
+        config::remember_gemini_url(&paths, previous_url).unwrap();
+        // 阻止连接器创建下载目录，测试只执行本机启停流程。
+        std::fs::write(config::directory(&paths).join("connectors"), []).unwrap();
+        service.restore(&paths).await;
+        let state = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+        assert_eq!(state["chatgpt"]["startRequested"], false);
+        assert_eq!(state["gemini"]["startRequested"], false);
+        service.dispatch(&paths, "start", json!({"provider":"chatgpt","expectedRevision":1})).await.unwrap();
+        service.dispatch(&paths, "start", json!({"provider":"gemini","expectedRevision":0})).await.unwrap();
+        let before = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+        service.shutdown().await;
+
+        let restored = WebMcp::default();
+        restored.restore(&paths).await;
+        let after = restored.dispatch(&paths, "state", Value::Null).await.unwrap();
+        for provider in ["chatgpt", "gemini"] {
+            assert_eq!(after[provider]["startRequested"], true);
+            assert!(after[provider]["generation"].is_string());
+            assert_ne!(after[provider]["generation"], before[provider]["generation"]);
+        }
+        assert_eq!(after["geminiConfig"]["lastMcpUrl"], previous_url);
+        assert!(after["gemini"]["mcpUrl"].is_null());
+        restored.dispatch(&paths, "stop", json!({
+            "provider":"chatgpt","generation":after["chatgpt"]["generation"]
+        })).await.unwrap();
+        restored.shutdown().await;
+
+        let restored = WebMcp::default();
+        restored.restore(&paths).await;
+        let state = restored.dispatch(&paths, "state", Value::Null).await.unwrap();
+        assert_eq!(state["chatgpt"]["lifecycle"], "stopped");
+        assert_eq!(state["gemini"]["startRequested"], true);
+        restored.dispatch(&paths, "stop", json!({
+            "provider":"gemini","generation":state["gemini"]["generation"]
+        })).await.unwrap();
+        restored.restore(&paths).await;
+        let state = restored.dispatch(&paths, "state", Value::Null).await.unwrap();
+        assert_eq!(state["gemini"]["lifecycle"], "stopped");
+    });
+}
+
+#[test]
+#[cfg(windows)]
+fn gemini_auto_restore_failure_can_be_disabled() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let fixture = WorkspaceFixture::new();
+        let paths = fixture.paths();
+        let service = WebMcp::default();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        service.dispatch(&paths, "save-gemini", json!({
+            "expectedRevision":0,"mode":"named","dcr":true,
+            "origin":"https://mcp.example.com","port":port,"token":"test-token"
+        })).await.unwrap();
+        config::set_start_revision(&paths, Provider::Gemini, Some(1)).unwrap();
+
+        service.restore(&paths).await;
+        let state = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+        assert_eq!(state["gemini"]["lifecycle"], "error");
+        assert_eq!(state["gemini"]["startRequested"], true);
+        assert!(state["gemini"]["error"].as_str().unwrap().contains("无法监听本机 MCP 端口"));
+        service.dispatch(&paths, "stop", json!({"provider":"gemini"})).await.unwrap();
+        assert_eq!(config::saved_start_revision(&paths, Provider::Gemini).unwrap(), None);
+    });
+}
+
+#[test]
 #[ignore = "需要公网连接，会按需准备 cloudflared 并临时创建 Quick Tunnel"]
 fn gemini_quick_tunnel_can_publish_and_close_the_oauth_endpoint() {
     tokio::runtime::Builder::new_current_thread()
@@ -720,21 +810,45 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         let secret = registration["client_secret"].as_str().unwrap();
         let verifier = random().unwrap();
         let challenge = URL_SAFE_NO_PAD.encode(hash(&verifier));
-        let page = get("/oauth/authorize").query(&[
+        let authorize = || get("/oauth/authorize").query(&[
             ("client_id", id), ("redirect_uri", redirect), ("response_type", "code"), ("state", "&state"),
             ("code_challenge_method", "S256"), ("code_challenge", &challenge), ("resource", &resource),
-        ]).send().await.unwrap();
+        ]);
+        let page = authorize().send().await.unwrap();
         assert_eq!(page.status(), StatusCode::OK);
         let page = page.text().await.unwrap();
-        let session = page.split("name=\"session\" value=\"").nth(1).unwrap().split('"').next().unwrap();
+        let mut forms = page.split(r#"<form method="post" action="/oauth/consent""#).skip(1);
+        let allow = forms.next().unwrap().split("</form>").next().unwrap();
+        let deny = forms.next().unwrap().split("</form>").next().unwrap();
+        let session = allow.split("name=\"session\" value=\"").nth(1).unwrap().split('"').next().unwrap();
+        // 表单的固定字段不依赖浏览器提交按钮的名称和值。
+        assert!(allow.contains(r#"<input type="hidden" name="decision" value="allow">"#));
+        assert!(deny.contains(r#"<input type="hidden" name="decision" value="deny">"#));
+        assert!(!deny.contains("pairing_code"));
+
         let pairing = runtime.oauth.lock().unwrap().issue_pairing_code().unwrap();
         let form = [("session", session), ("pairing_code", pairing.as_str()), ("decision", "allow")];
         assert_eq!(post("/oauth/consent").form(&form).send().await.unwrap().status(), StatusCode::FORBIDDEN);
-        let redirect_response = post("/oauth/consent").header(header::ORIGIN, &origin).form(&form).send().await.unwrap();
-        assert_eq!(redirect_response.status(), StatusCode::SEE_OTHER);
-        let callback = Url::parse(redirect_response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let consent = || post("/oauth/consent").header(header::ORIGIN, &origin);
+        let invalid = consent().form(&form[..2]).send().await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert!(invalid.text().await.unwrap().contains("授权表单"));
+        let expired = consent().form(&[("session", "expired"), form[1], form[2]]).send().await.unwrap();
+        assert_eq!(expired.status(), StatusCode::BAD_REQUEST);
+        assert!(expired.text().await.unwrap().contains("授权会话已失效"));
+        let deny_page = authorize().send().await.unwrap().text().await.unwrap();
+        let deny_session = deny_page.split("name=\"session\" value=\"").nth(1).unwrap().split('"').next().unwrap();
+        let denied = consent().form(&[("session", deny_session), ("decision", "deny")]).send().await.unwrap();
+        let denied_callback = callback_url(denied).await;
+        assert!(denied_callback.query_pairs().any(|(key, value)| key == "error" && value == "access_denied"));
+        assert!(!denied_callback.query_pairs().any(|(key, _)| key == "code"));
+        let callback = callback_url(consent().form(&form).send().await.unwrap()).await;
         let values: std::collections::HashMap<_, _> = callback.query_pairs().collect();
         assert_eq!(values["state"], "&state");
+        assert_eq!(consent().form(&form).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let diagnostics = runtime.snapshot()["diagnostics"].clone();
+        assert_eq!(diagnostics["consent"]["detail"], "invalid_consent_session");
+        assert_eq!(diagnostics["callback"]["detail"], "callback_page_sent");
 
         let exchange = |verifier: &str, target: &str| post("/oauth/token").form(&[
             ("grant_type", "authorization_code"), ("client_id", id), ("client_secret", secret),
@@ -834,8 +948,7 @@ fn gemini_named_restores_grants_and_manual_client_replacement_revokes_them() {
             let response = post("/oauth/consent").header(header::ORIGIN, origin).form(&[
                 ("session", session), ("pairing_code", pairing.as_str()), ("decision", "allow"),
             ]).send().await.unwrap();
-            assert_eq!(response.status(), StatusCode::SEE_OTHER);
-            Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap()
+            callback_url(response).await
                 .query_pairs().find(|(key, _)| key == "code").unwrap().1.into_owned()
         };
         let exchange = |base: &str, code: &str, verifier: &str| client.post(format!("{base}/oauth/token"))
