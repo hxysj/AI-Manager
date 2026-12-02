@@ -2723,15 +2723,21 @@ async fn download_webdav_backup(config: &CloudSyncSettings) -> Result<String, Ma
     let mut content = Vec::new();
     if let (true, Some(total), Some(etag)) = (supports_ranges, size.filter(|size| *size > 0), etag)
     {
+        let mut part_size = 4 * 1024 * 1024;
         while (content.len() as u64) < total {
             let start = content.len() as u64;
             let range = WebdavDownloadRange {
                 start,
-                end: (start + 4 * 1024 * 1024 - 1).min(total - 1),
+                end: start + part_size.min(total - start) - 1,
                 total,
                 etag: etag.clone(),
             };
             let bytes = download_webdav_part(&client, config, Some(&range)).await?;
+            let received = bytes.len() as u64;
+            // 连接中断后从实际收到的位置续传，并缩小后续请求的范围。
+            if received < range.end - range.start + 1 {
+                part_size = part_size.min(received.max(256 * 1024));
+            }
             content.extend_from_slice(&bytes);
         }
     } else {
@@ -2826,7 +2832,13 @@ async fn download_webdav_part(
                     "{provider}备份版本发生变化，请重新预览；本地数据未恢复"
                 )));
             }
-            Some(range.end - range.start + 1)
+            let expected = range.end - range.start + 1;
+            if webdav_content_length(response.headers()).is_some_and(|size| size != expected) {
+                return Err(ManagerError::System(format!(
+                    "{provider}返回的分段长度与范围不匹配，已停止下载；本地数据未恢复"
+                )));
+            }
+            Some(expected)
         } else {
             webdav_content_length(response.headers())
         };
@@ -2846,6 +2858,14 @@ async fn download_webdav_part(
                 }
                 Ok(None) => break,
                 Err(cause) => {
+                    // 仅续传通过 Range 和 If-Match 校验且已收到部分内容的响应。
+                    if range.is_some()
+                        && expected_size.is_some_and(|expected| {
+                            !content.is_empty() && (content.len() as u64) < expected
+                        })
+                    {
+                        return Ok(content);
+                    }
                     failure = format!(
                         "响应读取中断或超时，本段已接收 {} 字节：{}",
                         content.len(),
@@ -4520,10 +4540,15 @@ mod tests {
     }
 
     #[test]
-    fn webdav_download_retries_only_the_interrupted_range_and_preserves_utf8() {
+    fn webdav_download_resumes_after_partial_body_and_preserves_utf8() {
         tauri::async_runtime::block_on(async {
             let chunk_size = 4 * 1024 * 1024;
-            let content = format!("{}中文备份", "a".repeat(chunk_size - 1));
+            let received = 1_071_800;
+            let content = format!(
+                "{}中{}",
+                "a".repeat(received - 1),
+                "b".repeat(chunk_size + 1024 - received - 2)
+            );
             let total = content.len();
             let head = webdav_test_response(
                 200,
@@ -4533,16 +4558,23 @@ mod tests {
                 b"",
             );
             let first_headers = format!("Content-Length: {chunk_size}\r\nContent-Range: bytes 0-{}/{total}\r\nETag: \"version-1\"\r\n", chunk_size - 1);
-            let first =
-                webdav_test_response(206, &first_headers, &content.as_bytes()[..chunk_size]);
-            let last_headers = format!("Content-Length: {}\r\nContent-Range: bytes {chunk_size}-{}/{total}\r\nETag: \"version-1\"\r\n", total - chunk_size, total - 1);
             let interrupted = webdav_test_response(
                 206,
-                &last_headers,
-                &content.as_bytes()[chunk_size..chunk_size + 1],
+                &first_headers,
+                &content.as_bytes()[..received],
             );
-            let last = webdav_test_response(206, &last_headers, &content.as_bytes()[chunk_size..]);
-            let (config, server) = webdav_test_server(vec![head, first, interrupted, last]).await;
+            let mut responses = vec![head, interrupted];
+            let mut resumed_ranges = Vec::new();
+            for start in (received..total).step_by(received) {
+                let end = (start + received).min(total);
+                let headers = format!(
+                    "Content-Length: {}\r\nContent-Range: bytes {start}-{}/{total}\r\nETag: \"version-1\"\r\n",
+                    end - start, end - 1
+                );
+                responses.push(webdav_test_response(206, &headers, &content.as_bytes()[start..end]));
+                resumed_ranges.push(format!("range: bytes={start}-{}", end - 1));
+            }
+            let (config, server) = webdav_test_server(responses).await;
             assert_eq!(
                 super::download_webdav_backup(&config).await.unwrap(),
                 content
@@ -4550,8 +4582,10 @@ mod tests {
             let requests = server.await.unwrap();
             assert!(requests[0].starts_with("head "));
             assert!(requests[1].contains(&format!("range: bytes=0-{}", chunk_size - 1)));
-            assert_eq!(requests[2], requests[3]);
-            assert!(requests[3].contains(&format!("range: bytes={chunk_size}-{}", total - 1)));
+            assert_eq!(requests.len(), resumed_ranges.len() + 2);
+            for (request, range) in requests[2..].iter().zip(resumed_ranges) {
+                assert!(request.contains(&range));
+            }
             for request in &requests[1..] {
                 assert!(request.contains("if-match: \"version-1\""));
                 assert!(request.contains("accept-encoding: identity"));
@@ -4605,6 +4639,11 @@ mod tests {
                     "Content-Length: 4\r\nContent-Range: bytes 0-3/4\r\nETag: \"version-2\"\r\n",
                     "版本发生变化",
                 ),
+                (
+                    206,
+                    "Content-Length: 2\r\nContent-Range: bytes 0-3/4\r\nETag: \"version-1\"\r\n",
+                    "分段长度与范围不匹配",
+                ),
                 (200, "Content-Length: 0\r\n", "HTTP 200"),
                 (401, "Content-Length: 0\r\n", "HTTP 401"),
                 (401, "Content-Length: 4\r\n", "HTTP 401"),
@@ -4626,27 +4665,36 @@ mod tests {
                 assert!(!cause.contains("test-secret"));
                 assert_eq!(server.await.unwrap().len(), 1);
             }
-            let truncated = webdav_test_response(
+            let head = webdav_test_response(
+                200,
+                "Content-Length: 4\r\nAccept-Ranges: bytes\r\nETag: \"version-1\"\r\n",
+                b"",
+            );
+            let partial = webdav_test_response(
                 206,
                 "Content-Length: 4\r\nContent-Range: bytes 0-3/4\r\nETag: \"version-1\"\r\n",
                 b"ab",
             );
-            let (config, server) =
-                webdav_test_server(vec![truncated.clone(), truncated.clone(), truncated]).await;
-            let range = super::WebdavDownloadRange {
-                start: 0,
-                end: 3,
-                total: 4,
-                etag: HeaderValue::from_static("\"version-1\""),
-            };
-            let cause = super::download_webdav_part(&reqwest::Client::new(), &config, Some(&range))
+            let stalled = webdav_test_response(
+                206,
+                "Content-Length: 2\r\nContent-Range: bytes 2-3/4\r\nETag: \"version-1\"\r\n",
+                b"",
+            );
+            let (config, server) = webdav_test_server(vec![
+                head, partial, stalled.clone(), stalled.clone(), stalled,
+            ])
+            .await;
+            let cause = super::download_webdav_backup(&config)
                 .await
                 .unwrap_err()
                 .to_string();
             assert!(cause.contains("已尝试 3 次"));
+            assert!(cause.contains("已完成 2 / 4 字节"));
             assert!(cause.contains("本地数据未恢复"));
             assert!(!cause.contains("test-secret"));
-            assert_eq!(server.await.unwrap().len(), 3);
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 5);
+            assert!(requests[2..].iter().all(|request| request.contains("range: bytes=2-3")));
         });
     }
 
@@ -4846,14 +4894,20 @@ mod tests {
                 "Content-Length: 4\r\nAccept-Ranges: bytes\r\nETag: \"version-1\"\r\n",
                 b"",
             );
-            let truncated = webdav_test_response(
+            let partial = webdav_test_response(
                 206,
                 "Content-Length: 4\r\nContent-Range: bytes 0-3/4\r\nETag: \"version-1\"\r\n",
                 b"ab",
             );
-            let (config, server) =
-                webdav_test_server(vec![head, truncated.clone(), truncated.clone(), truncated])
-                    .await;
+            let stalled = webdav_test_response(
+                206,
+                "Content-Length: 2\r\nContent-Range: bytes 2-3/4\r\nETag: \"version-1\"\r\n",
+                b"",
+            );
+            let (config, server) = webdav_test_server(vec![
+                head, partial, stalled.clone(), stalled.clone(), stalled,
+            ])
+            .await;
             let paths = resolve_app_paths(&root);
             let settings = normalize_app_settings(root.join("settings.json"), None);
             let mut cache = super::DataBackupCache::new();
@@ -4866,7 +4920,7 @@ mod tests {
             .await;
             assert!(result.is_err());
             assert!(cache.drafts.is_empty());
-            assert_eq!(server.await.unwrap().len(), 4);
+            assert_eq!(server.await.unwrap().len(), 5);
             let invalid = b"{invalid-backup";
             let (config, server) = webdav_test_server(vec![
                 webdav_test_response(405, "Content-Length: 0\r\n", b""),
