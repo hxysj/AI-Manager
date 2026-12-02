@@ -162,7 +162,11 @@ const holidayDays={
   {date:'2026-10-02',name:'国庆节',isOffDay:true},
   {date:'2026-10-10',name:'国庆节',isOffDay:false}
  ],
- 2027:[{date:'2027-01-01',name:'元旦',isOffDay:true}]
+ 2027:[
+  {date:'2027-01-01',name:'元旦',isOffDay:true},
+  {date:'2027-01-02',name:'元旦',isOffDay:true},
+  {date:'2027-01-03',name:'元旦',isOffDay:true}
+ ]
 }
 const fetchOriginal=globalThis.fetch
 globalThis.fetch=async (url, options)=>{
@@ -247,10 +251,12 @@ async function test(){
  button('月视图').click();await settle()
  period(2026,10);await settle()
  assert(day('2026-10-01').getAttribute('aria-label').includes('放假，国庆节'),'公休日未显示')
- assert(day('2026-10-10').getAttribute('aria-label').includes('补班，国庆节'),'出厂的双休规则覆盖了公共补班')
+ assert(day('2026-10-10').getAttribute('aria-label').includes('补班'),'出厂的双休规则覆盖了公共补班')
  assert(day('2026-10-01').querySelector('.calendar-festival').title==='国庆节','节日标签重复或混入了纪念日')
- assert(day('2026-10-02').querySelector('.calendar-festival').title==='国庆节','连休日的节日标签有误')
- assert(day('2026-10-10').querySelector('.calendar-festival').title==='国庆节','补班日的节日标签有误')
+ for(const date of ['2026-10-02','2026-10-10']){
+  assert(!day(date).querySelector('.calendar-festival'),'连休或补班日重复显示了国庆节')
+  assert(day(date).querySelector('.calendar-schedule-label')?.title==='国庆节','排班标记遗漏了所属假期')
+ }
  const agendaHead=document.querySelector('.calendar-agenda-head')
  const agendaColor=()=>getComputedStyle(agendaHead).getPropertyValue('--calendar-agenda-color').trim()
  day('2026-10-09').click();await settle()
@@ -269,10 +275,15 @@ async function test(){
  button('列表').click();await settle()
  assert([...document.querySelectorAll('.calendar-list-schedule')].some(row=>row.textContent.includes('调休补班')),'列表遗漏公共调休补班')
  const festivalLabels=[...document.querySelectorAll('.calendar-list-festival')].map(row=>row.textContent)
- assert(festivalLabels.filter(label=>label==='国庆节').length===3&&festivalLabels.includes('重阳节'),'列表的节日标签有误')
+ assert(festivalLabels.filter(label=>label==='国庆节').length===1&&festivalLabels.includes('重阳节'),'列表的节日标签有误')
  button('月视图').click();await settle()
  period(2027,1);await settle()
  assert(day('2027-01-01').querySelector('.calendar-festival').title==='元旦','联网的元旦名称重复')
+ for(const date of ['2027-01-02','2027-01-03']){
+  const cell=day(date)
+  const schedule=cell.querySelector('.calendar-schedule-label')
+  assert(!cell.querySelector('.calendar-festival')&&schedule?.textContent==='放假'&&schedule.title==='元旦','元旦连休日应显示农历和放假标记')
+ }
  period(2026,10);await settle()
  const ruleCount=state.calendarRules.length
  state.calendarRules.push(

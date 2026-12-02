@@ -247,6 +247,7 @@
             <span
               v-if="day.schedule?.source === 'public'"
               class="calendar-list-schedule"
+              :title="day.schedule.title"
             >
               <CalendarDays :size="14" />
               {{
@@ -780,10 +781,9 @@ const scheduledDays = computed(() =>
       day.lunarDate,
       publicSchedule
     )
-    // 年度安排的名称也显示在连休和补班日期，合并当天同名节日。
+    // 节日标签使用当日节日，年度安排的名称放在放假或补班标记上。
     const festivalNames = new Set(day.festivals)
-    if (publicSchedule) {
-      if (publicSchedule.title === "元旦") festivalNames.delete("元旦节")
+    if (publicSchedule?.title === "元旦" && festivalNames.delete("元旦节")) {
       festivalNames.add(publicSchedule.title)
     }
     const festivals = [...festivalNames]
