@@ -194,7 +194,8 @@ async function capture() {
         : {
             targetId: props.model.targetId,
             model: props.model.model,
-            protocol: props.model.protocol
+            protocol: props.model.protocol,
+            reasoningEffort: props.model.reasoningEffort
           },
       source: {
         type: props.surface,

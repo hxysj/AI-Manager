@@ -149,6 +149,7 @@ pub struct AssistantSettings {
     pub target_id: String,
     pub model: String,
     pub protocol: String,
+    pub reasoning_effort: String,
     pub shortcut: String,
     pub context_window: u64,
     pub auto_compress: bool,
@@ -161,7 +162,7 @@ pub struct AssistantSettings {
 
 impl Default for AssistantSettings {
     fn default() -> Self {
-        Self { enabled: true, target_id: String::new(), model: String::new(), protocol: "auto".into(), shortcut: "Ctrl+Alt+Space".into(),
+        Self { enabled: true, target_id: String::new(), model: String::new(), protocol: "auto".into(), reasoning_effort: String::new(), shortcut: "Ctrl+Alt+Space".into(),
             context_window: 128_000, auto_compress: true, compression_threshold: 75,
             compression_prompt: String::new(), shared_memory_enabled: true, disabled_tools: Vec::new(), skills: Vec::new() }
     }
@@ -316,6 +317,7 @@ pub fn normalize_app_settings(settings_file_path: PathBuf, payload: Option<Value
                 target_id: string_value(input["agents"]["assistant"].get("targetId")),
                 model: string_value(input["agents"]["assistant"].get("model")),
                 protocol: non_empty_string(input["agents"]["assistant"].get("protocol"), "auto"),
+                reasoning_effort: string_value(input["agents"]["assistant"].get("reasoningEffort")),
                 shortcut: non_empty_string(input["agents"]["assistant"].get("shortcut"), "Ctrl+Alt+Space"),
                 context_window: input["agents"]["assistant"]["contextWindow"].as_u64().unwrap_or(128_000).clamp(4096, 2_000_000),
                 auto_compress: bool_value(input["agents"]["assistant"].get("autoCompress"), true),

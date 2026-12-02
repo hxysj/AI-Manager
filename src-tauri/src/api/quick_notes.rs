@@ -26,11 +26,17 @@ impl QuickNotesService {
         if is_capture || action == "calendar-analyze" {
             // 模型覆盖仅用于当前请求，缺省时继续使用助手配置。
             if let Some(settings) = input["model"].as_object() {
+                if settings.get("targetId").and_then(Value::as_str).is_some_and(|id| id != context.settings.target_id)
+                    || settings.get("model").and_then(Value::as_str).is_some_and(|model| model != context.settings.model)
+                {
+                    context.settings.reasoning_effort.clear();
+                }
                 for (field, value) in settings {
                     match field.as_str() {
                         "targetId" => context.settings.target_id = value.as_str().unwrap_or("").into(),
                         "model" => context.settings.model = value.as_str().unwrap_or("").into(),
                         "protocol" => context.settings.protocol = value.as_str().unwrap_or("auto").into(),
+                        "reasoningEffort" => context.settings.reasoning_effort = value.as_str().unwrap_or("").into(),
                         _ => {}
                     }
                 }

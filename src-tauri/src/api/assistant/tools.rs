@@ -57,7 +57,7 @@ pub(super) fn execute<'a>(
             if !active.as_ref().is_some_and(|(id, token)| request["runId"] == *id && !token.is_cancelled()) {
                 return Err(ManagerError::System("任务已停止，未执行此操作".into()));
             }
-            let paths = service.run_workspace.lock().await.clone()
+            let scope = service.run_workspace.lock().await.clone()
                 .ok_or_else(|| ManagerError::System("当前任务无法访问工作区".into()))?;
             let args = args.clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -65,7 +65,7 @@ pub(super) fn execute<'a>(
                 if !matches!(operation, "list" | "read" | "mkdir" | "create" | "replace" | "move" | "delete") {
                     return Err(ManagerError::System("该操作无法由助手工具执行".into()));
                 }
-                let mut result = super::workspace::execute(&paths, operation, &args)?;
+                let mut result = super::workspace::execute(&scope, operation, &args)?;
                 if let Some(object) = result.as_object_mut() {
                     object.remove("localPath");
                 }

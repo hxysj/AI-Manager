@@ -4,6 +4,8 @@ import { request, subscribeReady } from "../request"
 export const assistantApi = {
   bootstrap: () => request("assistant:bootstrap"),
   catalog: () => request("assistant:catalog"),
+  reasoningOptions: (targetId, model) =>
+    request("assistant:reasoning-options", { targetId, model }),
   importSkill: (path) => request("assistant:skill-import", { path }),
   saveSkill: (skill) => request("assistant:skill-save", skill),
   readSkill: (id) => request("assistant:skill-read", { id }),
@@ -14,9 +16,17 @@ export const assistantApi = {
   messages: (threadId, page = 0) =>
     request("assistant:messages", { threadId, page }),
   deleteThread: (threadId) => request("assistant:delete-thread", { threadId }),
-  workspaceFiles: (path = "", offset = 0) =>
-    request("assistant:workspace-list", { path, offset }),
-  workspacePreview: (path) => request("assistant:workspace-preview", { path }),
+  workspaceCatalog: () => request("assistant:workspace-catalog"),
+  addWorkspace: (payload) => request("assistant:workspace-add", payload),
+  editWorkspace: (payload) => request("assistant:workspace-edit", payload),
+  selectWorkspace: (id) => request("assistant:workspace-select", { id }),
+  removeWorkspace: (id) => request("assistant:workspace-remove", { id }),
+  workspaceFiles: (path = "", offset = 0, workspaceId) =>
+    request("assistant:workspace-list", { path, offset, workspaceId }),
+  workspacePreview: (path, workspaceId) =>
+    request("assistant:workspace-preview", { path, workspaceId }),
+  attachWorkspaceFiles: (paths, workspaceId) =>
+    request("assistant:workspace-attach", { paths, workspaceId }),
   send: (payload) => request("assistant:send", payload),
   context: (threadId) => request("assistant:context", { threadId }),
   compress: (threadId) => request("assistant:compress", { threadId }),

@@ -52,7 +52,7 @@ pub struct AssistantService {
     runtime: Arc<Mutex<Option<AssistantRuntime>>>,
     state: Arc<Mutex<Value>>,
     active: Arc<Mutex<Option<(String, CancellationToken)>>>,
-    run_workspace: Arc<Mutex<Option<AppPaths>>>,
+    run_workspace: Arc<Mutex<Option<workspace::Scope>>>,
     editors: Arc<Mutex<HashMap<String, EditorRequest>>>,
     ui_requests: Arc<Mutex<HashMap<String, EditorRequest>>>,
     desktop_thread: Arc<Mutex<(String, String)>>,
@@ -265,10 +265,34 @@ impl AssistantService {
     ) -> Result<Value, ManagerError> {
         match action {
             "state" => Ok(self.state.lock().await.clone()),
+            "reasoning-options" => proxy::assistant_reasoning(
+                &context.paths,
+                payload["targetId"].as_str().unwrap_or(""),
+                payload["model"].as_str().unwrap_or(""),
+            ),
             "workspace-list" | "workspace-preview" => {
                 let operation = action.strip_prefix("workspace-").unwrap().to_owned();
-                tauri::async_runtime::spawn_blocking(move || workspace::execute(&context.paths, &operation, &payload))
+                tauri::async_runtime::spawn_blocking(move || {
+                    let scope = workspace::scope(&context.paths, payload["workspaceId"].as_str())?;
+                    workspace::execute(&scope, &operation, &payload)
+                })
                     .await.map_err(|cause| ManagerError::System(cause.to_string()))?
+            }
+            "workspace-attach" => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let scope = workspace::scope(&context.paths, payload["workspaceId"].as_str())?;
+                    workspace::attach(&scope, &payload)
+                }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
+            }
+            "workspace-catalog" | "workspace-add" | "workspace-edit" | "workspace-select" | "workspace-remove" => {
+                let action = action.to_owned();
+                let notify = action != "workspace-catalog";
+                let result = tauri::async_runtime::spawn_blocking(move || workspace::manage(&context.paths, &action, &payload))
+                    .await.map_err(|cause| ManagerError::System(cause.to_string()))??;
+                if notify {
+                    let _ = app.emit("state:changed", json!({"assistantWorkspaces":result}));
+                }
+                Ok(result)
             }
             "ui-pending" | "ui-claim" | "ui-result" =>
                 tools::ui::dispatch(self, action, payload).await,
@@ -333,15 +357,16 @@ impl AssistantService {
                 let snapshot = app.state::<crate::core::state::AppState>().state_snapshot().await;
                 let software_skills = skill_library::software_catalog(&snapshot);
                 let builtin_skills = skill_library::builtin_catalog(&context)?;
+                let workspaces = workspace::manage(&context.paths, "workspace-catalog", &Value::Null)?;
                 if !context.settings.enabled {
                     return Ok(json!({"threads": {"threads": [], "hasMore": false},
                         "state": self.state.lock().await.clone(), "settings": context.settings,
-                        "softwareSkills":software_skills,"builtinSkills":builtin_skills}));
+                        "softwareSkills":software_skills,"builtinSkills":builtin_skills,"assistantWorkspaces":workspaces}));
                 }
                 let threads = self.rpc(&app, &context, "threads", json!({})).await?;
                 Ok(json!({"threads": threads, "state": self.state.lock().await.clone(),
                     "settings": context.settings, "softwareSkills":software_skills,
-                    "builtinSkills":builtin_skills}))
+                    "builtinSkills":builtin_skills,"assistantWorkspaces":workspaces}))
             }
             "public-memory" | "save-public-memory" | "context" => {
                 let mut params = payload;
@@ -409,9 +434,10 @@ impl AssistantService {
                 let cancel = CancellationToken::new();
                 let workspace_enabled = !compress
                     && !context.settings.disabled_tools.iter().any(|id| id == "assistant_workspace_files");
-                if workspace_enabled {
-                    *self.run_workspace.lock().await = Some(context.paths.clone());
-                }
+                let workspace = workspace_enabled.then(|| workspace::scope(
+                    &context.paths, payload["workspaceId"].as_str(),
+                )).transpose()?;
+                *self.run_workspace.lock().await = workspace.clone();
                 *active = Some((run_id.clone(), cancel.clone()));
                 drop(active);
                 {
@@ -465,10 +491,10 @@ impl AssistantService {
                         if cancel.is_cancelled() {
                             return Ok(json!({"cancelled": true}));
                         }
-                        let workspace_evidence = if workspace_enabled && !message.is_empty() {
+                        let workspace_evidence = if let Some(scope) = workspace.filter(|_| !message.is_empty()) {
                             match futures_util::future::select(
                                 Box::pin(cancel.cancelled()),
-                                Box::pin(service.workspace_index(&app, &context, &message)),
+                                Box::pin(service.workspace_index(&app, &context, scope, &message)),
                             ).await {
                                 futures_util::future::Either::Left(_) => return Ok(json!({"cancelled":true})),
                                 futures_util::future::Either::Right((Ok(index), _)) => index["evidence"].clone(),
@@ -546,10 +572,11 @@ impl AssistantService {
         }
     }
 
-    async fn workspace_index(&self, app: &AppHandle, context: &AssistantContext, query: &str) -> Result<Value, ManagerError> {
-        let paths = context.paths.clone();
-        let mut snapshot = tauri::async_runtime::spawn_blocking(move || workspace::snapshot(&paths))
+    async fn workspace_index(&self, app: &AppHandle, context: &AssistantContext, scope: workspace::Scope, query: &str) -> Result<Value, ManagerError> {
+        let workspace_id = scope.id.clone();
+        let mut snapshot = tauri::async_runtime::spawn_blocking(move || workspace::snapshot(&scope))
             .await.map_err(|cause| ManagerError::System(cause.to_string()))??;
+        snapshot["workspaceId"] = json!(workspace_id);
         snapshot["query"] = json!(query.chars().take(600).collect::<String>());
         snapshot["storageDir"] = json!(context.paths.storage_dir);
         let packaged = context.resource_dir.join("assets/workspace-embedding");

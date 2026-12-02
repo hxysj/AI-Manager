@@ -1,11 +1,20 @@
 use crate::api::web_mcp::project_files as files;
 use crate::core::{error::ManagerError, paths::AppPaths};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, path::{Path, PathBuf}};
 
 const TEXT_LIMIT: u64 = 1024 * 1024;
+const DEFAULT_ID: &str = "default";
+const TRASH: &str = ".ai-manager-workspace-trash";
+
+#[derive(Clone)]
+pub(super) struct Scope {
+    pub id: String,
+    root: PathBuf,
+}
 
 fn error(message: &str) -> ManagerError {
     ManagerError::System(message.into())
@@ -21,18 +30,147 @@ fn folder(path: &Path) -> Result<(), ManagerError> {
     Ok(())
 }
 
-fn root(paths: &AppPaths) -> Result<PathBuf, ManagerError> {
+fn default_root(paths: &AppPaths) -> Result<PathBuf, ManagerError> {
     let workspace = files::directory(Path::new(&paths.workspace_root))?;
     let root = workspace.join("assistant-files");
     folder(&root)?;
     Ok(root)
 }
 
-pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Result<Value, ManagerError> {
-    let root = root(paths)?;
+fn registry(paths: &AppPaths) -> Result<Connection, ManagerError> {
+    std::fs::create_dir_all(&paths.storage_dir)?;
+    let db = Connection::open(Path::new(&paths.storage_dir).join("assistant-workspaces.sqlite"))?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, root TEXT UNIQUE
+         );
+         CREATE TABLE IF NOT EXISTS active_workspace (id TEXT NOT NULL);
+         CREATE UNIQUE INDEX IF NOT EXISTS active_workspace_singleton ON active_workspace ((1));
+         INSERT OR IGNORE INTO workspaces VALUES ('default', '默认工作区', '', NULL);
+         INSERT OR IGNORE INTO active_workspace VALUES ('default');",
+    )?;
+    Ok(db)
+}
+
+pub(super) fn manage(paths: &AppPaths, action: &str, input: &Value) -> Result<Value, ManagerError> {
+    let mut db = registry(paths)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = input["id"].as_str().unwrap_or("");
+    let name = input["name"].as_str().unwrap_or("").trim();
+    let category = input["category"].as_str().unwrap_or("").trim();
+    if matches!(action, "workspace-add" | "workspace-edit")
+        && (name.is_empty() || name.chars().count() > 64 || category.chars().count() > 40)
+    {
+        return Err(error("名称须为 1–64 个字符，分类最多 40 个字符"));
+    }
+    match action {
+        "workspace-catalog" => {}
+        "workspace-add" => {
+            let path = Path::new(input["path"].as_str().unwrap_or(""));
+            if !path.is_absolute() {
+                return Err(error("请选择本机目录"));
+            }
+            let root = files::directory(path)?;
+            files::entries(&root, 0)?;
+            if same_root(&root, &default_root(paths)?) {
+                return Err(error("这个目录已经是默认工作区"));
+            }
+            let mut query = tx.prepare("SELECT root FROM workspaces WHERE root IS NOT NULL")?;
+            for existing in query.query_map([], |row| row.get::<_, String>(0))? {
+                if same_root(&root, Path::new(&existing?)) {
+                    return Err(error("该目录已添加到工作区"));
+                }
+            }
+            drop(query);
+            let id = uuid::Uuid::new_v4().to_string();
+            let root = root.to_str().ok_or_else(|| error("路径不是有效的 UTF-8 文本"))?;
+            tx.execute("INSERT INTO workspaces VALUES (?1, ?2, ?3, ?4)", params![id, name, category, root])?;
+            tx.execute("UPDATE active_workspace SET id=?1", [id])?;
+        }
+        "workspace-edit" => {
+            if tx.execute("UPDATE workspaces SET name=?2, category=?3 WHERE id=?1", params![id, name, category])? == 0 {
+                return Err(error("工作区不存在"));
+            }
+        }
+        "workspace-select" => {
+            if tx.execute(
+                "UPDATE active_workspace SET id=?1 WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=?1)", [id],
+            )? == 0 {
+                return Err(error("工作区不存在"));
+            }
+        }
+        "workspace-remove" => {
+            if id == DEFAULT_ID {
+                return Err(error("默认工作区不可移除"));
+            }
+            if tx.execute("DELETE FROM workspaces WHERE id=?1", [id])? == 0 {
+                return Err(error("工作区不存在"));
+            }
+            tx.execute("UPDATE active_workspace SET id='default' WHERE id=?1", [id])?;
+        }
+        _ => return Err(error("未知工作区管理操作")),
+    }
+    let active: String = tx.query_row("SELECT id FROM active_workspace", [], |row| row.get(0))?;
+    let workspaces = {
+        let mut query = tx.prepare(
+            "SELECT id, name, category, root FROM workspaces ORDER BY root IS NOT NULL, category, name, id",
+        )?;
+        let rows = query.query_map([], |row| Ok(json!({
+            "id":row.get::<_, String>(0)?, "name":row.get::<_, String>(1)?,
+            "category":row.get::<_, String>(2)?,
+            "path":row.get::<_, Option<String>>(3)?.as_deref().map(Path::new)
+                .map(files::program_path).map(|path| path.to_string_lossy().into_owned())
+        })))?;
+        rows.collect::<Result<Vec<Value>, _>>()?
+    };
+    tx.commit()?;
+    Ok(json!({"activeId":active,"workspaces":workspaces}))
+}
+
+fn same_root(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+pub(super) fn scope(paths: &AppPaths, id: Option<&str>) -> Result<Scope, ManagerError> {
+    use rusqlite::OptionalExtension;
+    let db = registry(paths)?;
+    let (id, recorded): (String, Option<String>) = db.query_row(
+        "SELECT id, root FROM workspaces WHERE id=COALESCE(?1, (SELECT id FROM active_workspace))",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?.ok_or_else(|| error("工作区不存在，请重新选择"))?;
+    let root = if let Some(recorded) = recorded {
+        let recorded = Path::new(&recorded);
+        let root = files::directory(recorded).map_err(|_| error("工作区目录不可用，请恢复目录或选择其他工作区"))?;
+        if !same_root(recorded, &root) {
+            return Err(error("工作区目录位置已变化，请重新添加"));
+        }
+        root
+    } else {
+        default_root(paths)?
+    };
+    Ok(Scope { id, root })
+}
+
+fn relative(path: &str) -> Result<PathBuf, ManagerError> {
+    let path = files::relative(path)?;
+    if path.iter().any(|part| part.eq_ignore_ascii_case(TRASH)) {
+        return Err(error("此目录由工作区管理"));
+    }
+    Ok(path)
+}
+
+pub(super) fn execute(scope: &Scope, operation: &str, input: &Value) -> Result<Value, ManagerError> {
+    let root = &scope.root;
     let path = input["path"].as_str().unwrap_or("");
-    let relative = if path.is_empty() { PathBuf::new() } else { files::relative(path)? };
-    let target = root.join(&relative);
+    let target = if path.is_empty() { root.clone() } else { root.join(relative(path)?) };
     let display_path = || files::program_path(&target).to_string_lossy().into_owned();
     match operation {
         "list" => {
@@ -41,6 +179,7 @@ pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Resul
             let mut page: Vec<_> = entries.into_iter().skip(offset).take(201).collect();
             let next_offset = (more || page.len() > 200).then_some(offset + 200);
             page.truncate(200);
+            page.retain(|entry| !entry.name.eq_ignore_ascii_case(TRASH));
             page.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.cmp(&b.name)));
             return Ok(json!({
                 "path":path, "localPath":display_path(),
@@ -62,7 +201,7 @@ pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Resul
                 _ => None,
             };
             let limit = if mime.is_some() { 8 * TEXT_LIMIT } else { TEXT_LIMIT };
-            let bytes = match files::read_bytes(&root, path, limit) {
+            let bytes = match files::read_bytes(root, path, limit) {
                 Ok(bytes) => bytes,
                 Err(ManagerError::System(_)) => return Ok(json!({"path":path,"kind":"unsupported"})),
                 Err(cause) => return Err(cause),
@@ -79,12 +218,12 @@ pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Resul
                 json!({"path":path,"kind":"unsupported"})
             });
         }
-        _ if relative.as_os_str().is_empty() => return Err(error("操作需要工作区内的相对路径")),
+        _ if path.is_empty() => return Err(error("操作需要工作区内的相对路径")),
         _ => {}
     }
     match operation {
         "read" => {
-            let content = String::from_utf8(files::read_bytes(&root, path, TEXT_LIMIT)?)
+            let content = String::from_utf8(files::read_bytes(root, path, TEXT_LIMIT)?)
                 .map_err(|_| error("文件不是 UTF-8 文本"))?;
             if content.contains('\0') {
                 return Err(error("文件不是 UTF-8 文本"));
@@ -122,7 +261,7 @@ pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Resul
                 .filter(|text| text.len() <= TEXT_LIMIT as usize && !text.contains('\0'))
                 .ok_or_else(|| error("请输入 1 MiB 以内的 UTF-8 内容"))?;
             let previous = if operation == "replace" {
-                let previous = String::from_utf8(files::read_bytes(&root, path, TEXT_LIMIT)?)
+                let previous = String::from_utf8(files::read_bytes(root, path, TEXT_LIMIT)?)
                     .map_err(|_| error("只能修改 UTF-8 文本文件"))?;
                 if previous.contains('\0') { return Err(error("只能修改 UTF-8 文本文件")); }
                 Some(previous)
@@ -134,12 +273,16 @@ pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Resul
         }
         "move" => {
             let destination = input["destination"].as_str().ok_or_else(|| error("缺少移动目标"))?;
-            let destination_path = root.join(files::relative(destination)?);
+            let destination_path = root.join(relative(destination)?);
             files::move_entry(&target, &destination_path)?;
             Ok(json!({"path":destination,"movedFrom":path}))
         }
         "delete" => {
-            let trash = root.parent().unwrap().join("assistant-workspace-trash");
+            let trash = if scope.id == DEFAULT_ID {
+                root.parent().unwrap().join("assistant-workspace-trash")
+            } else {
+                root.join(TRASH)
+            };
             folder(&trash)?;
             files::move_entry(&target, &trash.join(uuid::Uuid::new_v4().to_string()))?;
             Ok(json!({"path":path,"removed":true}))
@@ -148,20 +291,60 @@ pub(super) fn execute(paths: &AppPaths, operation: &str, input: &Value) -> Resul
     }
 }
 
-pub(super) fn snapshot(paths: &AppPaths) -> Result<Value, ManagerError> {
-    let root = root(paths)?;
+pub(super) fn attach(scope: &Scope, input: &Value) -> Result<Value, ManagerError> {
+    let selected = input["paths"].as_array()
+        .filter(|paths| !paths.is_empty())
+        .ok_or_else(|| error("请选择要添加的文件"))?;
+    let sources = selected.iter().map(|item| {
+        let source = Path::new(item.as_str().unwrap_or(""));
+        let name = source.file_name().and_then(|name| name.to_str())
+            .filter(|name| !name.contains(['/', '\\']))
+            .ok_or_else(|| error("文件名无效"))?;
+        relative(name)?;
+        if !source.is_absolute() || !source.is_file() {
+            return Err(error("请选择本机文件"));
+        }
+        Ok((source, name))
+    }).collect::<Result<Vec<_>, ManagerError>>()?;
+    let folder_path = scope.root.join("attachments");
+    folder(&folder_path)?;
+    let mut attached = Vec::with_capacity(sources.len());
+    for (source, name) in sources {
+        let id = uuid::Uuid::new_v4().to_string();
+        let destination = folder_path.join(&id);
+        files::create_directory(&destination)?;
+        let file_path = destination.join(name);
+        let result = (|| {
+            let mut input = std::fs::File::open(source)?;
+            let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&file_path)?;
+            std::io::copy(&mut input, &mut output)
+        })();
+        match result {
+            Ok(size) => attached.push(json!({"name":name,"size":size,"path":format!("attachments/{id}/{name}")})),
+            Err(cause) => {
+                let _ = std::fs::remove_file(&file_path);
+                let _ = std::fs::remove_dir(&destination);
+                return Ok(json!({"files":attached,"error":format!("无法添加文件 {name}：{cause}")}));
+            }
+        }
+    }
+    Ok(json!({"files":attached}))
+}
+
+pub(super) fn snapshot(scope: &Scope) -> Result<Value, ManagerError> {
+    let root = &scope.root;
     let mut queue = VecDeque::from([String::new()]);
     let mut documents = Vec::new();
     let mut scanned = 0;
     let mut size = 0;
     let mut truncated = false;
-    while let Some(relative) = queue.pop_front() {
-        let (mut entries, capped) = files::entries(&root.join(&relative), 4000)?;
+    while let Some(directory) = queue.pop_front() {
+        let (mut entries, capped) = files::entries(&root.join(&directory), 4000)?;
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         truncated |= capped;
         for entry in entries {
-            let path = if relative.is_empty() { entry.name } else { format!("{relative}/{}", entry.name) };
-            if files::relative(&path).is_err() { continue; }
+            let path = if directory.is_empty() { entry.name } else { format!("{directory}/{}", entry.name) };
+            if relative(&path).is_err() { continue; }
             scanned += 1;
             if scanned > 4000 || size >= 8 * TEXT_LIMIT as usize {
                 return Ok(json!({"documents":documents,"truncated":true}));
@@ -176,7 +359,7 @@ pub(super) fn snapshot(paths: &AppPaths) -> Result<Value, ManagerError> {
             if !matches!(extension.as_deref(), None | Some("md" | "txt" | "json" | "csv" | "tsv" | "log" | "yaml" | "yml" | "xml" | "html" | "toml" | "ini" | "js" | "ts" | "vue" | "py" | "rs" | "go" | "sql" | "css" | "less" | "scss")) {
                 continue;
             }
-            let Ok(bytes) = files::read_bytes(&root, &path, 256 * 1024) else { continue };
+            let Ok(bytes) = files::read_bytes(root, &path, 256 * 1024) else { continue };
             let Ok(text) = String::from_utf8(bytes) else { continue };
             if text.trim().is_empty() || text.contains('\0') { continue; }
             size += text.len();
@@ -197,30 +380,52 @@ mod tests {
         let sandbox = temp.join(format!("ai-manager-workspace-test-{}", uuid::Uuid::new_v4()));
         let paths = resolve_app_paths(&sandbox);
         std::fs::create_dir_all(&paths.workspace_root).unwrap();
-        let call = |op, input| execute(&paths, op, &input);
+        let default = super::scope(&paths, None).unwrap();
+        let call = |op, input| execute(&default, op, &input);
         call("mkdir", json!({"path":"记录"})).unwrap();
         call("create", json!({"path":"记录/周报.md","content":"第一行\n备份续传"})).unwrap();
         assert!(call("create", json!({"path":"记录/周报.md","content":"冲突"})).is_err());
         assert_eq!(call("list", json!({})).unwrap()["entries"][0]["name"], "记录");
         assert_eq!(call("preview", json!({"path":"记录/周报.md"})).unwrap()["content"], "第一行\n备份续传");
         assert_eq!(call("read", json!({"path":"记录/周报.md","startLine":2})).unwrap()["content"], "备份续传\n");
-        let original = snapshot(&paths).unwrap();
+        let original = snapshot(&default).unwrap();
         call("replace", json!({"path":"记录/周报.md","content":"周报已更新"})).unwrap();
-        assert_ne!(snapshot(&paths).unwrap()["documents"][0]["hash"], original["documents"][0]["hash"]);
+        assert_ne!(snapshot(&default).unwrap()["documents"][0]["hash"], original["documents"][0]["hash"]);
 
         let outside = Path::new(&paths.workspace_root).join("outside.md");
         std::fs::write(&outside, "工作区外").unwrap();
         assert!(call("read", json!({"path":"../outside.md"})).is_err());
         assert!(call("move", json!({"path":"记录","destination":"../越界"})).is_err());
-        let linked = root(&paths).unwrap().join("hard-link.md");
+        let linked = default.root.join("hard-link.md");
         std::fs::hard_link(&outside, linked).unwrap();
         assert!(call("preview", json!({"path":"hard-link.md"})).is_err());
-        assert_eq!(snapshot(&paths).unwrap()["documents"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot(&default).unwrap()["documents"].as_array().unwrap().len(), 1);
         call("move", json!({"path":"记录","destination":"归档"})).unwrap();
-        assert_eq!(snapshot(&paths).unwrap()["documents"][0]["path"], "归档/周报.md");
+        assert_eq!(snapshot(&default).unwrap()["documents"][0]["path"], "归档/周报.md");
         call("delete", json!({"path":"归档"})).unwrap();
-        assert_eq!(snapshot(&paths).unwrap()["documents"], json!([]));
+        assert_eq!(snapshot(&default).unwrap()["documents"], json!([]));
         assert_eq!(std::fs::read_to_string(outside).unwrap(), "工作区外");
+        let directory = sandbox.join("第二个目录");
+        std::fs::create_dir(&directory).unwrap();
+        let registered = manage(&paths, "workspace-add", &json!({"name":"资料","category":"工作","path":directory})).unwrap();
+        let id = registered["activeId"].as_str().unwrap();
+        let added = scope(&paths, None).unwrap();
+        assert_eq!(&added.id, id);
+        assert_eq!(registered["workspaces"][1]["category"], "工作");
+        assert!(manage(&paths, "workspace-add", &json!({"name":"重复目录","path":directory})).is_err());
+        execute(&added, "create", &json!({"path":"独立.md","content":"第二个工作区"})).unwrap();
+        assert_eq!(snapshot(&added).unwrap()["documents"][0]["path"], "独立.md");
+        assert_eq!(snapshot(&default).unwrap()["documents"], json!([]));
+        let edited = manage(&paths, "workspace-edit", &json!({"id":id,"name":"文档","category":"资料"})).unwrap();
+        assert_eq!(edited["workspaces"][1]["name"], "文档");
+        assert_eq!(edited["workspaces"][1]["category"], "资料");
+        manage(&paths, "workspace-select", &json!({"id":"default"})).unwrap();
+        assert_eq!(scope(&paths, None).unwrap().id, DEFAULT_ID);
+        manage(&paths, "workspace-select", &json!({"id":id})).unwrap();
+        let removed = manage(&paths, "workspace-remove", &json!({"id":id})).unwrap();
+        assert_eq!(removed["activeId"], DEFAULT_ID);
+        assert!(scope(&paths, Some(id)).is_err());
+        assert!(directory.join("独立.md").is_file());
         let resolved = sandbox.canonicalize().unwrap();
         assert_eq!(resolved.parent(), Some(temp.as_path()));
         std::fs::remove_dir_all(resolved).unwrap();

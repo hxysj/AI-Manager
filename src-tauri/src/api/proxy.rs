@@ -135,6 +135,34 @@ pub(crate) async fn prepare_llm_target(
     prepare_text_target(paths, cli_targets, target_id, model, "codex", "responses").await
 }
 
+pub(crate) fn assistant_reasoning(paths: &AppPaths, target: &str, model: &str) -> Result<Value, ManagerError> {
+    use crate::{api::codex_models, core::{database, service_provider_store as store}};
+    if target.is_empty() || target == "local" || model.is_empty() {
+        return Ok(json!({"levels":[]}));
+    }
+    if store::active(paths)? {
+        let c = database::open(paths)?;
+        let provider = store::source_provider_id(&c, target)?;
+        let source = store::query(&c, "SELECT m.catalog_json AS catalogJson, b.options_json AS optionsJson
+            FROM service_provider_model_catalog m
+            JOIN service_provider_agent_bindings b ON b.provider_id=m.provider_id AND b.agent_type='codex' AND b.enabled=1
+            WHERE m.provider_id=?1 AND m.upstream_model_id=?2 AND m.enabled=1", &[&provider, &model])?
+            .pop().ok_or_else(|| ManagerError::System("所选模型未在 Provider 中启用".into()))?;
+        return codex_models::effective_reasoning(model, &source["catalog"], &source["options"]["reasoningOverrides"][model]);
+    }
+    let provider = if is_account_target(target) { Value::Null } else { runtime_provider::find_provider(paths, target)? };
+    let runtime = &provider["runtimeConfig"];
+    let catalog = runtime["modelCatalog"]["models"].as_array()
+        .and_then(|items| items.iter().find(|item| item["slug"] == model || item["id"] == model))
+        .unwrap_or(&Value::Null);
+    let mut result = codex_models::reasoning(model, catalog);
+    if runtime["mainModel"] == model && result["levels"].as_array()
+        .is_some_and(|levels| levels.contains(&runtime["modelReasoningEffort"])) {
+        result["defaultEffort"] = runtime["modelReasoningEffort"].clone();
+    }
+    Ok(result)
+}
+
 // 助手按 Provider 类型选择协议，也允许显式使用 OpenAI Chat 接口。
 pub(crate) async fn prepare_assistant_target(
     paths: &AppPaths,
@@ -142,6 +170,12 @@ pub(crate) async fn prepare_assistant_target(
     settings: &crate::core::settings::AssistantSettings,
     local_models: &crate::api::local_models::LocalModelService,
 ) -> Result<LlmTarget, ManagerError> {
+    let selected = settings.reasoning_effort.trim();
+    if !selected.is_empty() && !assistant_reasoning(paths, &settings.target_id, &settings.model)?
+        ["levels"].as_array().is_some_and(|levels| levels.iter().any(|level| level == selected))
+    {
+        return Err(ManagerError::System("当前模型不支持所选思考档位，请重新选择".into()));
+    }
     if settings.target_id == "local" {
         let info = crate::api::local_models::assistant_target_info(paths, &settings.model)?;
         let session = local_models.start_assistant(paths, &settings.model).await?;
@@ -157,7 +191,9 @@ pub(crate) async fn prepare_assistant_target(
     }
     if crate::core::service_provider_store::active(paths)? {
         let api=match settings.protocol.as_str(){""|"auto"=>"responses","responses"|"chat"|"messages"=>settings.protocol.as_str(),_=>return Err(ManagerError::System("API 协议无效".into()))};
-        return prepare_service_target(paths,&settings.target_id,&settings.model,api);
+        let mut target = prepare_service_target(paths,&settings.target_id,&settings.model,api)?;
+        target.info["reasoningEffort"] = json!(selected);
+        return Ok(target);
     }
     let provider = if is_account_target(&settings.target_id) {
         None
@@ -191,7 +227,9 @@ pub(crate) async fn prepare_assistant_target(
     if is_account_target(&settings.target_id) && api != "responses" {
         return Err(ManagerError::System("Codex 官方账号仅支持 Responses 协议".into()));
     }
-    prepare_text_target(paths, cli_targets, &settings.target_id, &settings.model, &cli, api).await
+    let mut target = prepare_text_target(paths, cli_targets, &settings.target_id, &settings.model, &cli, api).await?;
+    target.info["reasoningEffort"] = json!(selected);
+    Ok(target)
 }
 
 async fn prepare_text_target(
@@ -314,6 +352,13 @@ impl LlmTarget {
                 body["reasoning_effort"] = json!("low");
             } else if self.info["api"] == "responses" {
                 body["reasoning"] = json!({ "effort": "low" });
+            }
+        } else if let Some(effort) = self.info["reasoningEffort"].as_str().filter(|value| !value.is_empty()) {
+            match self.info["api"].as_str() {
+                Some("chat") => body["reasoning_effort"] = json!(effort),
+                Some("responses") => body["reasoning"]["effort"] = json!(effort),
+                Some("messages") => body["output_config"]["effort"] = json!(effort),
+                _ => {}
             }
         }
         self.client

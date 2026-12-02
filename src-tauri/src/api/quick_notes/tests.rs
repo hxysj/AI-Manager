@@ -152,7 +152,10 @@ fn capture_uses_real_model_proxy_for_chat_responses_and_claude() {
             store::initialize(&paths).unwrap();
             let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mut keys=serde_json::Map::new();runtime_provider::set_provider_key(&mut keys,"test","upstream-secret".into()).unwrap();
-            provider_store::write_provider_bundle(&paths,&[json!({"id":"test","name":"测试","cli":cli,"baseUrl":format!("http://{}/v1",listener.local_addr().unwrap()),"enabled":true})],&[],&[],&keys).unwrap();
+            provider_store::write_provider_bundle(&paths,&[json!({
+                "id":"test","name":"测试","cli":cli,"baseUrl":format!("http://{}/v1",listener.local_addr().unwrap()),"enabled":true,
+                "runtimeConfig":{"modelCatalog":{"models":[{"slug":"notes-model","supported_reasoning_levels":["low","high"]}]}}
+            })],&[],&[],&keys).unwrap();
             let future=store::now()+3_600_000;
             let reminder=if preview {json!({"afterSeconds":120,"at":null,"repeat":"once","taskIndex":0})}
                 else {json!({"at":chrono::DateTime::<chrono::Utc>::from_timestamp_millis(future).unwrap().to_rfc3339(),"repeat":"once","taskIndex":0})};
@@ -166,6 +169,11 @@ fn capture_uses_real_model_proxy_for_chat_responses_and_claude() {
                         assert_eq!(request.headers().get(if cli=="claude"{"x-api-key"}else{"authorization"}).unwrap(),if cli=="claude"{"upstream-secret"}else{"Bearer upstream-secret"});
                         let bytes=request.into_body().collect().await.unwrap().to_bytes();let body:Value=serde_json::from_slice(&bytes).unwrap();
                         assert_eq!(body["model"],"notes-model");assert!(body.get("tools").is_none());
+                        assert_eq!(match api {
+                            "chat" => &body["reasoning_effort"],
+                            "messages" => &body["output_config"]["effort"],
+                            _ => &body["reasoning"]["effort"],
+                        }, "high");
                         let prompt = match api {
                             "chat" => &body["messages"][0]["content"],
                             "messages" => &body["system"],
@@ -177,7 +185,7 @@ fn capture_uses_real_model_proxy_for_chat_responses_and_claude() {
                     }
                 })).await.unwrap();
             });
-            let context=AssistantContext{paths:paths.clone(),workspace_root:root.clone(),resource_dir:root.clone(),cli_targets:json!([]),settings:AssistantSettings{target_id:"test".into(),model:"notes-model".into(),protocol:if api=="messages"{"auto"}else{api}.into(),..Default::default()},local_models:Default::default()};
+            let context=AssistantContext{paths:paths.clone(),workspace_root:root.clone(),resource_dir:root.clone(),cli_targets:json!([]),settings:AssistantSettings{target_id:"test".into(),model:"notes-model".into(),protocol:if api=="messages"{"auto"}else{api}.into(),reasoning_effort:"high".into(),..Default::default()},local_models:Default::default()};
             let input=json!({"requestId":"capture","text":if preview{"2 分钟后提醒我回归测试"}else{"明天提醒我回归测试"},"source":{"timeZone":"Asia/Shanghai"},"preview":preview});
             let capture=store::capture(&paths,&input,&json!({"model":"notes-model"})).unwrap();
             let generated=generate_and_save(&context,&capture,&input).await.unwrap();

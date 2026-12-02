@@ -453,11 +453,9 @@ onBeforeUnmount(() => {
     }
     .assistant-capability-actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       margin: 12px 0;
-      .assistant-skill-file {
-        display: none;
-      }
     }
     .assistant-capability-button,
     .assistant-capability-icon {

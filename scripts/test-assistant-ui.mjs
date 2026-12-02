@@ -79,11 +79,22 @@ const emit = (event) => {
 }
 let installedAssistantModels = []
 const assistantApi = {
+  reasoningOptions: async () => ({
+    levels: ["low", "medium", "high"],
+    defaultEffort: "low"
+  }),
+  attachWorkspaceFiles: async (paths, workspaceId) => {
+    calls.push(["attach", { paths, workspaceId }])
+    return { files: [{ name: "示例.pdf", path: "attachments/test/示例.pdf", size: 16 }] }
+  },
   catalog: async () => ({
     tools: JSON.parse(
       readFileSync("src-tauri/node/assistant-tools/catalog.json", "utf8")
     ),
-    softwareSkills: []
+    softwareSkills: [{ id: "shared-skill", name: "软件周报", disabled: true }],
+    builtinSkills: [
+      { id: "builtin:skill-creator", name: "skill-creator", builtin: true }
+    ]
   }),
   context: async () => ({
     contextWindow: 128000,
@@ -142,6 +153,10 @@ const assistantApi = {
     }
   },
   desktopDrag: async () => calls.push(["desktop-drag"]),
+  saveSkill: async ({ id, name, description, instructions }) => {
+    calls.push(["skill-write", { id, instructions }])
+    return { id, name, description }
+  },
   onDesktopOpen: async (callback) => {
     desktopOpenListeners.add(callback)
     return () => desktopOpenListeners.delete(callback)
@@ -149,6 +164,10 @@ const assistantApi = {
   bootstrap: async () => ({
     threads: { threads: [...threads], hasMore: false },
     state: { ...baseTask },
+    softwareSkills: [{ id: "shared-skill", name: "软件周报", disabled: true }],
+    builtinSkills: [
+      { id: "builtin:skill-creator", name: "skill-creator", builtin: true }
+    ],
     settings: {
       targetId: "codex-provider",
       model: "agent-model",
@@ -271,12 +290,15 @@ function host(type, text = "") {
     children: [],
     parent: null,
     props: {},
+    style: {},
     value: "",
     scrollTop: 0,
     scrollHeight: 500,
     addEventListener() {},
     removeEventListener() {},
     focus() {},
+    setSelectionRange() {},
+    scrollIntoView() {},
     setAttribute() {},
     removeAttribute() {},
     get options() {
@@ -383,7 +405,8 @@ async function compile(filename) {
           settingsApi,
           appApi,
           systemApi: {
-            openExternal: async (payload) => calls.push(["external", payload])
+            openExternal: async (payload) => calls.push(["external", payload]),
+            selectFiles: async () => ["D:/示例.pdf"]
           },
           skillApi: {
             getSkillContent: async () => ({ content: "软件技能正文" })
@@ -431,6 +454,7 @@ async function compile(filename) {
         [
           "@/utils/formatters",
           "@/utils/shortcuts",
+          "@/constants/reasoning-efforts",
           "@/features/assistant/attachments"
         ].includes(name)
       ) {
@@ -540,16 +564,12 @@ capabilityView.state.editing.instructions = "执行前读取配置，保留无�
 await capabilityView.state.saveSkill()
 assert.equal(capabilitySettings.skills.length, 1)
 assert.equal(capabilitySettings.model, "preserved-model")
-await capabilityView.state.copySoftwareSkill({
-  name: "软件技能",
-  description: "软件中的技能"
-})
-assert.equal(capabilityView.state.editing.instructions, "软件技能正文")
+assert.equal(capabilityView.state.copySoftwareSkill, undefined)
 assert.equal(
-  capabilitySettings.skills.length,
-  1,
-  "软件技能复制为草稿，保存前不影响助手技能"
+  calls.findLast((call) => call[0] === "skill-write")[1].instructions,
+  "执行前读取配置，保留无关内容。"
 )
+assert.ok(capabilityView.state.listedSkills.some((skill) => skill.builtin))
 const saveBeforeCapabilityCheck = settingsApi.saveSettings
 settingsApi.saveSettings = async () => ({
   appSettings: { agents: { assistant: { model: "stale-model" } } }
@@ -589,10 +609,36 @@ assert.equal(
   "data:image/png;base64,iVBORw0KGgo=",
   "重新加载历史时恢复 Mastra file part 中的图片"
 )
-view.state.draft = "打开 JSON 工具"
+view.state.draft = "打开 @软件 JSON 工具"
+const cursor = "打开 @软件".length
+const input = {
+  value: view.state.draft,
+  selectionStart: cursor,
+  selectionEnd: cursor
+}
+view.state.updateSkillMention({ currentTarget: input })
+assert.deepEqual(
+  view.state.matchingSkills.map((skill) => skill.name),
+  ["软件周报"]
+)
+await view.state.selectSkill(view.state.matchingSkills[0])
+assert.equal(view.state.selectedSkill.name, "软件周报")
+assert.equal(view.state.draft, "打开 @软件周报 JSON 工具")
+view.state.draft = `请${view.state.draft}`
+assert.equal(view.state.skillToken.start, "请打开 ".length)
+view.state.draft = view.state.draft.slice(1)
+view.state.draft = view.state.draft.replace(" JSON", "JSON")
+assert.equal(view.state.activeMention, null)
 assert.equal(view.state.canSend, true)
 await view.state.sendMessage()
 await tick()
+assert.deepEqual(calls.findLast((call) => call[0] === "send")[1], {
+  threadId: "t1",
+  message: "打开 JSON 工具",
+  images: [],
+  softwareSkillId: "shared-skill"
+})
+assert.equal(view.state.selectedSkill, undefined)
 assert.equal(
   calls.some((call) => call[0] === "settings"),
   false,
@@ -906,22 +952,13 @@ await view.state.selectThread("t1")
 assert.equal(view.state.historyOpen, false, "选择历史会话后自动收起抽屉")
 modelView.unmount()
 view.state.draft = "请检查附件"
-const attachment = {
-  value: "test.json",
-  files: [{ name: "test.json", size: 15, text: async () => '{"enabled":true}' }]
-}
-await view.state.attachTextFile({ target: attachment })
-assert.equal(
-  view.state.draft,
-  '请检查附件\n\n文件：test.json\n{"enabled":true}'
-)
-assert.equal(attachment.value, "")
-const validDraft = view.state.draft
-await view.state.attachTextFile({
-  target: { value: "large.txt", files: [{ name: "large.txt", size: 120001 }] }
+await view.state.attachFiles()
+assert.equal(view.state.draft, "请检查附件")
+assert.equal(view.state.activeAttachments[0].name, "示例.pdf")
+assert.deepEqual(calls.findLast((call) => call[0] === "attach")[1], {
+  paths: ["D:/示例.pdf"],
+  workspaceId: "default"
 })
-assert.match(view.state.errorMessage, /附件过大/)
-assert.equal(view.state.draft, validDraft, "附件读取失败不能覆盖草稿")
 delayedMessages = true
 const first = view.state.selectThread("t2")
 const latest = view.state.selectThread("t1")

@@ -21,11 +21,30 @@ globalThis.fetch = async () => ({
   })
 })
 try {
-  const calendar = moduleTools.find(tool => tool.id === "app_calendar")
+  const calendar = moduleTools.find((tool) => tool.id === "app_calendar")
   const startDate = "2026-10-10"
-  const leave = { kind: "leave", repeat: "once", enabled: true, startDate, startTime: "14:00", endTime: "17:00" }
-  const weekend = { kind: "rest", repeat: "weekly", enabled: true, weekdays: [5], priority: 99 }
-  const makeup = { kind: "makeup", workStatus: "rest", repeat: "once", enabled: true, startDate }
+  const leave = {
+    kind: "leave",
+    repeat: "once",
+    enabled: true,
+    startDate,
+    startTime: "14:00",
+    endTime: "17:00"
+  }
+  const weekend = {
+    kind: "rest",
+    repeat: "weekly",
+    enabled: true,
+    weekdays: [5],
+    priority: 99
+  }
+  const makeup = {
+    kind: "makeup",
+    workStatus: "rest",
+    repeat: "once",
+    enabled: true,
+    startDate
+  }
   const input = { action: "day", payload: { date: startDate } }
   const rules = [leave, weekend]
   async function readRules(name, args) {
@@ -36,12 +55,21 @@ try {
   const publicDay = await calendar.execute(input, readRules)
   assert.equal(publicDay.schedule.kind, "workday")
   assert.equal(publicDay.leaves[0].timeLabel, "14:00–17:00")
-  assert.ok(publicDay.lunar && publicDay.suitable.length && publicDay.unsuitable.length)
+  assert.ok(
+    publicDay.lunar && publicDay.suitable.length && publicDay.unsuitable.length
+  )
   rules.push(makeup)
   const customDay = await calendar.execute(input, readRules)
   assert.equal(customDay.schedule.kind, "makeup")
   assert.equal(customDay.publicHoliday.kind, "workday")
-  await assert.rejects(() => calendar.execute({ action: "day", payload: { date: "2026-02-30" } }, readRules), /有效的日历日期/)
+  await assert.rejects(
+    () =>
+      calendar.execute(
+        { action: "day", payload: { date: "2026-02-30" } },
+        readRules
+      ),
+    /有效的日历日期/
+  )
 } finally {
   globalThis.fetch = originalFetch
 }
@@ -408,6 +436,12 @@ try {
   const thread = await rpc("create-thread")
   assert.ok(thread.id)
   const params = turn(thread.id, "让桌宠读书")
+  params.selectedSkill = {
+    id: "weekly",
+    name: "软件周报",
+    source: "software",
+    content: "按选中的软件 Skill 整理结果。"
+  }
   plans.push(
     {
       type: "tool",
@@ -446,7 +480,15 @@ try {
   )
   assert.equal(
     requests[0].payload.tools.length,
-    catalog.length + Object.keys(modules).length - 5
+    catalog.length + Object.keys(modules).length - 6
+  )
+  assert.ok(
+    !requests[0].payload.tools.some(
+      (tool) => tool.name === "assistant_workspace_files"
+    )
+  )
+  assert.ok(
+    JSON.stringify(requests[0].payload).includes(params.selectedSkill.content)
   )
   for (const tool of Object.values(modules))
     assert.ok(

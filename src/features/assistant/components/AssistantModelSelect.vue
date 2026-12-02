@@ -167,6 +167,7 @@ async function selectModel(value) {
     targetId === settings.value.targetId
       ? { model }
       : { targetId, model, protocol: "auto" }
+  if (settings.value.reasoningEffort) patch.reasoningEffort = ""
   if (targetId === "local") {
     const installed = localModels.value.find((item) => item.id === model)
     if (!installed) return emit("error", "请先下载所选本地助手模型。")

@@ -1,113 +1,190 @@
 <template>
   <section class="assistant-workspace" aria-label="本地工作区">
-    <div class="workspace-toolbar">
-      <div class="workspace-location">
-        <FolderOpen :size="18" aria-hidden="true" />
-        <span :title="localPath">{{ path || "工作区根目录" }}</span>
-      </div>
-      <div class="workspace-actions">
+    <div class="workspace-picker">
+      <span>工作区</span>
+      <div class="workspace-management">
         <button
           class="workspace-control"
           type="button"
-          :disabled="!path || loading"
-          @click="load(path.split('/').slice(0, -1).join('/'))"
+          :disabled="saving"
+          @click="chooseDirectory"
         >
-          <ArrowUp :size="15" aria-hidden="true" />上一级
+          <FolderPlus :size="15" aria-hidden="true" />添加目录
         </button>
         <button
           class="workspace-control"
           type="button"
-          :disabled="loading"
-          @click="load(path)"
+          :disabled="saving || !activeWorkspace"
+          @click="editWorkspace"
         >
-          <RefreshCw :size="15" aria-hidden="true" />刷新
+          编辑
         </button>
         <button
+          v-if="activeWorkspace && activeId !== 'default'"
           class="workspace-control"
           type="button"
-          :disabled="!localPath"
-          @click="openDirectory"
+          :disabled="saving"
+          @click="removeWorkspace"
         >
-          <ExternalLink :size="15" aria-hidden="true" />在资源管理器打开
+          移除
         </button>
       </div>
     </div>
 
-    <label v-if="skills.length" class="workspace-skill">
-      <span>回答使用的 Skill</span>
-      <select
-        class="workspace-skill-select"
-        :value="skillId"
-        :disabled="busy"
-        @change="$emit('update:skillId', $event.target.value)"
+    <form
+      v-if="editor"
+      class="workspace-editor"
+      @submit.prevent="saveWorkspace"
+    >
+      <p v-if="editor.path" class="workspace-editor-path" :title="editor.path">
+        {{ editor.path }}
+      </p>
+      <label class="workspace-editor-field">
+        <span>名称</span>
+        <input
+          v-model.trim="editor.name"
+          class="workspace-skill-select"
+          maxlength="64"
+          required
+        />
+      </label>
+      <label class="workspace-editor-field">
+        <span>分类</span>
+        <input
+          v-model.trim="editor.category"
+          class="workspace-skill-select"
+          :list="categoryListId"
+          maxlength="40"
+          placeholder="未分类"
+        />
+        <datalist :id="categoryListId">
+          <option
+            v-for="category in categories"
+            :key="category"
+            :value="category"
+          />
+        </datalist>
+      </label>
+      <div class="workspace-management">
+        <button
+          class="workspace-control"
+          type="button"
+          :disabled="saving"
+          @click="editor = null"
+        >
+          取消
+        </button>
+        <button
+          class="workspace-control workspace-save"
+          type="submit"
+          :disabled="saving || !editor.name"
+        >
+          保存
+        </button>
+      </div>
+    </form>
+
+    <template v-for="[category, items] in groups" :key="category">
+      <details
+        class="workspace-category"
+        :open="items.some((item) => item.id === activeId)"
       >
-        <option value="">由助手按需选择</option>
-        <option v-for="skill in skills" :key="skill.key" :value="skill.key">
-          {{ skill.name }} · {{ skill.source === "software" ? "软件" : "助手" }}
-        </option>
-      </select>
-    </label>
+        <summary class="workspace-category-label">{{ category }}</summary>
+        <div v-for="item in items" :key="item.id" class="workspace-branch">
+          <button
+            class="workspace-control workspace-entry"
+            type="button"
+            :aria-expanded="item.id === activeId"
+            :disabled="saving"
+            :title="item.path || item.name"
+            @click="selectWorkspace(item.id)"
+          >
+            <FolderOpen v-if="item.id === activeId" :size="15" />
+            <Folder v-else :size="15" />
+            <span>{{ item.name }}</span>
+          </button>
+          <div v-if="item.id === activeId" class="workspace-files">
+            <div class="workspace-toolbar">
+              <div class="workspace-location">
+                <FolderOpen :size="18" aria-hidden="true" />
+                <span :title="localPath">{{ path || "工作区根目录" }}</span>
+              </div>
+              <div class="workspace-actions">
+                <button
+                  class="workspace-control"
+                  type="button"
+                  :disabled="!path || loading"
+                  @click="load(path.split('/').slice(0, -1).join('/'))"
+                >
+                  <ArrowUp :size="15" aria-hidden="true" />上一级
+                </button>
+                <button
+                  class="workspace-control"
+                  type="button"
+                  :disabled="loading"
+                  @click="load(path)"
+                >
+                  <RefreshCw :size="15" aria-hidden="true" />刷新
+                </button>
+                <button
+                  class="workspace-control"
+                  type="button"
+                  :disabled="!localPath"
+                  @click="openDirectory"
+                >
+                  <ExternalLink :size="15" aria-hidden="true" />在资源管理器打开
+                </button>
+              </div>
+            </div>
+
+            <div class="workspace-file-list" aria-label="文件列表">
+              <p v-if="!entries.length" class="workspace-placeholder">
+                {{ loading ? "正在读取目录…" : "这个目录没有文件。" }}
+              </p>
+              <button
+                v-for="entry in entries"
+                :key="entry.path"
+                class="workspace-control workspace-entry"
+                type="button"
+                :aria-pressed="
+                  entry.directory ? undefined : entry.path === selected
+                "
+                @click="
+                  entry.directory ? load(entry.path) : previewFile(entry.path)
+                "
+              >
+                <component
+                  :is="entry.directory ? Folder : FileText"
+                  :size="16"
+                  aria-hidden="true"
+                />
+                <span :title="entry.name">{{ entry.name }}</span>
+                <ChevronRight
+                  v-if="entry.directory"
+                  :size="14"
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                v-if="nextOffset !== null"
+                class="workspace-control"
+                type="button"
+                :disabled="loading"
+                @click="load(path, nextOffset)"
+              >
+                加载更多
+              </button>
+            </div>
+          </div>
+        </div>
+      </details>
+    </template>
     <p v-if="error" class="workspace-error" role="alert">{{ error }}</p>
-
-    <div class="workspace-content">
-      <div class="workspace-file-list" aria-label="文件列表">
-        <p v-if="!entries.length" class="workspace-placeholder">
-          {{ loading ? "正在读取目录…" : "这个目录没有文件。" }}
-        </p>
-        <button
-          v-for="entry in entries"
-          :key="entry.path"
-          class="workspace-control workspace-entry"
-          type="button"
-          :aria-pressed="entry.directory ? undefined : entry.path === selected"
-          @click="entry.directory ? load(entry.path) : previewFile(entry.path)"
-        >
-          <component
-            :is="entry.directory ? Folder : FileText"
-            :size="16"
-            aria-hidden="true"
-          />
-          <span :title="entry.name">{{ entry.name }}</span>
-          <ChevronRight v-if="entry.directory" :size="14" aria-hidden="true" />
-        </button>
-        <button
-          v-if="nextOffset !== null"
-          class="workspace-control"
-          type="button"
-          :disabled="loading"
-          @click="load(path, nextOffset)"
-        >
-          加载更多
-        </button>
-      </div>
-      <div
-        class="workspace-preview"
-        aria-label="文件预览"
-        :aria-busy="previewing"
-      >
-        <p v-if="!preview" class="workspace-placeholder">
-          {{ previewing ? "正在读取文件…" : "选择文件查看预览。" }}
-        </p>
-        <template v-else>
-          <div class="workspace-preview-title">{{ preview.path }}</div>
-          <pre v-if="preview.kind === 'text'" class="workspace-text">{{
-            preview.content
-          }}</pre>
-          <img
-            v-else-if="preview.kind === 'image'"
-            class="workspace-image"
-            :src="preview.url"
-            :alt="preview.path"
-          />
-          <p v-else class="workspace-placeholder">此文件暂不支持内置预览。</p>
-        </template>
-      </div>
-    </div>
   </section>
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from "vue"
+import { computed, onMounted, ref, useId, watch } from "vue"
 import {
   ArrowUp,
   ChevronRight,
@@ -115,6 +192,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   RefreshCw
 } from "lucide-vue-next"
 import { assistantApi, systemApi } from "@/api"
@@ -122,19 +200,39 @@ import { assistantApi, systemApi } from "@/api"
 const props = defineProps({
   busy: Boolean,
   revision: { type: String, default: "" },
-  skillId: { type: String, default: "" },
-  skills: { type: Array, default: () => [] }
+  catalog: { type: Object, default: null }
 })
-defineEmits(["update:skillId"])
+const emit = defineEmits(["change-catalog", "preview"])
+const activeId = computed(() => props.catalog?.activeId || "")
+const activeWorkspace = computed(() =>
+  props.catalog?.workspaces.find((item) => item.id === activeId.value)
+)
+const categories = computed(() => [
+  ...new Set(
+    (props.catalog?.workspaces || [])
+      .map((item) => item.category)
+      .filter(Boolean)
+  )
+])
+const groups = computed(() => {
+  const result = new Map()
+  for (const workspace of props.catalog?.workspaces || []) {
+    const category = workspace.category || "未分类"
+    if (!result.has(category)) result.set(category, [])
+    result.get(category).push(workspace)
+  }
+  return result
+})
+const categoryListId = `workspace-categories-${useId()}`
+const editor = ref(null)
+const saving = ref(false)
 const path = ref("")
 const localPath = ref("")
 const entries = ref([])
 const nextOffset = ref(null)
 const selected = ref("")
-const preview = ref(null)
 const error = ref("")
 const loading = ref(false)
-const previewing = ref(false)
 let listRequest = 0
 let previewRequest = 0
 
@@ -144,13 +242,15 @@ async function load(directory = "", offset = 0) {
   loading.value = true
   error.value = ""
   try {
-    const result = await assistantApi.workspaceFiles(directory, offset)
+    const result = await assistantApi.workspaceFiles(
+      directory,
+      offset,
+      activeId.value
+    )
     if (request !== listRequest) return
     if (path.value !== directory) {
       ++previewRequest
       selected.value = ""
-      preview.value = null
-      previewing.value = false
     }
     path.value = result.path
     localPath.value = result.localPath
@@ -168,16 +268,18 @@ async function load(directory = "", offset = 0) {
 async function previewFile(file) {
   const request = ++previewRequest
   selected.value = file
-  preview.value = null
-  previewing.value = true
+  emit("preview", { path: file, kind: "loading" })
   error.value = ""
   try {
-    const result = await assistantApi.workspacePreview(file)
-    if (request === previewRequest) preview.value = result
+    const result = await assistantApi.workspacePreview(file, activeId.value)
+    if (request === previewRequest) emit("preview", result)
   } catch (cause) {
-    if (request === previewRequest) error.value = cause.message || String(cause)
-  } finally {
-    if (request === previewRequest) previewing.value = false
+    if (request === previewRequest)
+      emit("preview", {
+        path: file,
+        kind: "error",
+        message: cause.message || String(cause)
+      })
   }
 }
 
@@ -189,11 +291,90 @@ async function openDirectory() {
   }
 }
 
-onMounted(() => load())
+// 目录选择和注册分开，保存前可以填写显示名称和分类。
+async function chooseDirectory() {
+  saving.value = true
+  try {
+    error.value = ""
+    const picked = await systemApi.selectDirectory({ title: "选择工作区目录" })
+    if (!picked) return
+    editor.value = {
+      path: picked,
+      name: picked.split(/[\\/]/).filter(Boolean).at(-1).slice(0, 64),
+      category: ""
+    }
+  } catch (cause) {
+    error.value = cause.message || String(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
+function editWorkspace() {
+  const { id, name, category, path } = activeWorkspace.value
+  editor.value = { id, name, category, path }
+}
+
+// 以后台返回的工作区清单更新界面，操作失败时保留当前选择。
+async function changeCatalog(action) {
+  saving.value = true
+  error.value = ""
+  try {
+    emit("change-catalog", await action())
+    editor.value = null
+  } catch (cause) {
+    error.value = cause.message || String(cause)
+  } finally {
+    saving.value = false
+  }
+}
+
+function saveWorkspace() {
+  if (!editor.value?.name || saving.value) return
+  const data = { ...editor.value }
+  return changeCatalog(() =>
+    data.id ? assistantApi.editWorkspace(data) : assistantApi.addWorkspace(data)
+  )
+}
+
+function selectWorkspace(id) {
+  if (id === activeId.value) return
+  return changeCatalog(() => assistantApi.selectWorkspace(id))
+}
+
+function removeWorkspace() {
+  const id = activeId.value
+  return changeCatalog(() => assistantApi.removeWorkspace(id))
+}
+
+onMounted(async () => {
+  if (props.catalog) return
+  try {
+    const catalog = await assistantApi.workspaceCatalog()
+    if (!props.catalog) emit("change-catalog", catalog)
+  } catch (cause) {
+    error.value = cause.message || String(cause)
+  }
+})
+watch(
+  activeId,
+  (id) => {
+    ++listRequest
+    ++previewRequest
+    path.value = ""
+    localPath.value = ""
+    entries.value = []
+    nextOffset.value = null
+    selected.value = ""
+    emit("preview", null)
+    if (id) load()
+  },
+  { immediate: true }
+)
 watch(
   () => props.revision,
   async () => {
-    if (props.busy) return
+    if (props.busy || !activeId.value) return
     await load(path.value)
     if (
       selected.value &&
@@ -202,7 +383,6 @@ watch(
       await previewFile(selected.value)
     } else {
       selected.value = ""
-      preview.value = null
     }
   }
 )
@@ -215,7 +395,55 @@ watch(
   height: 100%;
   flex-direction: column;
   gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
   color: var(--color-text);
+  overflow: auto;
+
+  .workspace-category {
+    .workspace-category-label {
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+      cursor: pointer;
+    }
+
+    .workspace-branch {
+      margin-top: 4px;
+
+      .workspace-entry {
+        width: 100%;
+        min-width: 0;
+        min-height: 29px;
+        border-color: transparent;
+        text-align: start;
+        overflow-wrap: anywhere;
+
+        &[aria-expanded="true"],
+        &[aria-pressed="true"] {
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+        }
+      }
+
+      .workspace-files {
+        padding: 4px 0 6px 12px;
+
+        .workspace-file-list {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+
+          .workspace-placeholder {
+            margin: 6px 0;
+            color: var(--color-text-muted);
+            font-size: var(--font-size-sm);
+          }
+        }
+      }
+    }
+  }
 
   .workspace-control,
   .workspace-skill-select {
@@ -246,11 +474,51 @@ watch(
   }
 
   .workspace-toolbar,
-  .workspace-skill {
+  .workspace-picker {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  .workspace-picker,
+  .workspace-editor {
+    flex-wrap: wrap;
+
+    .workspace-editor-field,
+    .workspace-management {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+  }
+
+  .workspace-editor {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-panel-soft);
+
+    .workspace-editor-path {
+      flex: 1 0 100%;
+      margin: 0;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+      overflow-wrap: anywhere;
+    }
+
+    .workspace-management {
+      margin-inline-start: auto;
+
+      .workspace-save {
+        border-color: var(--color-primary);
+        color: var(--color-primary);
+      }
+    }
   }
 
   .workspace-toolbar {
@@ -270,90 +538,10 @@ watch(
     }
   }
 
-  .workspace-index-hint,
-  .workspace-skill {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-  }
-
-  .workspace-index-hint {
-    margin: 0;
-  }
-
   .workspace-error {
     margin: 0;
     color: var(--color-danger);
   }
 
-  .workspace-content {
-    display: flex;
-    min-height: 0;
-    flex: 1;
-    border: 1px solid var(--color-line);
-    border-radius: 9px;
-    background: var(--color-panel);
-    overflow: hidden;
-
-    .workspace-file-list {
-      display: flex;
-      width: 215px;
-      flex: 0 0 32%;
-      flex-direction: column;
-      gap: 3px;
-      padding: 6px;
-      border-right: 1px solid var(--color-line);
-      overflow: auto;
-
-      .workspace-entry {
-        min-width: 0;
-        flex: none;
-        text-align: start;
-        border-color: transparent;
-        overflow-wrap: anywhere;
-
-        &[aria-pressed="true"] {
-          border-color: var(--color-line);
-          background: var(--color-panel-soft);
-          color: var(--color-primary);
-        }
-      }
-    }
-
-    .workspace-preview {
-      display: flex;
-      min-width: 0;
-      flex: 1;
-      flex-direction: column;
-      overflow: auto;
-
-      .workspace-preview-title {
-        padding: 10px 13px;
-        border-bottom: 1px solid var(--color-line);
-        overflow-wrap: anywhere;
-      }
-
-      .workspace-text {
-        margin: 0;
-        padding: 12px;
-        font-family: monospace;
-        font-size: var(--font-size-sm);
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-      }
-
-      .workspace-image {
-        max-width: 100%;
-        padding: 12px;
-        align-self: center;
-        object-fit: contain;
-      }
-    }
-
-    .workspace-placeholder {
-      margin: 10px;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-sm);
-    }
-  }
 }
 </style>

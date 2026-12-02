@@ -210,7 +210,7 @@ pub(super) fn import(context: &AssistantContext, source: &Path) -> Result<Value,
         files::move_entry(&folder, &library.join(&id))?;
         Ok(item)
     })();
-    if staging.exists() {
+    if fs::canonicalize(&staging).is_ok_and(|resolved| resolved == staging) {
         let _ = fs::remove_dir_all(&staging);
     }
     result
@@ -251,4 +251,72 @@ pub(super) fn reveal(context: &AssistantContext, id: &str) -> Result<PathBuf, Ma
     };
     let path = files::directory(&path)?;
     Ok(files::program_path(&path).to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{
+        paths::resolve_app_paths,
+        settings::{AssistantSettings, AssistantSkillSettings},
+    };
+    use zip::write::SimpleFileOptions;
+    use std::io::Write;
+
+    #[test]
+    fn skill_library_reads_builtin_disabled_and_imported_directories() {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let root = temp.join(format!("assistant-skill-test-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let mut context = AssistantContext {
+            paths: resolve_app_paths(&root),
+            workspace_root: root.clone(),
+            resource_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
+            cli_targets: Value::Null,
+            settings: AssistantSettings::default(),
+            local_models: Default::default(),
+        };
+
+        let builtins = builtin_catalog(&context).unwrap();
+        assert_eq!(builtins.len(), 2);
+        assert!(read(&context, &Value::Null, "assistant", "builtin:skill-creator",
+            &json!({"path":"references/openai_yaml.md"})).unwrap()["instructions"].is_string());
+        assert!(read(&context, &Value::Null, "assistant", "builtin:skill-installer",
+            &json!({"path":"scripts/github_utils.py"})).unwrap()["instructions"].is_string());
+
+        let source = root.join("software");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(source.join("references")).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: weekly\n---\n正文").unwrap();
+        fs::write(source.join("references/example.md"), "引用正文").unwrap();
+        let state = json!({"skills":[{"id":"software-1","name":"weekly","disabled":true,"sourcePath":source}]});
+        assert_eq!(read(&context, &state, "software", "software-1",
+            &json!({"path":"references/example.md"})).unwrap()["content"], "引用正文");
+        assert!(read(&context, &state, "software", "software-1",
+            &json!({"path":"../app-settings.json"})).is_err());
+
+        let dir_import = import(&context, &source).unwrap();
+        let id = dir_import["id"].as_str().unwrap();
+        context.settings.skills.push(serde_json::from_value::<AssistantSkillSettings>(dir_import.clone()).unwrap());
+        let imported_path = reveal(&context, id).unwrap();
+        assert_eq!(fs::read_to_string(imported_path.join("references/example.md")).unwrap(), "引用正文");
+
+        let zip_path = root.join("skill.zip");
+        let mut archive = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        for (name, data) in [
+            ("bundle/SKILL.md", "---\nname: bundle\n---\n正文"),
+            ("bundle/scripts/main.py", "print('hello')"),
+        ] {
+            archive.start_file(name, SimpleFileOptions::default()).unwrap();
+            archive.write_all(data.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        let item = import(&context, &zip_path).unwrap();
+        context.settings.skills.push(serde_json::from_value(item.clone()).unwrap());
+        assert_eq!(read(&context, &Value::Null, "assistant", item["id"].as_str().unwrap(),
+            &json!({"path":"scripts/main.py"})).unwrap()["instructions"], "print('hello')");
+        let resolved = root.canonicalize().unwrap();
+        assert_eq!(resolved.parent(), Some(temp.as_path()));
+        fs::remove_dir_all(resolved).unwrap();
+    }
 }

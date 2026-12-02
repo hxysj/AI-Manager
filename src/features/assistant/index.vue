@@ -41,7 +41,13 @@
           class="assistant-button"
           type="button"
           aria-label="打开本地工作区"
-          @click="workspaceOpen = true"
+          :title="
+            activeWorkspace
+              ? `当前工作区：${activeWorkspace.name}`
+              : '打开本地工作区'
+          "
+          :aria-expanded="workspaceOpen"
+          @click="toggleWorkspace"
         >
           <FolderOpen :size="16" />工作区
         </button>
@@ -94,7 +100,56 @@
     </header>
 
     <div class="assistant-layout">
-      <div class="assistant-workspace">
+      <aside v-if="workspaceOpen" class="assistant-workspace-sidebar">
+        <AssistantWorkspace
+          :catalog="workspaceCatalog"
+          :busy="busy"
+          :revision="`${task.runId || ''}:${task.status || ''}`"
+          @change-catalog="updateWorkspaceCatalog"
+          @preview="workspacePreview = $event"
+        />
+      </aside>
+      <section
+        v-if="workspacePreview"
+        class="assistant-workspace assistant-preview"
+        aria-label="文件预览"
+      >
+        <header class="assistant-preview-header">
+          <span class="assistant-preview-path" :title="workspacePreview.path">{{
+            workspacePreview.path
+          }}</span>
+          <button
+            class="assistant-button"
+            type="button"
+            @click="workspacePreview = null"
+          >
+            返回对话
+          </button>
+        </header>
+        <pre
+          v-if="workspacePreview.kind === 'text'"
+          class="assistant-preview-text"
+          >{{ workspacePreview.content }}</pre
+        >
+        <img
+          v-else-if="workspacePreview.kind === 'image'"
+          class="assistant-preview-image"
+          :src="workspacePreview.url"
+          :alt="workspacePreview.path"
+        />
+        <p
+          v-else
+          class="assistant-preview-status"
+          :role="workspacePreview.kind === 'error' ? 'alert' : 'status'"
+        >
+          {{
+            workspacePreview.kind === "loading"
+              ? "正在读取文件…"
+              : workspacePreview.message || "此文件暂不支持内置预览。"
+          }}
+        </p>
+      </section>
+      <div v-show="!workspacePreview" class="assistant-workspace">
         <div ref="messageList" class="assistant-messages" aria-live="polite">
           <button
             v-if="hasMoreMessages"
@@ -279,23 +334,43 @@
               editable
               @remove="images = images.filter((image) => image.id !== $event)"
             />
-            <div class="assistant-input-area">
+            <div
+              v-if="activeAttachments.length"
+              class="assistant-attachments"
+              aria-label="消息附件"
+            >
               <button
-                v-if="selectedSkill && !quickNoteMode"
-                class="assistant-skill-tag"
+                v-for="file in activeAttachments"
+                :key="file.path"
+                class="assistant-button assistant-attachment"
                 type="button"
-                :aria-label="`移除 Skill ${selectedSkill.name}`"
-                @click="removeSkill"
+                :title="`移除附件 ${file.name}`"
+                @click="
+                  attachments = attachments.filter((item) => item !== file)
+                "
               >
-                <span class="assistant-skill-tag-name"
-                  >@{{ selectedSkill.name }}</span
-                >
-                <X :size="13" aria-hidden="true" />
+                <Paperclip :size="13" />
+                <span class="assistant-attachment-name">{{ file.name }}</span>
+                <X :size="13" />
               </button>
+            </div>
+            <div class="assistant-input-area">
+              <div
+                v-if="highlightSkill"
+                ref="composerMirror"
+                class="assistant-input assistant-input-mirror"
+                aria-hidden="true"
+              >
+                {{ draft.slice(0, skillToken.start)
+                }}<span class="assistant-skill-tag">{{ skillToken.text }}</span
+                >{{ draft.slice(skillToken.start + skillToken.text.length)
+                }}{{ draft.endsWith("\n") ? "\u200b" : "" }}
+              </div>
               <textarea
                 ref="composerInput"
                 v-model="draft"
                 class="assistant-input"
+                :class="{ 'assistant-input-highlighted': highlightSkill }"
                 aria-label="给应用助手的指令"
                 :aria-autocomplete="quickNoteMode ? undefined : 'list'"
                 :aria-controls="activeMention ? skillOptionsId : undefined"
@@ -315,10 +390,12 @@
                   !initialized || (!quickNoteMode && settings.enabled === false)
                 "
                 @input="updateSkillMention"
-                @compositionend="updateSkillMention"
+                @compositionstart="composerComposing = true"
+                @compositionend="finishComposerComposition"
                 @click="updateSkillMention"
                 @keyup.left.right.home.end="updateSkillMention"
                 @blur="skillMention = null"
+                @scroll="syncComposerScroll"
                 @keydown="handleKeydown"
               />
               <div v-if="activeMention" class="assistant-skill-menu">
@@ -345,7 +422,11 @@
                         skill.name
                       }}</span>
                       <span class="assistant-skill-option-source">{{
-                        skill.source === "software" ? "软件" : "助手"
+                        skill.builtin
+                          ? "内置"
+                          : skill.source === "software"
+                            ? "软件"
+                            : "助手"
                       }}</span>
                     </div>
                     <span
@@ -374,30 +455,13 @@
                 <button
                   class="assistant-icon-button"
                   type="button"
-                  title="新建对话"
-                  aria-label="新建对话"
-                  :disabled="loading || settings.enabled === false"
-                  @click="newThread"
-                >
-                  <Plus :size="16" />
-                </button>
-                <button
-                  class="assistant-icon-button"
-                  type="button"
-                  title="添加文本或 JSON 文件"
-                  aria-label="添加文本或 JSON 文件"
-                  :disabled="!initialized || busy"
-                  @click="attachmentInput?.click()"
+                  title="添加文件"
+                  aria-label="添加文件"
+                  :disabled="!initialized || busy || attaching || quickNoteMode"
+                  @click="attachFiles"
                 >
                   <Paperclip :size="16" />
                 </button>
-                <input
-                  ref="attachmentInput"
-                  class="assistant-file-input"
-                  type="file"
-                  accept=".txt,.md,.json,.csv,.log,text/plain,application/json"
-                  @change="attachTextFile"
-                />
                 <button
                   class="assistant-icon-button"
                   type="button"
@@ -413,13 +477,56 @@
                 class="assistant-note-mode"
                 v-model="quickNoteMode"
                 mode-toggle
-                :draft="draft"
+                :draft="draftMessage"
                 :messages="displayMessages"
                 :thread-id="threadId"
                 :model="settings"
                 @busy="noteSaving = $event"
                 @captured="clearNoteDraft"
               />
+              <details
+                v-if="reasoningLevels.length"
+                ref="reasoningMenu"
+                class="assistant-reasoning"
+                @keydown.esc.stop="reasoningMenu.open = false"
+                @focusout="closeReasoningMenu"
+              >
+                <summary
+                  class="assistant-button assistant-reasoning-trigger"
+                  aria-label="思考程度"
+                >
+                  <Brain :size="16" aria-hidden="true" />{{
+                    reasoningLabels[reasoningIndex]
+                  }}<ChevronDown :size="13" aria-hidden="true" />
+                </summary>
+                <div
+                  class="assistant-reasoning-panel"
+                  role="group"
+                  aria-label="选择思考程度"
+                >
+                  <span class="assistant-reasoning-label">思考程度</span>
+                  <button
+                    v-for="(label, index) in reasoningLabels"
+                    :key="index"
+                    class="assistant-reasoning-choice"
+                    type="button"
+                    :aria-pressed="reasoningIndex === index"
+                    :disabled="
+                      (quickNoteMode ? noteSaving : busy) ||
+                      modelSaving ||
+                      reasoningSaving
+                    "
+                    @click="saveReasoning(index)"
+                  >
+                    <span>{{ label }}</span>
+                    <Check
+                      v-if="reasoningIndex === index"
+                      :size="15"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+              </details>
               <AssistantModelSelect
                 class="assistant-model-select"
                 :settings="settings"
@@ -548,21 +655,6 @@
         :busy="busy"
         @change="settings = $event"
     /></el-drawer>
-    <el-drawer
-      v-model="workspaceOpen"
-      title="本地工作区"
-      size="min(780px, 94vw)"
-      :lock-scroll="false"
-      class="assistant-history-drawer"
-      destroy-on-close
-    >
-      <AssistantWorkspace
-        v-model:skill-id="workspaceSkillId"
-        :skills="enabledSkills"
-        :busy="busy"
-        :revision="`${task.runId || ''}:${task.status || ''}`"
-      />
-    </el-drawer>
   </section>
 </template>
 
@@ -578,6 +670,8 @@ import {
 } from "vue"
 import {
   ArrowUpRight,
+  Brain,
+  ChevronDown,
   Braces,
   Bot,
   Check,
@@ -601,7 +695,7 @@ import {
 import { ElDrawer } from "element-plus"
 import AssistantChoices from "./components/AssistantChoices.vue"
 import "element-plus/es/components/drawer/style/css"
-import { appApi, assistantApi } from "@/api"
+import { appApi, assistantApi, settingsApi, systemApi } from "@/api"
 import { formatDateTime } from "@/utils/formatters"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 import AssistantImages from "@/features/assistant/components/AssistantImages.vue"
@@ -611,6 +705,7 @@ import QuickNoteCapture from "@/features/quick-notes/components/QuickNoteCapture
 import AssistantCapabilities from "@/features/assistant/components/AssistantCapabilities.vue"
 import AssistantMemory from "@/features/assistant/components/AssistantMemory.vue"
 import AssistantWorkspace from "@/features/assistant/components/AssistantWorkspace.vue"
+import { reasoningEffortLabels } from "@/constants/reasoning-efforts"
 
 const props = defineProps({
   providers: { type: Array, default: () => [] },
@@ -635,7 +730,7 @@ const noteSaving = ref(false)
 const noteCapture = ref(null)
 // 仅清理本次速记捕获的输入，保存期间继续输入的内容保持不变。
 function clearNoteDraft(snapshot) {
-  if (snapshot && draft.value === snapshot) draft.value = ""
+  if (snapshot && draftMessage.value === snapshot) draft.value = ""
 }
 const images = ref([])
 const loading = ref(false)
@@ -644,14 +739,54 @@ const historyLoading = ref(false)
 const submitting = ref(false)
 const errorMessage = ref("")
 const messageList = ref(null)
-const attachmentInput = ref(null)
+const attachments = ref([])
+const attaching = ref(false)
 const modelSaving = ref(false)
+const reasoning = ref(null)
+const reasoningSaving = ref(false)
+const reasoningMenu = ref(null)
+const reasoningLevels = computed(() => reasoning.value?.levels || [])
+const reasoningIndex = computed(
+  () => reasoningLevels.value.indexOf(settings.value.reasoningEffort) + 1
+)
+const reasoningLabels = computed(() => {
+  const effort = reasoning.value?.defaultEffort
+  return [
+    effort ? `默认（${reasoningEffortLabels[effort] || effort}）` : "默认",
+    ...reasoningLevels.value.map(
+      (level) => reasoningEffortLabels[level] || level
+    )
+  ]
+})
 const copiedMessageId = ref("")
 const historyOpen = ref(false)
 const capabilitiesOpen = ref(false)
 // 工作区供全部对话使用，显式指定的 Skill 随本次消息发送。
 const workspaceOpen = ref(false)
-const workspaceSkillId = ref("")
+const workspacePreview = ref(null)
+const workspaceCatalog = ref(null)
+const activeWorkspace = computed(() =>
+  workspaceCatalog.value?.workspaces.find(
+    (item) => item.id === workspaceCatalog.value.activeId
+  )
+)
+const activeAttachments = computed(() =>
+  attachments.value.filter(
+    (file) => file.workspaceId === (activeWorkspace.value?.id || "default")
+  )
+)
+let workspaceVersion = 0
+
+// 工作区选择由后端持久化，主面板与独立窗口共用同一份清单。
+function updateWorkspaceCatalog(catalog) {
+  workspaceVersion += 1
+  workspaceCatalog.value = catalog
+}
+
+function toggleWorkspace() {
+  workspaceOpen.value = !workspaceOpen.value
+  if (!workspaceOpen.value) workspacePreview.value = null
+}
 const softwareSkills = ref([])
 const builtinSkills = ref([])
 // 按来源区分同名 Skill，发送时使用各自的原始标识。
@@ -671,10 +806,21 @@ const enabledSkills = computed(() => [
       key: `assistant:${skill.id}`
     }))
 ])
+const skillToken = ref(null)
 const selectedSkill = computed(() =>
-  enabledSkills.value.find((skill) => skill.key === workspaceSkillId.value)
+  enabledSkills.value.find((skill) => skill.key === skillToken.value?.key)
 )
+const draftMessage = computed(() => {
+  if (!selectedSkill.value) return draft.value
+  const { start, text } = skillToken.value
+  return draft.value.slice(0, start) + draft.value.slice(start + text.length)
+})
 const composerInput = ref(null)
+const composerMirror = ref(null)
+const composerComposing = ref(false)
+const highlightSkill = computed(
+  () => selectedSkill.value && !composerComposing.value
+)
 const skillOptions = ref(null)
 const skillOptionsId = `assistant-skill-options-${useId()}`
 const skillMention = ref(null)
@@ -755,21 +901,25 @@ const invalidTarget = computed(
 const canSend = computed(() =>
   quickNoteMode.value
     ? Boolean(
-        draft.value.trim() &&
+        draftMessage.value.trim() &&
         settings.value.targetId &&
         settings.value.model &&
         !noteSaving.value &&
         !modelSaving.value &&
+        !reasoningSaving.value &&
         !invalidTarget.value
       )
     : initialized.value &&
       settings.value.enabled !== false &&
       !busy.value &&
       !modelSaving.value &&
+      !reasoningSaving.value &&
       !historyLoading.value &&
       Boolean(
         threadId.value &&
-        (draft.value.trim() || images.value.length) &&
+        (draftMessage.value.trim() ||
+          images.value.length ||
+          activeAttachments.value.length) &&
         settings.value.targetId &&
         settings.value.model
       ) &&
@@ -848,29 +998,77 @@ async function copyMessage(message) {
   }
 }
 
-// 文本附件进入可编辑草稿，发送前可检查内容，并遵守现有消息长度限制。
-async function attachTextFile(event) {
-  const input = event.target
-  const file = input.files?.[0]
-  if (!file) return
+// 将原文件保存到当前工作区，文件符号和聊天正文分别维护。
+async function attachFiles() {
+  if (attaching.value) return
+  const id = activeWorkspace.value?.id || "default"
+  attaching.value = true
   errorMessage.value = ""
   try {
-    if (file.size > 120000)
-      throw new Error("附件过大，请选择 30,000 个字符以内的文本或 JSON 文件")
-    const text = await file.text()
+    const paths = await systemApi.selectFiles({ title: "选择要添加的文件" })
+    if (!paths.length || disposed) return
+    const result = await assistantApi.attachWorkspaceFiles(paths, id)
     if (disposed) return
-    if (text.includes("\0")) throw new Error("请选择文本或 JSON 文件")
-    const next = [draft.value.trimEnd(), `文件：${file.name}\n${text}`]
-      .filter(Boolean)
-      .join("\n\n")
-    if (next.length > 30000)
-      throw new Error("消息与附件总长度不能超过 30,000 个字符")
-    draft.value = next
+    attachments.value.push(
+      ...result.files.map((file) => ({ ...file, workspaceId: id }))
+    )
+    if (result.error) errorMessage.value = result.error
   } catch (error) {
     if (!disposed) errorMessage.value = error.message || String(error)
   } finally {
-    input.value = ""
+    attaching.value = false
   }
+}
+
+// 档位按当前模型查询，模型切换时忽略上一组查询的结果。
+watch(
+  [
+    () => settings.value.targetId,
+    () => settings.value.model,
+    () => props.providers,
+    () => props.runtimeModels
+  ],
+  async ([targetId, model], _, onCleanup) => {
+    reasoning.value = null
+    if (!targetId || targetId === "local" || !model) return
+    let expired = false
+    onCleanup(() => (expired = true))
+    try {
+      const limits = await assistantApi.reasoningOptions(targetId, model)
+      if (!expired) reasoning.value = limits
+    } catch (cause) {
+      if (!expired) errorMessage.value = cause.message || String(cause)
+    }
+  },
+  { immediate: true }
+)
+
+async function saveReasoning(index) {
+  const reasoningEffort = reasoningLevels.value[Number(index) - 1] || ""
+  const { targetId, model } = settings.value
+  reasoningSaving.value = true
+  try {
+    await settingsApi.saveSettings({
+      agents: { assistant: { reasoningEffort } }
+    })
+    if (
+      settings.value.targetId === targetId &&
+      settings.value.model === model
+    ) {
+      settings.value = { ...settings.value, reasoningEffort }
+      if (reasoningMenu.value) reasoningMenu.value.open = false
+    }
+  } catch (cause) {
+    errorMessage.value = cause.message || String(cause)
+  } finally {
+    reasoningSaving.value = false
+  }
+}
+
+// 点击输入框或移出菜单焦点时收起档位列表。
+function closeReasoningMenu(event) {
+  if (!event.currentTarget.contains(event.relatedTarget))
+    event.currentTarget.open = false
 }
 
 async function openMainPanel() {
@@ -1015,7 +1213,19 @@ async function sendMessage() {
     return
   }
   skillMention.value = null
-  await submitChat(draft.value.trim(), images.value, true)
+  const files = [...activeAttachments.value]
+  const message = [
+    draftMessage.value.trim(),
+    files.length
+      ? `工作区附件\n${files.map((file) => `- ${file.name}（${file.path}）`).join("\n")}`
+      : ""
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+  if (await submitChat(message, images.value, true))
+    attachments.value = attachments.value.filter(
+      (file) => !files.includes(file)
+    )
 }
 
 // 选项是新的聊天指令，保留编辑中的草稿和附件。
@@ -1029,9 +1239,12 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
       threadId: id,
       message,
       images: sentImages,
-      ...(selectedSkill.value?.source === "software"
+      ...(activeWorkspace.value
+        ? { workspaceId: activeWorkspace.value.id }
+        : {}),
+      ...(clearDraft && selectedSkill.value?.source === "software"
         ? { softwareSkillId: selectedSkill.value.id }
-        : selectedSkill.value
+        : clearDraft && selectedSkill.value
           ? { skillId: selectedSkill.value.id }
           : {})
     })
@@ -1042,6 +1255,7 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
       draft.value = ""
       images.value = images.value.filter((image) => !sentImages.includes(image))
     }
+    return true
   } catch (error) {
     errorMessage.value = error.message || String(error)
   } finally {
@@ -1087,6 +1301,14 @@ function updateSkillMention(event) {
   const query = match[1].normalize("NFKC").toLocaleLowerCase()
   const start = end - match[0].length
   if (
+    selectedSkill.value &&
+    start < skillToken.value.start + skillToken.value.text.length &&
+    end > skillToken.value.start
+  ) {
+    skillMention.value = null
+    return
+  }
+  if (
     skillMention.value?.start === start &&
     skillMention.value?.query === query
   )
@@ -1098,23 +1320,97 @@ function updateSkillMention(event) {
 async function selectSkill(skill) {
   const mention = activeMention.value
   if (!mention || !skill) return
-  workspaceSkillId.value = skill.key
-  // 选中的 Skill 通过已有的 skillId 发送，正文只移除当前 @ 查询。
-  draft.value =
-    draft.value.slice(0, mention.start) + draft.value.slice(mention.end)
+  let { start, end } = mention
+  const original = draftMessage.value
+  if (selectedSkill.value && skillToken.value.start < start) {
+    start -= skillToken.value.text.length
+    end -= skillToken.value.text.length
+  }
+  const text = `@${skill.name}`
+  if (original.length - (end - start) + text.length > 30000) return
+  // 发送仍使用独立的 Skill 标识。可见标签保留在输入光标所在的位置。
+  skillToken.value = null
+  draft.value = original.slice(0, start) + text + original.slice(end)
+  skillToken.value = { key: skill.key, start, text }
   skillMention.value = null
   await nextTick()
   composerInput.value?.focus()
-  composerInput.value?.setSelectionRange(mention.start, mention.start)
+  composerInput.value?.setSelectionRange(
+    start + text.length,
+    start + text.length
+  )
+  syncComposerScroll()
 }
 
-function removeSkill() {
-  workspaceSkillId.value = ""
+async function removeSkill() {
+  if (!selectedSkill.value) return
+  const { start } = skillToken.value
+  const message = draftMessage.value
+  skillToken.value = null
+  draft.value = message
+  await nextTick()
   composerInput.value?.focus()
+  composerInput.value?.setSelectionRange(start, start)
 }
+
+// 高亮层与原生输入框使用同一排版和滚动位置，保留输入法和原生文本选区。
+function syncComposerScroll() {
+  if (composerInput.value && composerMirror.value)
+    composerMirror.value.scrollTop = composerInput.value.scrollTop
+}
+
+async function finishComposerComposition(event) {
+  composerComposing.value = false
+  updateSkillMention(event)
+  await nextTick()
+  syncComposerScroll()
+}
+
+// 跟踪本次编辑的区间。正文前的编辑移动标签，修改标签本身则取消选用。
+watch(
+  draft,
+  (text, previous) => {
+    const token = skillToken.value
+    if (!token) return
+    let start = 0
+    let end = previous.length
+    let nextEnd = text.length
+    while (start < end && start < nextEnd && previous[start] === text[start])
+      start += 1
+    while (
+      end > start &&
+      nextEnd > start &&
+      previous[end - 1] === text[nextEnd - 1]
+    ) {
+      end -= 1
+      nextEnd -= 1
+    }
+    if (end <= token.start) token.start += nextEnd - end
+    else if (start < token.start + token.text.length) skillToken.value = null
+  },
+  { flush: "sync" }
+)
+watch(draft, syncComposerScroll, { flush: "post" })
+watch(quickNoteMode, () => {
+  skillMention.value = null
+})
 
 function handleKeydown(event) {
   if (event.isComposing || event.currentTarget.composing) return
+  const input = event.currentTarget
+  if (selectedSkill.value && input.selectionStart === input.selectionEnd) {
+    const cursor = input.selectionStart
+    const { start, text } = skillToken.value
+    const end = start + text.length
+    if (
+      (event.key === "Backspace" && cursor > start && cursor <= end) ||
+      (event.key === "Delete" && cursor >= start && cursor < end)
+    ) {
+      event.preventDefault()
+      removeSkill()
+      return
+    }
+  }
   if (activeMention.value) {
     if (event.key === "Escape") {
       event.preventDefault()
@@ -1204,6 +1500,8 @@ async function initialize() {
     if (!unsubscribeSettings) {
       const listener = await appApi.onStateChangedReady((snapshot) => {
         if (disposed) return
+        if (snapshot.assistantWorkspaces)
+          updateWorkspaceCatalog(snapshot.assistantWorkspaces)
         if (Array.isArray(snapshot.skills)) {
           softwareSkillsVersion += 1
           softwareSkills.value = snapshot.skills
@@ -1226,12 +1524,15 @@ async function initialize() {
     const version = eventVersion
     const configVersion = settingsVersion
     const skillsVersion = softwareSkillsVersion
+    const catalogVersion = workspaceVersion
     const result = await assistantApi.bootstrap()
     if (disposed) return
     if (configVersion === settingsVersion)
       settings.value = { protocol: "auto", ...result.settings }
     if (skillsVersion === softwareSkillsVersion)
       softwareSkills.value = result.softwareSkills || []
+    if (catalogVersion === workspaceVersion && result.assistantWorkspaces)
+      updateWorkspaceCatalog(result.assistantWorkspaces)
     builtinSkills.value = result.builtinSkills || []
     if (version === eventVersion) task.value = result.state
     threads.value = result.threads.threads
@@ -1373,6 +1674,55 @@ onBeforeUnmount(() => {
     display: flex;
     flex: 1;
     min-height: 0;
+    gap: 10px;
+
+    .assistant-workspace-sidebar {
+      display: flex;
+      min-width: 0;
+      min-height: 0;
+      flex: 0 0 250px;
+      flex-direction: column;
+    }
+
+    .assistant-preview {
+      .assistant-preview-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--color-line);
+
+        .assistant-preview-path {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+
+      .assistant-preview-text {
+        min-height: 0;
+        margin: 0;
+        padding: 16px;
+        overflow: auto;
+        font-family: monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .assistant-preview-image {
+        min-height: 0;
+        width: 100%;
+        padding: 12px;
+        object-fit: contain;
+      }
+
+      .assistant-preview-status {
+        margin: 16px;
+        color: var(--color-text-muted);
+      }
+    }
+
     .assistant-workspace {
       display: flex;
       flex: 1;
@@ -1590,14 +1940,33 @@ onBeforeUnmount(() => {
           &:focus-within {
             border-color: var(--color-primary);
           }
+          .assistant-attachments {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 8px;
+
+            .assistant-attachment {
+              min-width: 0;
+              max-width: 100%;
+
+              .assistant-attachment-name {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+            }
+          }
           .assistant-input-area {
             position: relative;
             margin: 0 0 10px;
 
             .assistant-input {
               display: block;
+              box-sizing: border-box;
               width: 100%;
               height: 60px;
+              margin: 0;
               padding: 0 2px;
               resize: none;
               border: 0;
@@ -1607,36 +1976,42 @@ onBeforeUnmount(() => {
               font: inherit;
               font-size: var(--font-size-base);
               line-height: 1.6;
+              white-space: pre-wrap;
+              overflow: auto;
+              overflow-wrap: break-word;
+              scrollbar-gutter: stable;
 
               &::placeholder {
                 color: var(--color-text-soft);
               }
+
+              &.assistant-input-highlighted {
+                position: relative;
+                color: transparent;
+                caret-color: var(--color-text);
+
+                &::selection {
+                  color: transparent;
+                  background: color-mix(
+                    in srgb,
+                    var(--color-primary) 24%,
+                    transparent
+                  );
+                }
+              }
             }
 
-            .assistant-skill-tag {
-              display: inline-flex;
-              max-width: 100%;
-              align-items: center;
-              gap: 6px;
-              margin: 0 0 6px;
-              padding: 3px 7px;
-              border: 1px solid
-                color-mix(in srgb, var(--color-primary) 25%, var(--color-line));
-              border-radius: 6px;
-              background: color-mix(
-                in srgb,
-                var(--color-primary) 10%,
-                var(--color-panel)
-              );
-              color: var(--color-primary);
-              font: inherit;
-              font-size: var(--font-size-xs);
-              cursor: pointer;
+            .assistant-input-mirror {
+              position: absolute;
+              inset: 0;
+              overflow: hidden;
+              pointer-events: none;
 
-              .assistant-skill-tag-name {
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
+              .assistant-skill-tag {
+                border-radius: 4px;
+                background: var(--color-primary-soft);
+                color: var(--color-primary);
+                box-decoration-break: clone;
               }
             }
 
@@ -1715,6 +2090,7 @@ onBeforeUnmount(() => {
           }
           .assistant-composer-foot {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             gap: 8px;
             .assistant-composer-tools {
@@ -1724,12 +2100,74 @@ onBeforeUnmount(() => {
                 border-color: transparent;
                 color: var(--color-text-muted);
               }
-              .assistant-file-input {
-                display: none;
-              }
             }
             .assistant-note-mode {
               margin-left: auto;
+            }
+            .assistant-reasoning {
+              position: relative;
+              flex: none;
+
+              .assistant-reasoning-trigger {
+                white-space: nowrap;
+                list-style: none;
+
+                &::-webkit-details-marker {
+                  display: none;
+                }
+              }
+
+              .assistant-reasoning-panel {
+                position: absolute;
+                right: 0;
+                bottom: calc(100% + 8px);
+                z-index: 6;
+                display: flex;
+                width: 176px;
+                flex-direction: column;
+                gap: 2px;
+                padding: 6px;
+                border: 1px solid var(--color-line-strong);
+                border-radius: 8px;
+                background: var(--color-panel);
+                box-shadow: var(--shadow-panel);
+                font-size: var(--font-size-sm);
+
+                .assistant-reasoning-label {
+                  padding: 5px 8px;
+                  color: var(--color-text-muted);
+                  font-size: var(--font-size-xs);
+                }
+
+                .assistant-reasoning-choice {
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  gap: 8px;
+                  padding: 6px 8px;
+                  border: 0;
+                  border-radius: 5px;
+                  background: transparent;
+                  color: var(--color-text);
+                  font: inherit;
+                  text-align: start;
+                  cursor: pointer;
+
+                  &:hover:not(:disabled) {
+                    background: var(--color-panel-soft);
+                  }
+
+                  &[aria-pressed="true"] {
+                    background: var(--color-primary-soft);
+                    color: var(--color-primary);
+                  }
+
+                  &:disabled {
+                    cursor: default;
+                    opacity: 0.55;
+                  }
+                }
+              }
             }
             .assistant-model-select {
               width: 200px;
