@@ -26,6 +26,8 @@
           v-if="renderedMarkdown"
           :text="file.content"
           source-ranges
+          document-html
+          :resolve-image="resolveDocumentImage"
         />
         <pre v-else class="workspace-document-code"><span
           v-for="(line, index) in codeLines"
@@ -310,6 +312,41 @@ function documentText(range) {
   return fragment.textContent
 }
 
+async function resolveDocumentImage(source) {
+  // 以文档目录为基准解析图片，最终仍由工作区预览接口校验路径。
+  let path
+  try {
+    path = decodeURIComponent(source.split(/[?#]/, 1)[0])
+  } catch {
+    return
+  }
+  if (
+    !/\.(png|jpe?g|gif|webp|bmp)$/i.test(path) ||
+    /[:\\\0]/.test(path) ||
+    path.startsWith("//")
+  )
+    return
+  const parts = path.startsWith("/")
+    ? []
+    : props.file.path.split("/").slice(0, -1)
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue
+    if (part === "..") {
+      if (!parts.length) return
+      parts.pop()
+    } else parts.push(part)
+  }
+  try {
+    const file = await assistantApi.workspacePreview(
+      parts.join("/"),
+      props.workspaceId
+    )
+    if (file.kind === "image") return file.url
+  } catch {
+    // 单张图片不可用时保留替代文本和其余文档。
+  }
+}
+
 function textOffset(container, node, offset) {
   const prefix = document.createRange()
   prefix.selectNodeContents(container)
@@ -333,6 +370,7 @@ function markdownOffsets(range, rewrite) {
       ? textOffset(element, range.endContainer, range.endOffset)
       : text.length
     if (from === to) continue
+    if (rewrite && element.hasAttribute("data-source-html")) return null
     const start = Number(element.dataset.sourceStart)
     const end = Number(element.dataset.sourceEnd)
     if (
@@ -449,7 +487,7 @@ async function openSelectionAction(mode) {
     error.value =
       mode === "ask"
         ? "未找到选区对应的行，请切换到源码后重新选择。"
-        : "这个选区跨越了部分 Markdown 格式。请在源码中重新选择，或选中完整的格式内容。"
+        : "当前选区包含 HTML 或不完整的 Markdown 格式。请切换到源码后重新选择。"
   }
   if (mode === "ask" && source && supportsHighlight)
     CSS.highlights.set(questionHighlightName, new Highlight(range))
