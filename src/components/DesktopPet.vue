@@ -62,12 +62,15 @@ import { computed, onBeforeUnmount, ref, watch } from "vue"
 
 const props = defineProps({
   pet: { type: Object, required: true },
+  care: { type: Object, default: null },
   dragging: { type: Boolean, default: false },
   action: { type: String, default: "" },
   paused: { type: Boolean, default: false }
 })
 const animationIndex = ref(0)
 const frameIndex = ref(0)
+// 照料后短暂播放对应动作，拖动和助手指定动作优先。
+const careAnimation = ref("")
 const animation = computed(() => {
   if (!props.pet.animations || !props.pet.animations.length) return null
   // 管理页固定播放指定动作，悬浮窗继续自动轮换。
@@ -77,11 +80,20 @@ const animation = computed(() => {
     const walk = props.pet.animations.find((item) => item.id === "walk")
     if (walk) return walk
   }
+  if (careAnimation.value) {
+    const interaction = props.pet.animations.find(
+      (item) => item.id === careAnimation.value
+    )
+    if (interaction) return interaction
+  }
   return props.pet.animations[animationIndex.value] || null
 })
-const frame = computed(() => animation.value?.frames?.[frameIndex.value] || null)
+const frame = computed(
+  () => animation.value?.frames?.[frameIndex.value] || null
+)
 let animationTimer = null
 let frameTimer = null
+let careTimer = null
 let disposed = false
 let imageLoaded = false
 
@@ -104,6 +116,7 @@ function scheduleAnimation() {
     disposed ||
     props.paused ||
     props.action ||
+    careAnimation.value ||
     props.dragging ||
     !props.pet.animations ||
     props.pet.animations.length < 2 ||
@@ -118,11 +131,37 @@ function scheduleAnimation() {
 }
 
 function rotateAnimation() {
-  if (disposed || props.paused || props.action || props.dragging) return
+  if (
+    disposed ||
+    props.paused ||
+    props.action ||
+    careAnimation.value ||
+    props.dragging
+  )
+    return
   if (!props.pet.animations || !props.pet.animations.length) return
   animationIndex.value =
     (animationIndex.value + 1) % props.pet.animations.length
 }
+
+// 使用保存时间同步桌面与预览，重新打开详情时只播放尚未结束的动作。
+watch(
+  [
+    () => props.pet.id,
+    () => props.care?.lastAction,
+    () => props.care?.updatedAt
+  ],
+  ([, action, updatedAt]) => {
+    clearTimeout(careTimer)
+    careAnimation.value = ""
+    if (!action || !updatedAt) return
+    const remaining = 6000 - Math.max(0, Date.now() - updatedAt)
+    if (remaining <= 0) return
+    careAnimation.value = action
+    careTimer = setTimeout(() => (careAnimation.value = ""), remaining)
+  },
+  { immediate: true }
+)
 
 watch(
   () => props.pet.id,
@@ -151,7 +190,7 @@ watch(
 )
 // 正好轮换到行走动作时，拖动前后图片不变，也要恢复轮换计时。
 watch(
-  () => [props.dragging, props.action],
+  () => [props.dragging, props.action, careAnimation.value],
   () => {
     clearTimeout(animationTimer)
     scheduleAnimation()
@@ -159,6 +198,7 @@ watch(
 )
 onBeforeUnmount(() => {
   disposed = true
+  clearTimeout(careTimer)
   clearTimeout(animationTimer)
   clearInterval(frameTimer)
 })

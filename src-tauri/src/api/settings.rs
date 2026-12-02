@@ -18,10 +18,13 @@ pub async fn save_settings(
     }
     let mut merged = serialize_app_settings(app_settings);
     merge_settings(&mut merged, &payload);
-    let next_settings = normalize_app_settings(
+    let mut next_settings = normalize_app_settings(
         PathBuf::from(&app_settings.settings_file_path),
         Some(merged),
     );
+    if payload["desktop"].get("enabled").is_some() || payload["desktop"].get("petId").is_some() {
+        next_settings.desktop.initialize_care()?;
+    }
     if payload["agents"].get("assistant").is_some() {
         crate::api::screenshot::parse_shortcut(&next_settings.agents.assistant.shortcut)?;
         if next_settings.agents.assistant.enabled && next_settings.agents.assistant.target_id == "local" {

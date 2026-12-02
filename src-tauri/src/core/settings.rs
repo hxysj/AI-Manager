@@ -55,6 +55,60 @@ fn default_log_enabled() -> bool {
 pub struct DesktopSettings {
     pub enabled: bool,
     pub pet_id: String,
+    pub care: BTreeMap<String, DesktopPetCare>,
+    pub daily: DesktopPetDaily,
+}
+
+impl DesktopSettings {
+    pub(crate) fn initialize_care(&mut self) -> Result<bool, ManagerError> {
+        if !self.enabled || self.pet_id.is_empty() || self.care.contains_key(&self.pet_id) {
+            return Ok(false);
+        }
+        let mut random = [0_u8; 3];
+        getrandom::getrandom(&mut random)
+            .map_err(|error| ManagerError::System(format!("无法初始化桌宠：{error}")))?;
+        let [satiety, mood, energy] = random.map(|value| f64::from(60 + value % 31));
+        let limits = DesktopPetValues { satiety, mood, energy };
+        self.care.insert(self.pet_id.clone(), DesktopPetCare {
+            values: limits.clone(),
+            limits,
+            items: BTreeMap::new(),
+            updated_at: chrono::Utc::now().timestamp_millis() as u64,
+            last_action: String::new(),
+        });
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DesktopPetDaily {
+    pub day: String,
+    pub claimed: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DesktopPetValues {
+    pub satiety: f64,
+    pub mood: f64,
+    pub energy: f64,
+}
+
+fn legacy_pet_limits() -> DesktopPetValues {
+    DesktopPetValues { satiety: 100.0, mood: 100.0, energy: 100.0 }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPetCare {
+    #[serde(flatten)]
+    pub values: DesktopPetValues,
+    #[serde(default = "legacy_pet_limits")]
+    pub limits: DesktopPetValues,
+    #[serde(default)]
+    pub items: BTreeMap<String, u32>,
+    pub updated_at: u64,
+    pub last_action: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -236,6 +290,25 @@ pub fn normalize_app_settings(settings_file_path: PathBuf, payload: Option<Value
         desktop: DesktopSettings {
             enabled: bool_value(desktop.get("enabled"), false),
             pet_id: string_value(desktop.get("petId")),
+            care: desktop["care"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, value)| {
+                    let mut care = serde_json::from_value::<DesktopPetCare>(value.clone()).ok()?;
+                    if !matches!(care.last_action.as_str(), "greeting" | "jump" | "sleep") {
+                        care.last_action.clear();
+                    }
+                    care.limits.satiety = care.limits.satiety.clamp(1.0, f64::from(u32::MAX));
+                    care.limits.mood = care.limits.mood.clamp(1.0, f64::from(u32::MAX));
+                    care.limits.energy = care.limits.energy.clamp(1.0, f64::from(u32::MAX));
+                    care.values.satiety = care.values.satiety.clamp(0.0, care.limits.satiety);
+                    care.values.mood = care.values.mood.clamp(0.0, care.limits.mood);
+                    care.values.energy = care.values.energy.clamp(0.0, care.limits.energy);
+                    Some((id.clone(), care))
+                })
+                .collect(),
+            daily: serde_json::from_value(desktop["daily"].clone()).unwrap_or_default(),
         },
         agents: AgentSettings {
             assistant: AssistantSettings {

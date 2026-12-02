@@ -91,6 +91,7 @@
       >
         <DesktopPet
           :pet="desktopPet"
+          :care="state.appSettings.desktop.care?.[desktopPet.id]"
           :dragging="drag.active"
           :action="petAction"
           :paused="!windowVisible"

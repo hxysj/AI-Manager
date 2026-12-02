@@ -110,6 +110,16 @@ pub(crate) fn stats_response(paths: &AppPaths, payload: Value) -> Result<Value, 
     }))
 }
 
+pub(crate) fn daily_model_tokens(paths: &AppPaths, start: u64, end: u64) -> Result<u64, ManagerError> {
+    let query = create_usage_log_query(&json!({"startAt":start, "endAt":end}));
+    let legacy = usage_store::query_logs(paths, &query)?;
+    // 沿用日历的日志去重与用量页的实际 Token 计算方式。
+    Ok(service::merge_calendar_logs(paths, legacy, query.start_at, query.end_at)?
+        .iter()
+        .map(to_actual_tokens)
+        .fold(0, u64::saturating_add))
+}
+
 pub fn get_codex_quota_stage_stats(
     paths: &AppPaths,
     account_id: &str,

@@ -27,6 +27,7 @@ pub mod service_provider;
 pub mod screenshot;
 pub mod sessions;
 pub mod settings;
+pub(crate) mod desktop_pet;
 pub mod skills;
 pub mod system;
 pub mod tools;
