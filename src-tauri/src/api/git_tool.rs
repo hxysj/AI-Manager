@@ -1833,7 +1833,7 @@ async fn write_json(path: &str, payload: &Value) -> Result<(), ManagerError> {
     Ok(())
 }
 
-async fn run_git(args: &[&str], cwd: &str) -> Result<String, ManagerError> {
+pub(in crate::api) async fn run_git(args: &[&str], cwd: &str) -> Result<String, ManagerError> {
     Ok(run_git_raw(args, cwd).await?.trim().to_string())
 }
 

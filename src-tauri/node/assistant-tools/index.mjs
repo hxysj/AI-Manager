@@ -12,7 +12,7 @@ import { z } from "zod"
 export { catalog }
 
 // 注册、管理目录和模型可见工具使用同一组稳定 ID。
-export function createTools(signal, nativeTool, disabled = []) {
+export function createTools(signal, nativeTool, disabled = [], workspaceMode = false) {
   return Object.fromEntries(
     [
       ...config,
@@ -24,7 +24,8 @@ export function createTools(signal, nativeTool, disabled = []) {
       {
         id: "assistant_workspace_files",
         description:
-          "操作应用工作区。list 浏览目录，read 按行读取 UTF-8 文本，mkdir 新建一级目录，create 新建文件，replace 修改文件，move 移动或重命名文件及目录，delete 移除文件及目录。路径相对于工作区。按用户指令修改文件。",
+          "操作应用工作区。list 浏览目录，read 按行读取 UTF-8 文本，mkdir 新建一级目录，create 新建文件，replace 修改文件，move 移动或重命名文件及目录，delete 移除文件及目录。路径相对于工作区。" +
+          (workspaceMode ? " git-status 查询当前工作区根目录的 Git 状态，git-pull 快进拉取当前分支的上游。这两个操作不传路径。" : ""),
         inputSchema: z
           .object({
             operation: z.enum([
@@ -34,7 +35,8 @@ export function createTools(signal, nativeTool, disabled = []) {
               "mkdir",
               "replace",
               "move",
-              "delete"
+              "delete",
+              ...(workspaceMode ? ["git-status", "git-pull"] : [])
             ]),
             path: z.string().max(1024).optional(),
             offset: z.number().int().min(0).optional(),

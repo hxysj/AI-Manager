@@ -6,6 +6,9 @@ use tauri::{AppHandle, Manager};
 
 // 此模块只处理对应能力，任务身份和工具开关由统一入口校验。
 pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &Value) -> Result<Value, ManagerError> {
+    if args["module"] == "repos" && service.state.lock().await["workspaceMode"] == true {
+        return Err(ManagerError::System("工作区模式请使用工作区工具查询当前目录".into()));
+    }
     let state = app.state::<AppState>();
     let snapshot = state.state_snapshot().await;
     let result = match args["module"].as_str().unwrap_or("") {

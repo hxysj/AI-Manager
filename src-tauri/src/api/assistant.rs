@@ -284,13 +284,28 @@ impl AssistantService {
                     workspace::replace_selection(&scope, &payload)
                 }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
             }
-            "workspace-rewrite" => {
+            "workspace-entry" => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let id = payload["workspaceId"].as_str()
+                        .ok_or_else(|| ManagerError::System("缺少工作区标识".into()))?;
+                    let operation = payload["operation"].as_str().unwrap_or("");
+                    if !matches!(operation, "create" | "mkdir" | "move" | "delete") {
+                        return Err(ManagerError::System("不支持的文件操作".into()));
+                    }
+                    let scope = workspace::scope(&context.paths, Some(id))?;
+                    workspace::execute(&scope, operation, &payload)
+                }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
+            }
+            "workspace-rewrite" | "workspace-ask" => {
+                let ask = action == "workspace-ask";
                 let text = payload["text"].as_str()
                     .filter(|text| !text.trim().is_empty() && text.chars().count() <= 12_000)
                     .ok_or_else(|| ManagerError::System("请选择 12000 字以内的文本".into()))?;
-                let instruction = payload["instruction"].as_str().map(str::trim)
+                let instruction = payload[if ask { "question" } else { "instruction" }].as_str().map(str::trim)
                     .filter(|text| !text.is_empty() && text.chars().count() <= 2_000)
-                    .ok_or_else(|| ManagerError::System("请输入 2000 字以内的改写要求".into()))?;
+                    .ok_or_else(|| ManagerError::System(
+                        if ask { "请输入 2000 字以内的问题" } else { "请输入 2000 字以内的改写要求" }.into()
+                    ))?;
                 if !context.settings.enabled || context.settings.target_id.is_empty() || context.settings.model.is_empty() {
                     return Err(ManagerError::System("请启用应用助手并选择模型".into()));
                 }
@@ -299,12 +314,20 @@ impl AssistantService {
                 ).await?;
                 let api = target.info["api"].clone();
                 let proxy = LlmProxy::start_assistant(context.paths.clone(), target).await?;
-                // 只将选区交给模型，预览请求不会获得会话或文件工具。
-                self.rpc(&app, &context, "rewrite", json!({
+                let mut params = json!({
                     "text": text, "instruction": instruction,
                     "format": payload["format"].as_str().unwrap_or("").chars().take(24).collect::<String>(),
                     "model": context.settings.model, "baseURL": proxy.base_url, "token": proxy.token, "api": api,
-                })).await
+                });
+                if ask {
+                    // 仅转发当前预览的选区和有长度上限的邻近内容。
+                    let before: Vec<_> = payload["before"].as_str().unwrap_or("").chars().rev().take(2_000).collect();
+                    params["before"] = json!(before.into_iter().rev().collect::<String>());
+                    params["after"] = json!(payload["after"].as_str().unwrap_or("").chars().take(2_000).collect::<String>());
+                    params["startLine"] = json!(payload["startLine"].as_u64().unwrap_or(1));
+                    params["endLine"] = json!(payload["endLine"].as_u64().unwrap_or(1));
+                }
+                self.rpc(&app, &context, if ask { "ask" } else { "rewrite" }, params).await
             }
             "workspace-attach" => {
                 tauri::async_runtime::spawn_blocking(move || {
@@ -312,7 +335,8 @@ impl AssistantService {
                     workspace::attach(&scope, &payload)
                 }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
             }
-            "workspace-catalog" | "workspace-add" | "workspace-edit" | "workspace-select" | "workspace-remove" => {
+            "workspace-catalog" | "workspace-add" | "workspace-edit" | "workspace-select" | "workspace-remove"
+            | "workspace-recategorize" | "workspace-category-add" | "workspace-category-rename" | "workspace-category-remove" => {
                 let action = action.to_owned();
                 let notify = action != "workspace-catalog";
                 let result = tauri::async_runtime::spawn_blocking(move || workspace::manage(&context.paths, &action, &payload))
@@ -466,9 +490,16 @@ impl AssistantService {
                 let cancel = CancellationToken::new();
                 let workspace_enabled = !compress
                     && !context.settings.disabled_tools.iter().any(|id| id == "assistant_workspace_files");
+                let workspace_mode = !compress && !desktop && payload["workspaceMode"] == true;
                 let workspace = workspace_enabled.then(|| workspace::scope(
-                    &context.paths, payload["workspaceId"].as_str(),
+                    &context.paths, if workspace_mode { None } else { payload["workspaceId"].as_str() },
                 )).transpose()?;
+                if workspace_mode && workspace.as_ref().zip(payload["workspaceId"].as_str())
+                    .is_some_and(|(active, selected)| active.id.as_str() != selected)
+                {
+                    return Err(ManagerError::System("当前工作区已切换，请确认左侧选中的工作区后重试".into()));
+                }
+                let workspace_name = workspace.as_ref().map(|scope| scope.name.clone());
                 *self.run_workspace.lock().await = workspace.clone();
                 *active = Some((run_id.clone(), cancel.clone()));
                 drop(active);
@@ -488,6 +519,7 @@ impl AssistantService {
                     state["operation"] = json!(if compress { "compress" } else { "chat" });
                     state["contextPhase"] = json!("");
                     state["workspaceNotice"] = json!("");
+                    state["workspaceMode"] = json!(workspace_mode);
                 }
                 self.emit_state(&app).await;
                 let service = self.clone();
@@ -546,6 +578,8 @@ impl AssistantService {
                             "baseURL": proxy.base_url, "token": proxy.token, "api": api,
                             "surface": if desktop { "desktop" } else { "panel" },
                             "workspaceAvailable": workspace_enabled,
+                            "workspaceMode": workspace_mode,
+                            "workspaceName": workspace_name,
                             "selectedSkills": selected_skills,
                             "workspaceEvidence": workspace_evidence,
                             "settings": settings

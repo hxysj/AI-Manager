@@ -1078,8 +1078,25 @@ try {
   await rpc("delete-thread", { threadId: autoThread.id })
   await rpc("delete-thread", { threadId: other.id })
   assert.equal((await rpc("threads")).total, 1)
-  // 选区改写复用模型配置，但不触发工具或写入聊天历史。
-  const beforeRewrite = await rpc("messages", { threadId: thread.id })
+  const firstScopedRequest = requests.length
+  plans.push(
+    { type: "tool", name: "assistant_workspace_files", args: { operation: "git-pull" } },
+    { text: "当前工作区已完成拉取。" }
+  )
+  const scoped = await rpc("run", {
+    ...turn(thread.id, "git pull 最新内容"),
+    workspaceMode: true,
+    workspaceAvailable: true,
+    workspaceName: "Antigravity-Manager"
+  })
+  assert.equal(scoped.text, "当前工作区已完成拉取。")
+  assert.equal(tools.at(-1).name, "assistant_workspace_files")
+  assert.equal(tools.at(-1).args.operation, "git-pull")
+  const scopedPayload = requests[firstScopedRequest].payload
+  assert.ok(scopedPayload.tools.every(({ name }) => name !== "app_git" && name !== "app_repos"))
+  assert.ok(JSON.stringify(scopedPayload).includes("Antigravity-Manager"))
+  // 文件问答与改写共用模型配置，核对上下文传递及聊天历史隔离。
+  const beforeSelection = await rpc("messages", { threadId: thread.id })
   for (const api of ["responses", "messages", "chat"]) {
     plans.push({ text: "简洁的段落。" })
     const result = await rpc("rewrite", {
@@ -1093,13 +1110,37 @@ try {
     const { payload } = requests.at(-1)
     assert.ok(!payload.tools?.length)
     assert.ok(JSON.stringify(payload).includes("这是修改前的内容。"))
+    plans.push({ text: "**第 8 行**使用了前文中的端口。" })
+    const answer = await rpc("ask", {
+      ...turn(thread.id, ""),
+      api,
+      text: "应用监听此端口。",
+      before: "端口设置为 3000。",
+      after: "浏览器打开本地页面。",
+      startLine: 8,
+      endLine: 8,
+      instruction: "这行用的是什么端口？",
+      format: "markdown"
+    })
+    assert.equal(answer.text, "**第 8 行**使用了前文中的端口。")
+    const askPayload = requests.at(-1).payload
+    assert.ok(!askPayload.tools?.length)
+    const prompt = JSON.stringify(askPayload)
+    for (const part of [
+      "端口设置为 3000。",
+      "应用监听此端口。",
+      "浏览器打开本地页面。",
+      "这行用的是什么端口？"
+    ]) {
+      assert.ok(prompt.includes(part))
+    }
   }
   assert.deepEqual(
     await rpc("messages", { threadId: thread.id }),
-    beforeRewrite
+    beforeSelection
   )
   console.log(
-    "Mastra 后台验证通过：三协议工具循环、安装目录隔离、流式回复、自动/手动压缩、摘要失败保留、重启恢复、跨会话公共记忆、停用注入和编辑冲突、取消与错误"
+    "Mastra 后台验证通过：三协议工具循环与文件选区问答、安装目录隔离、流式回复、自动/手动压缩、摘要失败保留、重启恢复、跨会话公共记忆、停用注入和编辑冲突、取消与错误"
   )
 } finally {
   clearTimeout(watchdog)

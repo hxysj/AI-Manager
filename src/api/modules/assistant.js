@@ -21,12 +21,20 @@ export const assistantApi = {
   editWorkspace: (payload) => request("assistant:workspace-edit", payload),
   selectWorkspace: (id) => request("assistant:workspace-select", { id }),
   removeWorkspace: (id) => request("assistant:workspace-remove", { id }),
+  moveWorkspace: (id, category) =>
+    request("assistant:workspace-recategorize", { id, category }),
+  changeWorkspaceCategory: (action, payload) =>
+    request(`assistant:workspace-category-${action}`, payload),
+  changeWorkspaceEntry: (payload) =>
+    request("assistant:workspace-entry", payload),
   workspaceFiles: (path = "", offset = 0, workspaceId) =>
     request("assistant:workspace-list", { path, offset, workspaceId }),
   workspacePreview: (path, workspaceId) =>
     request("assistant:workspace-preview", { path, workspaceId }),
   rewriteWorkspaceSelection: (payload) =>
     request("assistant:workspace-rewrite", payload),
+  askWorkspaceSelection: (payload) =>
+    request("assistant:workspace-ask", payload),
   replaceWorkspaceSelection: (payload) =>
     request("assistant:workspace-replace-selection", payload),
   attachWorkspaceFiles: (paths, workspaceId) =>

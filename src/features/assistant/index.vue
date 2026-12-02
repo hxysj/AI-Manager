@@ -248,7 +248,9 @@
                 }}</span>
                 <span
                   v-if="
-                    message.role !== 'user' && message.status !== 'completed'
+                    message.role !== 'user' &&
+                    message.status !== 'completed' &&
+                    !(message.pending && !message.text && !message.tools.length)
                   "
                   class="assistant-message-status"
                   :class="{
@@ -310,8 +312,13 @@
                     message.pending && !message.text && !message.tools?.length
                   "
                   class="assistant-pending"
-                  >正在思考…</span
+                  role="status"
                 >
+                  <span class="assistant-pending-dots" aria-hidden="true"
+                    ><i /><i /><i
+                  /></span>
+                  {{ message.statusLabel }}
+                </span>
                 <p v-if="message.error" class="assistant-error">
                   {{ message.error }}
                 </p>
@@ -1339,6 +1346,7 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
       threadId: id,
       message,
       images: sentImages,
+      ...(workspaceOpen.value ? { workspaceMode: true } : {}),
       ...(activeWorkspace.value
         ? { workspaceId: activeWorkspace.value.id }
         : {}),
@@ -2104,8 +2112,35 @@ onBeforeUnmount(() => {
                 }
               }
               .assistant-pending {
+                display: inline-flex;
+                align-items: center;
+                gap: 9px;
+                padding: 5px 10px;
+                border: 1px solid var(--color-line);
+                border-radius: 7px;
+                background: var(--color-panel-soft);
                 color: var(--color-text-muted);
-                font-size: var(--font-size-sm);
+                font-size: var(--font-size-xs);
+
+                .assistant-pending-dots {
+                  display: inline-flex;
+                  gap: 3px;
+
+                  > i {
+                    width: 4px;
+                    height: 4px;
+                    border-radius: 50%;
+                    background: var(--color-primary);
+                    animation: assistant-think-dot 1.3s ease-in-out infinite;
+
+                    &:nth-child(2) {
+                      animation-delay: 130ms;
+                    }
+                    &:nth-child(3) {
+                      animation-delay: 260ms;
+                    }
+                  }
+                }
               }
               .assistant-message-copy {
                 position: absolute;
@@ -2575,6 +2610,19 @@ onBeforeUnmount(() => {
     }
   }
 }
+@keyframes assistant-think-dot {
+  0%,
+  65%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
 @keyframes assistant-spin {
   to {
     transform: rotate(360deg);

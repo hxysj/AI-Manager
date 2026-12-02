@@ -59,6 +59,13 @@ pub(super) fn execute<'a>(
             }
             let scope = service.run_workspace.lock().await.clone()
                 .ok_or_else(|| ManagerError::System("当前任务无法访问工作区".into()))?;
+            drop(active);
+            if let Some(operation @ ("git-status" | "git-pull")) = args["operation"].as_str() {
+                if service.state.lock().await["workspaceMode"] != true {
+                    return Err(ManagerError::System("请先打开工作区模式".into()));
+                }
+                return super::workspace::git_operation(&scope, operation).await;
+            }
             let args = args.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let operation = args["operation"].as_str().unwrap_or("");

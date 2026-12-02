@@ -34,7 +34,11 @@ fn lookup<'a>(items: &'a [Value], modules: &Value, name: &str, args: &Value, dis
 
 // 复用页面使用的业务接口及其校验，不调用窗口、导航和控件操作。
 pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &Value, name: &str, disabled: &Value) -> Result<Value, ManagerError> {
-    let items = catalog();
+    let workspace_mode = service.state.lock().await["workspaceMode"] == true;
+    let mut items = catalog();
+    if workspace_mode {
+        items.retain(|item| !matches!(item["module"].as_str(), Some("repos" | "git")));
+    }
     let modules = modules();
     if name == "read_app_api" {
         let module = args["module"].as_str().unwrap_or("");

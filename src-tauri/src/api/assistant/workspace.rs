@@ -8,11 +8,13 @@ use std::{collections::VecDeque, path::{Path, PathBuf}};
 
 const TEXT_LIMIT: u64 = 1024 * 1024;
 const DEFAULT_ID: &str = "default";
+const DEFAULT_CATEGORY: &str = "项目";
 const TRASH: &str = ".ai-manager-workspace-trash";
 
 #[derive(Clone)]
 pub(super) struct Scope {
     pub id: String,
+    pub name: String,
     root: PathBuf,
 }
 
@@ -46,8 +48,11 @@ fn registry(paths: &AppPaths) -> Result<Connection, ManagerError> {
          );
          CREATE TABLE IF NOT EXISTS active_workspace (id TEXT NOT NULL);
          CREATE UNIQUE INDEX IF NOT EXISTS active_workspace_singleton ON active_workspace ((1));
-         INSERT OR IGNORE INTO workspaces VALUES ('default', '默认工作区', '', NULL);
-         INSERT OR IGNORE INTO active_workspace VALUES ('default');",
+         CREATE TABLE IF NOT EXISTS workspace_categories (name TEXT PRIMARY KEY);
+         INSERT OR IGNORE INTO workspaces VALUES ('default', '默认工作区', '项目', NULL);
+         INSERT OR IGNORE INTO active_workspace VALUES ('default');
+         UPDATE workspaces SET category='项目' WHERE category='';
+         INSERT OR IGNORE INTO workspace_categories SELECT DISTINCT category FROM workspaces WHERE category<>'项目';",
     )?;
     Ok(db)
 }
@@ -58,6 +63,7 @@ pub(super) fn manage(paths: &AppPaths, action: &str, input: &Value) -> Result<Va
     let id = input["id"].as_str().unwrap_or("");
     let name = input["name"].as_str().unwrap_or("").trim();
     let category = input["category"].as_str().unwrap_or("").trim();
+    let category = if category.is_empty() { DEFAULT_CATEGORY } else { category };
     if matches!(action, "workspace-add" | "workspace-edit")
         && (name.is_empty() || name.chars().count() > 64 || category.chars().count() > 40)
     {
@@ -92,6 +98,40 @@ pub(super) fn manage(paths: &AppPaths, action: &str, input: &Value) -> Result<Va
                 return Err(error("工作区不存在"));
             }
         }
+        "workspace-recategorize" => {
+            if category != DEFAULT_CATEGORY
+                && !tx.query_row("SELECT EXISTS(SELECT 1 FROM workspace_categories WHERE name=?1)", [category], |row| row.get::<_, bool>(0))?
+            {
+                return Err(error("目标分类不存在"));
+            }
+            if tx.execute("UPDATE workspaces SET category=?2 WHERE id=?1", params![id, category])? == 0 {
+                return Err(error("工作区不存在"));
+            }
+        }
+        "workspace-category-add" | "workspace-category-rename" => {
+            if name.is_empty() || name.chars().count() > 40 || name == DEFAULT_CATEGORY {
+                return Err(error("请输入 1–40 个字符的自定义分类名称"));
+            }
+            if tx.execute("INSERT OR IGNORE INTO workspace_categories VALUES (?1)", [name])? == 0 {
+                return Err(error("该分类已存在"));
+            }
+            if action == "workspace-category-rename" {
+                if category == DEFAULT_CATEGORY
+                    || tx.execute("DELETE FROM workspace_categories WHERE name=?1", [category])? == 0
+                {
+                    return Err(error("该分类不可重命名"));
+                }
+                tx.execute("UPDATE workspaces SET category=?2 WHERE category=?1", params![category, name])?;
+            }
+        }
+        "workspace-category-remove" => {
+            if category == DEFAULT_CATEGORY
+                || tx.execute("DELETE FROM workspace_categories WHERE name=?1", [category])? == 0
+            {
+                return Err(error("该分类不可移除"));
+            }
+            tx.execute("UPDATE workspaces SET category=?2 WHERE category=?1", params![category, DEFAULT_CATEGORY])?;
+        }
         "workspace-select" => {
             if tx.execute(
                 "UPDATE active_workspace SET id=?1 WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=?1)", [id],
@@ -110,6 +150,9 @@ pub(super) fn manage(paths: &AppPaths, action: &str, input: &Value) -> Result<Va
         }
         _ => return Err(error("未知工作区管理操作")),
     }
+    if matches!(action, "workspace-add" | "workspace-edit") && category != DEFAULT_CATEGORY {
+        tx.execute("INSERT OR IGNORE INTO workspace_categories VALUES (?1)", [category])?;
+    }
     let active: String = tx.query_row("SELECT id FROM active_workspace", [], |row| row.get(0))?;
     let workspaces = {
         let mut query = tx.prepare(
@@ -123,8 +166,13 @@ pub(super) fn manage(paths: &AppPaths, action: &str, input: &Value) -> Result<Va
         })))?;
         rows.collect::<Result<Vec<Value>, _>>()?
     };
+    let categories = {
+        let mut query = tx.prepare("SELECT name FROM workspace_categories ORDER BY name")?;
+        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
     tx.commit()?;
-    Ok(json!({"activeId":active,"workspaces":workspaces}))
+    Ok(json!({"activeId":active,"workspaces":workspaces,"categories":categories}))
 }
 
 fn same_root(left: &Path, right: &Path) -> bool {
@@ -141,10 +189,10 @@ fn same_root(left: &Path, right: &Path) -> bool {
 pub(super) fn scope(paths: &AppPaths, id: Option<&str>) -> Result<Scope, ManagerError> {
     use rusqlite::OptionalExtension;
     let db = registry(paths)?;
-    let (id, recorded): (String, Option<String>) = db.query_row(
-        "SELECT id, root FROM workspaces WHERE id=COALESCE(?1, (SELECT id FROM active_workspace))",
+    let (id, name, recorded): (String, String, Option<String>) = db.query_row(
+        "SELECT id, name, root FROM workspaces WHERE id=COALESCE(?1, (SELECT id FROM active_workspace))",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?.ok_or_else(|| error("工作区不存在，请重新选择"))?;
     let root = if let Some(recorded) = recorded {
         let recorded = Path::new(&recorded);
@@ -156,7 +204,25 @@ pub(super) fn scope(paths: &AppPaths, id: Option<&str>) -> Result<Scope, Manager
     } else {
         default_root(paths)?
     };
-    Ok(Scope { id, root })
+    Ok(Scope { id, name, root })
+}
+
+pub(super) async fn git_operation(scope: &Scope, operation: &str) -> Result<Value, ManagerError> {
+    let cwd = files::program_path(&scope.root);
+    let cwd = cwd.to_str().ok_or_else(|| error("工作区目录不是有效的 UTF-8 路径"))?;
+    let root = crate::api::git_tool::run_git(&["rev-parse", "--show-toplevel"], cwd).await
+        .map_err(|_| error("当前工作区不是 Git 仓库根目录"))?;
+    let actual_root = files::directory(Path::new(root.trim()))?;
+    if !same_root(&scope.root, &actual_root) {
+        return Err(error("当前工作区不是 Git 仓库根目录"));
+    }
+    let args: &[&str] = match operation {
+        "git-status" => &["--no-optional-locks", "status", "--short", "--branch", "--ignore-submodules=all"],
+        "git-pull" => &["pull", "--ff-only", "--no-recurse-submodules"],
+        _ => return Err(error("不支持的工作区 Git 操作")),
+    };
+    let output = crate::api::git_tool::run_git(args, cwd).await?;
+    Ok(json!({"operation":operation,"output":output.chars().take(6000).collect::<String>()}))
 }
 
 fn relative(path: &str) -> Result<PathBuf, ManagerError> {
@@ -424,12 +490,57 @@ mod tests {
     use crate::core::paths::resolve_app_paths;
 
     #[test]
+    fn workspace_git_uses_the_exact_repository_root() {
+        tauri::async_runtime::block_on(async {
+            let temp = std::env::temp_dir().canonicalize().unwrap();
+            let sandbox = temp.join(format!("ai-manager-workspace-git-{}", uuid::Uuid::new_v4()));
+            let paths = files::program_path(&sandbox);
+            let cwd = paths.to_str().unwrap();
+            std::fs::create_dir(&sandbox).unwrap();
+            let git = crate::api::git_tool::run_git;
+            git(&["init", "-q", "--bare", "--initial-branch=workspace-test", "upstream.git"], cwd).await.unwrap();
+            git(&["clone", "-q", "upstream.git", "seed"], cwd).await.unwrap();
+            let seed = paths.join("seed");
+            let publisher = seed.to_str().unwrap();
+            std::fs::write(seed.join("样例.txt"), "初始内容").unwrap();
+            git(&["add", "--", "样例.txt"], publisher).await.unwrap();
+            let commit = ["-c", "user.name=Workspace Test", "-c", "user.email=test@localhost",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "workspace fixture"];
+            git(&commit, publisher).await.unwrap();
+            git(&["push", "-q", "origin", "workspace-test"], publisher).await.unwrap();
+            git(&["clone", "-q", "upstream.git", "project"], cwd).await.unwrap();
+            let project = sandbox.join("project");
+            std::fs::create_dir(project.join("nested")).unwrap();
+            std::fs::write(seed.join("样例.txt"), "更新内容").unwrap();
+            git(&["add", "--", "样例.txt"], publisher).await.unwrap();
+            git(&commit, publisher).await.unwrap();
+            git(&["push", "-q", "origin", "workspace-test"], publisher).await.unwrap();
+
+            let root = Scope { id: "root".into(), name: "测试仓库".into(), root: project.clone() };
+            let nested = Scope { id: "nested".into(), name: "子目录".into(), root: project.join("nested") };
+            let result = git_operation(&root, "git-status").await.unwrap();
+            assert!(result["output"].as_str().unwrap().starts_with("##"));
+            assert!(git_operation(&nested, "git-pull").await.is_err());
+            assert_eq!(std::fs::read_to_string(project.join("样例.txt")).unwrap(), "初始内容");
+            git_operation(&root, "git-pull").await.unwrap();
+            assert_eq!(std::fs::read_to_string(project.join("样例.txt")).unwrap(), "更新内容");
+            let resolved = sandbox.canonicalize().unwrap();
+            assert_eq!(resolved.parent(), Some(temp.as_path()));
+            std::fs::remove_dir_all(resolved).unwrap();
+        });
+    }
+
+    #[test]
     fn assistant_workspace_manages_and_indexes_only_its_own_files() {
         let temp = std::env::temp_dir().canonicalize().unwrap();
         let sandbox = temp.join(format!("ai-manager-workspace-test-{}", uuid::Uuid::new_v4()));
         let paths = resolve_app_paths(&sandbox);
         std::fs::create_dir_all(&paths.workspace_root).unwrap();
         let default = super::scope(&paths, None).unwrap();
+        let catalog = manage(&paths, "workspace-catalog", &Value::Null).unwrap();
+        assert_eq!(catalog["workspaces"][0]["category"], "项目");
+        manage(&paths, "workspace-category-add", &json!({"name":"空分类"})).unwrap();
+        assert_eq!(manage(&paths, "workspace-catalog", &Value::Null).unwrap()["categories"], json!(["空分类"]));
         let call = |op, input| execute(&default, op, &input);
         call("mkdir", json!({"path":"记录"})).unwrap();
         call("create", json!({"path":"记录/周报.md","content":"第一行\n备份续传"})).unwrap();
@@ -478,6 +589,12 @@ mod tests {
         assert_eq!(snapshot(&default).unwrap()["documents"], json!([]));
         let edited = manage(&paths, "workspace-edit", &json!({"id":id,"name":"文档","category":"资料"})).unwrap();
         assert_eq!(edited["workspaces"][1]["name"], "文档");
+        let moved = manage(&paths, "workspace-recategorize", &json!({"id":id,"category":"空分类"})).unwrap();
+        assert_eq!(moved["workspaces"][1]["category"], "空分类");
+        assert_eq!(moved["activeId"], id);
+        let removed_category = manage(&paths, "workspace-category-remove", &json!({"category":"空分类"})).unwrap();
+        assert_eq!(removed_category["workspaces"][1]["category"], "项目");
+        assert!(directory.join("独立.md").is_file());
         assert_eq!(edited["workspaces"][1]["category"], "资料");
         manage(&paths, "workspace-select", &json!({"id":"default"})).unwrap();
         assert_eq!(scope(&paths, None).unwrap().id, DEFAULT_ID);
