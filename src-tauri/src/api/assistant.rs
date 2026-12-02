@@ -13,6 +13,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 mod tools;
+mod workspace;
 pub(crate) mod images;
 pub mod desktop;
 
@@ -50,6 +51,7 @@ pub struct AssistantService {
     runtime: Arc<Mutex<Option<AssistantRuntime>>>,
     state: Arc<Mutex<Value>>,
     active: Arc<Mutex<Option<(String, CancellationToken)>>>,
+    run_workspace: Arc<Mutex<Option<AppPaths>>>,
     editors: Arc<Mutex<HashMap<String, EditorRequest>>>,
     ui_requests: Arc<Mutex<HashMap<String, EditorRequest>>>,
     desktop_thread: Arc<Mutex<(String, String)>>,
@@ -65,6 +67,7 @@ impl Default for AssistantService {
                 "enabled": true, "ready": false, "startupError": ""
             }))),
             active: Default::default(),
+            run_workspace: Default::default(),
             editors: Default::default(),
             ui_requests: Default::default(),
             desktop_thread: Default::default(),
@@ -261,6 +264,11 @@ impl AssistantService {
     ) -> Result<Value, ManagerError> {
         match action {
             "state" => Ok(self.state.lock().await.clone()),
+            "workspace-list" | "workspace-preview" => {
+                let operation = action.strip_prefix("workspace-").unwrap().to_owned();
+                tauri::async_runtime::spawn_blocking(move || workspace::execute(&context.paths, &operation, &payload))
+                    .await.map_err(|cause| ManagerError::System(cause.to_string()))?
+            }
             "ui-pending" | "ui-claim" | "ui-result" =>
                 tools::ui::dispatch(self, action, payload).await,
             "editor-pending" => Ok(json!(self.editors.lock().await.values()
@@ -367,6 +375,14 @@ impl AssistantService {
                 } else { false };
                 let run_id = uuid::Uuid::new_v4().to_string();
                 let cancel = CancellationToken::new();
+                let workspace_enabled = !compress
+                    && !context.settings.disabled_tools.iter().any(|id| id == "assistant_workspace_files");
+                if workspace_enabled {
+                    *self.run_workspace.lock().await = Some(context.paths.clone());
+                }
+                let workspace_skill = context.settings.skills.iter().find(|skill|
+                    payload["skillId"] == skill.id && skill.enabled
+                ).cloned();
                 *active = Some((run_id.clone(), cancel.clone()));
                 drop(active);
                 {
@@ -384,6 +400,7 @@ impl AssistantService {
                     state["replyAtPet"] = json!(reply_at_pet);
                     state["operation"] = json!(if compress { "compress" } else { "chat" });
                     state["contextPhase"] = json!("");
+                    state["workspaceNotice"] = json!("");
                 }
                 self.emit_state(&app).await;
                 let service = self.clone();
@@ -419,12 +436,31 @@ impl AssistantService {
                         if cancel.is_cancelled() {
                             return Ok(json!({"cancelled": true}));
                         }
+                        let workspace_evidence = if workspace_enabled && !message.is_empty() {
+                            match futures_util::future::select(
+                                Box::pin(cancel.cancelled()),
+                                Box::pin(service.workspace_index(&app, &context, &message)),
+                            ).await {
+                                futures_util::future::Either::Left(_) => return Ok(json!({"cancelled":true})),
+                                futures_util::future::Either::Right((Ok(index), _)) => index["evidence"].clone(),
+                                futures_util::future::Either::Right((Err(cause), _)) => {
+                                    service.state.lock().await["workspaceNotice"] = json!(cause.to_string());
+                                    Value::Null
+                                }
+                            }
+                        } else { Value::Null };
+                        if cancel.is_cancelled() {
+                            return Ok(json!({"cancelled":true}));
+                        }
                         let proxy = LlmProxy::start_assistant(context.paths.clone(), target).await?;
                         service.rpc(&app, &context, if compress { "compress" } else { "run" }, json!({
                             "runId": run_id, "threadId": thread_id, "message": message, "images": images,
                             "targetId": context.settings.target_id, "model": context.settings.model,
                             "baseURL": proxy.base_url, "token": proxy.token, "api": api,
                             "surface": if desktop { "desktop" } else { "panel" },
+                            "workspaceAvailable": workspace_enabled,
+                            "workspaceSkill": workspace_skill,
+                            "workspaceEvidence": workspace_evidence,
                             "settings": settings
                         })).await
                     }.await;
@@ -447,7 +483,10 @@ impl AssistantService {
                     }
                     service.state.lock().await["finishedAt"] = json!(std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64);
-                    *service.active.lock().await = None;
+                    let mut active = service.active.lock().await;
+                    *service.run_workspace.lock().await = None;
+                    *active = None;
+                    drop(active);
                     service.emit_state(&app).await;
                 });
                 Ok(response)
@@ -476,6 +515,22 @@ impl AssistantService {
             }
             _ => Err(ManagerError::System("未知助手操作".into())),
         }
+    }
+
+    async fn workspace_index(&self, app: &AppHandle, context: &AssistantContext, query: &str) -> Result<Value, ManagerError> {
+        let paths = context.paths.clone();
+        let mut snapshot = tauri::async_runtime::spawn_blocking(move || workspace::snapshot(&paths))
+            .await.map_err(|cause| ManagerError::System(cause.to_string()))??;
+        snapshot["query"] = json!(query.chars().take(600).collect::<String>());
+        snapshot["storageDir"] = json!(context.paths.storage_dir);
+        let packaged = context.resource_dir.join("assets/workspace-embedding");
+        let development = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/workspace-embedding");
+        snapshot["modelDirectory"] = json!(if cfg!(debug_assertions) && development.is_dir() {
+            development
+        } else {
+            packaged
+        });
+        self.rpc(app, context, "workspace-index", snapshot).await
     }
 
     async fn publish(&self, app: &AppHandle, event: Value) {

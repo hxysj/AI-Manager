@@ -10,6 +10,9 @@ export const assistantApi = {
   messages: (threadId, page = 0) =>
     request("assistant:messages", { threadId, page }),
   deleteThread: (threadId) => request("assistant:delete-thread", { threadId }),
+  workspaceFiles: (path = "", offset = 0) =>
+    request("assistant:workspace-list", { path, offset }),
+  workspacePreview: (path) => request("assistant:workspace-preview", { path }),
   send: (payload) => request("assistant:send", payload),
   context: (threadId) => request("assistant:context", { threadId }),
   compress: (threadId) => request("assistant:compress", { threadId }),

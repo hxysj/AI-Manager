@@ -31,6 +31,7 @@
     "icon": ["../build/icon.png", "../build/icon.ico"],
     "resources": {
       "../assets/image-prompts/gpt-image-2-prompts.json": "assets/image-prompts/gpt-image-2-prompts.json",
+      "../assets/workspace-embedding": "assets/workspace-embedding",
       "../src/assets/ai-manager-logo.png": "assets/ai-manager-logo.png",
       "../build/icon.png": "assets/icon.png",
       "node/translation-agent.cjs": "node/translation-agent.cjs",

@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-pub(in crate::api::web_mcp) fn write_text(
+pub(in crate::api) fn write_text(
     path: &Path,
     previous: Option<&str>,
     text: &str,
@@ -36,14 +36,58 @@ pub(in crate::api::web_mcp) fn write_text(
     result
 }
 
-pub(in crate::api::web_mcp) fn create_directory(path: &Path) -> io::Result<()> {
+pub(in crate::api) fn create_directory(path: &Path) -> io::Result<()> {
     let (parent, name) = entry(path)?;
     Parent::open(parent)?.create_directory(name)
 }
 
-pub(in crate::api::web_mcp) fn delete_text(path: &Path, previous: &str) -> io::Result<()> {
+pub(in crate::api) fn delete_text(path: &Path, previous: &str) -> io::Result<()> {
     let (parent, name) = entry(path)?;
     Parent::open(parent)?.delete_file(name, previous)
+}
+
+pub(in crate::api) fn move_entry(source: &Path, destination: &Path) -> io::Result<()> {
+    let (source_folder, source_name) = entry(source)?;
+    let (destination_folder, destination_name) = entry(destination)?;
+    let from = Parent::open(source_folder)?;
+    let to = Parent::open(destination_folder)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT};
+
+        let source = from.path.join(source_name);
+        let destination = to.path.join(destination_name);
+        if fs::symlink_metadata(&source)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        if unsafe { MoveFileExW(wide(&source).as_ptr(), wide(&destination).as_ptr(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(unix)]
+    {
+        let source = CString::new(source_name.as_bytes())?;
+        let destination = CString::new(destination_name.as_bytes())?;
+        let status = unsafe {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let status = libc::syscall(
+                libc::SYS_renameat2, from.fd.as_raw_fd(), source.as_ptr(),
+                to.fd.as_raw_fd(), destination.as_ptr(), libc::RENAME_NOREPLACE,
+            );
+            #[cfg(target_vendor = "apple")]
+            let status = libc::renameatx_np(
+                from.fd.as_raw_fd(), source.as_ptr(), to.fd.as_raw_fd(),
+                destination.as_ptr(), libc::RENAME_EXCL,
+            );
+            status
+        };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 fn entry(path: &Path) -> io::Result<(&Path, &OsStr)> {

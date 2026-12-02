@@ -6,9 +6,9 @@ use std::{
 };
 
 mod write;
-pub(super) use write::{create_directory, delete_text, write_text};
+pub(in crate::api) use write::{create_directory, delete_text, move_entry, write_text};
 
-pub(super) fn relative(value: &str) -> Result<PathBuf, ManagerError> {
+pub(in crate::api) fn relative(value: &str) -> Result<PathBuf, ManagerError> {
     if value.len() > 1024 {
         return Err(error("相对路径过长"));
     }
@@ -28,7 +28,7 @@ pub(super) fn relative(value: &str) -> Result<PathBuf, ManagerError> {
     Ok(result)
 }
 
-pub(super) fn directory(path: &Path) -> Result<PathBuf, ManagerError> {
+pub(in crate::api) fn directory(path: &Path) -> Result<PathBuf, ManagerError> {
     let path = fs::canonicalize(path)?;
     #[cfg(windows)]
     if !matches!(
@@ -44,7 +44,7 @@ pub(super) fn directory(path: &Path) -> Result<PathBuf, ManagerError> {
     Ok(path)
 }
 
-pub(super) fn program_path(path: &Path) -> &Path {
+pub(in crate::api) fn program_path(path: &Path) -> &Path {
     #[cfg(windows)]
     if let Some(dos_path) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
         return Path::new(dos_path);
@@ -52,12 +52,12 @@ pub(super) fn program_path(path: &Path) -> &Path {
     path
 }
 
-pub(super) fn read(root: &Path, relative_path: &str) -> Result<String, ManagerError> {
+pub(in crate::api) fn read(root: &Path, relative_path: &str) -> Result<String, ManagerError> {
     String::from_utf8(read_bytes(root, relative_path, 64 * 1024)?)
         .map_err(|_| error("仅支持 UTF-8 文本文件"))
 }
 
-pub(super) fn read_bytes(
+pub(in crate::api) fn read_bytes(
     root: &Path,
     relative_path: &str,
     max_bytes: u64,
@@ -203,13 +203,13 @@ fn open(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) struct Entry {
+pub(in crate::api) struct Entry {
     pub name: String,
     pub directory: bool,
 }
 
 #[cfg(windows)]
-pub(super) fn entries(path: &Path, max: usize) -> io::Result<(Vec<Entry>, bool)> {
+pub(in crate::api) fn entries(path: &Path, max: usize) -> io::Result<(Vec<Entry>, bool)> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -235,7 +235,7 @@ pub(super) fn entries(path: &Path, max: usize) -> io::Result<(Vec<Entry>, bool)>
 }
 
 #[cfg(unix)]
-pub(super) fn entries(path: &Path, max: usize) -> io::Result<(Vec<Entry>, bool)> {
+pub(in crate::api) fn entries(path: &Path, max: usize) -> io::Result<(Vec<Entry>, bool)> {
     use std::{ffi::CStr, mem::MaybeUninit, os::fd::IntoRawFd};
 
     struct Directory(*mut libc::DIR);

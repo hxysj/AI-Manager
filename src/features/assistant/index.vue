@@ -40,6 +40,14 @@
         <button
           class="assistant-button"
           type="button"
+          aria-label="打开本地工作区"
+          @click="workspaceOpen = true"
+        >
+          <FolderOpen :size="16" />工作区
+        </button>
+        <button
+          class="assistant-button"
+          type="button"
           aria-label="历史对话"
           :aria-expanded="historyOpen"
           @click="historyOpen = true"
@@ -259,6 +267,12 @@
           <p v-if="busy && task.threadId !== threadId" class="assistant-hint">
             另一个会话正在执行任务
           </p>
+          <p
+            v-if="task.threadId === threadId && task.workspaceNotice"
+            class="assistant-hint"
+          >
+            本地索引读取失败：{{ task.workspaceNotice }}
+          </p>
           <div class="assistant-composer">
             <AssistantImages
               :images="images"
@@ -460,6 +474,21 @@
         :busy="busy"
         @change="settings = $event"
     /></el-drawer>
+    <el-drawer
+      v-model="workspaceOpen"
+      title="本地工作区"
+      size="min(780px, 94vw)"
+      :lock-scroll="false"
+      class="assistant-history-drawer"
+      destroy-on-close
+    >
+      <AssistantWorkspace
+        v-model:skill-id="workspaceSkillId"
+        :skills="enabledSkills"
+        :busy="busy"
+        :revision="`${task.runId || ''}:${task.status || ''}`"
+      />
+    </el-drawer>
   </section>
 </template>
 
@@ -474,6 +503,7 @@ import {
   Copy,
   EllipsisVertical,
   ExternalLink,
+  FolderOpen,
   History,
   LoaderCircle,
   Monitor,
@@ -497,6 +527,7 @@ import AssistantModelSelect from "@/features/assistant/components/AssistantModel
 import QuickNoteCapture from "@/features/quick-notes/components/QuickNoteCapture.vue"
 import AssistantCapabilities from "@/features/assistant/components/AssistantCapabilities.vue"
 import AssistantMemory from "@/features/assistant/components/AssistantMemory.vue"
+import AssistantWorkspace from "@/features/assistant/components/AssistantWorkspace.vue"
 
 const props = defineProps({
   providers: { type: Array, default: () => [] },
@@ -535,6 +566,12 @@ const modelSaving = ref(false)
 const copiedMessageId = ref("")
 const historyOpen = ref(false)
 const capabilitiesOpen = ref(false)
+// 工作区供全部对话使用，显式指定的 Skill 随本次消息发送。
+const workspaceOpen = ref(false)
+const workspaceSkillId = ref("")
+const enabledSkills = computed(() =>
+  (settings.value.skills || []).filter((skill) => skill.enabled !== false)
+)
 let copyTimer
 const hasMoreThreads = ref(false)
 const hasMoreMessages = ref(false)
@@ -552,6 +589,7 @@ const examples = [
   "让桌宠读书，并告诉我现在的状态"
 ]
 const toolNames = {
+  assistant_workspace_files: "工作区文件",
   read_app_config: "读取应用配置",
   update_app_settings: "修改应用设置",
   open_app_window: "打开窗口",
@@ -873,7 +911,11 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
     const snapshot = await assistantApi.send({
       threadId: id,
       message,
-      images: sentImages
+      images: sentImages,
+      ...(workspaceSkillId.value &&
+      enabledSkills.value.some((skill) => skill.id === workspaceSkillId.value)
+        ? { skillId: workspaceSkillId.value }
+        : {})
     })
     if (disposed) return
     // 事件可能先于 IPC 回包到达，已有进度不能被最初的 thinking 快照覆盖。

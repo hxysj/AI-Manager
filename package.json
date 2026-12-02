@@ -39,6 +39,7 @@
     "micromark": "4.0.3",
     "micromark-extension-gfm": "3.0.0",
     "monaco-editor": "^0.52.2",
+    "onnxruntime-node": "1.14.0",
     "onnxruntime-web": "1.30.0",
     "vue": "^3.5.13",
     "xlsx": "^0.18.5",

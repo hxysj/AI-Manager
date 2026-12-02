@@ -52,6 +52,26 @@ pub(super) fn execute<'a>(
         "set_pet_action" => pet::execute(service, app, args).await,
         "read_json_editor" | "write_json_editor" => json_editor::execute(service, app, args, cancellation, request).await,
         "read_software_skills" | "read_assistant_skills" => skills::execute(app, args, request["name"].as_str().unwrap_or("")).await,
+        "assistant_workspace_files" => {
+            let active = service.active.lock().await;
+            if !active.as_ref().is_some_and(|(id, token)| request["runId"] == *id && !token.is_cancelled()) {
+                return Err(ManagerError::System("任务已停止，未执行此操作".into()));
+            }
+            let paths = service.run_workspace.lock().await.clone()
+                .ok_or_else(|| ManagerError::System("当前任务无法访问工作区".into()))?;
+            let args = args.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let operation = args["operation"].as_str().unwrap_or("");
+                if !matches!(operation, "list" | "read" | "mkdir" | "create" | "replace" | "move" | "delete") {
+                    return Err(ManagerError::System("该操作无法由助手工具执行".into()));
+                }
+                let mut result = super::workspace::execute(&paths, operation, &args)?;
+                if let Some(object) = result.as_object_mut() {
+                    object.remove("localPath");
+                }
+                Ok(result)
+            }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
+        }
         _ => Err(ManagerError::System("未注册的助手工具".into())),
     }
     })

@@ -1,5 +1,11 @@
 [
   {
+    "id": "assistant_workspace_files",
+    "name": "工作区文件",
+    "description": "浏览应用的工作区，读取、创建、修改、移动和删除文件。",
+    "module": "工作区"
+  },
+  {
     "id": "ask_user_choice",
     "name": "请用户选择",
     "description": "意图、操作对象或参数不明确时，在聊天中提供可点击选项。",

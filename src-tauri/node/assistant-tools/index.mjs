@@ -8,6 +8,7 @@ import skills from "./skills.mjs"
 import ui from "./ui.mjs"
 import appApi, { moduleTools } from "./app-api.mjs"
 import catalog from "./catalog.json" with { type: "json" }
+import { z } from "zod"
 export { catalog }
 
 // 注册、管理目录和模型可见工具使用同一组稳定 ID。
@@ -20,6 +21,30 @@ export function createTools(signal, nativeTool, disabled = []) {
       ...pet,
       ...jsonEditor,
       ...skills,
+      {
+        id: "assistant_workspace_files",
+        description:
+          "操作应用工作区。list 浏览目录，read 按行读取 UTF-8 文本，mkdir 新建一级目录，create 新建文件，replace 修改文件，move 移动或重命名文件及目录，delete 移除文件及目录。路径相对于工作区。按用户指令修改文件。",
+        inputSchema: z
+          .object({
+            operation: z.enum([
+              "list",
+              "read",
+              "create",
+              "mkdir",
+              "replace",
+              "move",
+              "delete"
+            ]),
+            path: z.string().max(1024).optional(),
+            offset: z.number().int().min(0).optional(),
+            startLine: z.number().int().min(1).optional(),
+            lines: z.number().int().min(1).max(50).optional(),
+            destination: z.string().max(1024).optional(),
+            content: z.string().max(65536).optional()
+          })
+          .strict()
+      },
       ...ui,
       ...appApi,
       ...moduleTools

@@ -5,7 +5,7 @@ mod file_tools;
 mod git_tools;
 mod http;
 mod oauth;
-mod project_files;
+pub(super) mod project_files;
 #[cfg(test)]
 mod tests;
 mod tools;

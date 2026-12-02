@@ -17,6 +17,17 @@ await build({
   platform: "node",
   format: "esm",
   target: "node22",
+  external: ["onnxruntime-node"],
+  plugins: [{
+    name: "assistant-native-onnx",
+    setup(build) {
+      // 助手只在 Node 中运行，分词模块无需携带浏览器的 WASM 后端。
+      build.onResolve({ filter: /^onnxruntime-web$/ }, () => ({
+        path: "onnxruntime-node",
+        external: true
+      }))
+    }
+  }],
   banner: {
     js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);'
   },
@@ -37,10 +48,30 @@ for (const filename of ["package.json", nativeMeta.main]) {
   try {
     const source = await readFile(join(nativeRoot, filename))
     const destination = await readFile(join(nativeDestination, filename))
-    if (createHash("sha256").update(source).digest("hex") !== createHash("sha256").update(destination).digest("hex")) sameNative = false
+    if (
+      createHash("sha256").update(source).digest("hex") !==
+      createHash("sha256").update(destination).digest("hex")
+    )
+      sameNative = false
   } catch (error) {
     if (error.code !== "ENOENT") throw error
     sameNative = false
   }
 }
 if (!sameNative) await cp(nativeRoot, nativeDestination, { recursive: true })
+
+// 本地工作区编码器与安装版一起分发，只复制当前平台的原生运行库。
+for (const [name, files] of [
+  [
+    "onnxruntime-node",
+    ["package.json", "dist", `bin/napi-v3/${process.platform}/${process.arch}`]
+  ],
+  ["onnxruntime-common", ["package.json", "dist"]]
+]) {
+  const source = dirname(require.resolve(`${name}/package.json`))
+  for (const file of files) {
+    const destination = join(directory, "node_modules", name, file)
+    await mkdir(dirname(destination), { recursive: true })
+    await cp(join(source, file), destination, { recursive: true, force: false })
+  }
+}
