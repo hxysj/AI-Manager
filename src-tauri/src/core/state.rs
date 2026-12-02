@@ -70,7 +70,7 @@ impl AppState {
         crate::api::quick_notes::reminders::tick(app,&paths)
     }
 
-    async fn assistant_context(&self) -> assistant::AssistantContext {
+    pub(crate) async fn assistant_context(&self) -> assistant::AssistantContext {
         let manager = self.manager.lock().await;
         assistant::AssistantContext {
             paths: manager.paths.clone(),

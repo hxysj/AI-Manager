@@ -279,22 +279,96 @@
               editable
               @remove="images = images.filter((image) => image.id !== $event)"
             />
-            <textarea
-              v-model="draft"
-              class="assistant-input"
-              aria-label="给应用助手的指令"
-              :placeholder="
-                quickNoteMode
-                  ? '记下要做的事、工作进展或想法…'
-                  : '描述你想做的事...'
-              "
-              rows="2"
-              maxlength="30000"
-              :disabled="
-                !initialized || (!quickNoteMode && settings.enabled === false)
-              "
-              @keydown="handleKeydown"
-            />
+            <div class="assistant-input-area">
+              <button
+                v-if="selectedSkill && !quickNoteMode"
+                class="assistant-skill-tag"
+                type="button"
+                :aria-label="`移除 Skill ${selectedSkill.name}`"
+                @click="removeSkill"
+              >
+                <span class="assistant-skill-tag-name"
+                  >@{{ selectedSkill.name }}</span
+                >
+                <X :size="13" aria-hidden="true" />
+              </button>
+              <textarea
+                ref="composerInput"
+                v-model="draft"
+                class="assistant-input"
+                aria-label="给应用助手的指令"
+                :aria-autocomplete="quickNoteMode ? undefined : 'list'"
+                :aria-controls="activeMention ? skillOptionsId : undefined"
+                :aria-activedescendant="
+                  activeMention && matchingSkills[activeSkillIndex]
+                    ? `${skillOptionsId}-${activeSkillIndex}`
+                    : undefined
+                "
+                :placeholder="
+                  quickNoteMode
+                    ? '记下要做的事、工作进展或想法…'
+                    : '描述你想做的事…'
+                "
+                rows="2"
+                maxlength="30000"
+                :disabled="
+                  !initialized || (!quickNoteMode && settings.enabled === false)
+                "
+                @input="updateSkillMention"
+                @compositionend="updateSkillMention"
+                @click="updateSkillMention"
+                @keyup.left.right.home.end="updateSkillMention"
+                @blur="skillMention = null"
+                @keydown="handleKeydown"
+              />
+              <div v-if="activeMention" class="assistant-skill-menu">
+                <ul
+                  :id="skillOptionsId"
+                  ref="skillOptions"
+                  class="assistant-skill-options"
+                  role="listbox"
+                  aria-label="选择助手 Skill"
+                >
+                  <li
+                    v-for="(skill, index) in matchingSkills"
+                    :id="`${skillOptionsId}-${index}`"
+                    :key="skill.key"
+                    class="assistant-skill-option"
+                    role="option"
+                    :aria-selected="activeSkillIndex === index"
+                    @pointerdown.prevent
+                    @pointerenter="activeSkillIndex = index"
+                    @click="selectSkill(skill)"
+                  >
+                    <div class="assistant-skill-option-heading">
+                      <span class="assistant-skill-option-name">{{
+                        skill.name
+                      }}</span>
+                      <span class="assistant-skill-option-source">{{
+                        skill.source === "software" ? "软件" : "助手"
+                      }}</span>
+                    </div>
+                    <span
+                      v-if="skill.description"
+                      class="assistant-skill-option-description"
+                    >
+                      {{ skill.description }}
+                    </span>
+                  </li>
+                </ul>
+                <p
+                  v-if="!matchingSkills.length"
+                  class="assistant-skill-empty"
+                  role="status"
+                >
+                  {{
+                    enabledSkills.length
+                      ? "没有匹配的 Skill"
+                      : "请先启用软件或助手 Skill"
+                  }}
+                </p>
+              </div>
+            </div>
             <div class="assistant-composer-foot">
               <div class="assistant-composer-tools">
                 <button
@@ -493,7 +567,15 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useId,
+  watch
+} from "vue"
 import {
   ArrowUpRight,
   Braces,
@@ -513,7 +595,8 @@ import {
   Square,
   Settings,
   Trash2,
-  Wrench
+  Wrench,
+  X
 } from "lucide-vue-next"
 import { ElDrawer } from "element-plus"
 import AssistantChoices from "./components/AssistantChoices.vue"
@@ -569,9 +652,41 @@ const capabilitiesOpen = ref(false)
 // 工作区供全部对话使用，显式指定的 Skill 随本次消息发送。
 const workspaceOpen = ref(false)
 const workspaceSkillId = ref("")
-const enabledSkills = computed(() =>
-  (settings.value.skills || []).filter((skill) => skill.enabled !== false)
+const softwareSkills = ref([])
+const builtinSkills = ref([])
+// 按来源区分同名 Skill，发送时使用各自的原始标识。
+const enabledSkills = computed(() => [
+  ...softwareSkills.value
+    .filter((skill) => skill.id)
+    .map((skill) => ({
+      ...skill,
+      source: "software",
+      key: `software:${skill.id}`
+    })),
+  ...[...builtinSkills.value, ...(settings.value.skills || [])]
+    .filter((skill) => skill.enabled !== false)
+    .map((skill) => ({
+      ...skill,
+      source: "assistant",
+      key: `assistant:${skill.id}`
+    }))
+])
+const selectedSkill = computed(() =>
+  enabledSkills.value.find((skill) => skill.key === workspaceSkillId.value)
 )
+const composerInput = ref(null)
+const skillOptions = ref(null)
+const skillOptionsId = `assistant-skill-options-${useId()}`
+const skillMention = ref(null)
+const activeSkillIndex = ref(0)
+const activeMention = computed(() => !quickNoteMode.value && skillMention.value)
+const matchingSkills = computed(() => {
+  const query = activeMention.value?.query
+  if (query === undefined) return []
+  return enabledSkills.value.filter((skill) =>
+    skill.name.normalize("NFKC").toLocaleLowerCase().includes(query)
+  )
+})
 let copyTimer
 const hasMoreThreads = ref(false)
 const hasMoreMessages = ref(false)
@@ -580,6 +695,7 @@ let messagePage = 0
 let historySequence = 0
 let eventVersion = 0
 let settingsVersion = 0
+let softwareSkillsVersion = 0
 let disposed = false
 let unsubscribe
 let unsubscribeSettings
@@ -898,6 +1014,7 @@ async function sendMessage() {
     await noteCapture.value?.capture()
     return
   }
+  skillMention.value = null
   await submitChat(draft.value.trim(), images.value, true)
 }
 
@@ -912,10 +1029,11 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
       threadId: id,
       message,
       images: sentImages,
-      ...(workspaceSkillId.value &&
-      enabledSkills.value.some((skill) => skill.id === workspaceSkillId.value)
-        ? { skillId: workspaceSkillId.value }
-        : {})
+      ...(selectedSkill.value?.source === "software"
+        ? { softwareSkillId: selectedSkill.value.id }
+        : selectedSkill.value
+          ? { skillId: selectedSkill.value.id }
+          : {})
     })
     if (disposed) return
     // 事件可能先于 IPC 回包到达，已有进度不能被最初的 thinking 快照覆盖。
@@ -950,8 +1068,78 @@ async function compressContext() {
     submitting.value = false
   }
 }
+// 按光标左侧的输入匹配 Skill，避开邮箱地址和输入法未确认的文字。
+function updateSkillMention(event) {
+  const input = event.currentTarget
+  if (event.isComposing || (event.type !== "compositionend" && input.composing))
+    return
+  const end = input.selectionStart
+  const match =
+    !quickNoteMode.value && end === input.selectionEnd
+      ? input.value
+          .slice(0, end)
+          .match(/(?<![\w.+-])[@＠]([^@＠\s，。！？；、]*)$/u)
+      : null
+  if (!match) {
+    skillMention.value = null
+    return
+  }
+  const query = match[1].normalize("NFKC").toLocaleLowerCase()
+  const start = end - match[0].length
+  if (
+    skillMention.value?.start === start &&
+    skillMention.value?.query === query
+  )
+    return
+  skillMention.value = { start, end, query }
+  activeSkillIndex.value = 0
+}
+
+async function selectSkill(skill) {
+  const mention = activeMention.value
+  if (!mention || !skill) return
+  workspaceSkillId.value = skill.key
+  // 选中的 Skill 通过已有的 skillId 发送，正文只移除当前 @ 查询。
+  draft.value =
+    draft.value.slice(0, mention.start) + draft.value.slice(mention.end)
+  skillMention.value = null
+  await nextTick()
+  composerInput.value?.focus()
+  composerInput.value?.setSelectionRange(mention.start, mention.start)
+}
+
+function removeSkill() {
+  workspaceSkillId.value = ""
+  composerInput.value?.focus()
+}
+
 function handleKeydown(event) {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (event.isComposing || event.currentTarget.composing) return
+  if (activeMention.value) {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      skillMention.value = null
+      return
+    }
+    const count = matchingSkills.value.length
+    if (count && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault()
+      const step = event.key === "ArrowDown" ? 1 : -1
+      activeSkillIndex.value = (activeSkillIndex.value + step + count) % count
+      skillOptions.value?.children[activeSkillIndex.value]?.scrollIntoView({
+        block: "nearest"
+      })
+      return
+    }
+    if (count && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault()
+      selectSkill(
+        matchingSkills.value[activeSkillIndex.value] || matchingSkills.value[0]
+      )
+      return
+    }
+  }
+  if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault()
     sendMessage()
   }
@@ -1015,7 +1203,12 @@ async function initialize() {
     }
     if (!unsubscribeSettings) {
       const listener = await appApi.onStateChangedReady((snapshot) => {
-        if (disposed || !snapshot.appSettings?.agents?.assistant) return
+        if (disposed) return
+        if (Array.isArray(snapshot.skills)) {
+          softwareSkillsVersion += 1
+          softwareSkills.value = snapshot.skills
+        }
+        if (!snapshot.appSettings?.agents?.assistant) return
         settingsVersion += 1
         const wasDisabled = settings.value.enabled === false
         settings.value = {
@@ -1032,10 +1225,14 @@ async function initialize() {
     }
     const version = eventVersion
     const configVersion = settingsVersion
+    const skillsVersion = softwareSkillsVersion
     const result = await assistantApi.bootstrap()
     if (disposed) return
     if (configVersion === settingsVersion)
       settings.value = { protocol: "auto", ...result.settings }
+    if (skillsVersion === softwareSkillsVersion)
+      softwareSkills.value = result.softwareSkills || []
+    builtinSkills.value = result.builtinSkills || []
     if (version === eventVersion) task.value = result.state
     threads.value = result.threads.threads
     hasMoreThreads.value = result.threads.hasMore
@@ -1393,22 +1590,127 @@ onBeforeUnmount(() => {
           &:focus-within {
             border-color: var(--color-primary);
           }
-          .assistant-input {
-            display: block;
-            width: 100%;
-            height: 60px;
+          .assistant-input-area {
+            position: relative;
             margin: 0 0 10px;
-            padding: 0 2px;
-            resize: none;
-            border: 0;
-            outline: none;
-            background: transparent;
-            color: var(--color-text);
-            font: inherit;
-            font-size: var(--font-size-base);
-            line-height: 1.6;
-            &::placeholder {
-              color: var(--color-text-soft);
+
+            .assistant-input {
+              display: block;
+              width: 100%;
+              height: 60px;
+              padding: 0 2px;
+              resize: none;
+              border: 0;
+              outline: none;
+              background: transparent;
+              color: var(--color-text);
+              font: inherit;
+              font-size: var(--font-size-base);
+              line-height: 1.6;
+
+              &::placeholder {
+                color: var(--color-text-soft);
+              }
+            }
+
+            .assistant-skill-tag {
+              display: inline-flex;
+              max-width: 100%;
+              align-items: center;
+              gap: 6px;
+              margin: 0 0 6px;
+              padding: 3px 7px;
+              border: 1px solid
+                color-mix(in srgb, var(--color-primary) 25%, var(--color-line));
+              border-radius: 6px;
+              background: color-mix(
+                in srgb,
+                var(--color-primary) 10%,
+                var(--color-panel)
+              );
+              color: var(--color-primary);
+              font: inherit;
+              font-size: var(--font-size-xs);
+              cursor: pointer;
+
+              .assistant-skill-tag-name {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+            }
+
+            .assistant-skill-menu {
+              position: absolute;
+              bottom: calc(100% + 8px);
+              left: 0;
+              z-index: 5;
+              width: min(340px, 100%);
+              max-height: 226px;
+              padding: 5px;
+              overflow: auto;
+              border: 1px solid var(--color-line-strong);
+              border-radius: 8px;
+              background: var(--color-panel);
+              box-shadow: var(--shadow-panel);
+
+              .assistant-skill-options {
+                margin: 0;
+                padding: 0;
+                list-style: none;
+
+                .assistant-skill-option {
+                  display: flex;
+                  min-width: 0;
+                  flex-direction: column;
+                  gap: 3px;
+                  padding: 7px 9px;
+                  border-radius: 5px;
+                  cursor: pointer;
+
+                  &[aria-selected="true"] {
+                    background: var(--color-panel-soft);
+                    color: var(--color-primary);
+                  }
+
+                  .assistant-skill-option-heading {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 8px;
+
+                    .assistant-skill-option-name {
+                      overflow: hidden;
+                      text-overflow: ellipsis;
+                      white-space: nowrap;
+                    }
+
+                    .assistant-skill-option-source {
+                      flex: none;
+                      color: var(--color-text-muted);
+                      font-size: var(--font-size-xs);
+                    }
+                  }
+
+                  .assistant-skill-option-description {
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
+                  }
+
+                  .assistant-skill-option-description {
+                    color: var(--color-text-muted);
+                    font-size: var(--font-size-xs);
+                  }
+                }
+              }
+
+              .assistant-skill-empty {
+                margin: 0;
+                padding: 8px;
+                color: var(--color-text-muted);
+                font-size: var(--font-size-xs);
+              }
             }
           }
           .assistant-composer-foot {

@@ -2237,7 +2237,7 @@ fn proxy_points_to_local_app_proxy(value: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1") && matches!(port, 15721 | 15722)
 }
 
-fn parse_frontmatter(content: &str) -> (HashMap<String, String>, String) {
+pub(super) fn parse_frontmatter(content: &str) -> (HashMap<String, String>, String) {
     let mut metadata = HashMap::new();
     let mut lines = content.lines();
     let mut body = content.to_string();

@@ -13,6 +13,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 mod tools;
+mod skill_library;
 mod workspace;
 pub(crate) mod images;
 pub mod desktop;
@@ -309,17 +310,38 @@ impl AssistantService {
                     "providers": snapshot["providers"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "name": item["name"], "cli": item["cli"], "enabled": item["enabled"], "runtimeConfig": {"mainModel": item["runtimeConfig"]["mainModel"]}})).collect::<Vec<_>>()).unwrap_or_default(),
                     "codexAccounts": snapshot["codexAccounts"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "email": item["email"], "accountId": item["accountId"], "disabled": item["disabled"]})).collect::<Vec<_>>()).unwrap_or_default(),
                     "runtimeModels": snapshot["runtimeModels"],
-                    "softwareSkills": snapshot["skills"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "name": item["name"], "description": item["description"], "disabled": item["disabled"], "installedTargets": item["installedTargets"]})).collect::<Vec<_>>()).unwrap_or_default(),
+                    "softwareSkills": skill_library::software_catalog(&snapshot),
+                    "builtinSkills": skill_library::builtin_catalog(&context)?,
                 }))
             }
+            "skill-import" | "skill-save" | "skill-read" | "skill-folder" => {
+                let action = action.to_owned();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let id = payload["id"].as_str().unwrap_or("");
+                    match action.as_str() {
+                        "skill-import" => {
+                            let path = payload["path"].as_str().unwrap_or("");
+                            skill_library::import(&context, std::path::Path::new(path))
+                        }
+                        "skill-save" => skill_library::save(&context, &payload),
+                        "skill-read" => skill_library::read(&context, &Value::Null, "managed", id, &payload),
+                        _ => Ok(json!({"path":skill_library::reveal(&context, id)?})),
+                    }
+                }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
+            }
             "bootstrap" => {
+                let snapshot = app.state::<crate::core::state::AppState>().state_snapshot().await;
+                let software_skills = skill_library::software_catalog(&snapshot);
+                let builtin_skills = skill_library::builtin_catalog(&context)?;
                 if !context.settings.enabled {
                     return Ok(json!({"threads": {"threads": [], "hasMore": false},
-                        "state": self.state.lock().await.clone(), "settings": context.settings}));
+                        "state": self.state.lock().await.clone(), "settings": context.settings,
+                        "softwareSkills":software_skills,"builtinSkills":builtin_skills}));
                 }
                 let threads = self.rpc(&app, &context, "threads", json!({})).await?;
                 Ok(json!({"threads": threads, "state": self.state.lock().await.clone(),
-                    "settings": context.settings}))
+                    "settings": context.settings, "softwareSkills":software_skills,
+                    "builtinSkills":builtin_skills}))
             }
             "public-memory" | "save-public-memory" | "context" => {
                 let mut params = payload;
@@ -373,6 +395,16 @@ impl AssistantService {
                 let reply_at_pet = if desktop {
                     app.state::<crate::core::state::AppState>().show_assistant_reply(&app, true).await?
                 } else { false };
+                let selected_skill = if let Some(id) = payload["softwareSkillId"].as_str() {
+                    let snapshot = app.state::<crate::core::state::AppState>().state_snapshot().await;
+                    let mut skill = skill_library::read(&context, &snapshot, "software", id, &Value::Null)?;
+                    skill["source"] = json!("software");
+                    Some(skill)
+                } else if let Some(id) = payload["skillId"].as_str() {
+                    Some(skill_library::read(&context, &Value::Null, "assistant", id, &Value::Null)?)
+                } else {
+                    None
+                };
                 let run_id = uuid::Uuid::new_v4().to_string();
                 let cancel = CancellationToken::new();
                 let workspace_enabled = !compress
@@ -380,9 +412,6 @@ impl AssistantService {
                 if workspace_enabled {
                     *self.run_workspace.lock().await = Some(context.paths.clone());
                 }
-                let workspace_skill = context.settings.skills.iter().find(|skill|
-                    payload["skillId"] == skill.id && skill.enabled
-                ).cloned();
                 *active = Some((run_id.clone(), cancel.clone()));
                 drop(active);
                 {
@@ -459,7 +488,7 @@ impl AssistantService {
                             "baseURL": proxy.base_url, "token": proxy.token, "api": api,
                             "surface": if desktop { "desktop" } else { "panel" },
                             "workspaceAvailable": workspace_enabled,
-                            "workspaceSkill": workspace_skill,
+                            "selectedSkill": selected_skill,
                             "workspaceEvidence": workspace_evidence,
                             "settings": settings
                         })).await

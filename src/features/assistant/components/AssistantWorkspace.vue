@@ -42,8 +42,8 @@
         @change="$emit('update:skillId', $event.target.value)"
       >
         <option value="">由助手按需选择</option>
-        <option v-for="skill in skills" :key="skill.id" :value="skill.id">
-          {{ skill.name }}
+        <option v-for="skill in skills" :key="skill.key" :value="skill.key">
+          {{ skill.name }} · {{ skill.source === "software" ? "软件" : "助手" }}
         </option>
       </select>
     </label>

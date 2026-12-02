@@ -4,6 +4,10 @@ import { request, subscribeReady } from "../request"
 export const assistantApi = {
   bootstrap: () => request("assistant:bootstrap"),
   catalog: () => request("assistant:catalog"),
+  importSkill: (path) => request("assistant:skill-import", { path }),
+  saveSkill: (skill) => request("assistant:skill-save", skill),
+  readSkill: (id) => request("assistant:skill-read", { id }),
+  skillFolder: (id) => request("assistant:skill-folder", { id }),
   getState: () => request("assistant:state"),
   listThreads: (page) => request("assistant:threads", { page }),
   createThread: () => request("assistant:create-thread"),

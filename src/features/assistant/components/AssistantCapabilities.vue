@@ -60,10 +60,6 @@
         </section>
       </template>
       <template v-else-if="tab === 'software'">
-        <p class="assistant-capability-hint">
-          这里展示软件已有的 Skills
-          配置。复制到助手后独立管理，原技能的安装和启用状态不会随之改变。
-        </p>
         <article
           v-for="skill in catalog.softwareSkills || []"
           :key="skill.id"
@@ -78,14 +74,6 @@
               skill.disabled ? "软件中已停用" : "软件中已启用"
             }}</span></span
           >
-          <button
-            class="assistant-capability-button"
-            type="button"
-            :disabled="busy || saving"
-            @click="copySoftwareSkill(skill)"
-          >
-            复制到助手
-          </button>
         </article>
         <p
           v-if="!loading && !catalog.softwareSkills?.length"
@@ -95,10 +83,6 @@
         </p>
       </template>
       <template v-else>
-        <p class="assistant-capability-hint">
-          助手技能是独立的文字指令，按需加载。支持新建、导入 Markdown 和从软件
-          Skills 复制；不会自动执行脚本。
-        </p>
         <div class="assistant-capability-actions">
           <button
             class="assistant-capability-button"
@@ -111,23 +95,25 @@
             class="assistant-capability-button"
             type="button"
             :disabled="busy || saving"
-            @click="fileInput?.click()"
+            @click="importSkill('directory')"
           >
-            <Upload :size="14" />导入 Markdown</button
-          ><input
-            ref="fileInput"
-            class="assistant-skill-file"
-            type="file"
-            accept=".md,text/markdown,text/plain"
-            @change="importSkill"
-          />
+            <Upload :size="14" />导入目录
+          </button>
+          <button
+            class="assistant-capability-button"
+            type="button"
+            :disabled="busy || saving"
+            @click="importSkill('zip')"
+          >
+            <Upload :size="14" />导入 ZIP
+          </button>
         </div>
         <form
           v-if="editing"
           class="assistant-skill-editor"
           @submit.prevent="saveSkill"
         >
-          <label class="assistant-skill-field"
+          <label v-if="!editing.directory" class="assistant-skill-field"
             ><span>技能名称</span
             ><input
               v-model.trim="editing.name"
@@ -135,7 +121,7 @@
               maxlength="100"
               required
           /></label>
-          <label class="assistant-skill-field"
+          <label v-if="!editing.directory" class="assistant-skill-field"
             ><span>用途说明</span
             ><input
               v-model.trim="editing.description"
@@ -143,7 +129,7 @@
               maxlength="500"
           /></label>
           <label class="assistant-skill-field"
-            ><span>技能指令</span
+            ><span>{{ editing.directory ? "SKILL.md" : "技能指令" }}</span
             ><textarea
               v-model="editing.instructions"
               aria-label="技能指令"
@@ -171,7 +157,7 @@
           </div>
         </form>
         <article
-          v-for="skill in settings.skills || []"
+          v-for="skill in listedSkills"
           :key="skill.id"
           class="assistant-capability-row"
         >
@@ -179,9 +165,13 @@
             ><span class="assistant-capability-name">{{ skill.name }}</span
             ><span class="assistant-capability-hint">{{
               skill.description || "未填写用途说明"
-            }}</span></span
+            }}</span
+            ><span v-if="skill.builtin" class="assistant-capability-hint"
+              >内置 Skill</span
+            ></span
           >
           <input
+            v-if="!skill.builtin"
             type="checkbox"
             :aria-label="'启用技能 ' + skill.name"
             :checked="skill.enabled !== false"
@@ -197,6 +187,16 @@
             "
           />
           <button
+            v-if="skill.builtin || !skill.instructions"
+            class="assistant-capability-button"
+            type="button"
+            :aria-label="'打开目录 ' + skill.name"
+            @click="openSkillFolder(skill)"
+          >
+            打开目录
+          </button>
+          <button
+            v-if="!skill.builtin"
             class="assistant-capability-icon"
             type="button"
             :aria-label="'编辑技能 ' + skill.name"
@@ -206,6 +206,7 @@
             <Pencil :size="15" />
           </button>
           <button
+            v-if="!skill.builtin"
             class="assistant-capability-icon"
             type="button"
             :aria-label="'删除技能 ' + skill.name"
@@ -220,7 +221,7 @@
           </button>
         </article>
         <p
-          v-if="!settings.skills?.length && !editing"
+          v-if="!listedSkills.length && !editing"
           class="assistant-capability-hint"
         >
           还没有助手技能，添加常用工作流程即可开始。
@@ -232,7 +233,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { Pencil, Plus, Trash2, Upload } from "lucide-vue-next"
-import { assistantApi, settingsApi, skillApi } from "@/api"
+import { assistantApi, settingsApi, systemApi } from "@/api"
 const props = defineProps({
   settings: { type: Object, required: true },
   busy: Boolean
@@ -245,6 +246,10 @@ const tabs = [
   { id: "tools", label: "工具管理" }
 ]
 const catalog = ref({ tools: [], softwareSkills: [] })
+const listedSkills = computed(() => [
+  ...(catalog.value.builtinSkills || []),
+  ...(props.settings.skills || [])
+])
 const businessToolsDisabled = computed(() =>
   props.settings.disabledTools?.includes("call_app_api")
 )
@@ -255,7 +260,6 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref("")
 const editing = ref(null)
-const fileInput = ref(null)
 let disposed = false
 // 仅保存当前管理项，保留模型、公共记忆和其他助手配置。
 async function savePatch(patch) {
@@ -282,16 +286,35 @@ function toggleTool(id, enabled) {
       : [...new Set([...(props.settings.disabledTools || []), id])]
   })
 }
-function editSkill(skill) {
-  editing.value = skill
-    ? { ...skill }
-    : {
-        id: crypto.randomUUID(),
-        name: "",
-        description: "",
-        instructions: "",
-        enabled: true
+async function editSkill(skill) {
+  if (!skill || skill.instructions) {
+    editing.value = skill
+      ? { ...skill }
+      : {
+          id: crypto.randomUUID(),
+          name: "",
+          description: "",
+          instructions: "",
+          enabled: true
+        }
+    return
+  }
+  saving.value = true
+  error.value = ""
+  try {
+    const result = await assistantApi.readSkill(skill.id)
+    if (result.hasMore) throw new Error("请通过「打开目录」编辑较长的 SKILL.md")
+    if (!disposed)
+      editing.value = {
+        ...skill,
+        instructions: result.instructions,
+        directory: true
       }
+  } catch (failure) {
+    if (!disposed) error.value = failure.message || String(failure)
+  } finally {
+    saving.value = false
+  }
 }
 async function saveSkill() {
   if (!editing.value?.name || !editing.value.instructions.trim()) return
@@ -303,7 +326,27 @@ async function saveSkill() {
     error.value = "助手最多保存 32 个技能"
     return
   }
-  const skill = { ...editing.value }
+  let skill
+  saving.value = true
+  error.value = ""
+  try {
+    const { id, name, description, instructions, enabled } = editing.value
+    skill = {
+      ...(await assistantApi.saveSkill({
+        id,
+        name,
+        description,
+        instructions
+      })),
+      enabled
+    }
+  } catch (failure) {
+    if (!disposed) error.value = failure.message || String(failure)
+    return
+  } finally {
+    saving.value = false
+  }
+  if (disposed) return
   if (
     await savePatch({
       skills: existing.some((item) => item.id === skill.id)
@@ -313,39 +356,38 @@ async function saveSkill() {
   )
     editing.value = null
 }
-async function importSkill(event) {
-  const file = event.target.files?.[0]
-  if (!file) return
+async function importSkill(kind) {
+  const existing = props.settings.skills || []
+  if (existing.length >= 32) {
+    error.value = "助手最多保存 32 个技能"
+    return
+  }
+  saving.value = true
+  error.value = ""
+  let imported
   try {
-    if (file.size > 64000) throw new Error("技能正文最多 16000 个字符")
-    const instructions = await file.text()
-    if (instructions.length > 16000 || instructions.includes("\0"))
-      throw new Error("请选择 16000 个字符以内的 Markdown 技能")
-    if (disposed) return
-    editSkill()
-    editing.value.name = file.name.replace(/\.md$/i, "").slice(0, 100)
-    editing.value.instructions = instructions
+    const path =
+      kind === "zip"
+        ? await systemApi.selectFile({
+            title: "选择 Skill 压缩包",
+            filters: [{ name: "ZIP", extensions: ["zip"] }]
+          })
+        : await systemApi.selectDirectory({ title: "选择包含 SKILL.md 的目录" })
+    if (path && !disposed) imported = await assistantApi.importSkill(path)
   } catch (failure) {
     if (!disposed) error.value = failure.message || String(failure)
   } finally {
-    event.target.value = ""
+    saving.value = false
   }
+  if (imported && !disposed)
+    await savePatch({ skills: [...existing, imported] })
 }
-async function copySoftwareSkill(skill) {
-  error.value = ""
+
+// 目录位置由后台按 Skill 标识解析。
+async function openSkillFolder(skill) {
   try {
-    const result = await skillApi.getSkillContent({ skillName: skill.name })
-    if (disposed) return
-    if ((result.content || "").length > 16000)
-      throw new Error("技能超过 16000 个字符，请精简后导入")
-    editSkill()
-    editing.value = {
-      ...editing.value,
-      name: skill.name.slice(0, 100),
-      description: (skill.description || "").slice(0, 500),
-      instructions: result.content || ""
-    }
-    tab.value = "skills"
+    const { path } = await assistantApi.skillFolder(skill.id)
+    if (!disposed) await systemApi.openPath({ path })
   } catch (failure) {
     if (!disposed) error.value = failure.message || String(failure)
   }
