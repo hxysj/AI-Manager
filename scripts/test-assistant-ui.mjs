@@ -85,7 +85,9 @@ const assistantApi = {
   }),
   attachWorkspaceFiles: async (paths, workspaceId) => {
     calls.push(["attach", { paths, workspaceId }])
-    return { files: [{ name: "示例.pdf", path: "attachments/test/示例.pdf", size: 16 }] }
+    return {
+      files: [{ name: "示例.pdf", path: "attachments/test/示例.pdf", size: 16 }]
+    }
   },
   catalog: async () => ({
     tools: JSON.parse(
@@ -536,6 +538,10 @@ realComponents.set(
   "@/features/assistant/components/AssistantImages.vue",
   await compile("src/features/assistant/components/AssistantImages.vue")
 )
+realComponents.set(
+  "@/features/assistant/components/AssistantWorkspace.vue",
+  await compile("src/features/assistant/components/AssistantWorkspace.vue")
+)
 const [Assistant, JsonEditor, AssistantExtension, DesktopInput] =
   await Promise.all([
     compile("src/features/assistant/index.vue"),
@@ -622,12 +628,46 @@ assert.deepEqual(
   ["软件周报"]
 )
 await view.state.selectSkill(view.state.matchingSkills[0])
-assert.equal(view.state.selectedSkill.name, "软件周报")
-assert.equal(view.state.draft, "打开 @软件周报 JSON 工具")
+assert.equal(view.state.draft, "打开 「@软件周报」 JSON 工具")
 view.state.draft = `请${view.state.draft}`
-assert.equal(view.state.skillToken.start, "请打开 ".length)
+assert.equal(view.state.skillTokens[0].start, "请打开 ".length)
 view.state.draft = view.state.draft.slice(1)
 view.state.draft = view.state.draft.replace(" JSON", "JSON")
+async function mentionBuiltin() {
+  view.state.draft += "@skill"
+  view.state.updateSkillMention({
+    currentTarget: {
+      value: view.state.draft,
+      selectionStart: view.state.draft.length,
+      selectionEnd: view.state.draft.length
+    }
+  })
+  await view.state.selectSkill(view.state.matchingSkills[0])
+}
+// 已有标签旁继续引用 Skill，部分选中标签后删除也要移除整个引用。
+view.state.draft += " "
+await mentionBuiltin()
+assert.deepEqual(
+  view.state.skillTokens.map((token) => token.text),
+  ["「@软件周报」", "「@skill-creator」"]
+)
+const builtinStart = view.state.skillTokens[1].start
+let prevented = false
+view.state.handleKeydown({
+  key: "Delete",
+  currentTarget: {
+    selectionStart: builtinStart + 2,
+    selectionEnd: builtinStart + 4
+  },
+  preventDefault() {
+    prevented = true
+  }
+})
+await tick()
+assert.equal(prevented, true)
+assert.equal(view.state.skillTokens.length, 1)
+assert.equal(view.state.draft, "打开 「@软件周报」JSON 工具 ")
+await mentionBuiltin()
 assert.equal(view.state.activeMention, null)
 assert.equal(view.state.canSend, true)
 await view.state.sendMessage()
@@ -636,9 +676,12 @@ assert.deepEqual(calls.findLast((call) => call[0] === "send")[1], {
   threadId: "t1",
   message: "打开 JSON 工具",
   images: [],
-  softwareSkillId: "shared-skill"
+  skills: [
+    { source: "software", id: "shared-skill" },
+    { source: "assistant", id: "builtin:skill-creator" }
+  ]
 })
-assert.equal(view.state.selectedSkill, undefined)
+assert.deepEqual(view.state.skillTokens, [])
 assert.equal(
   calls.some((call) => call[0] === "settings"),
   false,
@@ -1225,6 +1268,169 @@ secondEditor.unmount()
 assert.equal(editorListeners.size, 0)
 assert.deepEqual(editor.errors, [])
 assert.deepEqual(secondEditor.errors, [])
+
+// 真实挂载工作区目录树，验证展开状态、路径跳转和过期预览。
+const workspaces = [
+  { id: "default", name: "主工作区", category: "项目", path: "D:/main" },
+  { id: "archive", name: "归档工作区", category: "资料", path: "D:/archive" }
+]
+assistantApi.workspaceCatalog = async () => ({
+  activeId: "default",
+  workspaces
+})
+assistantApi.selectWorkspace = async (activeId) => ({ activeId, workspaces })
+const workspacePages = {
+  "default::0": [
+    ["文档", true],
+    ["素材", true]
+  ],
+  "default:文档:0": [["文档/笔记", true]],
+  "default:文档:1": [["文档/说明.txt", false]],
+  "default:文档/笔记:0": [["文档/笔记/内容.txt", false]],
+  "default:素材:0": [["素材/清单.txt", false]],
+  "archive::0": [["备份.txt", false]]
+}
+assistantApi.workspaceFiles = async (path, offset, id) => {
+  calls.push(["workspace-list", { path, offset, id }])
+  const key = `${id}:${path}:${offset}`
+  return {
+    path,
+    localPath: `${workspaces.find((item) => item.id === id).path}/${path}`,
+    entries: workspacePages[key].map(([path, directory]) => ({
+      path,
+      directory,
+      name: path.split("/").at(-1)
+    })),
+    nextOffset: key === "default:文档:0" ? 1 : null
+  }
+}
+let finishWorkspacePreview
+assistantApi.workspacePreview = async (path, id) => {
+  calls.push(["workspace-preview", { path, id }])
+  if (path.endsWith("说明.txt"))
+    return new Promise((resolve) => {
+      finishWorkspacePreview = resolve
+    })
+  return { path, kind: "text", content: `文件 ${path}` }
+}
+const workspaceView = mount(Assistant)
+await tick()
+const findWorkspaceNode = (predicate, root = workspaceView.root) => {
+  const nodes = [root]
+  for (const node of nodes) {
+    if (predicate(node)) return node
+    nodes.push(...node.children)
+  }
+}
+const workspaceButton = (name, root) =>
+  findWorkspaceNode(
+    (node) =>
+      node.type === "button" &&
+      (node.props.title === name ||
+        node.props["aria-label"] === name ||
+        node.text.trim() === name ||
+        node.children.some((child) => child.text.trim() === name)),
+    root
+  )
+const clickWorkspace = async (name, root) => {
+  const button = workspaceButton(name, root)
+  assert.ok(button, `未找到工作区按钮 ${name}`)
+  button.props.onClick()
+  await tick()
+}
+const sidebar = () =>
+  findWorkspaceNode(
+    (node) => node.props.class === "assistant-workspace-sidebar"
+  )
+const pathBar = () =>
+  findWorkspaceNode((node) => node.props.class === "assistant-path-bar")
+const breadcrumbs = () =>
+  workspaceView.state.workspaceBreadcrumbs.map(({ label }) => label)
+workspaceView.state.draft = "保留聊天草稿"
+await clickWorkspace("打开本地工作区")
+assert.deepEqual(breadcrumbs(), ["主工作区"])
+assert.equal(workspaceButton("上一级"), undefined)
+assert.equal(
+  findWorkspaceNode((node) => node.props.title === "刷新当前位置", sidebar()),
+  undefined
+)
+await clickWorkspace("文档", sidebar())
+await clickWorkspace("文档/笔记", sidebar())
+await clickWorkspace("素材", sidebar())
+assert.ok(workspaceButton("文档/笔记/内容.txt"), "展开其他分支后保留已有目录")
+await clickWorkspace("文档", sidebar())
+assert.equal(workspaceButton("文档/笔记/内容.txt"), undefined)
+await clickWorkspace("文档", sidebar())
+assert.ok(
+  workspaceButton("文档/笔记/内容.txt"),
+  "重开父目录后恢复子目录的展开状态"
+)
+await clickWorkspace("加载更多")
+assert.deepEqual(calls.findLast(([type]) => type === "workspace-list")[1], {
+  path: "文档",
+  offset: 1,
+  id: "default"
+})
+const chatPane = findWorkspaceNode(
+  (node) =>
+    node.props.class === "assistant-workspace" &&
+    node.parent?.props.class?.includes("assistant-layout")
+)
+assert.ok(chatPane)
+await clickWorkspace("文档/笔记/内容.txt")
+assert.deepEqual(breadcrumbs(), ["主工作区", "文档", "笔记", "内容.txt"])
+assert.ok(findWorkspaceNode((node) => node.props["aria-label"] === "文件预览"))
+assert.equal(chatPane.style.display, "none", "预览时隐藏聊天区")
+await clickWorkspace("刷新当前位置")
+assert.deepEqual(calls.findLast(([type]) => type === "workspace-list")[1], {
+  path: "文档/笔记",
+  offset: 0,
+  id: "default"
+})
+assert.deepEqual(calls.at(-1), [
+  "workspace-preview",
+  { path: "文档/笔记/内容.txt", id: "default" }
+])
+await clickWorkspace("主工作区", pathBar())
+assert.deepEqual(breadcrumbs(), ["主工作区"])
+assert.equal(workspaceView.state.workspacePreview, null)
+await clickWorkspace("文档/说明.txt")
+await clickWorkspace("返回对话")
+finishWorkspacePreview({
+  path: "文档/说明.txt",
+  kind: "text",
+  content: "过期结果"
+})
+await tick()
+assert.deepEqual(breadcrumbs(), ["主工作区", "文档"])
+assert.equal(workspaceView.state.workspacePreview, null)
+assert.notEqual(chatPane.style.display, "none", "返回对话时恢复同一个聊天区")
+assert.equal(workspaceView.state.draft, "保留聊天草稿")
+await clickWorkspace("文档/说明.txt")
+await clickWorkspace("资料")
+await clickWorkspace("D:/archive")
+assert.deepEqual(breadcrumbs(), ["归档工作区"])
+await clickWorkspace("备份.txt")
+finishWorkspacePreview({
+  path: "文档/说明.txt",
+  kind: "text",
+  content: "过期结果"
+})
+await tick()
+assert.equal(workspaceView.state.workspacePreview.path, "备份.txt")
+await clickWorkspace("文档/笔记/内容.txt")
+assert.deepEqual(breadcrumbs(), ["主工作区", "文档", "笔记", "内容.txt"])
+assert.ok(workspaceButton("备份.txt"), "切换工作区不折叠其他分类")
+await clickWorkspace("项目")
+assert.equal(workspaceButton("文档/笔记/内容.txt"), undefined)
+await clickWorkspace("笔记", pathBar())
+assert.ok(workspaceButton("文档/笔记/内容.txt"), "面包屑能重开被折叠的祖先")
+await clickWorkspace("打开本地工作区")
+assert.deepEqual(breadcrumbs(), [])
+assert.equal(workspaceView.state.workspacePreview, null)
+assert.deepEqual(workspaceView.errors, [])
+workspaceView.unmount()
+
 console.log(
-  "助手界面验证通过：流式恢复、历史竞态、Provider / 本地来源、停止、监听清理、JSON 写入回读、去重和取消保护"
+  "助手界面验证通过：流式恢复、历史竞态、Provider / 本地来源、工作区目录树与预览、停止、监听清理、JSON 写入回读、去重和取消保护"
 )

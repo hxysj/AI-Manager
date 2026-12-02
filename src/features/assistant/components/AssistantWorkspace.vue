@@ -84,116 +84,152 @@
       </div>
     </form>
 
-    <template v-for="[category, items] in groups" :key="category">
-      <details
-        class="workspace-category"
-        :open="items.some((item) => item.id === activeId)"
+    <section
+      v-for="[category, items] in groups"
+      :key="category"
+      class="workspace-category"
+    >
+      <button
+        class="workspace-control workspace-category-label"
+        type="button"
+        :aria-expanded="expandedCategories.has(category)"
+        @click="
+          expandedCategories.has(category)
+            ? expandedCategories.delete(category)
+            : expandedCategories.add(category)
+        "
       >
-        <summary class="workspace-category-label">{{ category }}</summary>
+        <ChevronRight
+          :size="13"
+          class="workspace-chevron"
+          :class="{
+            'workspace-chevron-open': expandedCategories.has(category)
+          }"
+          aria-hidden="true"
+        />
+        {{ category }}
+      </button>
+      <template v-if="expandedCategories.has(category)">
         <div v-for="item in items" :key="item.id" class="workspace-branch">
           <button
             class="workspace-control workspace-entry"
             type="button"
-            :aria-expanded="item.id === activeId"
+            :class="{ 'workspace-entry-current': item.id === activeId }"
+            :aria-expanded="expanded.has(folderKey(item.id, ''))"
             :disabled="saving"
             :title="item.path || item.name"
-            @click="selectWorkspace(item.id)"
+            @click="toggleFolder(item.id, '')"
           >
-            <FolderOpen v-if="item.id === activeId" :size="15" />
-            <Folder v-else :size="15" />
-            <span>{{ item.name }}</span>
+            <ChevronRight
+              :size="13"
+              class="workspace-chevron"
+              :class="{
+                'workspace-chevron-open': expanded.has(folderKey(item.id, ''))
+              }"
+              aria-hidden="true"
+            />
+            <FolderOpen
+              v-if="expanded.has(folderKey(item.id, ''))"
+              :size="15"
+              aria-hidden="true"
+            />
+            <Folder v-else :size="15" aria-hidden="true" />
+            <span class="workspace-entry-name">{{ item.name }}</span>
           </button>
-          <div v-if="item.id === activeId" class="workspace-files">
-            <div class="workspace-toolbar">
-              <div class="workspace-location">
-                <FolderOpen :size="18" aria-hidden="true" />
-                <span :title="localPath">{{ path || "工作区根目录" }}</span>
-              </div>
-              <div class="workspace-actions">
-                <button
-                  class="workspace-control"
-                  type="button"
-                  :disabled="!path || loading"
-                  @click="load(path.split('/').slice(0, -1).join('/'))"
-                >
-                  <ArrowUp :size="15" aria-hidden="true" />上一级
-                </button>
-                <button
-                  class="workspace-control"
-                  type="button"
-                  :disabled="loading"
-                  @click="load(path)"
-                >
-                  <RefreshCw :size="15" aria-hidden="true" />刷新
-                </button>
-                <button
-                  class="workspace-control"
-                  type="button"
-                  :disabled="!localPath"
-                  @click="openDirectory"
-                >
-                  <ExternalLink :size="15" aria-hidden="true" />在资源管理器打开
-                </button>
-              </div>
-            </div>
-
-            <div class="workspace-file-list" aria-label="文件列表">
-              <p v-if="!entries.length" class="workspace-placeholder">
-                {{ loading ? "正在读取目录…" : "这个目录没有文件。" }}
-              </p>
+          <div
+            v-if="expanded.has(folderKey(item.id, ''))"
+            class="workspace-files"
+            aria-label="文件列表"
+          >
+            <template v-for="row in visibleFolders.get(item.id)" :key="row.key">
               <button
-                v-for="entry in entries"
-                :key="entry.path"
+                v-if="row.kind === 'entry'"
                 class="workspace-control workspace-entry"
                 type="button"
-                :aria-pressed="
-                  entry.directory ? undefined : entry.path === selected
+                :style="{ paddingInlineStart: `${9 + row.depth * 15}px` }"
+                :aria-expanded="row.directory ? row.open : undefined"
+                :aria-current="
+                  row.directory &&
+                  item.id === activeId &&
+                  row.path === selectedFolder &&
+                  !selectedFile
+                    ? 'location'
+                    : undefined
                 "
+                :aria-pressed="
+                  row.directory
+                    ? undefined
+                    : item.id === activeId && row.path === selectedFile
+                "
+                :disabled="saving"
+                :title="row.path"
                 @click="
-                  entry.directory ? load(entry.path) : previewFile(entry.path)
+                  row.directory
+                    ? toggleFolder(item.id, row.path)
+                    : openFile(item.id, row.path)
                 "
               >
-                <component
-                  :is="entry.directory ? Folder : FileText"
-                  :size="16"
-                  aria-hidden="true"
-                />
-                <span :title="entry.name">{{ entry.name }}</span>
                 <ChevronRight
-                  v-if="entry.directory"
-                  :size="14"
+                  v-if="row.directory"
+                  :size="13"
+                  class="workspace-chevron"
+                  :class="{ 'workspace-chevron-open': row.open }"
                   aria-hidden="true"
                 />
+                <span v-else class="workspace-chevron" aria-hidden="true" />
+                <component
+                  :is="
+                    row.directory ? (row.open ? FolderOpen : Folder) : FileText
+                  "
+                  :size="15"
+                  aria-hidden="true"
+                />
+                <span class="workspace-entry-name">{{ row.name }}</span>
               </button>
               <button
-                v-if="nextOffset !== null"
-                class="workspace-control"
+                v-else-if="row.kind === 'more' || row.kind === 'error'"
+                class="workspace-control workspace-tree-action"
                 type="button"
-                :disabled="loading"
-                @click="load(path, nextOffset)"
+                :style="{ marginInlineStart: `${9 + row.depth * 15}px` }"
+                :title="row.error"
+                @click="loadFolder(item.id, row.path, row.offset)"
               >
-                加载更多
+                {{ row.kind === "more" ? "加载更多" : "读取失败，重试" }}
               </button>
-            </div>
+              <p
+                v-else
+                class="workspace-placeholder"
+                :style="{ paddingInlineStart: `${9 + row.depth * 15}px` }"
+                role="status"
+              >
+                {{ row.kind === "loading" ? "正在读取目录…" : "空目录" }}
+              </p>
+            </template>
           </div>
         </div>
-      </details>
-    </template>
+      </template>
+    </section>
     <p v-if="error" class="workspace-error" role="alert">{{ error }}</p>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, useId, watch } from "vue"
 import {
-  ArrowUp,
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  useId,
+  watch
+} from "vue"
+import {
   ChevronRight,
-  ExternalLink,
   FileText,
   Folder,
   FolderOpen,
-  FolderPlus,
-  RefreshCw
+  FolderPlus
 } from "lucide-vue-next"
 import { assistantApi, systemApi } from "@/api"
 
@@ -202,7 +238,7 @@ const props = defineProps({
   revision: { type: String, default: "" },
   catalog: { type: Object, default: null }
 })
-const emit = defineEmits(["change-catalog", "preview"])
+const emit = defineEmits(["change-catalog", "navigate", "preview"])
 const activeId = computed(() => props.catalog?.activeId || "")
 const activeWorkspace = computed(() =>
   props.catalog?.workspaces.find((item) => item.id === activeId.value)
@@ -226,57 +262,144 @@ const groups = computed(() => {
 const categoryListId = `workspace-categories-${useId()}`
 const editor = ref(null)
 const saving = ref(false)
-const path = ref("")
-const localPath = ref("")
-const entries = ref([])
-const nextOffset = ref(null)
-const selected = ref("")
 const error = ref("")
-const loading = ref(false)
-let listRequest = 0
+const selectedFolder = ref("")
+const selectedFile = ref("")
+const expandedCategories = reactive(new Set())
+const expanded = reactive(new Set())
+const folders = reactive(new Map())
 let previewRequest = 0
+let disposed = false
 
-// 只应用最后一次目录和文件请求，快速切换时保留当前选择。
-async function load(directory = "", offset = 0) {
-  const request = ++listRequest
-  loading.value = true
-  error.value = ""
-  try {
-    const result = await assistantApi.workspaceFiles(
-      directory,
-      offset,
-      activeId.value
-    )
-    if (request !== listRequest) return
-    if (path.value !== directory) {
-      ++previewRequest
-      selected.value = ""
+function folderKey(workspaceId, path) {
+  return `${workspaceId}:${path}`
+}
+
+// 展开状态与请求结果按工作区和路径分别保存，浏览其他分支时保留已展开目录。
+const visibleFolders = computed(() => {
+  const result = new Map()
+  for (const workspace of props.catalog?.workspaces || []) {
+    const rows = []
+    const visit = (path, depth) => {
+      const key = folderKey(workspace.id, path)
+      if (!expanded.has(key)) return
+      const folder = folders.get(key)
+      for (const entry of folder?.entries || []) {
+        const entryKey = folderKey(workspace.id, entry.path)
+        rows.push({
+          ...entry,
+          key: `entry:${entryKey}`,
+          kind: "entry",
+          open: expanded.has(entryKey),
+          depth
+        })
+        if (entry.directory) visit(entry.path, depth + 1)
+      }
+      let kind = ""
+      if (!folder || folder.loading) kind = "loading"
+      else if (folder.error) kind = "error"
+      else if (folder.nextOffset !== null) kind = "more"
+      else if (!folder.entries.length) kind = "empty"
+      if (kind) {
+        rows.push({
+          key: `status:${key}`,
+          kind,
+          path,
+          depth,
+          offset:
+            kind === "more"
+              ? folder.nextOffset
+              : (folder?.requestedOffset ?? 0),
+          error: folder?.error
+        })
+      }
     }
-    path.value = result.path
-    localPath.value = result.localPath
-    entries.value = offset
-      ? [...entries.value, ...result.entries]
+    visit("", 1)
+    result.set(workspace.id, rows)
+  }
+  return result
+})
+
+async function loadFolder(workspaceId, path, offset = 0) {
+  const key = folderKey(workspaceId, path)
+  const previous = folders.get(key)
+  const folder = reactive({
+    entries: previous?.entries || [],
+    nextOffset: previous?.nextOffset ?? null,
+    localPath: previous?.localPath || "",
+    requestedOffset: offset,
+    loading: true,
+    error: ""
+  })
+  folders.set(key, folder)
+  try {
+    const result = await assistantApi.workspaceFiles(path, offset, workspaceId)
+    if (folders.get(key) !== folder || disposed) return
+    folder.entries = offset
+      ? [...folder.entries, ...result.entries]
       : result.entries
-    nextOffset.value = result.nextOffset
+    folder.localPath = result.localPath
+    folder.nextOffset = result.nextOffset
   } catch (cause) {
-    if (request === listRequest) error.value = cause.message || String(cause)
+    folder.error = cause.message || String(cause)
   } finally {
-    if (request === listRequest) loading.value = false
+    folder.loading = false
   }
 }
 
-async function previewFile(file) {
+async function openFolder(path, workspaceId = activeId.value) {
+  if (workspaceId !== activeId.value && !(await selectWorkspace(workspaceId)))
+    return
+  if (disposed || workspaceId !== activeId.value) return
+  expandedCategories.add(activeWorkspace.value.category || "未分类")
+  selectedFolder.value = path
+  closePreview()
+  const parts = path ? path.split("/") : []
+  for (let index = 0; index <= parts.length; index++) {
+    const ancestor = parts.slice(0, index).join("/")
+    const key = folderKey(workspaceId, ancestor)
+    expanded.add(key)
+    if (!folders.has(key)) loadFolder(workspaceId, ancestor)
+  }
+}
+
+function toggleFolder(workspaceId, path) {
+  const key = folderKey(workspaceId, path)
+  if (expanded.has(key)) {
+    expanded.delete(key)
+    return
+  }
+  return openFolder(path, workspaceId)
+}
+
+async function openFile(workspaceId, path) {
+  if (workspaceId !== activeId.value && !(await selectWorkspace(workspaceId)))
+    return
+  if (disposed || workspaceId !== activeId.value) return
+  selectedFolder.value = path.split("/").slice(0, -1).join("/")
+  selectedFile.value = path
+  emit("navigate", { workspaceId, path })
+  await previewFile(workspaceId, path)
+}
+
+function closePreview() {
+  // 切换路径或返回对话时忽略尚未返回的文件预览。
+  ++previewRequest
+  selectedFile.value = ""
+  emit("preview", null)
+  emit("navigate", { workspaceId: activeId.value, path: selectedFolder.value })
+}
+
+async function previewFile(workspaceId, path) {
   const request = ++previewRequest
-  selected.value = file
-  emit("preview", { path: file, kind: "loading" })
-  error.value = ""
+  emit("preview", { path, kind: "loading" })
   try {
-    const result = await assistantApi.workspacePreview(file, activeId.value)
+    const result = await assistantApi.workspacePreview(path, workspaceId)
     if (request === previewRequest) emit("preview", result)
   } catch (cause) {
     if (request === previewRequest)
       emit("preview", {
-        path: file,
+        path,
         kind: "error",
         message: cause.message || String(cause)
       })
@@ -285,11 +408,31 @@ async function previewFile(file) {
 
 async function openDirectory() {
   try {
-    await systemApi.openPath({ path: localPath.value })
+    const id = activeId.value
+    const path = selectedFolder.value
+    const key = folderKey(id, path)
+    if (!folders.get(key)?.localPath) await loadFolder(id, path)
+    if (disposed || id !== activeId.value || path !== selectedFolder.value)
+      return
+    const folder = folders.get(key)
+    if (folder.localPath) await systemApi.openPath({ path: folder.localPath })
+    else error.value = folder.error
   } catch (cause) {
     error.value = cause.message || String(cause)
   }
 }
+
+async function refresh() {
+  const workspaceId = activeId.value
+  if (!workspaceId) return
+  const path = selectedFolder.value
+  const file = selectedFile.value
+  const request = previewRequest
+  await loadFolder(workspaceId, path)
+  if (file && request === previewRequest) await previewFile(workspaceId, file)
+}
+
+defineExpose({ openFolder, openDirectory, refresh, closePreview })
 
 // 目录选择和注册分开，保存前可以填写显示名称和分类。
 async function chooseDirectory() {
@@ -320,10 +463,14 @@ async function changeCatalog(action) {
   saving.value = true
   error.value = ""
   try {
-    emit("change-catalog", await action())
+    const result = await action()
+    if (disposed) return false
+    emit("change-catalog", result)
     editor.value = null
+    return true
   } catch (cause) {
     error.value = cause.message || String(cause)
+    return false
   } finally {
     saving.value = false
   }
@@ -337,9 +484,11 @@ function saveWorkspace() {
   )
 }
 
-function selectWorkspace(id) {
-  if (id === activeId.value) return
-  return changeCatalog(() => assistantApi.selectWorkspace(id))
+async function selectWorkspace(id) {
+  if (saving.value) return false
+  const selected = await changeCatalog(() => assistantApi.selectWorkspace(id))
+  await nextTick()
+  return selected
 }
 
 function removeWorkspace() {
@@ -351,7 +500,7 @@ onMounted(async () => {
   if (props.catalog) return
   try {
     const catalog = await assistantApi.workspaceCatalog()
-    if (!props.catalog) emit("change-catalog", catalog)
+    if (!disposed && !props.catalog) emit("change-catalog", catalog)
   } catch (cause) {
     error.value = cause.message || String(cause)
   }
@@ -359,33 +508,31 @@ onMounted(async () => {
 watch(
   activeId,
   (id) => {
-    ++listRequest
-    ++previewRequest
-    path.value = ""
-    localPath.value = ""
-    entries.value = []
-    nextOffset.value = null
-    selected.value = ""
-    emit("preview", null)
-    if (id) load()
+    if (id) openFolder("", id)
+    else {
+      ++previewRequest
+      emit("preview", null)
+      emit("navigate", null)
+    }
   },
   { immediate: true }
 )
 watch(
-  () => props.revision,
-  async () => {
-    if (props.busy || !activeId.value) return
-    await load(path.value)
-    if (
-      selected.value &&
-      entries.value.some((entry) => entry.path === selected.value)
-    ) {
-      await previewFile(selected.value)
-    } else {
-      selected.value = ""
-    }
+  () => activeWorkspace.value?.category,
+  (category) => {
+    if (activeWorkspace.value) expandedCategories.add(category || "未分类")
   }
 )
+watch(
+  () => props.revision,
+  () => {
+    if (!props.busy) refresh()
+  }
+)
+onBeforeUnmount(() => {
+  disposed = true
+  ++previewRequest
+})
 </script>
 
 <style scoped lang="less">
@@ -404,13 +551,17 @@ watch(
 
   .workspace-category {
     .workspace-category-label {
+      width: 100%;
+      min-height: 26px;
+      padding-block: 3px;
+      border-color: transparent;
       color: var(--color-text-muted);
       font-size: var(--font-size-sm);
-      cursor: pointer;
+      text-align: start;
     }
 
     .workspace-branch {
-      margin-top: 4px;
+      margin-inline-start: 8px;
 
       .workspace-entry {
         width: 100%;
@@ -420,28 +571,49 @@ watch(
         text-align: start;
         overflow-wrap: anywhere;
 
-        &[aria-expanded="true"],
+        &.workspace-entry-current,
+        &[aria-current="location"],
         &[aria-pressed="true"] {
           background: var(--color-primary-soft);
           color: var(--color-primary);
         }
+
+        .workspace-entry-name {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
       }
 
       .workspace-files {
-        padding: 4px 0 6px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 2px 0 4px;
 
-        .workspace-file-list {
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
+        .workspace-placeholder {
+          margin: 5px 0;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-sm);
+        }
 
-          .workspace-placeholder {
-            margin: 6px 0;
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-          }
+        .workspace-tree-action {
+          align-self: flex-start;
+          min-height: 25px;
+          padding-block: 2px;
+          border-color: transparent;
+          color: var(--color-primary);
         }
       }
+    }
+  }
+
+  .workspace-chevron {
+    width: 13px;
+    flex: none;
+
+    &.workspace-chevron-open {
+      transform: rotate(90deg);
     }
   }
 
@@ -473,7 +645,6 @@ watch(
     }
   }
 
-  .workspace-toolbar,
   .workspace-picker {
     display: flex;
     align-items: center;
@@ -521,27 +692,9 @@ watch(
     }
   }
 
-  .workspace-toolbar {
-    flex-wrap: wrap;
-
-    .workspace-location,
-    .workspace-actions {
-      display: flex;
-      min-width: 0;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .workspace-location {
-      overflow-wrap: anywhere;
-    }
-  }
-
   .workspace-error {
     margin: 0;
     color: var(--color-danger);
   }
-
 }
 </style>

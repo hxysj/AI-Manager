@@ -25,6 +25,10 @@ export const assistantApi = {
     request("assistant:workspace-list", { path, offset, workspaceId }),
   workspacePreview: (path, workspaceId) =>
     request("assistant:workspace-preview", { path, workspaceId }),
+  rewriteWorkspaceSelection: (payload) =>
+    request("assistant:workspace-rewrite", payload),
+  replaceWorkspaceSelection: (payload) =>
+    request("assistant:workspace-replace-selection", payload),
   attachWorkspaceFiles: (paths, workspaceId) =>
     request("assistant:workspace-attach", { paths, workspaceId }),
   send: (payload) => request("assistant:send", payload),

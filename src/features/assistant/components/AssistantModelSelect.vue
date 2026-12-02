@@ -10,7 +10,11 @@
       class="assistant-model-field"
       aria-label="当前模型"
       placeholder="选择 Provider 和模型"
-      :popper-class="compact ? 'assistant-model-compact-popper' : ''"
+      :popper-class="
+        compact
+          ? 'assistant-model-menu assistant-model-compact-popper'
+          : 'assistant-model-menu'
+      "
       :popper-style="compact ? { maxWidth: 'calc(100vw - 24px)' } : undefined"
       :placement="compact ? 'bottom-end' : 'top-end'"
       :fallback-placements="
@@ -253,5 +257,30 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+</style>
+
+<style lang="less">
+// 下拉层挂载在组件外，仅调整助手的模型列表。
+.assistant-model-menu {
+  .el-select-group__wrap {
+    padding: 3px 0;
+
+    & + .el-select-group__wrap {
+      margin-top: 4px;
+      padding-top: 7px;
+      border-top: 1px solid var(--color-line);
+    }
+
+    .el-select-group__title {
+      margin: 0 6px 3px;
+      padding: 0 10px;
+      border-left: 2px solid var(--color-line-strong);
+      border-radius: 4px;
+      background: var(--color-panel-soft);
+      color: var(--color-text);
+      line-height: 24px;
+    }
+  }
 }
 </style>

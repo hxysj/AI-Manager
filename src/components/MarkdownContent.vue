@@ -4,19 +4,106 @@
 
 <script setup>
 import { computed } from "vue"
-import { micromark } from "micromark"
+import { compile, micromark, parse, postprocess, preprocess } from "micromark"
 import { gfm, gfmHtml } from "micromark-extension-gfm"
 import { systemApi } from "@/api"
 import { createMessage } from "@/utils/message"
 
-const props = defineProps({ text: { type: String, default: "" } })
+const props = defineProps({
+  text: { type: String, default: "" },
+  sourceRanges: Boolean
+})
 // 保持解析器默认的 HTML 转义和危险协议过滤，流式文本也走同一渲染路径。
-const html = computed(() =>
-  micromark(props.text, {
-    extensions: [gfm()],
-    htmlExtensions: [gfmHtml()]
+const html = computed(() => {
+  const options = { extensions: [gfm()], htmlExtensions: [gfmHtml()] }
+  if (!props.sourceRanges) return micromark(props.text, options)
+
+  // 只为实际显示的文本标记源码偏移，不进入链接地址、图片替代文本和代码围栏参数。
+  const hidden = new Set([
+    "definition",
+    "resource",
+    "reference",
+    "image",
+    "codeFencedFence",
+    "gfmFootnoteCall"
+  ])
+  const textTokens = new Set([
+    "data",
+    "characterEscape",
+    "characterReference",
+    "codeTextData",
+    "codeFlowValue",
+    "autolink",
+    "literalAutolinkEmail",
+    "literalAutolinkHttp",
+    "literalAutolinkWww",
+    "htmlFlowData",
+    "htmlTextData"
+  ])
+  const inline = new Set([
+    "emphasis",
+    "strong",
+    "strikethrough",
+    "link",
+    "codeText"
+  ])
+  const events = postprocess(
+    parse(options)
+      .document()
+      .write(preprocess()(props.text, undefined, true))
+  )
+  const positioned = []
+  let excluded = 0
+  let inText = false
+  for (const event of events) {
+    const [phase, token, context] = event
+    if (phase === "enter" && hidden.has(token.type)) excluded++
+    if (!excluded && (inline.has(token.type) || textTokens.has(token.type))) {
+      const isInline = inline.has(token.type)
+      if (phase === "enter" && !inText) {
+        positioned.push([
+          "enter",
+          { ...token, type: isInline ? "sourceInline" : "sourceText" },
+          context
+        ])
+        if (!isInline) inText = token
+      } else if (phase === "exit" && (isInline || inText === token)) {
+        positioned.push(event, [
+          "exit",
+          { ...token, type: isInline ? "sourceInline" : "sourceText" },
+          context
+        ])
+        if (!isInline) inText = false
+        continue
+      }
+    }
+    positioned.push(event)
+    if (phase === "exit" && hidden.has(token.type)) excluded--
+  }
+  options.htmlExtensions.push({
+    enter: {
+      sourceText(token) {
+        this.raw(
+          `<span data-source-start="${token.start.offset}" data-source-end="${token.end.offset}">`
+        )
+      },
+      sourceInline(token) {
+        this.raw(
+          `<span data-inline-start="${token.start.offset}" data-inline-end="${token.end.offset}">`
+        )
+      }
+    },
+    exit: {
+      sourceText() {
+        this.raw("</span>")
+      },
+      sourceInline() {
+        this.raw("</span>")
+      }
+    }
   })
-)
+  return compile(options)(positioned)
+})
 async function openLink(event) {
   const link = event.target.closest?.("a")
   if (!link) return

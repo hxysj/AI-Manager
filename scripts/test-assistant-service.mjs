@@ -436,12 +436,20 @@ try {
   const thread = await rpc("create-thread")
   assert.ok(thread.id)
   const params = turn(thread.id, "让桌宠读书")
-  params.selectedSkill = {
-    id: "weekly",
-    name: "软件周报",
-    source: "software",
-    content: "按选中的软件 Skill 整理结果。"
-  }
+  params.selectedSkills = [
+    {
+      id: "weekly",
+      name: "软件周报",
+      source: "software",
+      content: "先梳理软件周报。"
+    },
+    {
+      id: "format",
+      name: "助手格式",
+      source: "assistant",
+      instructions: "再应用助手的输出格式。"
+    }
+  ]
   plans.push(
     {
       type: "tool",
@@ -487,9 +495,10 @@ try {
       (tool) => tool.name === "assistant_workspace_files"
     )
   )
-  assert.ok(
-    JSON.stringify(requests[0].payload).includes(params.selectedSkill.content)
-  )
+  const requestText = JSON.stringify(requests[0].payload)
+  const firstSkill = requestText.indexOf(params.selectedSkills[0].content)
+  const secondSkill = requestText.indexOf(params.selectedSkills[1].instructions)
+  assert.ok(firstSkill >= 0 && secondSkill > firstSkill)
   for (const tool of Object.values(modules))
     assert.ok(
       requests[0].payload.tools.some((item) => item.name === tool.id),
@@ -1069,6 +1078,26 @@ try {
   await rpc("delete-thread", { threadId: autoThread.id })
   await rpc("delete-thread", { threadId: other.id })
   assert.equal((await rpc("threads")).total, 1)
+  // 选区改写复用模型配置，但不触发工具或写入聊天历史。
+  const beforeRewrite = await rpc("messages", { threadId: thread.id })
+  for (const api of ["responses", "messages", "chat"]) {
+    plans.push({ text: "简洁的段落。" })
+    const result = await rpc("rewrite", {
+      ...turn(thread.id, ""),
+      api,
+      text: "这是修改前的内容。",
+      instruction: "简短一些",
+      format: "markdown"
+    })
+    assert.equal(result.text, "简洁的段落。")
+    const { payload } = requests.at(-1)
+    assert.ok(!payload.tools?.length)
+    assert.ok(JSON.stringify(payload).includes("这是修改前的内容。"))
+  }
+  assert.deepEqual(
+    await rpc("messages", { threadId: thread.id }),
+    beforeRewrite
+  )
   console.log(
     "Mastra 后台验证通过：三协议工具循环、安装目录隔离、流式回复、自动/手动压缩、摘要失败保留、重启恢复、跨会话公共记忆、停用注入和编辑冲突、取消与错误"
   )

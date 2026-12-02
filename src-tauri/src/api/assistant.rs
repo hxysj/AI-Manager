@@ -278,6 +278,34 @@ impl AssistantService {
                 })
                     .await.map_err(|cause| ManagerError::System(cause.to_string()))?
             }
+            "workspace-replace-selection" => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    let scope = workspace::scope(&context.paths, payload["workspaceId"].as_str())?;
+                    workspace::replace_selection(&scope, &payload)
+                }).await.map_err(|cause| ManagerError::System(cause.to_string()))?
+            }
+            "workspace-rewrite" => {
+                let text = payload["text"].as_str()
+                    .filter(|text| !text.trim().is_empty() && text.chars().count() <= 12_000)
+                    .ok_or_else(|| ManagerError::System("请选择 12000 字以内的文本".into()))?;
+                let instruction = payload["instruction"].as_str().map(str::trim)
+                    .filter(|text| !text.is_empty() && text.chars().count() <= 2_000)
+                    .ok_or_else(|| ManagerError::System("请输入 2000 字以内的改写要求".into()))?;
+                if !context.settings.enabled || context.settings.target_id.is_empty() || context.settings.model.is_empty() {
+                    return Err(ManagerError::System("请启用应用助手并选择模型".into()));
+                }
+                let target = proxy::prepare_assistant_target(
+                    &context.paths, &context.cli_targets, &context.settings, &context.local_models,
+                ).await?;
+                let api = target.info["api"].clone();
+                let proxy = LlmProxy::start_assistant(context.paths.clone(), target).await?;
+                // 只将选区交给模型，预览请求不会获得会话或文件工具。
+                self.rpc(&app, &context, "rewrite", json!({
+                    "text": text, "instruction": instruction,
+                    "format": payload["format"].as_str().unwrap_or("").chars().take(24).collect::<String>(),
+                    "model": context.settings.model, "baseURL": proxy.base_url, "token": proxy.token, "api": api,
+                })).await
+            }
             "workspace-attach" => {
                 tauri::async_runtime::spawn_blocking(move || {
                     let scope = workspace::scope(&context.paths, payload["workspaceId"].as_str())?;
@@ -420,16 +448,20 @@ impl AssistantService {
                 let reply_at_pet = if desktop {
                     app.state::<crate::core::state::AppState>().show_assistant_reply(&app, true).await?
                 } else { false };
-                let selected_skill = if let Some(id) = payload["softwareSkillId"].as_str() {
-                    let snapshot = app.state::<crate::core::state::AppState>().state_snapshot().await;
-                    let mut skill = skill_library::read(&context, &snapshot, "software", id, &Value::Null)?;
-                    skill["source"] = json!("software");
-                    Some(skill)
-                } else if let Some(id) = payload["skillId"].as_str() {
-                    Some(skill_library::read(&context, &Value::Null, "assistant", id, &Value::Null)?)
-                } else {
-                    None
-                };
+                let mut selected_skills = Vec::new();
+                if !compress {
+                    let references = skill_references(&payload)?;
+                    let snapshot = if references.iter().any(|(source, _)| *source == "software") {
+                        app.state::<crate::core::state::AppState>().state_snapshot().await
+                    } else {
+                        Value::Null
+                    };
+                    for (source, id) in references {
+                        let mut skill = skill_library::read(&context, &snapshot, source, id, &Value::Null)?;
+                        skill["source"] = json!(source);
+                        selected_skills.push(skill);
+                    }
+                }
                 let run_id = uuid::Uuid::new_v4().to_string();
                 let cancel = CancellationToken::new();
                 let workspace_enabled = !compress
@@ -514,7 +546,7 @@ impl AssistantService {
                             "baseURL": proxy.base_url, "token": proxy.token, "api": api,
                             "surface": if desktop { "desktop" } else { "panel" },
                             "workspaceAvailable": workspace_enabled,
-                            "selectedSkill": selected_skill,
+                            "selectedSkills": selected_skills,
                             "workspaceEvidence": workspace_evidence,
                             "settings": settings
                         })).await
@@ -650,6 +682,34 @@ fn validate_thread_id(payload: &Value) -> Result<(), ManagerError> {
     uuid::Uuid::parse_str(payload["threadId"].as_str().unwrap_or(""))
         .map_err(|_| ManagerError::System("会话标识无效".into()))?;
     Ok(())
+}
+
+// 保留引用顺序，旧版调用中的单个 Skill 标识也走同一读取流程。
+fn skill_references(payload: &Value) -> Result<Vec<(&str, &str)>, ManagerError> {
+    if let Some(value) = payload.get("skills") {
+        let invalid = || ManagerError::System("Skill 引用格式无效".into());
+        let mut seen = std::collections::HashSet::new();
+        let mut references = Vec::new();
+        for item in value.as_array().ok_or_else(invalid)? {
+            let source = item["source"].as_str()
+                .filter(|source| matches!(*source, "assistant" | "software"))
+                .ok_or_else(invalid)?;
+            let id = item["id"].as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 200)
+                .ok_or_else(invalid)?;
+            if seen.insert((source, id)) {
+                references.push((source, id));
+            }
+        }
+        return Ok(references);
+    }
+    Ok(if let Some(id) = payload["softwareSkillId"].as_str() {
+        vec![("software", id)]
+    } else if let Some(id) = payload["skillId"].as_str() {
+        vec![("assistant", id)]
+    } else {
+        Vec::new()
+    })
 }
 
 async fn write_message(input: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), ManagerError> {

@@ -99,38 +99,90 @@
       </div>
     </header>
 
-    <div class="assistant-layout">
+    <div
+      class="assistant-layout"
+      :class="{ 'assistant-layout-with-workspace': workspaceOpen }"
+    >
       <aside v-if="workspaceOpen" class="assistant-workspace-sidebar">
         <AssistantWorkspace
+          ref="workspaceTree"
           :catalog="workspaceCatalog"
           :busy="busy"
           :revision="`${task.runId || ''}:${task.status || ''}`"
           @change-catalog="updateWorkspaceCatalog"
+          @navigate="workspaceLocation = $event"
           @preview="workspacePreview = $event"
         />
       </aside>
+      <header v-if="workspaceBreadcrumbs.length" class="assistant-path-bar">
+        <nav class="assistant-path" aria-label="工作区路径">
+          <ol class="assistant-path-list">
+            <li
+              v-for="(part, index) in workspaceBreadcrumbs"
+              :key="part.path"
+              class="assistant-path-item"
+            >
+              <ChevronRight v-if="index" :size="13" aria-hidden="true" />
+              <span
+                v-if="index === workspaceBreadcrumbs.length - 1"
+                :title="part.label"
+                aria-current="location"
+              >
+                {{ part.label }}
+              </span>
+              <button
+                v-else
+                class="assistant-path-link"
+                type="button"
+                :title="part.label"
+                @click="workspaceTree?.openFolder(part.path)"
+              >
+                {{ part.label }}
+              </button>
+            </li>
+          </ol>
+        </nav>
+        <div class="assistant-path-actions">
+          <button
+            class="assistant-icon-button"
+            type="button"
+            title="刷新当前位置"
+            aria-label="刷新当前位置"
+            @click="workspaceTree?.refresh()"
+          >
+            <RefreshCw :size="15" aria-hidden="true" />
+          </button>
+          <button
+            class="assistant-icon-button"
+            type="button"
+            title="在资源管理器打开目录"
+            aria-label="在资源管理器打开目录"
+            @click="workspaceTree?.openDirectory()"
+          >
+            <ExternalLink :size="15" aria-hidden="true" />
+          </button>
+          <button
+            v-if="workspacePreview"
+            class="assistant-button"
+            type="button"
+            @click="workspaceTree?.closePreview()"
+          >
+            返回对话
+          </button>
+        </div>
+      </header>
       <section
         v-if="workspacePreview"
         class="assistant-workspace assistant-preview"
         aria-label="文件预览"
       >
-        <header class="assistant-preview-header">
-          <span class="assistant-preview-path" :title="workspacePreview.path">{{
-            workspacePreview.path
-          }}</span>
-          <button
-            class="assistant-button"
-            type="button"
-            @click="workspacePreview = null"
-          >
-            返回对话
-          </button>
-        </header>
-        <pre
+        <AssistantWorkspacePreview
           v-if="workspacePreview.kind === 'text'"
-          class="assistant-preview-text"
-          >{{ workspacePreview.content }}</pre
-        >
+          :key="`${workspaceLocation.workspaceId}:${workspacePreview.path}`"
+          :file="workspacePreview"
+          :workspace-id="workspaceLocation.workspaceId"
+          @saved="workspacePreview = $event"
+        />
         <img
           v-else-if="workspacePreview.kind === 'image'"
           class="assistant-preview-image"
@@ -361,10 +413,12 @@
                 class="assistant-input assistant-input-mirror"
                 aria-hidden="true"
               >
-                {{ draft.slice(0, skillToken.start)
-                }}<span class="assistant-skill-tag">{{ skillToken.text }}</span
-                >{{ draft.slice(skillToken.start + skillToken.text.length)
-                }}{{ draft.endsWith("\n") ? "\u200b" : "" }}
+                <template v-for="(part, index) in composerParts" :key="index">
+                  <span v-if="part.skill" class="assistant-skill-tag">{{
+                    part.text
+                  }}</span
+                  ><template v-else>{{ part.text }}</template> </template
+                >{{ draft.endsWith("\n") ? "\u200b" : "" }}
               </div>
               <textarea
                 ref="composerInput"
@@ -390,9 +444,11 @@
                   !initialized || (!quickNoteMode && settings.enabled === false)
                 "
                 @input="updateSkillMention"
-                @compositionstart="composerComposing = true"
+                @beforeinput="handleComposerEdit"
+                @cut="expandComposerSelection"
+                @compositionstart="startComposerComposition"
                 @compositionend="finishComposerComposition"
-                @click="updateSkillMention"
+                @click="moveComposerCaret"
                 @keyup.left.right.home.end="updateSkillMention"
                 @blur="skillMention = null"
                 @scroll="syncComposerScroll"
@@ -672,6 +728,7 @@ import {
   ArrowUpRight,
   Brain,
   ChevronDown,
+  ChevronRight,
   Braces,
   Bot,
   Check,
@@ -685,6 +742,7 @@ import {
   Monitor,
   Paperclip,
   Plus,
+  RefreshCw,
   Send,
   Square,
   Settings,
@@ -705,6 +763,7 @@ import QuickNoteCapture from "@/features/quick-notes/components/QuickNoteCapture
 import AssistantCapabilities from "@/features/assistant/components/AssistantCapabilities.vue"
 import AssistantMemory from "@/features/assistant/components/AssistantMemory.vue"
 import AssistantWorkspace from "@/features/assistant/components/AssistantWorkspace.vue"
+import AssistantWorkspacePreview from "@/features/assistant/components/AssistantWorkspacePreview.vue"
 import { reasoningEffortLabels } from "@/constants/reasoning-efforts"
 
 const props = defineProps({
@@ -763,13 +822,34 @@ const historyOpen = ref(false)
 const capabilitiesOpen = ref(false)
 // 工作区供全部对话使用，显式指定的 Skill 随本次消息发送。
 const workspaceOpen = ref(false)
+const workspaceTree = ref(null)
 const workspacePreview = ref(null)
+const workspaceLocation = ref(null)
 const workspaceCatalog = ref(null)
 const activeWorkspace = computed(() =>
   workspaceCatalog.value?.workspaces.find(
     (item) => item.id === workspaceCatalog.value.activeId
   )
 )
+// 右侧路径以当前工作区为根，每一段保留可跳转的相对路径。
+const workspaceBreadcrumbs = computed(() => {
+  const location = workspaceLocation.value
+  const workspace = activeWorkspace.value
+  if (
+    !workspaceOpen.value ||
+    !location ||
+    workspace?.id !== location.workspaceId
+  )
+    return []
+  const parts = location.path ? location.path.split("/") : []
+  return [
+    { label: workspace.name, path: "" },
+    ...parts.map((label, index) => ({
+      label,
+      path: parts.slice(0, index + 1).join("/")
+    }))
+  ]
+})
 const activeAttachments = computed(() =>
   attachments.value.filter(
     (file) => file.workspaceId === (activeWorkspace.value?.id || "default")
@@ -785,7 +865,10 @@ function updateWorkspaceCatalog(catalog) {
 
 function toggleWorkspace() {
   workspaceOpen.value = !workspaceOpen.value
-  if (!workspaceOpen.value) workspacePreview.value = null
+  if (!workspaceOpen.value) {
+    workspacePreview.value = null
+    workspaceLocation.value = null
+  }
 }
 const softwareSkills = ref([])
 const builtinSkills = ref([])
@@ -806,20 +889,29 @@ const enabledSkills = computed(() => [
       key: `assistant:${skill.id}`
     }))
 ])
-const skillToken = ref(null)
-const selectedSkill = computed(() =>
-  enabledSkills.value.find((skill) => skill.key === skillToken.value?.key)
-)
-const draftMessage = computed(() => {
-  if (!selectedSkill.value) return draft.value
-  const { start, text } = skillToken.value
-  return draft.value.slice(0, start) + draft.value.slice(start + text.length)
+const skillTokens = ref([])
+const composerParts = computed(() => {
+  const parts = []
+  let end = 0
+  for (const token of skillTokens.value) {
+    parts.push({ text: draft.value.slice(end, token.start) })
+    parts.push({ text: token.text, skill: token.key })
+    end = token.start + token.text.length
+  }
+  parts.push({ text: draft.value.slice(end) })
+  return parts
 })
+const draftMessage = computed(() =>
+  composerParts.value
+    .filter((part) => !part.skill)
+    .map((part) => part.text)
+    .join("")
+)
 const composerInput = ref(null)
 const composerMirror = ref(null)
 const composerComposing = ref(false)
 const highlightSkill = computed(
-  () => selectedSkill.value && !composerComposing.value
+  () => skillTokens.value.length > 0 && !composerComposing.value
 )
 const skillOptions = ref(null)
 const skillOptionsId = `assistant-skill-options-${useId()}`
@@ -1235,6 +1327,14 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
   submitting.value = true
   errorMessage.value = ""
   try {
+    // 重复的引用保留在输入框中，同一个 Skill 在本轮只加载一次。
+    const skills = clearDraft
+      ? [...new Set(skillTokens.value.map((token) => token.key))].map((key) => {
+          const skill = enabledSkills.value.find((item) => item.key === key)
+          if (!skill) throw new Error("有 Skill 已不可用，请移除该引用后重试")
+          return { source: skill.source, id: skill.id }
+        })
+      : []
     const snapshot = await assistantApi.send({
       threadId: id,
       message,
@@ -1242,11 +1342,7 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
       ...(activeWorkspace.value
         ? { workspaceId: activeWorkspace.value.id }
         : {}),
-      ...(clearDraft && selectedSkill.value?.source === "software"
-        ? { softwareSkillId: selectedSkill.value.id }
-        : clearDraft && selectedSkill.value
-          ? { skillId: selectedSkill.value.id }
-          : {})
+      ...(skills.length ? { skills } : {})
     })
     if (disposed) return
     // 事件可能先于 IPC 回包到达，已有进度不能被最初的 thinking 快照覆盖。
@@ -1301,9 +1397,9 @@ function updateSkillMention(event) {
   const query = match[1].normalize("NFKC").toLocaleLowerCase()
   const start = end - match[0].length
   if (
-    selectedSkill.value &&
-    start < skillToken.value.start + skillToken.value.text.length &&
-    end > skillToken.value.start
+    skillTokens.value.some(
+      (token) => start < token.start + token.text.length && end > token.start
+    )
   ) {
     skillMention.value = null
     return
@@ -1317,21 +1413,31 @@ function updateSkillMention(event) {
   activeSkillIndex.value = 0
 }
 
-async function selectSkill(skill) {
+function selectSkill(skill) {
   const mention = activeMention.value
   if (!mention || !skill) return
-  let { start, end } = mention
-  const original = draftMessage.value
-  if (selectedSkill.value && skillToken.value.start < start) {
-    start -= skillToken.value.text.length
-    end -= skillToken.value.text.length
-  }
-  const text = `@${skill.name}`
-  if (original.length - (end - start) + text.length > 30000) return
-  // 发送仍使用独立的 Skill 标识。可见标签保留在输入光标所在的位置。
-  skillToken.value = null
-  draft.value = original.slice(0, start) + text + original.slice(end)
-  skillToken.value = { key: skill.key, start, text }
+  const { start, end } = mention
+  const text = `「@${skill.name}」`
+  if (draft.value.length - (end - start) + text.length > 30000) return
+  return replaceComposerText(start, end, text, skill.key)
+}
+
+// 替换明确的区间时，同时移除其中的旧标签并更新后续标签的位置。
+async function replaceComposerText(start, end, text = "", key) {
+  const shift = text.length - (end - start)
+  const tokens = skillTokens.value
+  skillTokens.value = []
+  draft.value = draft.value.slice(0, start) + text + draft.value.slice(end)
+  skillTokens.value = [
+    ...tokens.filter((token) => token.start + token.text.length <= start),
+    ...(key ? [{ key, start, text }] : []),
+    ...tokens
+      .filter((token) => token.start >= end)
+      .map((token) => ({
+        ...token,
+        start: token.start + shift
+      }))
+  ]
   skillMention.value = null
   await nextTick()
   composerInput.value?.focus()
@@ -1342,15 +1448,69 @@ async function selectSkill(skill) {
   syncComposerScroll()
 }
 
-async function removeSkill() {
-  if (!selectedSkill.value) return
-  const { start } = skillToken.value
-  const message = draftMessage.value
-  skillToken.value = null
-  draft.value = message
-  await nextTick()
-  composerInput.value?.focus()
-  composerInput.value?.setSelectionRange(start, start)
+function wholeSkillRange(start, end) {
+  for (const token of skillTokens.value) {
+    const tokenEnd = token.start + token.text.length
+    if (start < tokenEnd && end > token.start) {
+      start = Math.min(start, token.start)
+      end = Math.max(end, tokenEnd)
+    }
+  }
+  return [start, end]
+}
+
+function expandComposerSelection(event) {
+  const input = event.currentTarget
+  const [start, end] = wholeSkillRange(input.selectionStart, input.selectionEnd)
+  if (start !== input.selectionStart || end !== input.selectionEnd)
+    input.setSelectionRange(start, end, input.selectionDirection)
+}
+
+// 光标落在引用内部时移到附近的边界，避免把光标停在 Skill 名称中间。
+function moveComposerCaret(event) {
+  const input = event.currentTarget
+  if (!input.composing && input.selectionStart === input.selectionEnd) {
+    const cursor = input.selectionStart
+    const [start, end] = wholeSkillRange(cursor, cursor)
+    const edge = cursor - start < end - cursor ? start : end
+    if (start !== end) input.setSelectionRange(edge, edge)
+  }
+  updateSkillMention(event)
+}
+
+// 退格、向前删除及选区删改均按整块处理，beforeinput 也覆盖触屏输入。
+function deleteComposerSkills(event, backward, forward) {
+  const input = event.currentTarget
+  let { selectionStart: start, selectionEnd: end } = input
+  if (start === end) {
+    if (backward) start = Math.max(0, start - 1)
+    if (forward) end = Math.min(draft.value.length, end + 1)
+  }
+  const [first, last] = wholeSkillRange(start, end)
+  if (
+    !skillTokens.value.some(
+      (token) => first < token.start + token.text.length && last > token.start
+    )
+  )
+    return false
+  event.preventDefault()
+  replaceComposerText(first, last)
+  return true
+}
+
+function handleComposerEdit(event) {
+  if (event.isComposing || !skillTokens.value.length) return
+  if (event.inputType.startsWith("delete")) {
+    if (event.cancelable) {
+      deleteComposerSkills(
+        event,
+        event.inputType.endsWith("Backward"),
+        event.inputType.endsWith("Forward")
+      )
+    }
+  } else if (event.inputType.startsWith("insert")) {
+    expandComposerSelection(event)
+  }
 }
 
 // 高亮层与原生输入框使用同一排版和滚动位置，保留输入法和原生文本选区。
@@ -1366,12 +1526,19 @@ async function finishComposerComposition(event) {
   syncComposerScroll()
 }
 
-// 跟踪本次编辑的区间。正文前的编辑移动标签，修改标签本身则取消选用。
+function startComposerComposition(event) {
+  composerComposing.value = true
+  const input = event.currentTarget
+  const [start, end] = wholeSkillRange(input.selectionStart, input.selectionEnd)
+  if (start === input.selectionStart && end === input.selectionEnd) return
+  input.setSelectionRange(start, end, input.selectionDirection)
+}
+
+// 原生正文编辑发生在标签前时移动标签，整段草稿替换时清理旧引用。
 watch(
   draft,
   (text, previous) => {
-    const token = skillToken.value
-    if (!token) return
+    if (!skillTokens.value.length) return
     let start = 0
     let end = previous.length
     let nextEnd = text.length
@@ -1385,8 +1552,11 @@ watch(
       end -= 1
       nextEnd -= 1
     }
-    if (end <= token.start) token.start += nextEnd - end
-    else if (start < token.start + token.text.length) skillToken.value = null
+    skillTokens.value = skillTokens.value.flatMap((token) => {
+      if (end <= token.start)
+        return [{ ...token, start: token.start + nextEnd - end }]
+      return start >= token.start + token.text.length ? [token] : []
+    })
   },
   { flush: "sync" }
 )
@@ -1397,17 +1567,36 @@ watch(quickNoteMode, () => {
 
 function handleKeydown(event) {
   if (event.isComposing || event.currentTarget.composing) return
+  if (
+    skillTokens.value.length &&
+    ["Backspace", "Delete"].includes(event.key) &&
+    deleteComposerSkills(
+      event,
+      event.key === "Backspace",
+      event.key === "Delete"
+    )
+  )
+    return
   const input = event.currentTarget
-  if (selectedSkill.value && input.selectionStart === input.selectionEnd) {
+  if (
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    input.selectionStart === input.selectionEnd &&
+    ["ArrowLeft", "ArrowRight"].includes(event.key)
+  ) {
     const cursor = input.selectionStart
-    const { start, text } = skillToken.value
-    const end = start + text.length
-    if (
-      (event.key === "Backspace" && cursor > start && cursor <= end) ||
-      (event.key === "Delete" && cursor >= start && cursor < end)
-    ) {
+    const left = event.key === "ArrowLeft"
+    const [start, end] = wholeSkillRange(
+      left ? cursor - 1 : cursor,
+      left ? cursor : cursor + 1
+    )
+    const edge = left ? start : end
+    if (Math.abs(cursor - edge) > 1) {
       event.preventDefault()
-      removeSkill()
+      input.setSelectionRange(edge, edge)
+      skillMention.value = null
       return
     }
   }
@@ -1671,45 +1860,92 @@ onBeforeUnmount(() => {
     }
   }
   .assistant-layout {
-    display: flex;
+    display: grid;
     flex: 1;
     min-height: 0;
-    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    column-gap: 10px;
+
+    &.assistant-layout-with-workspace {
+      grid-template-columns: 250px minmax(0, 1fr);
+    }
 
     .assistant-workspace-sidebar {
       display: flex;
       min-width: 0;
       min-height: 0;
-      flex: 0 0 250px;
+      grid-column: 1;
+      grid-row: 1 / -1;
       flex-direction: column;
     }
 
-    .assistant-preview {
-      .assistant-preview-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 10px 14px;
-        border-bottom: 1px solid var(--color-line);
+    .assistant-path-bar {
+      display: flex;
+      min-width: 0;
+      grid-column: -2 / -1;
+      grid-row: 1;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      padding: 5px 10px;
+      border: 1px solid var(--color-line);
+      border-radius: 8px;
+      background: var(--color-panel);
 
-        .assistant-preview-path {
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
+      .assistant-path {
+        min-width: 0;
+        max-height: 76px;
+        overflow: auto;
+
+        .assistant-path-list {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 3px;
+          margin: 0;
+          padding: 0;
+          list-style: none;
+
+          .assistant-path-item {
+            display: flex;
+            min-width: 0;
+            max-width: 100%;
+            align-items: center;
+            gap: 3px;
+            font-size: var(--font-size-sm);
+            overflow-wrap: anywhere;
+
+            .assistant-path-link {
+              padding: 4px 3px;
+              border: 0;
+              border-radius: 4px;
+              background: transparent;
+              color: var(--color-text-muted);
+              text-align: start;
+              font: inherit;
+              overflow-wrap: anywhere;
+              cursor: pointer;
+
+              &:hover {
+                background: var(--color-panel-soft);
+                color: var(--color-primary);
+              }
+            }
+          }
         }
       }
 
-      .assistant-preview-text {
-        min-height: 0;
-        margin: 0;
-        padding: 16px;
-        overflow: auto;
-        font-family: monospace;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
+      .assistant-path-actions {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 5px;
       }
+    }
 
+    .assistant-preview {
       .assistant-preview-image {
         min-height: 0;
         width: 100%;
@@ -1723,11 +1959,12 @@ onBeforeUnmount(() => {
       }
     }
 
-    .assistant-workspace {
+    > .assistant-workspace {
       display: flex;
-      flex: 1;
       min-width: 0;
       min-height: 0;
+      grid-column: -2 / -1;
+      grid-row: 2;
       flex-direction: column;
       border: 1px solid var(--color-line);
       border-radius: 8px;

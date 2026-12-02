@@ -212,7 +212,7 @@ pub(super) fn execute(scope: &Scope, operation: &str, input: &Value) -> Result<V
                 if content.contains('\0') {
                     json!({"path":path,"kind":"unsupported"})
                 } else {
-                    json!({"path":path,"kind":"text","content":content})
+                    json!({"path":path,"kind":"text","revision":text_revision(&content),"content":content})
                 }
             } else {
                 json!({"path":path,"kind":"unsupported"})
@@ -289,6 +289,55 @@ pub(super) fn execute(scope: &Scope, operation: &str, input: &Value) -> Result<V
         }
         _ => Err(error("未知工作区操作")),
     }
+}
+
+fn text_revision(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+pub(super) fn replace_selection(scope: &Scope, input: &Value) -> Result<Value, ManagerError> {
+    let path = input["path"].as_str().unwrap_or("");
+    let target = scope.root.join(relative(path)?);
+    let original = String::from_utf8(files::read_bytes(&scope.root, path, TEXT_LIMIT)?)
+        .map_err(|_| error("只能修改 UTF-8 文本文件"))?;
+    if original.contains('\0') {
+        return Err(error("只能修改 UTF-8 文本文件"));
+    }
+    if input["revision"].as_str() != Some(text_revision(&original).as_str()) {
+        return Err(error("文件已经更新，请刷新预览后重新选择文本"));
+    }
+    let start = input["start"].as_u64().ok_or_else(|| error("选区无效"))?;
+    let end = input["end"].as_u64().filter(|end| *end > start)
+        .ok_or_else(|| error("选区无效"))?;
+    let replacement = input["replacement"].as_str()
+        .filter(|text| !text.contains('\0') && text.len() <= TEXT_LIMIT as usize)
+        .ok_or_else(|| error("改写内容无效"))?;
+
+    // 浏览器的选区以 UTF-16 为单位，写入时按 UTF-8 边界拼回原文。
+    let mut units = 0u64;
+    let mut from = None;
+    let mut to = None;
+    for (offset, character) in original.char_indices().chain(std::iter::once((original.len(), '\0'))) {
+        if units == start { from = Some(offset); }
+        if units == end {
+            to = Some(offset);
+            break;
+        }
+        units += character.len_utf16() as u64;
+    }
+    let (from, to) = from.zip(to).ok_or_else(|| error("选区无效，请重新选择文本"))?;
+    let replacement = if original.contains("\r\n") {
+        replacement.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        replacement.to_owned()
+    };
+    if original.len() - (to - from) + replacement.len() > TEXT_LIMIT as usize {
+        return Err(error("改写后的文件超过 1 MiB"));
+    }
+    let mut content = original.clone();
+    content.replace_range(from..to, &replacement);
+    files::write_text(&target, Some(&original), &content)?;
+    Ok(json!({"path":path,"kind":"text","revision":text_revision(&content),"content":content}))
 }
 
 pub(super) fn attach(scope: &Scope, input: &Value) -> Result<Value, ManagerError> {
@@ -387,6 +436,17 @@ mod tests {
         assert!(call("create", json!({"path":"记录/周报.md","content":"冲突"})).is_err());
         assert_eq!(call("list", json!({})).unwrap()["entries"][0]["name"], "记录");
         assert_eq!(call("preview", json!({"path":"记录/周报.md"})).unwrap()["content"], "第一行\n备份续传");
+        call("replace", json!({"path":"记录/周报.md","content":"甲📝要改\r\n尾"})).unwrap();
+        let preview = call("preview", json!({"path":"记录/周报.md"})).unwrap();
+        let request = json!({"path":"记录/周报.md","revision":preview["revision"],
+            "start":3,"end":5,"replacement":"新\n段"});
+        let mut split_character = request.clone();
+        split_character["start"] = json!(2);
+        assert!(replace_selection(&default, &split_character).is_err());
+        assert_eq!(replace_selection(&default, &request).unwrap()["content"], "甲📝新\r\n段\r\n尾");
+        assert!(replace_selection(&default, &request).is_err());
+        assert_eq!(call("preview", json!({"path":"记录/周报.md"})).unwrap()["content"], "甲📝新\r\n段\r\n尾");
+        call("replace", json!({"path":"记录/周报.md","content":"第一行\n备份续传"})).unwrap();
         assert_eq!(call("read", json!({"path":"记录/周报.md","startLine":2})).unwrap()["content"], "备份续传\n");
         let original = snapshot(&default).unwrap();
         call("replace", json!({"path":"记录/周报.md","content":"周报已更新"})).unwrap();
