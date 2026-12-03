@@ -265,6 +265,37 @@ impl AssistantService {
     ) -> Result<Value, ManagerError> {
         match action {
             "state" => Ok(self.state.lock().await.clone()),
+            "register-model" => {
+                use crate::core::{database, service_provider_store as store};
+                let model = payload["model"].as_str().unwrap_or("").trim();
+                let target = payload["targetId"].as_str().unwrap_or("");
+                if target.is_empty() || target == "local" || model.is_empty() || model.chars().count() > 200
+                    || model.chars().any(char::is_whitespace)
+                {
+                    return Err(ManagerError::System("请输入有效的自定义模型标识".into()));
+                }
+                if store::active(&context.paths)? {
+                    let mut connection = database::open(&context.paths)?;
+                    let transaction = connection.transaction()?;
+                    let provider_id = store::source_provider_id(&transaction, target)?;
+                    let provider = store::config(&transaction, &provider_id)?;
+                    if provider["enabled"] != 1 || !provider["deletedAt"].is_null() {
+                        return Err(ManagerError::System("服务商已停用或移除".into()));
+                    }
+                    // 回车确认的新模型进入共享目录，原有的模型启用状态继续生效。
+                    let id = store::save_model(&transaction, &provider_id, &json!(model))?;
+                    let enabled: i64 = transaction.query_row(
+                        "SELECT enabled FROM service_provider_models WHERE id=?1",
+                        [&id],
+                        |row| row.get(0),
+                    )?;
+                    if enabled != 1 {
+                        return Err(ManagerError::System("所选模型已在目录中停用".into()));
+                    }
+                    transaction.commit()?;
+                }
+                Ok(json!({"model":model}))
+            }
             "reasoning-options" => proxy::assistant_reasoning(
                 &context.paths,
                 payload["targetId"].as_str().unwrap_or(""),
@@ -414,12 +445,13 @@ impl AssistantService {
                 if !context.settings.enabled {
                     return Ok(json!({"threads": {"threads": [], "hasMore": false},
                         "state": self.state.lock().await.clone(), "settings": context.settings,
-                        "softwareSkills":software_skills,"builtinSkills":builtin_skills,"assistantWorkspaces":workspaces}));
+                        "softwareSkills":software_skills,"builtinSkills":builtin_skills,"assistantWorkspaces":workspaces,
+                        "tools":tools::catalog()}));
                 }
                 let threads = self.rpc(&app, &context, "threads", json!({})).await?;
                 Ok(json!({"threads": threads, "state": self.state.lock().await.clone(),
                     "settings": context.settings, "softwareSkills":software_skills,
-                    "builtinSkills":builtin_skills,"assistantWorkspaces":workspaces}))
+                    "builtinSkills":builtin_skills,"assistantWorkspaces":workspaces,"tools":tools::catalog()}))
             }
             "public-memory" | "save-public-memory" | "context" => {
                 let mut params = payload;
@@ -452,7 +484,7 @@ impl AssistantService {
                 if !context.settings.enabled {
                     return Err(ManagerError::System("应用助手已关闭，请在设置 → 功能扩展中启用".into()));
                 }
-                if !desktop {
+                if compress || (!desktop && !payload["threadId"].is_null()) {
                     validate_thread_id(&payload)?;
                 }
                 let message = payload["message"].as_str().unwrap_or("").trim().to_string();
@@ -492,23 +524,32 @@ impl AssistantService {
                 let workspace_enabled = !compress
                     && !context.settings.disabled_tools.iter().any(|id| id == "assistant_workspace_files");
                 let workspace_mode = !compress && !desktop && payload["workspaceMode"] == true;
-                let workspace = workspace_enabled.then(|| workspace::scope(
-                    &context.paths, if workspace_mode { None } else { payload["workspaceId"].as_str() },
+                let regenerate = !desktop && !compress && !payload["threadId"].is_null() && payload["regenerate"] == true;
+                let workspace = (workspace_enabled || workspace_mode).then(|| workspace::scope(
+                    &context.paths, payload["workspaceId"].as_str(),
                 )).transpose()?;
-                if workspace_mode && workspace.as_ref().zip(payload["workspaceId"].as_str())
-                    .is_some_and(|(active, selected)| active.id.as_str() != selected)
-                {
-                    return Err(ManagerError::System("当前工作区已切换，请确认左侧选中的工作区后重试".into()));
-                }
                 let workspace_name = workspace.as_ref().map(|scope| scope.name.clone());
                 *self.run_workspace.lock().await = workspace.clone();
                 *active = Some((run_id.clone(), cancel.clone()));
                 drop(active);
+                // 首条有效消息通过校验后才创建会话，并在发送回包中返回正式记录。
+                let created_thread = if !desktop && !compress && payload["threadId"].is_null() {
+                    let workspace_id = workspace.as_ref().filter(|_| workspace_mode).map(|scope| &scope.id);
+                    match self.rpc(&app, &context, "create-thread", json!({"message": message, "workspaceId": workspace_id})).await {
+                        Ok(thread) => thread,
+                        Err(error) => {
+                            *self.active.lock().await = None;
+                            *self.run_workspace.lock().await = None;
+                            return Err(error);
+                        }
+                    }
+                } else { Value::Null };
+                let thread_id = if created_thread.is_null() { payload["threadId"].clone() } else { created_thread["id"].clone() };
                 {
                     let mut state = self.state.lock().await;
                     state["status"] = json!("thinking");
                     state["runId"] = json!(run_id);
-                    state["threadId"] = payload["threadId"].clone();
+                    state["threadId"] = thread_id.clone();
                     state["message"] = json!(message);
                     state["images"] = json!(images);
                     state["modelSwitch"] = Value::Null;
@@ -525,8 +566,8 @@ impl AssistantService {
                 }
                 self.emit_state(&app).await;
                 let service = self.clone();
-                let thread_id = payload["threadId"].clone();
-                let response = self.state.lock().await.clone();
+                let mut response = self.state.lock().await.clone();
+                if !created_thread.is_null() { response["createdThread"] = created_thread; }
                 tauri::async_runtime::spawn(async move {
                     let result = async {
                         // 桌面对话复用同一会话；先返回任务，再在后台建会话，输入框可继续编辑。
@@ -587,6 +628,7 @@ impl AssistantService {
                             "surface": if desktop { "desktop" } else { "panel" },
                             "workspaceAvailable": workspace_enabled,
                             "workspaceMode": workspace_mode,
+                            "regenerate": regenerate,
                             "workspaceName": workspace_name,
                             "selectedSkills": selected_skills,
                             "workspaceEvidence": workspace_evidence,

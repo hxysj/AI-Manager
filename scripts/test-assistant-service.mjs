@@ -526,6 +526,11 @@ try {
   let history = await rpc("messages", { threadId: thread.id })
   assert.ok(JSON.stringify(history.messages).includes("已让桌宠开始读书。"))
   assert.equal(history.messages[0].role, "user", "每页按对话顺序返回")
+  const savedTool = history.messages
+    .flatMap((message) => message.content.parts || [])
+    .find((part) => part.toolInvocation?.toolName === "set_pet_action")
+  assert.equal(savedTool?.toolInvocation.args.action, "read_book")
+  assert.equal(savedTool?.toolInvocation.result.message, "原生动作已执行")
   assert.equal(
     history.messages[0].id,
     params.runId,
@@ -566,11 +571,15 @@ try {
     "多轮会话自动加载记忆"
   )
   assert.ok(
-    JSON.stringify(requests.at(-1).payload.input).includes("已让桌宠开始读书。"),
+    JSON.stringify(requests.at(-1).payload.input).includes(
+      "已让桌宠开始读书。"
+    ),
     "切换服务商后直接携带上一轮回复正文"
   )
   assert.ok(
-    requests.at(-1).payload.input.every((item) => item.type !== "item_reference"),
+    requests
+      .at(-1)
+      .payload.input.every((item) => item.type !== "item_reference"),
     "切换服务商不能引用其他上游保存的消息 ID"
   )
   assert.deepEqual(
@@ -625,6 +634,26 @@ try {
     1
   )
   assert.equal((await rpc("threads")).total, 2)
+  // 工作区归属随会话持久化，最新记录查询独立于总历史分页。
+  const workspaceThread = await rpc("create-thread", {
+    workspaceId: "project-a",
+    message: "核对工作区会话"
+  })
+  assert.equal(workspaceThread.title, "核对工作区会话")
+  assert.equal(workspaceThread.metadata.workspaceId, "project-a")
+  const projectHistory = await rpc("threads", { workspaceId: "project-a" })
+  assert.deepEqual(
+    projectHistory.threads.map((item) => item.id),
+    [workspaceThread.id]
+  )
+  const generalHistory = await rpc("threads", { workspaceId: null })
+  assert.equal(generalHistory.threads.length, 1)
+  assert.notEqual(generalHistory.threads[0].id, workspaceThread.id)
+  assert.equal(
+    (await rpc("threads", { workspaceId: "project-b" })).threads.length,
+    0
+  )
+  await rpc("delete-thread", { threadId: workspaceThread.id })
 
   // 静默任务直接回调业务接口，不应派发任何窗口或控件操作。
   const apiThread = await rpc("create-thread")

@@ -1,5 +1,98 @@
 <template>
+  <details
+    v-if="chatMenu"
+    ref="chatPicker"
+    class="assistant-chat-picker"
+    :class="{ 'assistant-chat-picker-compact': compact }"
+    @focusout="closeChatPicker"
+    @keydown.esc="closeChatPickerOnEscape"
+    @toggle="$emit('menu-change', $event.currentTarget.open)"
+  >
+    <summary
+      class="assistant-chat-trigger"
+      :aria-disabled="disabled || modelSaving"
+      @click="openChatPicker"
+    >
+      <Box :size="16" />
+      <span class="assistant-chat-model" :title="settings.model">{{
+        settings.model || "选择模型"
+      }}</span>
+      <span
+        v-if="currentProvider"
+        class="assistant-chat-provider-label"
+        :title="currentProvider.label"
+        >{{ currentProvider.label }}</span
+      >
+      <ChevronDown :size="13" />
+    </summary>
+    <div class="assistant-chat-menu">
+      <div class="assistant-chat-sources" aria-label="服务商">
+        <button
+          v-for="group in modelGroups"
+          :key="group.value"
+          class="assistant-chat-option"
+          type="button"
+          :aria-pressed="group.value === activeProvider?.value"
+          :title="group.label"
+          @pointerenter="providerId = group.value"
+          @click="providerId = group.value"
+        >
+          <span class="assistant-chat-option-label">{{ group.label }}</span
+          ><ChevronRight :size="13" />
+        </button>
+      </div>
+      <div class="assistant-chat-model-column" aria-label="模型">
+        <input
+          v-model="modelSearch"
+          class="assistant-chat-search"
+          aria-label="搜索模型"
+          placeholder="搜索模型"
+          @keydown.enter.stop.prevent="chooseSearchedModel"
+        />
+        <div class="assistant-chat-model-results">
+          <button
+            v-for="option in filteredModels"
+            :key="option.value"
+            class="assistant-chat-option"
+            type="button"
+            :disabled="option.disabled"
+            :title="option.label"
+            :aria-pressed="
+              settings.targetId === activeProvider.value &&
+              settings.model === option.value
+            "
+            @click="selectModel([activeProvider.value, option.value])"
+          >
+            <span class="assistant-chat-option-label">{{ option.label }}</span>
+            <span
+              v-for="tag in option.tags"
+              :key="tag"
+              class="assistant-chat-model-tag"
+              >{{ tag }}</span
+            >
+            <Check
+              v-if="
+                settings.targetId === activeProvider.value &&
+                settings.model === option.value
+              "
+              :size="15"
+            />
+          </button>
+          <p v-if="!filteredModels.length" class="assistant-chat-empty">
+            {{
+              !compact &&
+              activeProvider?.value !== "local" &&
+              modelSearch.trim()
+                ? "按 Enter 使用此模型名"
+                : "没有匹配的模型"
+            }}
+          </p>
+        </div>
+      </div>
+    </div>
+  </details>
   <div
+    v-else
     class="assistant-model-control"
     :class="{
       'assistant-model-compact': compact,
@@ -34,16 +127,17 @@
 </template>
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from "vue"
-import { Box } from "lucide-vue-next"
+import { Box, Check, ChevronDown, ChevronRight } from "lucide-vue-next"
 import { ElCascader } from "element-plus"
 import "element-plus/es/components/cascader/style/css"
-import { settingsApi } from "@/api"
+import { assistantApi, settingsApi } from "@/api"
 import { useAssistantLocalModels } from "@/features/assistant/local-models"
 const props = defineProps({
   settings: { type: Object, required: true },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] },
+  chatMenu: Boolean,
   compact: Boolean,
   persist: { type: Boolean, default: true },
   disabled: Boolean
@@ -52,6 +146,7 @@ const emit = defineEmits(["change", "saving", "error", "menu-change"])
 const settings = computed(() => props.settings)
 const cascader = ref(null)
 const modelSaving = ref(false)
+const customModels = ref({})
 const { localModels, localModelsError } = useAssistantLocalModels()
 watch(localModelsError, (error) => {
   if (error) emit("error", error)
@@ -109,10 +204,30 @@ const modelGroups = computed(() =>
             .map((model) => model.name || model.id)
       }))
   ].map(({ value, label, names }) => {
-    const children = [...new Set(names.filter(Boolean))].map((model) => ({
-      value: model,
-      label: model
-    }))
+    const children = [
+      ...new Set(
+        [...names, ...(customModels.value[value] || [])].filter(Boolean)
+      )
+    ].map((model) => {
+      const data = props.runtimeModels.find(
+        (item) => item.providerId === value && (item.name || item.id) === model
+      )
+      return {
+        value: model,
+        label: model,
+        ...(props.chatMenu
+          ? {
+              tags: [
+                ...(value === "local" ? ["本地"] : []),
+                ...(data?.catalog?.supportsVision ? ["图片"] : []),
+                ...(data?.catalog?.supported_reasoning_levels?.length
+                  ? ["推理"]
+                  : [])
+              ]
+            }
+          : {})
+      }
+    })
     if (!children.length)
       children.push({
         value: "",
@@ -129,13 +244,73 @@ const selectedModel = computed(() => {
     ? [targetId, model]
     : undefined
 })
+const chatPicker = ref(null)
+const providerId = ref("")
+const modelSearch = ref("")
+const currentProvider = computed(() =>
+  modelGroups.value.find((group) => group.value === settings.value.targetId)
+)
+const activeProvider = computed(
+  () =>
+    modelGroups.value.find((group) => group.value === providerId.value) ||
+    modelGroups.value[0]
+)
+const filteredModels = computed(() =>
+  (activeProvider.value?.children || []).filter((model) =>
+    model.label.toLowerCase().includes(modelSearch.value.trim().toLowerCase())
+  )
+)
+
+// 标题只负责打开目录，搜索支持同名模型和当前服务商下的自定义名称。
+function openChatPicker(event) {
+  if (props.disabled || modelSaving.value) {
+    event.preventDefault()
+    return
+  }
+  if (!chatPicker.value.open) {
+    providerId.value = settings.value.targetId
+    modelSearch.value = ""
+  }
+}
+
+function closeChatPicker(event) {
+  if (!event.currentTarget.contains(event.relatedTarget))
+    event.currentTarget.open = false
+}
+
+// 菜单打开时先收起菜单，菜单关闭时 Esc 交给快捷问答窗口。
+function closeChatPickerOnEscape(event) {
+  const picker = event.currentTarget
+  if (!picker.open) return
+  event.stopPropagation()
+  event.preventDefault()
+  picker.open = false
+  picker.querySelector("summary")?.focus()
+}
+
+function chooseSearchedModel() {
+  const query = modelSearch.value.trim()
+  if (!activeProvider.value || !query) return
+  const match = activeProvider.value.children.find(
+    (model) => model.value.toLowerCase() === query.toLowerCase()
+  )
+  return selectModel(
+    [activeProvider.value.value, match?.value || query],
+    !match
+  )
+}
 
 // 只保存当前目录中存在的来源和模型，防止选项失效后仍被提交。
-async function selectModel(path) {
+async function selectModel(path, custom = false) {
   const [targetId, model] = path || []
   if (!model || modelSaving.value || props.disabled) return
   const group = modelGroups.value.find((item) => item.value === targetId)
-  if (!group?.children.some((item) => item.value === model)) return
+  if (!group) return
+  if (
+    !group.children.some((item) => item.value === model) &&
+    !(props.chatMenu && !props.compact && custom && targetId !== "local")
+  )
+    return
   if (model === settings.value.model && targetId === settings.value.targetId)
     return
   const patch =
@@ -151,11 +326,20 @@ async function selectModel(path) {
   }
   // 先收起下拉，再锁定选择器，避免保存时下拉留在桌面浮窗上。
   cascader.value?.togglePopperVisible(false)
+  if (chatPicker.value) chatPicker.value.open = false
   const version = selectionVersion
   modelSaving.value = true
   emit("saving", true)
   emit("error", "")
   try {
+    if (custom) {
+      await assistantApi.registerModel(targetId, model)
+      if (disposed || version !== selectionVersion) return
+      customModels.value = {
+        ...customModels.value,
+        [targetId]: [...(customModels.value[targetId] || []), model]
+      }
+    }
     if (props.persist)
       await settingsApi.saveSettings({
         agents: { assistant: patch }
@@ -175,6 +359,170 @@ onBeforeUnmount(() => {
 })
 </script>
 <style scoped lang="less">
+.assistant-chat-picker {
+  position: relative;
+  min-width: 0;
+  .assistant-chat-trigger {
+    display: flex;
+    min-width: 0;
+    height: 36px;
+    align-items: center;
+    gap: 7px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--color-text);
+    cursor: pointer;
+    list-style: none;
+    &::-webkit-details-marker {
+      display: none;
+    }
+    &:hover {
+      background: var(--color-panel-soft);
+    }
+    &[aria-disabled="true"] {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .assistant-chat-model,
+    .assistant-chat-provider-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .assistant-chat-provider-label {
+      max-width: 120px;
+      padding: 1px 7px;
+      border-radius: 10px;
+      background: var(--color-primary-soft);
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+    }
+  }
+  &[open] {
+    .assistant-chat-trigger {
+      border-color: var(--color-line-strong);
+    }
+  }
+  .assistant-chat-menu {
+    position: absolute;
+    z-index: 12;
+    top: calc(100% + 8px);
+    left: 0;
+    display: flex;
+    width: min(520px, calc(100vw - var(--assistant-sidebar-width, 0px) - 34px));
+    height: min(350px, calc(100vh - 100px));
+    padding: 5px;
+    border: 1px solid var(--color-line);
+    border-radius: 12px;
+    background: var(--color-panel);
+    box-shadow: var(--shadow-panel);
+    .assistant-chat-sources {
+      width: 39%;
+      flex: none;
+      overflow: auto;
+      padding: 0 5px 0 0;
+      border-right: 1px solid var(--color-line);
+    }
+    .assistant-chat-model-column {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      flex-direction: column;
+      gap: 4px;
+      padding-left: 5px;
+      .assistant-chat-search {
+        width: 100%;
+        padding: 6px 8px;
+        border: 1px solid var(--color-line);
+        border-radius: 6px;
+        background: var(--color-panel-soft);
+        color: var(--color-text);
+        font: inherit;
+        font-size: var(--font-size-sm);
+      }
+      .assistant-chat-model-results {
+        flex: 1;
+        overflow: auto;
+        .assistant-chat-model-tag {
+          flex: none;
+          padding: 1px 5px;
+          border-radius: 8px;
+          background: var(--color-primary-soft);
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+        .assistant-chat-empty {
+          margin: 10px 8px;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+      }
+    }
+    .assistant-chat-option {
+      display: flex;
+      width: 100%;
+      min-height: 33px;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 7px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--color-text);
+      font: inherit;
+      font-size: var(--font-size-sm);
+      text-align: left;
+      cursor: pointer;
+      &:hover:not(:disabled),
+      &[aria-pressed="true"] {
+        background: var(--color-primary-soft);
+      }
+      &:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .assistant-chat-option-label {
+        min-width: 0;
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
+  &.assistant-chat-picker-compact {
+    .assistant-chat-trigger {
+      height: 28px;
+      gap: 4px;
+      padding: 0 6px;
+      border-color: var(--color-line);
+      font-size: var(--font-size-xs);
+      .assistant-chat-provider-label {
+        max-width: 48px;
+        padding-inline: 4px;
+      }
+    }
+    .assistant-chat-menu {
+      top: calc(100% + 6px);
+      right: 0;
+      left: auto;
+      width: min(352px, calc(100vw - 64px));
+      height: 132px;
+      .assistant-chat-model-column {
+        .assistant-chat-search {
+          padding: 3px 6px;
+          font-size: var(--font-size-xs);
+        }
+      }
+      .assistant-chat-option {
+        min-height: 27px;
+        font-size: var(--font-size-xs);
+      }
+    }
+  }
+}
 .assistant-model-control {
   display: flex;
   align-items: center;

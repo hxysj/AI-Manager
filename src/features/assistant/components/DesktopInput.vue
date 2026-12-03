@@ -104,6 +104,7 @@
         <AssistantModelSelect
           class="desktop-assistant-model"
           compact
+          chat-menu
           :settings="settings"
           :providers="catalog.providers || []"
           :codex-accounts="catalog.codexAccounts || []"
@@ -330,7 +331,7 @@ async function dragWindow(event) {
   if (
     event.button !== 0 ||
     event.target?.closest?.(
-      "button, textarea, input, select, a, [role='button'], [role='combobox'], .assistant-model-control, .el-select-dropdown"
+      "button, textarea, input, select, a, [role='button'], [role='combobox'], .assistant-chat-picker"
     )
   )
     return

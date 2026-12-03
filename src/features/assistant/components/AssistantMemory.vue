@@ -1,100 +1,127 @@
 <template>
-  <details class="assistant-memory">
-    <summary class="assistant-memory-summary">
+  <div class="assistant-memory">
+    <button class="assistant-memory-summary" type="button" @click="open = true">
       <Brain :size="15" />上下文与公共记忆
       <span class="assistant-memory-usage">{{
         compressing
           ? "正在压缩…"
           : context
-            ? `约 ${usage.toLocaleString()} / ${context.contextWindow.toLocaleString()} Token`
-            : "查看"
+            ? `${formatTokens(usage)} / ${formatTokens(context.contextWindow)}`
+            : `0 / ${formatTokens(settings.contextWindow || 128000)}`
       }}</span>
-    </summary>
-    <div class="assistant-memory-content">
-      <div class="assistant-memory-context">
-        <span
-          >自动压缩{{ settings.autoCompress === false ? "已关闭" : "已开启" }} ·
-          阈值 {{ settings.compressionThreshold || 75 }}%</span
-        >
-        <button
-          class="assistant-memory-button"
-          type="button"
-          :disabled="busy || loading || !threadId || !settings.model"
-          @click="$emit('compress')"
-        >
-          立即压缩
-        </button>
-      </div>
-      <p class="assistant-memory-hint">
-        摘要和活动上下文会在重启后恢复，原始历史仍可查看。Token
-        为本地估算，已预留指令、工具和回复空间。
-      </p>
-      <details v-if="context?.summary" class="assistant-memory-checkpoint">
-        <summary>查看当前会话摘要</summary>
-        <MarkdownContent
-          class="assistant-memory-checkpoint-text"
-          :text="context.summary"
+    </button>
+    <el-dialog
+      v-model="open"
+      title="上下文与公共记忆"
+      width="min(540px, 95vw)"
+      :append-to-body="false"
+    >
+      <div class="assistant-memory-content">
+        <div class="assistant-memory-context">
+          <span
+            >自动压缩{{
+              settings.autoCompress === false ? "已关闭" : "已开启"
+            }}
+            · 阈值 {{ settings.compressionThreshold || 75 }}%</span
+          >
+          <button
+            class="assistant-memory-button"
+            type="button"
+            :disabled="busy || loading || !threadId || !settings.model"
+            @click="$emit('compress')"
+          >
+            立即压缩
+          </button>
+        </div>
+        <progress
+          class="assistant-memory-progress"
+          :value="usage"
+          :max="context?.contextWindow || settings.contextWindow || 128000"
         />
-      </details>
-      <label class="assistant-memory-field">
-        <span
-          >公共记忆 ·
-          {{
-            settings.sharedMemoryEnabled === false
-              ? "已关闭注入"
-              : "所有会话共用"
-          }}</span
-        >
-        <textarea
-          v-model="draft"
-          class="assistant-memory-input"
-          aria-label="公共记忆"
-          maxlength="12000"
-          rows="3"
-          :disabled="saving"
-          placeholder="例如：请用简体中文回复。仅在你明确要求记住时，助手才会更新这里。"
-        ></textarea>
-      </label>
-      <div class="assistant-memory-actions">
-        <span class="assistant-memory-count"
-          >{{ draft.length }} / 12000{{ dirty ? " · 未保存" : "" }}</span
-        >
-        <button
-          class="assistant-memory-button"
-          type="button"
-          :disabled="busy || saving || loading"
-          @click="reloadMemory"
-        >
-          重新加载
-        </button>
-        <button
-          class="assistant-memory-button"
-          type="button"
-          :disabled="busy || saving || loading || !original"
-          @click="save('')"
-        >
-          清空记忆
-        </button>
-        <button
-          class="assistant-memory-button"
-          type="button"
-          :disabled="busy || saving || loading || !dirty"
-          @click="save(draft)"
-        >
-          {{ saving ? "保存中…" : "保存记忆" }}
-        </button>
+        <label class="assistant-memory-threshold">
+          自动压缩阈值 {{ settings.compressionThreshold || 75 }}%
+          <input
+            type="range"
+            min="30"
+            max="95"
+            :value="settings.compressionThreshold || 75"
+            :disabled="busy || saving"
+            @change="saveThreshold(Number($event.target.value))"
+          />
+        </label>
+        <p class="assistant-memory-hint">
+          摘要和活动上下文会在重启后恢复，原始历史仍可查看。Token
+          为本地估算，已预留指令、工具和回复空间。
+        </p>
+        <details v-if="context?.summary" class="assistant-memory-checkpoint">
+          <summary>查看当前会话摘要</summary>
+          <MarkdownContent
+            class="assistant-memory-checkpoint-text"
+            :text="context.summary"
+          />
+        </details>
+        <label class="assistant-memory-field">
+          <span
+            >公共记忆 ·
+            {{
+              settings.sharedMemoryEnabled === false
+                ? "已关闭注入"
+                : "所有会话共用"
+            }}</span
+          >
+          <textarea
+            v-model="draft"
+            class="assistant-memory-input"
+            aria-label="公共记忆"
+            maxlength="12000"
+            rows="3"
+            :disabled="saving"
+            placeholder="例如：请用简体中文回复。仅在你明确要求记住时，助手才会更新这里。"
+          ></textarea>
+        </label>
+        <div class="assistant-memory-actions">
+          <span class="assistant-memory-count"
+            >{{ draft.length }} / 12000{{ dirty ? " · 未保存" : "" }}</span
+          >
+          <button
+            class="assistant-memory-button"
+            type="button"
+            :disabled="busy || saving || loading"
+            @click="reloadMemory"
+          >
+            重新加载
+          </button>
+          <button
+            class="assistant-memory-button"
+            type="button"
+            :disabled="busy || saving || loading || !original"
+            @click="save('')"
+          >
+            清空记忆
+          </button>
+          <button
+            class="assistant-memory-button"
+            type="button"
+            :disabled="busy || saving || loading || !dirty"
+            @click="save(draft)"
+          >
+            {{ saving ? "保存中…" : "保存记忆" }}
+          </button>
+        </div>
+        <p v-if="error" class="assistant-memory-error" role="alert">
+          {{ error }}
+        </p>
       </div>
-      <p v-if="error" class="assistant-memory-error" role="alert">
-        {{ error }}
-      </p>
-    </div>
-  </details>
+    </el-dialog>
+  </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { Brain } from "lucide-vue-next"
-import { assistantApi } from "@/api"
+import { ElDialog } from "element-plus"
+import "element-plus/es/components/dialog/style/css"
+import { assistantApi, settingsApi } from "@/api"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 
 const props = defineProps({
@@ -104,7 +131,8 @@ const props = defineProps({
   refreshKey: { type: String, default: "" },
   settings: { type: Object, default: () => ({}) }
 })
-defineEmits(["compress"])
+const emit = defineEmits(["compress", "change"])
+const open = defineModel("open", { default: false })
 const context = ref(null)
 const draft = ref("")
 const original = ref("")
@@ -125,23 +153,42 @@ let disposed = false
 // 公共记忆草稿跨会话保留，刷新上下文时不会覆盖尚未保存的编辑。
 async function load() {
   const current = ++sequence
-  if (!props.threadId) {
-    context.value = null
-    return
-  }
   loading.value = true
   try {
-    const result = await assistantApi.context(props.threadId)
+    const result = props.threadId
+      ? await assistantApi.context(props.threadId)
+      : null
+    const shared =
+      result?.sharedMemory ||
+      (open.value ? await assistantApi.publicMemory() : null)
     if (disposed || current !== sequence) return
     context.value = result
-    if (!dirty.value && !saving.value)
-      draft.value = original.value = result.sharedMemory.text
+    if (shared && !dirty.value && !saving.value)
+      draft.value = original.value = shared.text
     error.value = ""
   } catch (failure) {
     if (!disposed && current === sequence)
       error.value = failure.message || String(failure)
   } finally {
     if (!disposed && current === sequence) loading.value = false
+  }
+}
+// 侧栏的徽章与弹窗共用同一份本地估算值。
+function formatTokens(value) {
+  return value < 1000 ? String(value) : `${+(value / 1000).toFixed(1)}k`
+}
+
+async function saveThreshold(compressionThreshold) {
+  saving.value = true
+  try {
+    await settingsApi.saveSettings({
+      agents: { assistant: { compressionThreshold } }
+    })
+    if (!disposed) emit("change", { ...props.settings, compressionThreshold })
+  } catch (failure) {
+    if (!disposed) error.value = failure.message || String(failure)
+  } finally {
+    if (!disposed) saving.value = false
   }
 }
 async function reloadMemory() {
@@ -171,9 +218,13 @@ async function save(text) {
     if (!disposed) saving.value = false
   }
 }
-watch(() => [props.threadId, props.refreshKey, props.settings], load, {
-  immediate: true
-})
+watch(
+  () => [props.threadId, props.refreshKey, props.settings, open.value],
+  load,
+  {
+    immediate: true
+  }
+)
 onBeforeUnmount(() => {
   disposed = true
   sequence += 1
@@ -182,16 +233,22 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less">
 .assistant-memory {
-  margin-bottom: 10px;
   color: var(--color-text-muted);
   font-size: var(--font-size-sm);
   .assistant-memory-summary {
     display: flex;
+    width: 100%;
     align-items: center;
     gap: 7px;
-    padding: 6px 0;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
     cursor: pointer;
     list-style: none;
+    &:hover { background: var(--color-panel-soft); }
     .assistant-memory-usage {
       margin-left: auto;
       font-size: var(--font-size-xs);
@@ -207,6 +264,16 @@ onBeforeUnmount(() => {
     border: 1px solid var(--color-line);
     border-radius: 12px;
     background: var(--color-panel);
+    .assistant-memory-progress {
+      width: 100%;
+      accent-color: var(--color-primary);
+    }
+    .assistant-memory-threshold {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      accent-color: var(--color-primary);
+    }
     .assistant-memory-context,
     .assistant-memory-actions {
       display: flex;

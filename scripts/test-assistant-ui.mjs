@@ -61,7 +61,21 @@ const history = [
   {
     id: "earlier-answer",
     role: "assistant",
-    content: { parts: [{ type: "text", text: "上一次回答" }] },
+    content: {
+      parts: [
+        { type: "text", text: "上一次回答" },
+        {
+          type: "tool-invocation",
+          toolInvocation: {
+            toolCallId: "old-tool",
+            toolName: "assistant_workspace_files",
+            args: { path: "报告.md" },
+            result: { saved: "报告.md" },
+            state: "result"
+          }
+        }
+      ]
+    },
     error: "上游返回 HTTP 502（Bad Gateway）"
   },
   {
@@ -99,6 +113,19 @@ const assistantApi = {
     }
   },
   catalog: async () => ({
+    providers: [
+      {
+        id: "codex-provider",
+        name: "API",
+        runtimeConfig: { mainModel: "agent-model" }
+      },
+      {
+        id: "claude-provider",
+        name: "Claude",
+        runtimeConfig: { mainModel: "claude-model" }
+      },
+      { id: "disabled-provider", name: "已停用来源", enabled: false }
+    ],
     tools: JSON.parse(
       readFileSync("src-tauri/node/assistant-tools/catalog.json", "utf8")
     ),
@@ -150,6 +177,8 @@ const assistantApi = {
     replyAtPet: false
   }),
   desktopReady: async () => ({ visible: false }),
+  desktopResize: async (height, menuOpen) =>
+    calls.push(["desktop-resize", { height, menuOpen }]),
   desktopClose: async () => calls.push(["desktop-close"]),
   desktopSend: async (message, images) => {
     calls.push(["desktop-send", { message, images }])
@@ -190,7 +219,17 @@ const assistantApi = {
       return new Promise((resolve) => messageResolvers.set(id, resolve))
     return { messages: id === "t1" ? history : [], hasMore: false }
   },
-  listThreads: async () => ({ threads: [...threads], hasMore: false }),
+  listThreads: async (_, workspaceId) => ({
+    threads:
+      workspaceId === undefined
+        ? [...threads]
+        : threads
+            .filter(
+              (thread) => (thread.metadata?.workspaceId ?? null) === workspaceId
+            )
+            .slice(0, 1),
+    hasMore: false
+  }),
   createThread: async () => ({
     id: `t${++threadCounter}`,
     title: "新对话",
@@ -199,8 +238,20 @@ const assistantApi = {
   deleteThread: async (id) => calls.push(["delete", id]),
   send: async (payload) => {
     calls.push(["send", payload])
+    const createdThread = payload.threadId
+      ? undefined
+      : {
+          id: `t${++threadCounter}`,
+          title: payload.message,
+          updatedAt: new Date().toISOString(),
+          metadata: {
+            workspaceId: payload.workspaceMode ? payload.workspaceId : null
+          }
+        }
+    if (createdThread) threads.unshift(createdThread)
     const task = {
       ...baseTask,
+      threadId: payload.threadId || createdThread.id,
       runId: "new-run",
       status: "thinking",
       message: payload.message,
@@ -209,7 +260,7 @@ const assistantApi = {
     }
     emit({ type: "state", state: task })
     emit({ type: "text-delta", runId: task.runId, text: "先到达的回复" })
-    return { ...task, text: "" }
+    return { ...task, text: "", createdThread }
   },
   cancel: async (runId) => {
     calls.push(["cancel", runId])
@@ -294,6 +345,10 @@ globalThis.Document = class {
   }
 }
 globalThis.document = new Document()
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+}
 function host(type, text = "") {
   return {
     type,
@@ -305,11 +360,13 @@ function host(type, text = "") {
     value: "",
     scrollTop: 0,
     scrollHeight: 500,
+    clientHeight: 200,
     addEventListener() {},
     removeEventListener() {},
     focus() {},
     setSelectionRange() {},
     scrollIntoView() {},
+    getBoundingClientRect: () => ({ height: 128 }),
     setAttribute() {},
     removeAttribute() {},
     get options() {
@@ -457,6 +514,7 @@ async function compile(filename) {
               return () => vue.h("div")
             }
           },
+          ElDialog: stub,
           ElDrawer: {
             props: ["modelValue"],
             setup:
@@ -618,12 +676,47 @@ const view = mount(Assistant, {
       cli: "claude",
       name: "Claude",
       runtimeConfig: { mainModel: "claude-model" }
+    },
+    {
+      id: "hidden-provider",
+      cli: "codex",
+      name: "已停用 Provider",
+      enabled: false
     }
-  ]
+  ],
+  codexAccounts: [{ id: "hidden-account", disabled: true }]
 })
 await tick()
 assert.equal(view.state.initialized, true)
 assert.equal(view.state.threadId, "t1")
+// 模拟主应用 80% 缩放，确保拖动时分隔线跟随指针并遵守宽度限制。
+view.state.assistantWidth = 944
+view.state.assistantLayoutWidth = 1180
+await tick()
+const sidebarNodes = [view.root]
+for (const node of sidebarNodes) sidebarNodes.push(...node.children)
+const sidebarDivider = sidebarNodes.find(
+  (node) => node.props["aria-label"] === "调整侧栏宽度"
+)
+assert.equal(sidebarDivider.props["aria-valuenow"], 320)
+const drag = {
+  button: 0,
+  pointerId: 1,
+  clientX: 256,
+  preventDefault() {},
+  currentTarget: { setPointerCapture: (id) => assert.equal(id, 1) }
+}
+sidebarDivider.props.onPointerdown(drag)
+sidebarDivider.props.onPointermove({ ...drag, clientX: 320 })
+assert.equal(view.state.visibleSidebarWidth, 400)
+sidebarDivider.props.onPointermove({ ...drag, clientX: 900 })
+assert.equal(view.state.visibleSidebarWidth, 480)
+sidebarDivider.props.onLostpointercapture(drag)
+sidebarDivider.props.onPointermove({ ...drag, clientX: 100 })
+assert.equal(view.state.visibleSidebarWidth, 480)
+sidebarDivider.props.onKeydown({ key: "Home", preventDefault() {} })
+assert.equal(view.state.visibleSidebarWidth, 224)
+view.state.sidebarWidth = 320
 assert.equal(view.state.visibleMessages.length, 3, "同名指令的旧轮次不能被隐藏")
 // 从真实挂载的消息卡片读取提示，验证位置和数量。
 function modelSwitchNotices() {
@@ -647,6 +740,17 @@ assert.equal(historicalFailure.status, "failed")
 assert.equal(historicalFailure.statusLabel, "执行失败")
 assert.equal(historicalFailure.error, "上游返回 HTTP 502（Bad Gateway）")
 assert.equal(historicalFailure.text, "上一次回答", "历史错误保留已生成的正文")
+const historicalExecution = sidebarNodes.find(
+  (node) => node.props.class === "assistant-execution"
+)
+assert.equal(historicalExecution.props.open, false, "旧会话的执行过程默认折叠")
+assert.match(
+  historicalExecution.children
+    .find((node) => node.type === "details")
+    .children.find((node) => node.type === "pre").text,
+  /报告\.md/,
+  "重载会话后仍能展开工具结果"
+)
 assert.equal(
   view.state.visibleMessages[0].images[0].dataUrl,
   "data:image/png;base64,iVBORw0KGgo=",
@@ -729,6 +833,55 @@ assert.equal(
   "先到达的回复",
   "IPC 初始回包不能覆盖流式事件"
 )
+// 连续输出、工具状态变化和结束回读都不能打断向上查看历史。
+const messageViewport = sidebarNodes.find(
+  (node) => node.props.class === "assistant-messages"
+)
+const scrollingTask = { ...view.state.task }
+messageViewport.scrollTop = 120
+messageViewport.props.onScroll({ currentTarget: messageViewport })
+messageViewport.scrollHeight = 760
+emit({ type: "text-delta", runId: scrollingTask.runId, text: "追加片段" })
+await tick()
+assert.equal(messageViewport.scrollTop, 120)
+const runningTool = {
+  id: "live-tool",
+  name: "assistant_workspace_files",
+  status: "running"
+}
+emit({
+  type: "state",
+  state: { ...scrollingTask, status: "working", tools: [runningTool] }
+})
+await tick()
+const toolNodes = [view.root]
+for (const node of toolNodes) toolNodes.push(...node.children)
+const ongoingExecution = toolNodes.findLast(
+  (node) => node.props.class === "assistant-execution"
+)
+assert.equal(ongoingExecution.props.open, true, "工具运行时展开执行过程")
+emit({
+  type: "state",
+  state: {
+    ...scrollingTask,
+    status: "completed",
+    tools: [
+      { ...runningTool, status: "completed", output: { saved: "报告.md" } }
+    ]
+  }
+})
+await tick()
+assert.equal(ongoingExecution.props.open, false, "结束后自动折叠执行过程")
+assert.equal(messageViewport.scrollTop, 120, "回复结束回读历史时保留滚动位置")
+emit({ type: "state", state: scrollingTask })
+await tick()
+messageViewport.scrollTop =
+  messageViewport.scrollHeight - messageViewport.clientHeight
+messageViewport.props.onScroll({ currentTarget: messageViewport })
+messageViewport.scrollHeight = 910
+emit({ type: "text-delta", runId: scrollingTask.runId, text: "恢复跟随" })
+await tick()
+assert.equal(messageViewport.scrollTop, 910)
 assert.equal(view.state.busy, true)
 // 等待答复时可准备下一条，模型和档位在实际发送时才保存。
 view.state.task = { ...view.state.task, status: "thinking" }
@@ -741,14 +894,13 @@ const attachButton = composerNodes.find(
 assert.equal(attachButton.props.disabled, false)
 await attachButton.props.onClick()
 assert.equal(view.state.activeAttachments[0].name, "示例.pdf")
-const reasoningChoice = composerNodes.find(
-  (node) =>
-    node.props.class === "assistant-reasoning-choice" &&
-    node.children.some((child) => child.text === "高")
+const reasoningSlider = composerNodes.find(
+  (node) => node.props.class === "assistant-reasoning-range"
 )
-assert.ok(reasoningChoice)
-assert.equal(Boolean(reasoningChoice.props.disabled), false)
-reasoningChoice.props.onClick()
+assert.ok(reasoningSlider)
+assert.equal(Boolean(reasoningSlider.props.disabled), false)
+assert.deepEqual(reasoningSlider.parent.children, [reasoningSlider])
+reasoningSlider.props.onInput({ target: { value: "2" } })
 assert.equal(view.state.composerSettings.reasoningEffort, "high")
 const pendingVnodes = [view.vnode.component.subTree]
 let composerModel
@@ -761,9 +913,14 @@ for (const vnode of pendingVnodes) {
 }
 assert.ok(composerModel)
 assert.equal(composerModel.props.disabled, false)
+assert.deepEqual(
+  composerModel.setupState.modelGroups.map((group) => group.value),
+  ["local", "codex-provider", "claude-provider"],
+  "聊天模型选择器隐藏停用的服务商和账号"
+)
 await composerModel.setupState.selectModel(["claude-provider", "claude-model"])
 await tick()
-reasoningChoice.props.onClick()
+reasoningSlider.props.onInput({ target: { value: "2" } })
 assert.equal(view.state.composerSettings.model, "claude-model")
 assert.equal(view.state.settings.model, "agent-model")
 assert.deepEqual(
@@ -786,7 +943,7 @@ await tick()
 const noteModeNodes = [view.root]
 for (const node of noteModeNodes) noteModeNodes.push(...node.children)
 assert.ok(
-  noteModeNodes.some((node) => node.props.class?.includes("assistant-stop"))
+  !noteModeNodes.some((node) => node.props.class?.includes("assistant-stop"))
 )
 assert.ok(
   noteModeNodes.some((node) => node.props.class?.includes("assistant-send"))
@@ -809,7 +966,7 @@ settingsApi.saveSettings = async (patch) => {
 const queuedSend = view.state.sendMessage()
 await tick()
 assert.equal(calls.at(-1)[0], "settings", "配置保存之后才发出下一轮请求")
-view.state.selectReasoning(2)
+view.state.selectReasoning(1)
 view.state.draft = "再下一条"
 finishQueuedSave()
 await queuedSend
@@ -860,7 +1017,7 @@ assert.equal(
   "模型已切换 · 旧 Provider / agent-model → 本地模型 / agent-model",
   "来源删除后仍显示发送时的名称"
 )
-view.state.selectReasoning(3)
+view.state.selectReasoning(2)
 assert.equal(view.state.pendingModel, null)
 await view.state.stop()
 await tick()
@@ -943,6 +1100,51 @@ const expireIdle = async () => {
 document.focused = false
 await openDesktop()
 assert.equal(desktop.state.visible, true)
+// 快捷问答展开两列并同步原生窗口高度，选中的模型用于随后的提问。
+const desktopModelNodes = () => {
+  const nodes = [desktop.root]
+  for (const node of nodes) nodes.push(...node.children)
+  return nodes
+}
+const desktopPicker = desktopModelNodes().find(
+  (node) =>
+    node.type === "details" &&
+    node.props.class?.includes("assistant-chat-picker-compact")
+)
+assert.ok(desktopPicker)
+desktopPicker.children[0].props.onClick({})
+desktopPicker.open = true
+desktopPicker.props.onToggle({ currentTarget: desktopPicker })
+await tick()
+assert.deepEqual(calls.at(-1), [
+  "desktop-resize",
+  { height: 128, menuOpen: true }
+])
+const desktopSources = desktopModelNodes().find(
+  (node) => node.props.class === "assistant-chat-sources"
+)
+assert.ok(
+  !desktopSources.children.some((node) =>
+    node.props.title?.includes("已停用来源")
+  )
+)
+desktopSources.children
+  .find((node) => node.props.title?.startsWith("Claude"))
+  .props.onClick()
+await tick()
+const desktopModel = desktopModelNodes().find(
+  (node) => node.props.title === "claude-model"
+)
+await desktopModel.props.onClick()
+assert.equal(desktop.state.settings.targetId, "claude-provider")
+assert.equal(desktop.state.settings.model, "claude-model")
+assert.equal(desktopPicker.open, false)
+desktopPicker.props.onToggle({ currentTarget: desktopPicker })
+await tick()
+assert.deepEqual(calls.at(-1), [
+  "desktop-resize",
+  { height: 128, menuOpen: false }
+])
 desktop.state.draft = "尚未发送的草稿"
 desktop.state.images = [{ id: "draft-image" }]
 const originalTask = desktop.state.task
@@ -1040,7 +1242,11 @@ document.focused = true
 assert.equal(desktopOpenListeners.size, 0)
 assert.equal(idleTimer(), undefined, "卸载应清理计时")
 assert.equal(windowListeners.get("focus")?.size || 0, 0)
-assert.equal(windowListeners.get("blur")?.size || 0, 0)
+assert.equal(
+  windowListeners.get("blur")?.size || 0,
+  1,
+  "目录树仍监听窗口失焦以结束拖拽"
+)
 assert.equal(document.listeners.get("focusin")?.size || 0, 0)
 
 const modelErrors = []
@@ -1237,9 +1443,8 @@ assert.equal(
   userMessage.text,
   "用户消息与助手回复共用一键复制"
 )
-view.state.historyOpen = true
 await view.state.selectThread("t1")
-assert.equal(view.state.historyOpen, false, "选择历史会话后自动收起抽屉")
+assert.equal(view.state.sidebarOpen, true, "选择历史会话后保留侧栏")
 await view.state.selectThread("t2")
 assert.deepEqual(modelSwitchNotices(), [], "其他会话不展示本会话的切换记录")
 await view.state.selectThread("t1")
@@ -1605,7 +1810,7 @@ const composerWorkspace = () =>
   )
 workspaceView.state.draft = "保留聊天草稿"
 assert.equal(composerWorkspace(), undefined)
-await clickWorkspace("打开本地工作区")
+await clickWorkspace("工作区")
 assert.deepEqual(breadcrumbs(), ["主工作区"])
 const projectsHeading = findWorkspaceNode(
   (node) => node.type === "h3" && node.text.trim() === "项目",
@@ -1617,7 +1822,7 @@ assert.ok(
   workspaceButton("D:/archive", sidebar()),
   "未激活分类的工作区也直接显示"
 )
-assert.equal(composerWorkspace().props.title, "主工作区")
+assert.equal(composerWorkspace().props.title, "退出工作区 主工作区")
 assert.equal(workspaceButton("上一级"), undefined)
 assert.equal(
   findWorkspaceNode((node) => node.props.title === "刷新当前位置", sidebar()),
@@ -1649,7 +1854,7 @@ assert.ok(chatPane)
 await clickWorkspace("文档/笔记/内容.txt")
 assert.deepEqual(breadcrumbs(), ["主工作区", "文档", "笔记", "内容.txt"])
 assert.ok(findWorkspaceNode((node) => node.props["aria-label"] === "文件预览"))
-assert.equal(chatPane.style.display, "none", "预览时隐藏聊天区")
+assert.notEqual(chatPane.style.display, "none", "分屏预览保留同一个聊天区")
 await clickWorkspace("刷新当前位置")
 assert.deepEqual(calls.findLast(([type]) => type === "workspace-list")[1], {
   path: "文档/笔记",
@@ -1664,7 +1869,7 @@ await clickWorkspace("主工作区", pathBar())
 assert.deepEqual(breadcrumbs(), ["主工作区"])
 assert.equal(workspaceView.state.workspacePreview, null)
 await clickWorkspace("文档/说明.txt")
-await clickWorkspace("返回对话")
+await clickWorkspace("关闭预览")
 finishWorkspacePreview({
   path: "文档/说明.txt",
   kind: "text",
@@ -1678,7 +1883,7 @@ assert.equal(workspaceView.state.draft, "保留聊天草稿")
 await clickWorkspace("文档/说明.txt")
 await clickWorkspace("D:/archive")
 assert.deepEqual(breadcrumbs(), ["归档工作区"])
-assert.equal(composerWorkspace().props.title, "归档工作区")
+assert.equal(composerWorkspace().props.title, "退出工作区 归档工作区")
 await clickWorkspace("备份.txt")
 finishWorkspacePreview({
   path: "文档/说明.txt",
@@ -1687,10 +1892,22 @@ finishWorkspacePreview({
 })
 await tick()
 assert.equal(workspaceView.state.workspacePreview.path, "备份.txt")
-await clickWorkspace("返回对话")
+assert.equal(workspaceButton("关闭预览", pathBar()), undefined)
+assert.ok(
+  workspaceButton(
+    "关闭预览",
+    findWorkspaceNode((node) => node.props.class === "assistant-header-actions")
+  ),
+  "关闭预览图标位于顶部工具栏"
+)
+await clickWorkspace("关闭预览")
+assert.equal(workspaceView.state.threadId, null)
+assert.equal(workspaceView.state.draftWorkspaceId, "archive")
 await workspaceView.state.submitChat("这个项目有什么文档？")
+assert.equal(workspaceView.state.conversationWorkspaceId, "archive")
+const archiveThreadId = workspaceView.state.threadId
 assert.deepEqual(calls.findLast(([name]) => name === "send")[1], {
-  threadId: "t1",
+  threadId: null,
   message: "这个项目有什么文档？",
   images: [],
   workspaceMode: true,
@@ -1698,6 +1915,20 @@ assert.deepEqual(calls.findLast(([name]) => name === "send")[1], {
 })
 await workspaceView.state.stop()
 await tick()
+await workspaceView.state.enterWorkspace("archive")
+assert.equal(
+  workspaceView.state.threadId,
+  archiveThreadId,
+  "进入工作区时加载最新正式会话"
+)
+const countBeforeDraft = workspaceView.state.threads.length
+workspaceView.state.newThread("archive")
+assert.equal(workspaceView.state.threadId, null)
+assert.equal(
+  workspaceView.state.threads.length,
+  countBeforeDraft,
+  "新建草稿不会插入空白会话"
+)
 await clickWorkspace("D:/main")
 await clickWorkspace("文档/笔记/内容.txt")
 assert.deepEqual(breadcrumbs(), ["主工作区", "文档", "笔记", "内容.txt"])
@@ -1707,8 +1938,7 @@ await clickWorkspace("D:/main")
 assert.equal(workspaceButton("文档/笔记/内容.txt"), undefined)
 await clickWorkspace("笔记", pathBar())
 assert.ok(workspaceButton("文档/笔记/内容.txt"), "面包屑能重开被折叠的祖先")
-await clickWorkspace("打开本地工作区")
-assert.deepEqual(breadcrumbs(), [])
+await clickWorkspace("退出工作区 主工作区")
 assert.equal(composerWorkspace(), undefined)
 await workspaceView.state.submitChat("一般问题")
 assert.equal(

@@ -1,718 +1,132 @@
 <template>
-  <section class="application-assistant" @paste="pasteImages">
-    <header class="assistant-header">
-      <div class="assistant-heading">
-        <h1 class="assistant-title">应用助手</h1>
-        <p class="assistant-description">
-          管理应用配置、使用工具，与桌宠互动。
-        </p>
-      </div>
-      <div class="assistant-header-actions">
-        <span
-          class="assistant-connection"
-          :class="{
-            'assistant-connection-ready':
-              initialized && settings.enabled !== false
-          }"
-          role="status"
-        >
-          <span class="assistant-connection-dot"></span
-          >{{
-            loading
-              ? "连接中"
-              : settings.enabled === false
-                ? "已关闭"
-                : initialized
-                  ? "已连接"
-                  : "未连接"
-          }}
-        </span>
+  <section
+    ref="assistantRoot"
+    class="application-assistant"
+    :class="{
+      'assistant-narrow': narrow,
+      'assistant-resizing-sidebar': sidebarDrag
+    }"
+    :style="{
+      '--assistant-sidebar-width': `${sidebarOpen ? visibleSidebarWidth : 0}px`
+    }"
+    @paste="pasteImages"
+  >
+    <aside v-if="sidebarOpen" class="assistant-workspace-sidebar">
+      <div class="assistant-sidebar-top">
         <button
-          v-if="standalone"
-          class="assistant-icon-button"
+          class="assistant-button assistant-sidebar-back"
           type="button"
-          title="打开主面板"
-          aria-label="打开主面板"
-          @click="openMainPanel"
+          @click="leaveAssistant"
         >
-          <Monitor :size="16" />
-        </button>
-        <button
-          class="assistant-button"
-          type="button"
-          aria-label="打开本地工作区"
-          :title="
-            activeWorkspace
-              ? `当前工作区：${activeWorkspace.name}`
-              : '打开本地工作区'
-          "
-          :aria-expanded="workspaceOpen"
-          @click="toggleWorkspace"
-        >
-          <FolderOpen :size="16" />工作区
-        </button>
-        <button
-          class="assistant-button"
-          type="button"
-          aria-label="历史对话"
-          :aria-expanded="historyOpen"
-          @click="historyOpen = true"
-        >
-          <History :size="16" />历史对话
-        </button>
-        <button
-          class="assistant-button"
-          type="button"
-          :disabled="loading || settings.enabled === false"
-          @click="newThread"
-        >
-          <Plus :size="16" />新建对话
+          <ArrowLeft :size="16" />{{ standalone ? "打开主面板" : "返回主界面" }}
         </button>
         <button
           class="assistant-icon-button"
           type="button"
-          title="技能与工具"
-          aria-label="技能与工具"
-          @click="capabilitiesOpen = true"
+          title="收起侧栏"
+          aria-label="收起侧栏"
+          @click="sidebarOpen = false"
         >
-          <Wrench :size="16" />
-        </button>
-        <button
-          v-if="!standalone"
-          class="assistant-icon-button"
-          type="button"
-          title="独立窗口"
-          aria-label="独立窗口"
-          @click="openWindow"
-        >
-          <ExternalLink :size="16" />
-        </button>
-        <button
-          class="assistant-icon-button"
-          type="button"
-          title="应用配置"
-          aria-label="应用配置"
-          @click="openSettings"
-        >
-          <Settings :size="16" />
+          <PanelLeftClose :size="17" />
         </button>
       </div>
-    </header>
-
-    <div
-      class="assistant-layout"
-      :class="{ 'assistant-layout-with-workspace': workspaceOpen }"
-    >
-      <aside v-if="workspaceOpen" class="assistant-workspace-sidebar">
-        <AssistantWorkspace
-          ref="workspaceTree"
-          :catalog="workspaceCatalog"
-          :busy="busy"
-          :revision="`${task.runId || ''}:${task.status || ''}`"
-          @change-catalog="updateWorkspaceCatalog"
-          @navigate="workspaceLocation = $event"
-          @preview="workspacePreview = $event"
-        />
-      </aside>
-      <header v-if="workspaceBreadcrumbs.length" class="assistant-path-bar">
-        <nav class="assistant-path" aria-label="工作区路径">
-          <ol class="assistant-path-list">
-            <li
-              v-for="(part, index) in workspaceBreadcrumbs"
-              :key="part.path"
-              class="assistant-path-item"
-            >
-              <ChevronRight v-if="index" :size="13" aria-hidden="true" />
-              <span
-                v-if="index === workspaceBreadcrumbs.length - 1"
-                :title="part.label"
-                aria-current="location"
-              >
-                {{ part.label }}
-              </span>
-              <button
-                v-else
-                class="assistant-path-link"
-                type="button"
-                :title="part.label"
-                @click="workspaceTree?.openFolder(part.path)"
-              >
-                {{ part.label }}
-              </button>
-            </li>
-          </ol>
-        </nav>
-        <div class="assistant-path-actions">
-          <button
-            class="assistant-icon-button"
-            type="button"
-            title="刷新当前位置"
-            aria-label="刷新当前位置"
-            @click="workspaceTree?.refresh()"
-          >
-            <RefreshCw :size="15" aria-hidden="true" />
-          </button>
-          <button
-            class="assistant-icon-button"
-            type="button"
-            title="在资源管理器打开目录"
-            aria-label="在资源管理器打开目录"
-            @click="workspaceTree?.openDirectory()"
-          >
-            <ExternalLink :size="15" aria-hidden="true" />
-          </button>
-          <button
-            v-if="workspacePreview"
-            class="assistant-button"
-            type="button"
-            @click="workspaceTree?.closePreview()"
-          >
-            返回对话
-          </button>
-        </div>
-      </header>
-      <section
-        v-if="workspacePreview"
-        class="assistant-workspace assistant-preview"
-        aria-label="文件预览"
+      <button
+        class="assistant-button assistant-draft-button"
+        type="button"
+        :disabled="!initialized || settings.enabled === false"
+        @click="newThread(conversationWorkspaceId)"
       >
-        <AssistantWorkspacePreview
-          v-if="workspacePreview.kind === 'text'"
-          :key="`${workspaceLocation.workspaceId}:${workspacePreview.path}`"
-          :file="workspacePreview"
-          :workspace-id="workspaceLocation.workspaceId"
-          @saved="workspacePreview = $event"
-        />
-        <img
-          v-else-if="workspacePreview.kind === 'image'"
-          class="assistant-preview-image"
-          :src="workspacePreview.url"
-          :alt="workspacePreview.path"
-        />
-        <p
-          v-else
-          class="assistant-preview-status"
-          :role="workspacePreview.kind === 'error' ? 'alert' : 'status'"
+        <Plus :size="16" />新建对话
+      </button>
+      <div class="assistant-sidebar-tabs" role="group" aria-label="助手侧栏">
+        <button
+          class="assistant-button"
+          type="button"
+          :aria-pressed="!workspaceOpen"
+          @click="workspaceOpen = false"
         >
-          {{
-            workspacePreview.kind === "loading"
-              ? "正在读取文件…"
-              : workspacePreview.message || "此文件暂不支持内置预览。"
-          }}
-        </p>
-      </section>
-      <div v-show="!workspacePreview" class="assistant-workspace">
-        <div ref="messageList" class="assistant-messages" aria-live="polite">
-          <button
-            v-if="hasMoreMessages"
-            class="assistant-button assistant-earlier"
-            type="button"
-            :disabled="historyLoading"
-            @click="loadMessages(true)"
-          >
-            查看更早消息
-          </button>
-          <div
-            v-if="!messages.length && !currentTask && !loading"
-            class="assistant-welcome"
-          >
-            <span class="assistant-welcome-icon"
-              ><Bot :size="32" :stroke-width="1.5"
-            /></span>
-            <h2 class="assistant-welcome-title">你好，有什么需要我帮忙的？</h2>
-            <p class="assistant-welcome-description">
-              查询应用配置、处理 JSON、打开工具，或让桌宠换个动作。
-            </p>
-            <div class="assistant-examples">
-              <button
-                v-for="example in examples"
-                :key="example"
-                class="assistant-example"
-                type="button"
-                @click="draft = example"
-              >
-                {{ example }}<ArrowUpRight :size="15" />
-              </button>
-            </div>
-          </div>
-          <article
-            v-for="message in displayMessages"
-            :key="message.id"
-            class="assistant-message"
-            :class="{ 'assistant-message-user': message.role === 'user' }"
-          >
-            <div v-if="message.modelSwitch" class="assistant-model-switch">
-              <span class="assistant-model-switch-text">{{
-                formatModelSwitch(message.modelSwitch)
-              }}</span>
-            </div>
-            <div class="assistant-message-main">
-              <header class="assistant-message-header">
-                <span class="assistant-message-label">{{
-                  message.role === "user" ? "你" : "应用助手"
-                }}</span>
-                <span
-                  v-if="
-                    message.role !== 'user' &&
-                    message.status !== 'completed' &&
-                    !(message.pending && !message.text && !message.tools.length)
-                  "
-                  class="assistant-message-status"
-                  :class="{
-                    'assistant-message-status-failed':
-                      message.status === 'failed'
-                  }"
-                >
-                  <LoaderCircle
-                    v-if="message.pending"
-                    class="assistant-loading-icon"
-                    :size="13"
-                  />
-                  <CircleAlert v-else :size="13" />
-                  {{ message.statusLabel }}
-                </span>
-                <time v-if="message.createdAt" class="assistant-message-date">{{
-                  formatDateTime(message.createdAt)
-                }}</time>
-              </header>
-              <div class="assistant-message-body">
-                <AssistantImages :images="message.images || []" />
-                <MarkdownContent
-                  v-if="message.text && message.role !== 'user'"
-                  class="assistant-message-text"
-                  :text="message.text"
-                />
-                <div v-else-if="message.text" class="assistant-message-text">
-                  {{ message.text }}
-                </div>
-                <AssistantChoices
-                  v-if="message.status === 'completed'"
-                  :tools="message.tools"
-                  :disabled="busy || message.id !== displayMessages.at(-1)?.id"
-                  @choose="submitChat"
-                />
-                <details
-                  v-for="tool in message.tools.filter(
-                    (item) => item.name !== 'ask_user_choice'
-                  )"
-                  :key="tool.id"
-                  class="assistant-tool"
-                >
-                  <summary class="assistant-tool-summary">
-                    <Wrench :size="14" />{{ toolNames[tool.name] || tool.name
-                    }}<span>{{
-                      tool.status === "running"
-                        ? "执行中"
-                        : tool.status === "failed"
-                          ? "失败"
-                          : "已完成"
-                    }}</span>
-                  </summary>
-                  <pre class="assistant-tool-detail">{{
-                    tool.error || formatTool(tool.output ?? tool.input)
-                  }}</pre>
-                </details>
-                <span
-                  v-if="
-                    message.pending && !message.text && !message.tools?.length
-                  "
-                  class="assistant-pending"
-                  role="status"
-                >
-                  <span class="assistant-pending-dots" aria-hidden="true"
-                    ><i /><i /><i
-                  /></span>
-                  {{ message.statusLabel }}
-                </span>
-                <p v-if="message.error" class="assistant-error">
-                  {{ message.error }}
-                </p>
-                <button
-                  v-if="message.text"
-                  class="assistant-icon-button assistant-message-copy"
-                  :class="{
-                    'assistant-message-copied': copiedMessageId === message.id
-                  }"
-                  type="button"
-                  :title="
-                    copiedMessageId === message.id ? '已复制' : '复制消息'
-                  "
-                  :aria-label="
-                    copiedMessageId === message.id ? '已复制' : '复制消息'
-                  "
-                  @click="copyMessage(message)"
-                >
-                  <Check
-                    v-if="copiedMessageId === message.id"
-                    :size="15"
-                  /><Copy v-else :size="15" />
-                </button>
-              </div>
-            </div>
-          </article>
-        </div>
-
-        <div class="assistant-composer-wrap">
-          <AssistantMemory
-            v-if="initialized && settings.enabled !== false"
-            :thread-id="threadId"
-            :settings="settings"
-            :busy="busy"
-            :compressing="
-              task.contextPhase === 'compressing' ||
-              (busy && task.operation === 'compress')
-            "
-            :refresh-key="`${task.runId || ''}:${task.status || ''}`"
-            @compress="compressContext"
-          />
-          <div v-if="errorMessage" class="assistant-error" role="alert">
-            {{ errorMessage
-            }}<button
-              v-if="!initialized"
-              class="assistant-sidebar-link"
-              type="button"
-              :disabled="loading"
-              @click="initialize"
-            >
-              重新连接
-            </button>
-          </div>
-          <p v-if="settings.enabled === false" class="assistant-hint">
-            应用助手已关闭，请在设置 → 功能扩展中启用。
-          </p>
-          <p v-if="invalidTarget && !local" class="assistant-error">
-            模型来源已删除或停用，请重新选择。
-          </p>
-          <p
-            v-if="running && task.threadId !== threadId"
-            class="assistant-hint"
-          >
-            另一个会话正在执行任务
-          </p>
-          <p
-            v-if="task.threadId === threadId && task.workspaceNotice"
-            class="assistant-hint"
-          >
-            本地索引读取失败：{{ task.workspaceNotice }}
-          </p>
-          <div
-            v-if="associatedWorkspace"
-            class="assistant-workspace-context"
-            :title="associatedWorkspace.name"
-            role="status"
-          >
-            <FolderOpen :size="14" aria-hidden="true" />
-            <span class="assistant-workspace-context-name">{{
-              associatedWorkspace.name
-            }}</span>
-          </div>
-          <div class="assistant-composer">
-            <AssistantImages
-              :images="images"
-              editable
-              @remove="images = images.filter((image) => image.id !== $event)"
-            />
-            <div
-              v-if="activeAttachments.length"
-              class="assistant-attachments"
-              aria-label="消息附件"
-            >
-              <button
-                v-for="file in activeAttachments"
-                :key="file.path"
-                class="assistant-button assistant-attachment"
-                type="button"
-                :title="`移除附件 ${file.name}`"
-                @click="
-                  attachments = attachments.filter((item) => item !== file)
-                "
-              >
-                <Paperclip :size="13" />
-                <span class="assistant-attachment-name">{{ file.name }}</span>
-                <X :size="13" />
-              </button>
-            </div>
-            <div class="assistant-input-area">
-              <div
-                v-if="highlightSkill"
-                ref="composerMirror"
-                class="assistant-input assistant-input-mirror"
-                aria-hidden="true"
-              >
-                <template v-for="(part, index) in composerParts" :key="index">
-                  <span v-if="part.skill" class="assistant-skill-tag">{{
-                    part.text
-                  }}</span
-                  ><template v-else>{{ part.text }}</template> </template
-                >{{ draft.endsWith("\n") ? "\u200b" : "" }}
-              </div>
-              <textarea
-                ref="composerInput"
-                v-model="draft"
-                class="assistant-input"
-                :class="{ 'assistant-input-highlighted': highlightSkill }"
-                aria-label="给应用助手的指令"
-                :aria-autocomplete="quickNoteMode ? undefined : 'list'"
-                :aria-controls="activeMention ? skillOptionsId : undefined"
-                :aria-activedescendant="
-                  activeMention && matchingSkills[activeSkillIndex]
-                    ? `${skillOptionsId}-${activeSkillIndex}`
-                    : undefined
-                "
-                :placeholder="
-                  quickNoteMode
-                    ? '记下要做的事、工作进展或想法…'
-                    : '描述你想做的事…'
-                "
-                rows="2"
-                maxlength="30000"
-                :disabled="
-                  !initialized || (!quickNoteMode && settings.enabled === false)
-                "
-                @input="updateSkillMention"
-                @beforeinput="handleComposerEdit"
-                @cut="expandComposerSelection"
-                @compositionstart="startComposerComposition"
-                @compositionend="finishComposerComposition"
-                @click="moveComposerCaret"
-                @keyup.left.right.home.end="updateSkillMention"
-                @blur="skillMention = null"
-                @scroll="syncComposerScroll"
-                @keydown="handleKeydown"
-              />
-              <div v-if="activeMention" class="assistant-skill-menu">
-                <ul
-                  :id="skillOptionsId"
-                  ref="skillOptions"
-                  class="assistant-skill-options"
-                  role="listbox"
-                  aria-label="选择助手 Skill"
-                >
-                  <li
-                    v-for="(skill, index) in matchingSkills"
-                    :id="`${skillOptionsId}-${index}`"
-                    :key="skill.key"
-                    class="assistant-skill-option"
-                    role="option"
-                    :aria-selected="activeSkillIndex === index"
-                    @pointerdown.prevent
-                    @pointerenter="activeSkillIndex = index"
-                    @click="selectSkill(skill)"
-                  >
-                    <div class="assistant-skill-option-heading">
-                      <span class="assistant-skill-option-name">{{
-                        skill.name
-                      }}</span>
-                      <span class="assistant-skill-option-source">{{
-                        skill.builtin
-                          ? "内置"
-                          : skill.source === "software"
-                            ? "软件"
-                            : "助手"
-                      }}</span>
-                    </div>
-                    <span
-                      v-if="skill.description"
-                      class="assistant-skill-option-description"
-                    >
-                      {{ skill.description }}
-                    </span>
-                  </li>
-                </ul>
-                <p
-                  v-if="!matchingSkills.length"
-                  class="assistant-skill-empty"
-                  role="status"
-                >
-                  {{
-                    enabledSkills.length
-                      ? "没有匹配的 Skill"
-                      : "请先启用软件或助手 Skill"
-                  }}
-                </p>
-              </div>
-            </div>
-            <div class="assistant-composer-foot">
-              <div class="assistant-composer-tools">
-                <button
-                  class="assistant-icon-button"
-                  type="button"
-                  title="添加文件"
-                  aria-label="添加文件"
-                  :disabled="!initialized || attaching || quickNoteMode"
-                  @click="attachFiles"
-                >
-                  <Paperclip :size="16" />
-                </button>
-                <button
-                  class="assistant-icon-button"
-                  type="button"
-                  title="打开 JSON 编辑器"
-                  aria-label="打开 JSON 编辑器"
-                  @click="openJsonEditor"
-                >
-                  <Braces :size="16" />
-                </button>
-              </div>
-              <QuickNoteCapture
-                ref="noteCapture"
-                class="assistant-note-mode"
-                v-model="quickNoteMode"
-                mode-toggle
-                :draft="draftMessage"
-                :messages="displayMessages"
-                :thread-id="threadId"
-                :model="composerSettings"
-                @busy="noteSaving = $event"
-                @captured="clearNoteDraft"
-              />
-              <details
-                v-if="reasoningLevels.length"
-                ref="reasoningMenu"
-                class="assistant-reasoning"
-                @keydown.esc.stop="reasoningMenu.open = false"
-                @focusout="closeReasoningMenu"
-              >
-                <summary
-                  class="assistant-button assistant-reasoning-trigger"
-                  aria-label="思考程度"
-                >
-                  <Brain :size="16" aria-hidden="true" />{{
-                    reasoningLabels[reasoningIndex]
-                  }}<ChevronDown :size="13" aria-hidden="true" />
-                </summary>
-                <div
-                  class="assistant-reasoning-panel"
-                  role="group"
-                  aria-label="选择思考程度"
-                >
-                  <span class="assistant-reasoning-label">思考程度</span>
-                  <button
-                    v-for="(label, index) in reasoningLabels"
-                    :key="index"
-                    class="assistant-reasoning-choice"
-                    type="button"
-                    :aria-pressed="reasoningIndex === index"
-                    @click="selectReasoning(index)"
-                  >
-                    <span>{{ label }}</span>
-                    <Check
-                      v-if="reasoningIndex === index"
-                      :size="15"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </div>
-              </details>
-              <div class="assistant-composer-actions">
-                <AssistantModelSelect
-                  class="assistant-model-select"
-                  :settings="composerSettings"
-                  :providers="providers"
-                  :codex-accounts="codexAccounts"
-                  :runtime-models="runtimeModels"
-                  :disabled="!initialized"
-                  :persist="false"
-                  @change="selectComposerModel"
-                  @error="errorMessage = $event"
-                />
-                <button
-                  v-if="busy"
-                  class="assistant-button assistant-stop"
-                  type="button"
-                  :disabled="!running || task.status === 'cancelling'"
-                  @click="stop"
-                >
-                  <Square :size="17" />{{
-                    task.status === "cancelling" ? "正在停止…" : "停止"
-                  }}
-                </button>
-                <button
-                  v-if="!busy || quickNoteMode"
-                  class="assistant-button assistant-send"
-                  type="button"
-                  :disabled="!canSend"
-                  @click="sendMessage"
-                >
-                  <Send :size="16" />{{
-                    quickNoteMode ? (noteSaving ? "整理中…" : "记录") : "发送"
-                  }}
-                </button>
-              </div>
-            </div>
-          </div>
-          <p class="assistant-keyboard-hint">
-            {{
-              quickNoteMode
-                ? "Enter 记录便签 · Shift + Enter 换行"
-                : busy
-                  ? "回复中，可准备下一条消息"
-                  : "Enter 发送 · Shift + Enter 换行 · 支持粘贴图片"
-            }}
-          </p>
-        </div>
+          <History :size="15" />历史对话
+        </button>
+        <button
+          class="assistant-button"
+          type="button"
+          :aria-pressed="workspaceOpen"
+          @click="!workspaceOpen && toggleWorkspace()"
+        >
+          <FolderOpen :size="15" />工作区
+        </button>
       </div>
-    </div>
-    <el-drawer
-      v-model="historyOpen"
-      title="历史对话"
-      size="360px"
-      :lock-scroll="false"
-      class="assistant-history-drawer"
-    >
-      <div class="assistant-history">
-        <div class="assistant-sidebar-head">
-          <h2 class="assistant-sidebar-title">对话记录</h2>
-          <button
-            class="assistant-icon-button assistant-new-thread"
-            type="button"
-            title="新建对话"
-            aria-label="新建对话"
-            :disabled="loading || settings.enabled === false"
-            @click="newThread"
-          >
-            <Plus :size="21" />
-          </button>
-        </div>
+      <div v-show="!workspaceOpen" class="assistant-history">
         <div class="assistant-thread-list">
-          <div
-            v-for="thread in threads"
-            :key="thread.id"
-            class="assistant-thread"
-            :class="{ 'assistant-thread-active': thread.id === threadId }"
+          <details
+            v-for="group in threadGroups"
+            :key="group.id || 'general'"
+            class="assistant-thread-group"
+            :class="{ 'assistant-thread-general': !group.id }"
+            open
           >
-            <button
-              class="assistant-thread-select"
-              type="button"
-              :aria-current="thread.id === threadId ? 'true' : undefined"
-              @click="selectThread(thread.id)"
+            <summary
+              class="assistant-thread-group-head"
+              @click="group.id && enterWorkspace(group.id)"
             >
-              <span class="assistant-thread-title">{{ thread.title }}</span>
-              <span class="assistant-thread-date">{{
-                formatDateTime(thread.updatedAt)
-              }}</span>
-            </button>
-            <details class="assistant-thread-menu">
-              <summary
-                class="assistant-thread-menu-trigger"
-                aria-label="对话操作"
-                title="对话操作"
-              >
-                <EllipsisVertical :size="19" />
-              </summary>
+              <ChevronRight
+                :size="14"
+                class="assistant-group-chevron"
+              /><span>{{ group.name }}</span>
               <button
-                class="assistant-thread-delete"
+                class="assistant-icon-button"
                 type="button"
-                :disabled="busy && task.threadId === thread.id"
-                @click="removeThread(thread.id)"
+                :title="`在${group.name}中新建对话`"
+                :aria-label="`在${group.name}中新建对话`"
+                :disabled="
+                  !initialized ||
+                  settings.enabled === false ||
+                  (group.id && group.name === '已移除的工作区')
+                "
+                @click.stop.prevent="newThread(group.id)"
               >
-                <Trash2 :size="14" />删除对话
+                <Plus :size="16" />
               </button>
-            </details>
-          </div>
-          <p v-if="!threads.length && !loading" class="assistant-thread-empty">
-            还没有对话，点击 + 开始。
-          </p>
+            </summary>
+            <div
+              v-for="thread in group.threads"
+              :key="thread.id"
+              class="assistant-thread"
+              :class="{ 'assistant-thread-active': thread.id === threadId }"
+            >
+              <button
+                class="assistant-thread-select"
+                type="button"
+                :aria-current="thread.id === threadId ? 'true' : undefined"
+                @click="selectThread(thread.id)"
+              >
+                <span class="assistant-thread-title">{{ thread.title }}</span>
+                <span class="assistant-thread-date">{{
+                  formatDateTime(thread.updatedAt)
+                }}</span>
+              </button>
+              <details class="assistant-thread-menu">
+                <summary
+                  class="assistant-thread-menu-trigger"
+                  aria-label="对话操作"
+                  title="对话操作"
+                >
+                  <EllipsisVertical :size="19" />
+                </summary>
+                <button
+                  class="assistant-thread-delete"
+                  type="button"
+                  :disabled="busy && task.threadId === thread.id"
+                  @click="removeThread(thread.id)"
+                >
+                  <Trash2 :size="14" />删除对话
+                </button>
+              </details>
+            </div>
+            <p v-if="!group.threads.length" class="assistant-thread-empty">
+              暂无对话
+            </p>
+          </details>
           <button
             v-if="hasMoreThreads"
             class="assistant-button"
@@ -724,7 +138,752 @@
           </button>
         </div>
       </div>
-    </el-drawer>
+      <AssistantWorkspace
+        v-show="workspaceOpen"
+        ref="workspaceTree"
+        :catalog="workspaceCatalog"
+        :busy="busy"
+        :revision="`${task.runId || ''}:${task.status || ''}`"
+        @change-catalog="updateWorkspaceCatalog"
+        @select-workspace="enterWorkspace"
+        @navigate="workspaceLocation = $event"
+        @preview="workspacePreview = $event"
+      />
+      <div class="assistant-sidebar-footer">
+        <AssistantMemory
+          v-if="initialized && settings.enabled !== false"
+          :thread-id="threadId || ''"
+          :settings="settings"
+          :busy="busy"
+          v-model:open="memoryOpen"
+          @change="settings = $event"
+          :compressing="
+            task.contextPhase === 'compressing' ||
+            (busy && task.operation === 'compress')
+          "
+          :refresh-key="`${task.runId || ''}:${task.status || ''}`"
+          @compress="compressContext"
+        />
+        <button
+          class="assistant-button assistant-footer-button"
+          type="button"
+          @click="capabilitiesOpen = true"
+        >
+          <Wrench :size="16" />技能与工具
+          <span class="assistant-footer-badge">{{
+            enabledCapabilityCount
+          }}</span>
+        </button>
+      </div>
+    </aside>
+    <div
+      v-if="sidebarOpen"
+      class="assistant-sidebar-divider"
+      role="separator"
+      aria-label="调整侧栏宽度"
+      aria-orientation="vertical"
+      :aria-valuemin="minimumSidebarWidth"
+      :aria-valuemax="maximumSidebarWidth"
+      :aria-valuenow="visibleSidebarWidth"
+      tabindex="0"
+      @pointerdown="startSidebarResize"
+      @pointermove="moveSidebarResize"
+      @pointerup="stopSidebarResize"
+      @pointercancel="stopSidebarResize"
+      @lostpointercapture="stopSidebarResize"
+      @keydown="resizeSidebarByKeyboard"
+    ></div>
+    <main class="assistant-stage">
+      <header class="assistant-header">
+        <div class="assistant-heading">
+          <template v-if="!sidebarOpen">
+            <button
+              class="assistant-icon-button"
+              type="button"
+              :title="standalone ? '打开主面板' : '返回主界面'"
+              :aria-label="standalone ? '打开主面板' : '返回主界面'"
+              @click="leaveAssistant"
+            >
+              <ArrowLeft :size="16" />
+            </button>
+            <button
+              class="assistant-icon-button"
+              type="button"
+              title="展开侧栏"
+              aria-label="展开侧栏"
+              @click="sidebarOpen = true"
+            >
+              <PanelLeftOpen :size="17" />
+            </button>
+          </template>
+          <AssistantModelSelect
+            class="assistant-model-select"
+            chat-menu
+            :settings="composerSettings"
+            :providers="providers"
+            :codex-accounts="codexAccounts"
+            :runtime-models="runtimeModels"
+            :disabled="!initialized"
+            :persist="false"
+            @change="selectComposerModel"
+            @error="errorMessage = $event"
+          />
+        </div>
+        <div class="assistant-header-actions">
+          <span
+            class="assistant-connection"
+            :class="{
+              'assistant-connection-ready':
+                initialized && settings.enabled !== false
+            }"
+            role="status"
+          >
+            <span class="assistant-connection-dot"></span
+            >{{
+              loading
+                ? "连接中"
+                : settings.enabled === false
+                  ? "已关闭"
+                  : initialized
+                    ? "已连接"
+                    : "未连接"
+            }}
+          </span>
+          <button
+            v-if="workspacePreview"
+            class="assistant-icon-button"
+            type="button"
+            title="关闭预览"
+            aria-label="关闭预览"
+            @click="closeFilePreview"
+          >
+            <PanelRightClose :size="16" aria-hidden="true" />
+          </button>
+          <button
+            v-if="!standalone"
+            class="assistant-icon-button"
+            type="button"
+            title="独立窗口"
+            aria-label="独立窗口"
+            @click="openWindow"
+          >
+            <ExternalLink :size="16" />
+          </button>
+          <button
+            class="assistant-icon-button"
+            type="button"
+            title="应用配置"
+            aria-label="应用配置"
+            @click="openSettings"
+          >
+            <Settings :size="16" />
+          </button>
+        </div>
+      </header>
+      <div
+        class="assistant-layout"
+        :class="{ 'assistant-with-preview': workspacePreview }"
+      >
+        <div class="assistant-workspace">
+          <div
+            ref="messageList"
+            class="assistant-messages"
+            aria-live="polite"
+            @scroll="trackMessageScroll($event.currentTarget)"
+          >
+            <button
+              v-if="hasMoreMessages"
+              class="assistant-button assistant-earlier"
+              type="button"
+              :disabled="historyLoading"
+              @click="loadMessages(true)"
+            >
+              查看更早消息
+            </button>
+            <div
+              v-if="!threadId && !currentTask && !loading"
+              class="assistant-welcome"
+            >
+              <span class="assistant-welcome-icon"
+                ><Bot :size="32" :stroke-width="1.5"
+              /></span>
+              <h2 class="assistant-welcome-title">
+                你好，有什么需要我帮忙的？
+              </h2>
+              <p class="assistant-welcome-description">
+                {{
+                  associatedWorkspace
+                    ? `当前工作区 · ${associatedWorkspace.name}`
+                    : "通用对话"
+                }}
+              </p>
+              <div class="assistant-examples">
+                <button
+                  v-for="example in examples"
+                  :key="example"
+                  class="assistant-example"
+                  type="button"
+                  @click="draft = example"
+                >
+                  {{ example }}<ArrowUpRight :size="15" />
+                </button>
+              </div>
+            </div>
+            <article
+              v-for="message in displayMessages"
+              :key="message.id"
+              class="assistant-message"
+              :class="{ 'assistant-message-user': message.role === 'user' }"
+            >
+              <div v-if="message.modelSwitch" class="assistant-model-switch">
+                <span class="assistant-model-switch-text">{{
+                  formatModelSwitch(message.modelSwitch)
+                }}</span>
+              </div>
+              <Bot
+                v-if="message.role === 'assistant'"
+                class="assistant-message-avatar"
+                :size="19"
+                aria-hidden="true"
+              />
+              <div class="assistant-message-main">
+                <header class="assistant-message-header">
+                  <span class="assistant-message-label">{{
+                    message.role === "user" ? "你" : "应用助手"
+                  }}</span>
+                  <span
+                    v-if="
+                      message.role !== 'user' &&
+                      message.status !== 'completed' &&
+                      !(
+                        message.pending &&
+                        !message.text &&
+                        !message.tools.length
+                      )
+                    "
+                    class="assistant-message-status"
+                    :class="{
+                      'assistant-message-status-failed':
+                        message.status === 'failed'
+                    }"
+                  >
+                    <LoaderCircle
+                      v-if="message.pending"
+                      class="assistant-loading-icon"
+                      :size="13"
+                    />
+                    <CircleAlert v-else :size="13" />
+                    {{ message.statusLabel }}
+                  </span>
+                  <time
+                    v-if="message.createdAt"
+                    class="assistant-message-date"
+                    >{{ formatDateTime(message.createdAt) }}</time
+                  >
+                </header>
+                <div class="assistant-message-body">
+                  <AssistantImages :images="message.images || []" />
+                  <MarkdownContent
+                    v-if="message.text && message.role !== 'user'"
+                    class="assistant-message-text"
+                    :text="message.text"
+                  />
+                  <div v-else-if="message.text" class="assistant-message-text">
+                    {{ message.text }}
+                  </div>
+                  <AssistantChoices
+                    v-if="message.status === 'completed'"
+                    :tools="message.tools"
+                    :disabled="
+                      busy || message.id !== displayMessages.at(-1)?.id
+                    "
+                    @choose="submitChat"
+                  />
+                  <details
+                    v-if="message.executionTools.length"
+                    class="assistant-execution"
+                    :open="message.pending === true"
+                  >
+                    <summary class="assistant-execution-summary">
+                      <ChevronRight
+                        class="assistant-execution-chevron"
+                        :size="13"
+                        aria-hidden="true"
+                      />
+                      <Wrench :size="14" />执行过程
+                      <span
+                        >{{ message.executionTools.length }} 项工具调用</span
+                      >
+                    </summary>
+                    <details
+                      v-for="tool in message.executionTools"
+                      :key="tool.id"
+                      class="assistant-tool"
+                    >
+                      <summary class="assistant-tool-summary">
+                        {{ toolNames[tool.name] || tool.name }}
+                        <span>{{
+                          tool.status === "running"
+                            ? "执行中"
+                            : tool.status === "failed"
+                              ? "失败"
+                              : "已完成"
+                        }}</span>
+                      </summary>
+                      <pre class="assistant-tool-detail">{{
+                        tool.error || formatTool(tool.output ?? tool.input)
+                      }}</pre>
+                    </details>
+                  </details>
+                  <span
+                    v-if="
+                      message.pending && !message.text && !message.tools?.length
+                    "
+                    class="assistant-pending"
+                    role="status"
+                  >
+                    <span class="assistant-pending-dots" aria-hidden="true"
+                      ><i /><i /><i
+                    /></span>
+                    {{ message.statusLabel }}
+                  </span>
+                  <p v-if="message.error" class="assistant-error">
+                    {{ message.error }}
+                  </p>
+                </div>
+                <div
+                  v-if="message.text || message.error"
+                  class="assistant-message-actions"
+                >
+                  <button
+                    v-if="message.text"
+                    class="assistant-icon-button assistant-message-copy"
+                    :class="{
+                      'assistant-message-copied': copiedMessageId === message.id
+                    }"
+                    type="button"
+                    :title="
+                      copiedMessageId === message.id ? '已复制' : '复制消息'
+                    "
+                    :aria-label="
+                      copiedMessageId === message.id ? '已复制' : '复制消息'
+                    "
+                    @click="copyMessage(message)"
+                  >
+                    <Check
+                      v-if="copiedMessageId === message.id"
+                      :size="15"
+                    /><Copy v-else :size="15" />
+                  </button>
+                  <button
+                    v-if="
+                      message.role === 'assistant' &&
+                      message.text &&
+                      !message.pending
+                    "
+                    class="assistant-icon-button"
+                    type="button"
+                    aria-label="存入速记"
+                    title="存入速记"
+                    :disabled="noteMessageId === message.id"
+                    @click="saveMessageNote(message)"
+                  >
+                    <Check
+                      v-if="noteMessageId === message.id"
+                      :size="15"
+                    /><BookOpen v-else :size="15" />
+                  </button>
+                  <button
+                    v-if="
+                      message.role === 'assistant' &&
+                      !message.pending &&
+                      message.id === displayMessages.at(-1)?.id
+                    "
+                    class="assistant-icon-button"
+                    type="button"
+                    aria-label="重新生成"
+                    title="重新生成"
+                    :disabled="busy"
+                    @click="regenerateMessage"
+                  >
+                    <RefreshCw :size="15" />
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="assistant-composer-wrap">
+            <div v-if="errorMessage" class="assistant-error" role="alert">
+              {{ errorMessage
+              }}<button
+                v-if="!initialized"
+                class="assistant-sidebar-link"
+                type="button"
+                :disabled="loading"
+                @click="initialize"
+              >
+                重新连接
+              </button>
+            </div>
+            <p v-if="settings.enabled === false" class="assistant-hint">
+              应用助手已关闭，请在设置 → 功能扩展中启用。
+            </p>
+            <p v-if="invalidTarget && !local" class="assistant-error">
+              模型来源已删除或停用，请重新选择。
+            </p>
+            <p
+              v-if="running && task.threadId !== threadId"
+              class="assistant-hint"
+            >
+              另一个会话正在执行任务
+            </p>
+            <p
+              v-if="task.threadId === threadId && task.workspaceNotice"
+              class="assistant-hint"
+            >
+              本地索引读取失败：{{ task.workspaceNotice }}
+            </p>
+            <div class="assistant-context-bar">
+              <button
+                v-if="associatedWorkspace"
+                class="assistant-workspace-context"
+                type="button"
+                :title="`退出工作区 ${associatedWorkspace.name}`"
+                @click="exitWorkspace"
+              >
+                <FolderOpen :size="14" />{{ associatedWorkspace.name
+                }}<X :size="13" />
+              </button>
+              <span v-else>通用对话</span>
+              <span>输入 @ 可快速调用 Skill</span>
+            </div>
+            <div
+              class="assistant-composer"
+              :class="{ 'assistant-composer-note': quickNoteMode }"
+            >
+              <AssistantImages
+                :images="images"
+                editable
+                @remove="images = images.filter((image) => image.id !== $event)"
+              />
+              <div
+                v-if="activeAttachments.length"
+                class="assistant-attachments"
+                aria-label="消息附件"
+              >
+                <button
+                  v-for="file in activeAttachments"
+                  :key="file.path"
+                  class="assistant-button assistant-attachment"
+                  type="button"
+                  :title="`移除附件 ${file.name}`"
+                  @click="
+                    attachments = attachments.filter((item) => item !== file)
+                  "
+                >
+                  <Paperclip :size="13" />
+                  <span class="assistant-attachment-name">{{ file.name }}</span>
+                  <X :size="13" />
+                </button>
+              </div>
+              <div class="assistant-input-area">
+                <div
+                  v-if="highlightSkill"
+                  ref="composerMirror"
+                  class="assistant-input assistant-input-mirror"
+                  aria-hidden="true"
+                >
+                  <template v-for="(part, index) in composerParts" :key="index">
+                    <span v-if="part.skill" class="assistant-skill-tag">{{
+                      part.text
+                    }}</span
+                    ><template v-else>{{ part.text }}</template> </template
+                  >{{ draft.endsWith("\n") ? "\u200b" : "" }}
+                </div>
+                <textarea
+                  ref="composerInput"
+                  v-model="draft"
+                  class="assistant-input"
+                  :class="{ 'assistant-input-highlighted': highlightSkill }"
+                  aria-label="给应用助手的指令"
+                  :aria-autocomplete="quickNoteMode ? undefined : 'list'"
+                  :aria-controls="activeMention ? skillOptionsId : undefined"
+                  :aria-activedescendant="
+                    activeMention && matchingSkills[activeSkillIndex]
+                      ? `${skillOptionsId}-${activeSkillIndex}`
+                      : undefined
+                  "
+                  :placeholder="
+                    quickNoteMode
+                      ? '记下要做的事、工作进展或想法…'
+                      : '描述你想做的事…'
+                  "
+                  rows="2"
+                  maxlength="30000"
+                  :disabled="
+                    !initialized ||
+                    (!quickNoteMode && settings.enabled === false)
+                  "
+                  @input="updateSkillMention"
+                  @beforeinput="handleComposerEdit"
+                  @cut="expandComposerSelection"
+                  @compositionstart="startComposerComposition"
+                  @compositionend="finishComposerComposition"
+                  @click="moveComposerCaret"
+                  @keyup.left.right.home.end="updateSkillMention"
+                  @blur="skillMention = null"
+                  @scroll="syncComposerScroll"
+                  @keydown="handleKeydown"
+                />
+                <div v-if="activeMention" class="assistant-skill-menu">
+                  <ul
+                    :id="skillOptionsId"
+                    ref="skillOptions"
+                    class="assistant-skill-options"
+                    role="listbox"
+                    aria-label="选择助手 Skill"
+                  >
+                    <li
+                      v-for="(skill, index) in matchingSkills"
+                      :id="`${skillOptionsId}-${index}`"
+                      :key="skill.key"
+                      class="assistant-skill-option"
+                      role="option"
+                      :aria-selected="activeSkillIndex === index"
+                      @pointerdown.prevent
+                      @pointerenter="activeSkillIndex = index"
+                      @click="selectSkill(skill)"
+                    >
+                      <div class="assistant-skill-option-heading">
+                        <span class="assistant-skill-option-name">{{
+                          skill.name
+                        }}</span>
+                        <span class="assistant-skill-option-source">{{
+                          skill.builtin
+                            ? "内置"
+                            : skill.source === "software"
+                              ? "软件"
+                              : "助手"
+                        }}</span>
+                      </div>
+                      <span
+                        v-if="skill.description"
+                        class="assistant-skill-option-description"
+                      >
+                        {{ skill.description }}
+                      </span>
+                    </li>
+                  </ul>
+                  <p
+                    v-if="!matchingSkills.length"
+                    class="assistant-skill-empty"
+                    role="status"
+                  >
+                    {{
+                      enabledSkills.length
+                        ? "没有匹配的 Skill"
+                        : "请先启用软件或助手 Skill"
+                    }}
+                  </p>
+                </div>
+              </div>
+              <div class="assistant-composer-foot">
+                <div class="assistant-composer-tools">
+                  <button
+                    class="assistant-icon-button"
+                    type="button"
+                    title="添加文件"
+                    aria-label="添加文件"
+                    :disabled="!initialized || attaching || quickNoteMode"
+                    @click="attachFiles"
+                  >
+                    <Paperclip :size="16" />
+                  </button>
+                  <button
+                    class="assistant-icon-button"
+                    type="button"
+                    title="打开 JSON 编辑器"
+                    aria-label="打开 JSON 编辑器"
+                    @click="openJsonEditor"
+                  >
+                    <Braces :size="16" />
+                  </button>
+                </div>
+                <div class="assistant-composer-actions">
+                  <QuickNoteCapture
+                    ref="noteCapture"
+                    class="assistant-note-mode"
+                    v-model="quickNoteMode"
+                    mode-toggle
+                    :draft="draftMessage"
+                    :messages="displayMessages"
+                    :thread-id="threadId || ''"
+                    :model="composerSettings"
+                    @busy="noteSaving = $event"
+                    @captured="clearNoteDraft"
+                  />
+                  <details
+                    v-if="reasoningLevels.length"
+                    :class="{ 'assistant-reasoning-disabled': quickNoteMode }"
+                    ref="reasoningMenu"
+                    class="assistant-reasoning"
+                    @keydown.esc.stop="reasoningMenu.open = false"
+                    @focusout="closeReasoningMenu"
+                  >
+                    <summary
+                      class="assistant-button assistant-reasoning-trigger"
+                      aria-label="思考程度"
+                      :aria-disabled="quickNoteMode"
+                      @click="quickNoteMode && $event.preventDefault()"
+                    >
+                      <Brain :size="16" aria-hidden="true" />思考：{{
+                        reasoningLabels[reasoningIndex]
+                      }}<ChevronDown :size="13" aria-hidden="true" />
+                    </summary>
+                    <div
+                      class="assistant-reasoning-panel"
+                      role="group"
+                      aria-label="选择思考程度"
+                    >
+                      <input
+                        class="assistant-reasoning-range"
+                        type="range"
+                        min="0"
+                        :max="reasoningLevels.length - 1"
+                        :value="reasoningIndex"
+                        :style="{
+                          '--assistant-reasoning-ratio':
+                            reasoningIndex /
+                            Math.max(1, reasoningLevels.length - 1)
+                        }"
+                        :disabled="quickNoteMode"
+                        aria-label="思考程度"
+                        :aria-valuetext="reasoningLabels[reasoningIndex]"
+                        @input="selectReasoning(Number($event.target.value))"
+                      />
+                    </div>
+                  </details>
+                  <button
+                    v-if="busy && !quickNoteMode"
+                    class="assistant-button assistant-stop"
+                    type="button"
+                    :disabled="!running || task.status === 'cancelling'"
+                    aria-label="停止"
+                    title="停止"
+                    @click="stop"
+                  >
+                    <Square :size="16" />
+                  </button>
+                  <button
+                    v-else
+                    class="assistant-button assistant-send"
+                    type="button"
+                    :disabled="!canSend"
+                    :aria-label="quickNoteMode ? '记录' : '发送'"
+                    :title="quickNoteMode ? '记录' : '发送'"
+                    @click="sendMessage"
+                  >
+                    <Send :size="16" />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p class="assistant-keyboard-hint">
+              {{
+                quickNoteMode
+                  ? "Enter 记录便签 · Shift + Enter 换行"
+                  : busy
+                    ? "回复中，可准备下一条消息"
+                    : "Enter 发送 · Shift + Enter 换行 · 支持粘贴图片"
+              }}
+            </p>
+          </div>
+        </div>
+        <section
+          v-if="workspacePreview"
+          class="assistant-workspace assistant-preview"
+          aria-label="文件预览"
+        >
+          <header class="assistant-path-bar">
+            <nav class="assistant-path" aria-label="工作区路径">
+              <ol
+                v-if="workspaceBreadcrumbs.length"
+                class="assistant-path-list"
+              >
+                <li
+                  v-for="(part, index) in workspaceBreadcrumbs"
+                  :key="part.path"
+                  class="assistant-path-item"
+                >
+                  <ChevronRight v-if="index" :size="13" aria-hidden="true" />
+                  <span
+                    v-if="index === workspaceBreadcrumbs.length - 1"
+                    :title="part.label"
+                    aria-current="location"
+                  >
+                    {{ part.label }}
+                  </span>
+                  <button
+                    v-else
+                    class="assistant-path-link"
+                    type="button"
+                    :title="part.label"
+                    @click="workspaceTree?.openFolder(part.path)"
+                  >
+                    {{ part.label }}
+                  </button>
+                </li>
+              </ol>
+            </nav>
+            <div class="assistant-path-actions">
+              <button
+                class="assistant-icon-button"
+                type="button"
+                title="刷新当前位置"
+                aria-label="刷新当前位置"
+                @click="workspaceTree?.refresh()"
+              >
+                <RefreshCw :size="15" aria-hidden="true" />
+              </button>
+              <button
+                class="assistant-icon-button"
+                type="button"
+                title="在资源管理器打开目录"
+                aria-label="在资源管理器打开目录"
+                @click="workspaceTree?.openDirectory()"
+              >
+                <ExternalLink :size="15" aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+          <AssistantWorkspacePreview
+            v-if="workspacePreview.kind === 'text'"
+            :key="`${workspaceLocation.workspaceId}:${workspacePreview.path}`"
+            :file="workspacePreview"
+            :workspace-id="workspaceLocation.workspaceId"
+            @saved="workspacePreview = $event"
+          />
+          <img
+            v-else-if="workspacePreview.kind === 'image'"
+            class="assistant-preview-image"
+            :src="workspacePreview.url"
+            :alt="workspacePreview.path"
+          />
+          <p
+            v-else
+            class="assistant-preview-status"
+            :role="workspacePreview.kind === 'error' ? 'alert' : 'status'"
+          >
+            {{
+              workspacePreview.kind === "loading"
+                ? "正在读取文件…"
+                : workspacePreview.message || "此文件暂不支持内置预览。"
+            }}
+          </p>
+        </section>
+      </div>
+    </main>
     <el-drawer
       v-model="capabilitiesOpen"
       title="技能与工具"
@@ -751,7 +910,9 @@ import {
 } from "vue"
 import {
   ArrowUpRight,
+  ArrowLeft,
   Brain,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Braces,
@@ -764,7 +925,9 @@ import {
   FolderOpen,
   History,
   LoaderCircle,
-  Monitor,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
   Paperclip,
   Plus,
   RefreshCw,
@@ -790,6 +953,7 @@ import AssistantMemory from "@/features/assistant/components/AssistantMemory.vue
 import AssistantWorkspace from "@/features/assistant/components/AssistantWorkspace.vue"
 import AssistantWorkspacePreview from "@/features/assistant/components/AssistantWorkspacePreview.vue"
 import { reasoningEffortLabels } from "@/constants/reasoning-efforts"
+import { quickNotesApi } from "@/api/modules/quick-notes"
 
 const props = defineProps({
   providers: { type: Array, default: () => [] },
@@ -798,7 +962,9 @@ const props = defineProps({
   standalone: { type: Boolean, default: false }
 })
 const threads = ref([])
-const threadId = ref("")
+const emit = defineEmits(["back"])
+const threadId = ref(null)
+const draftWorkspaceId = ref(null)
 const messages = ref([])
 const task = ref({})
 const settings = ref({
@@ -829,27 +995,109 @@ const historyLoading = ref(false)
 const submitting = ref(false)
 const errorMessage = ref("")
 const messageList = ref(null)
+let followMessages = true
 const attachments = ref([])
 const attaching = ref(false)
 const reasoning = ref(null)
 const reasoningMenu = ref(null)
-const reasoningLevels = computed(() => reasoning.value?.levels || [])
-const reasoningIndex = computed(
-  () =>
-    reasoningLevels.value.indexOf(composerSettings.value.reasoningEffort) + 1
+const reasoningLevels = computed(() =>
+  (reasoning.value?.levels || []).filter(
+    (level) => !["none", "off"].includes(level)
+  )
 )
-const reasoningLabels = computed(() => {
-  const effort = reasoning.value?.defaultEffort
-  return [
-    effort ? `默认（${reasoningEffortLabels[effort] || effort}）` : "默认",
-    ...reasoningLevels.value.map(
-      (level) => reasoningEffortLabels[level] || level
+const reasoningIndex = computed(() =>
+  Math.max(
+    0,
+    reasoningLevels.value.indexOf(
+      composerSettings.value.reasoningEffort || reasoning.value?.defaultEffort
     )
-  ]
-})
+  )
+)
+const reasoningLabels = computed(() =>
+  reasoningLevels.value.map((level) => reasoningEffortLabels[level] || level)
+)
 const copiedMessageId = ref("")
-const historyOpen = ref(false)
+const sidebarOpen = ref(true)
 const capabilitiesOpen = ref(false)
+const memoryOpen = ref(false)
+const assistantRoot = ref(null)
+const assistantWidth = ref(0)
+const assistantLayoutWidth = ref(0)
+const sidebarWidth = ref(320)
+const sidebarDrag = ref(null)
+const minimumSidebarWidth = 224
+const maximumSidebarWidth = computed(() => {
+  if (!assistantLayoutWidth.value) return 480
+  const windowLimit = Math.floor(assistantLayoutWidth.value * 0.45)
+  return Math.max(minimumSidebarWidth, Math.min(480, windowLimit))
+})
+const visibleSidebarWidth = computed(() =>
+  Math.min(sidebarWidth.value, maximumSidebarWidth.value)
+)
+const narrow = computed(() => {
+  if (!assistantLayoutWidth.value) return true
+  const scale = assistantWidth.value / assistantLayoutWidth.value
+  const sidebar = sidebarOpen.value ? visibleSidebarWidth.value : 0
+  return assistantWidth.value - sidebar * scale < 660
+})
+watch(assistantRoot, (element, _, onCleanup) => {
+  if (!element) return
+  const observer = new ResizeObserver(() => {
+    // 分屏以窗口实际显示的宽度切换，包含主应用的缩放比例。
+    assistantWidth.value = element.getBoundingClientRect().width
+    assistantLayoutWidth.value = element.clientWidth
+  })
+  observer.observe(element)
+  onCleanup(() => observer.disconnect())
+})
+watch(sidebarOpen, (open) => {
+  if (!open) sidebarDrag.value = null
+})
+
+function setSidebarWidth(width) {
+  sidebarWidth.value = Math.min(
+    maximumSidebarWidth.value,
+    Math.max(minimumSidebarWidth, Math.round(width))
+  )
+}
+
+function startSidebarResize(event) {
+  if (event.button !== 0 || sidebarDrag.value || !assistantWidth.value) return
+  event.preventDefault()
+  sidebarDrag.value = {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    width: visibleSidebarWidth.value
+  }
+  event.currentTarget.setPointerCapture(event.pointerId)
+}
+
+function moveSidebarResize(event) {
+  const drag = sidebarDrag.value
+  if (drag?.pointerId !== event.pointerId || !assistantWidth.value) return
+  // 鼠标坐标是显示像素，按窗口缩放换算成侧栏的布局宽度。
+  setSidebarWidth(
+    drag.width +
+      ((event.clientX - drag.x) * assistantLayoutWidth.value) /
+        assistantWidth.value
+  )
+}
+
+function stopSidebarResize(event) {
+  if (sidebarDrag.value?.pointerId === event.pointerId) sidebarDrag.value = null
+}
+
+function resizeSidebarByKeyboard(event) {
+  const widths = {
+    ArrowLeft: visibleSidebarWidth.value - 16,
+    ArrowRight: visibleSidebarWidth.value + 16,
+    Home: minimumSidebarWidth,
+    End: maximumSidebarWidth.value
+  }
+  if (!Object.hasOwn(widths, event.key)) return
+  event.preventDefault()
+  setSidebarWidth(widths[event.key])
+}
 // 工作区供全部对话使用，显式指定的 Skill 随本次消息发送。
 const workspaceOpen = ref(false)
 const workspaceTree = ref(null)
@@ -861,10 +1109,35 @@ const activeWorkspace = computed(() =>
     (item) => item.id === workspaceCatalog.value.activeId
   )
 )
-// 输入区展示的工作区与发送时绑定的对象一致。
-const associatedWorkspace = computed(() =>
-  workspaceOpen.value ? activeWorkspace.value : null
+// 会话工作区与目录浏览状态独立，切换标签不会改变请求归属。
+const conversationWorkspaceId = computed(() =>
+  threadId.value
+    ? (threads.value.find((item) => item.id === threadId.value)?.metadata
+        ?.workspaceId ?? null)
+    : draftWorkspaceId.value
 )
+const associatedWorkspace = computed(() =>
+  workspaceCatalog.value?.workspaces.find(
+    (item) => item.id === conversationWorkspaceId.value
+  )
+)
+const threadGroups = computed(() => {
+  const groups = new Map(
+    (workspaceCatalog.value?.workspaces || []).map(({ id, name }) => [
+      id,
+      { id, name, threads: [] }
+    ])
+  )
+  const general = { id: null, name: "通用对话", threads: [] }
+  for (const thread of threads.value) {
+    const id = thread.metadata?.workspaceId
+    if (id && !groups.has(id))
+      groups.set(id, { id, name: "已移除的工作区", threads: [] })
+    const group = id ? groups.get(id) : general
+    group.threads.push(thread)
+  }
+  return [...groups.values(), general]
+})
 // 右侧路径以当前工作区为根，每一段保留可跳转的相对路径。
 const workspaceBreadcrumbs = computed(() => {
   const location = workspaceLocation.value
@@ -886,7 +1159,7 @@ const workspaceBreadcrumbs = computed(() => {
 })
 const activeAttachments = computed(() =>
   attachments.value.filter(
-    (file) => file.workspaceId === (activeWorkspace.value?.id || "default")
+    (file) => file.workspaceId === (associatedWorkspace.value?.id || "default")
   )
 )
 let workspaceVersion = 0
@@ -899,10 +1172,8 @@ function updateWorkspaceCatalog(catalog) {
 
 function toggleWorkspace() {
   workspaceOpen.value = !workspaceOpen.value
-  if (!workspaceOpen.value) {
-    workspacePreview.value = null
-    workspaceLocation.value = null
-  }
+  if (workspaceOpen.value && activeWorkspace.value)
+    enterWorkspace(activeWorkspace.value.id)
 }
 const softwareSkills = ref([])
 const builtinSkills = ref([])
@@ -974,8 +1245,17 @@ let unsubscribeSettings
 const examples = [
   "查看当前桌宠和应用设置",
   "打开 JSON 工具，读取当前内容",
-  "让桌宠读书，并告诉我现在的状态"
+  "让桌宠读书，并告诉我现在的状态",
+  "帮我整理今天的工作安排"
 ]
+const toolCatalog = ref([])
+const enabledCapabilityCount = computed(
+  () =>
+    enabledSkills.value.length +
+    toolCatalog.value.filter(
+      (tool) => !settings.value.disabledTools?.includes(tool.id || tool.name)
+    ).length
+)
 const toolNames = {
   assistant_workspace_files: "工作区文件",
   read_app_config: "读取应用配置",
@@ -1036,8 +1316,7 @@ const canSend = computed(() =>
       !busy.value &&
       !historyLoading.value &&
       Boolean(
-        threadId.value &&
-        (!workspaceOpen.value || associatedWorkspace.value) &&
+        (!conversationWorkspaceId.value || associatedWorkspace.value) &&
         (draftMessage.value.trim() ||
           images.value.length ||
           activeAttachments.value.length) &&
@@ -1069,29 +1348,34 @@ const visibleMessages = computed(() => {
   ]
 })
 // 历史和当前流式消息共用卡片，保留本轮去重与工具进度的既有规则。
-const displayMessages = computed(() => [
-  ...visibleMessages.value.map((message) => ({
+const displayMessages = computed(() =>
+  [
+    ...visibleMessages.value.map((message) => ({
+      ...message,
+      status: message.error ? "failed" : "completed",
+      statusLabel: message.error ? "执行失败" : "已完成"
+    })),
+    ...(currentTask.value
+      ? [
+          {
+            id: `task-${task.value.runId}`,
+            role: "assistant",
+            text: task.value.text,
+            tools: task.value.tools || [],
+            error: task.value.error,
+            status: task.value.status,
+            statusLabel: statusText.value,
+            pending: running.value
+          }
+        ]
+      : [])
+  ].map((message) => ({
     ...message,
-    status: message.error ? "failed" : "completed",
-    statusLabel: message.error ? "执行失败" : "已完成"
-  })),
-  ...(currentTask.value
-    ? [
-        {
-          id: `task-${task.value.runId}`,
-          role: "assistant",
-          text: task.value.text,
-          tools: task.value.tools || [],
-          error: task.value.error,
-          status: task.value.status,
-          statusLabel: statusText.value,
-          pending: ["thinking", "working", "replying", "cancelling"].includes(
-            task.value.status
-          )
-        }
-      ]
-    : [])
-])
+    executionTools: message.tools.filter(
+      (tool) => tool.name !== "ask_user_choice"
+    )
+  }))
+)
 
 // 使用发送时的来源名称，旧记录按来源 ID 查询现有配置。
 function formatModelSwitch({ from, to }) {
@@ -1137,10 +1421,42 @@ async function copyMessage(message) {
   }
 }
 
+// 速记直接保存当前回答，重试沿用最近一轮输入和附件。
+async function saveMessageNote(message) {
+  try {
+    await quickNotesApi.invoke("new", { content: message.text })
+    noteMessageId.value = message.id
+  } catch (error) {
+    errorMessage.value = error.message || String(error)
+  }
+}
+const noteMessageId = ref("")
+function regenerateMessage() {
+  const last = displayMessages.value.findLast(
+    (message) => message.role === "user"
+  )
+  if (last) submitChat(last.text, last.images, false, true)
+}
+
+function leaveAssistant() {
+  if (props.standalone) openMainPanel()
+  else emit("back")
+}
+
+function closeFilePreview() {
+  workspaceTree.value?.closePreview()
+  workspacePreview.value = null
+}
+
+function exitWorkspace() {
+  closeFilePreview()
+  enterWorkspace(null)
+}
+
 // 将原文件保存到当前工作区，文件符号和聊天正文分别维护。
 async function attachFiles() {
   if (attaching.value) return
-  const id = activeWorkspace.value?.id || "default"
+  const id = associatedWorkspace.value?.id || "default"
   attaching.value = true
   errorMessage.value = ""
   try {
@@ -1208,14 +1524,14 @@ function selectComposerModel({
 }
 
 function selectReasoning(index) {
+  if (quickNoteMode.value || !reasoningLevels.value[index]) return
   selectComposerModel({
     ...composerSettings.value,
-    reasoningEffort: reasoningLevels.value[index - 1] || ""
+    reasoningEffort: reasoningLevels.value[index]
   })
-  if (reasoningMenu.value) reasoningMenu.value.open = false
 }
 
-// 点击输入框或移出菜单焦点时收起档位列表。
+// 点击输入框或移出焦点时收起思考程度浮层。
 function closeReasoningMenu(event) {
   if (!event.currentTarget.contains(event.relatedTarget))
     event.currentTarget.open = false
@@ -1296,11 +1612,22 @@ async function loadMessages(older = false) {
     const result = await assistantApi.messages(id, page)
     if (disposed || sequence !== historySequence || id !== threadId.value)
       return
+    const list = older ? messageList.value : null
+    const previousHeight = list?.scrollHeight
+    const previousTop = list?.scrollTop
+    if (list) followMessages = false
     const items = (result.messages || []).map(normalizeMessage)
     messages.value = older ? [...items, ...messages.value] : items
     messagePage = page
     hasMoreMessages.value = result.hasMore || false
-    if (!older) scrollToEnd()
+    if (list) {
+      // 向上分页时补偿新增内容的高度，保留正在阅读的位置。
+      await nextTick()
+      if (disposed || sequence !== historySequence || id !== threadId.value)
+        return
+      list.scrollTop = previousTop + list.scrollHeight - previousHeight
+      trackMessageScroll(list)
+    }
   } catch (error) {
     if (!disposed && sequence === historySequence)
       errorMessage.value = error.message || String(error)
@@ -1309,17 +1636,38 @@ async function loadMessages(older = false) {
   }
 }
 async function selectThread(id) {
-  // 选择后收起历史抽屉，消息区继续展示当前会话。
-  historyOpen.value = false
+  workspaceSelection += 1
+  if (threadId.value === id) return
+  followMessages = true
   threadId.value = id
   messages.value = []
   errorMessage.value = ""
   await loadMessages()
 }
+let workspaceSelection = 0
+async function enterWorkspace(id) {
+  const selection = ++workspaceSelection
+  try {
+    const result = await assistantApi.listThreads(0, id)
+    if (disposed || selection !== workspaceSelection) return
+    const latest = result.threads[0]
+    if (!latest) return newThread(id)
+    if (!threads.value.some((thread) => thread.id === latest.id))
+      threads.value = [latest, ...threads.value]
+    await selectThread(latest.id)
+  } catch (error) {
+    if (selection === workspaceSelection)
+      errorMessage.value = error.message || String(error)
+  }
+}
 async function refreshThreads() {
   const result = await assistantApi.listThreads(0)
   if (disposed) return
-  threads.value = result.threads
+  const selected = threads.value.find((thread) => thread.id === threadId.value)
+  threads.value =
+    selected && !result.threads.some((thread) => thread.id === selected.id)
+      ? [...result.threads, selected]
+      : result.threads
   hasMoreThreads.value = result.hasMore
   threadPage = 0
 }
@@ -1327,31 +1675,38 @@ async function loadMoreThreads() {
   try {
     const result = await assistantApi.listThreads(threadPage + 1)
     if (disposed) return
-    threads.value = [...threads.value, ...result.threads]
+    threads.value = [
+      ...new Map(
+        [...threads.value, ...result.threads].map((thread) => [
+          thread.id,
+          thread
+        ])
+      ).values()
+    ]
     hasMoreThreads.value = result.hasMore
     threadPage += 1
   } catch (error) {
     errorMessage.value = error.message || String(error)
   }
 }
-async function newThread() {
-  try {
-    const thread = await assistantApi.createThread()
-    if (disposed) return
-    threads.value.unshift(thread)
-    await selectThread(thread.id)
-  } catch (error) {
-    errorMessage.value = error.message || String(error)
-  }
+function newThread(workspaceId = null) {
+  workspaceSelection += 1
+  historySequence += 1
+  historyLoading.value = false
+  hasMoreMessages.value = false
+  threadId.value = null
+  draftWorkspaceId.value = workspaceId
+  messages.value = []
+  errorMessage.value = ""
 }
 async function removeThread(id) {
   try {
     await assistantApi.deleteThread(id)
     if (disposed) return
+    const workspaceId = conversationWorkspaceId.value
     threads.value = threads.value.filter((thread) => thread.id !== id)
     if (threadId.value === id) {
-      if (threads.value.length) await selectThread(threads.value[0].id)
-      else await newThread()
+      newThread(workspaceId)
     }
   } catch (error) {
     errorMessage.value = error.message || String(error)
@@ -1381,14 +1736,26 @@ async function sendMessage() {
 }
 
 // 选项是新的聊天指令，保留编辑中的草稿和附件。
-async function submitChat(message, sentImages = [], clearDraft = false) {
-  if (busy.value || !threadId.value || invalidTarget.value) return
+async function submitChat(
+  message,
+  sentImages = [],
+  clearDraft = false,
+  regenerate = false
+) {
+  if (
+    busy.value ||
+    invalidTarget.value ||
+    (!message.trim() && !sentImages.length)
+  )
+    return
   const workspace = associatedWorkspace.value
-  if (workspaceOpen.value && !workspace) return
+  if (conversationWorkspaceId.value && !workspace) return
   const id = threadId.value
+  const selection = workspaceSelection
   const pending = pendingModel.value
   const sentDraft = draft.value
-  const filesWorkspace = workspace?.id || activeWorkspace.value?.id
+  const filesWorkspace =
+    workspace?.id || (workspaceCatalog.value ? "default" : undefined)
   submitting.value = true
   errorMessage.value = ""
   try {
@@ -1408,15 +1775,25 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
         settings.value = { ...settings.value, ...pending }
       if (pending === pendingModel.value) pendingModel.value = null
     }
+    if (selection === workspaceSelection) followMessages = true
     const snapshot = await assistantApi.send({
       threadId: id,
       message,
       images: sentImages,
+      ...(regenerate ? { regenerate: true } : {}),
       ...(workspace ? { workspaceMode: true } : {}),
       ...(filesWorkspace ? { workspaceId: filesWorkspace } : {}),
       ...(skills.length ? { skills } : {})
     })
     if (disposed) return
+    if (snapshot.createdThread) {
+      const thread = snapshot.createdThread
+      threads.value = [
+        thread,
+        ...threads.value.filter((item) => item.id !== thread.id)
+      ]
+      if (selection === workspaceSelection) threadId.value = thread.id
+    }
     // 事件可能先于 IPC 回包到达，已有进度不能被最初的 thinking 快照覆盖。
     if (task.value.runId !== snapshot.runId) task.value = snapshot
     if (clearDraft) {
@@ -1715,10 +2092,17 @@ async function openSettings() {
     errorMessage.value = error.message || String(error)
   }
 }
+// 用户停在历史消息时暂停跟随，回到末尾附近后继续跟随回复。
+function trackMessageScroll(list) {
+  followMessages = list.scrollHeight - list.clientHeight - list.scrollTop <= 24
+}
 function scrollToEnd() {
+  if (!followMessages) return
+  const id = threadId.value
   nextTick(() => {
-    if (messageList.value)
-      messageList.value.scrollTop = messageList.value.scrollHeight
+    const list = messageList.value
+    if (followMessages && id === threadId.value && list)
+      list.scrollTop = list.scrollHeight
   })
 }
 function applyEvent(event) {
@@ -1795,6 +2179,7 @@ async function initialize() {
     if (catalogVersion === workspaceVersion && result.assistantWorkspaces)
       updateWorkspaceCatalog(result.assistantWorkspaces)
     builtinSkills.value = result.builtinSkills || []
+    toolCatalog.value = result.tools || []
     if (version === eventVersion) task.value = result.state
     threads.value = result.threads.threads
     hasMoreThreads.value = result.threads.hasMore
@@ -1803,23 +2188,29 @@ async function initialize() {
       threads.value.find((item) => item.id === task.value.threadId)?.id ||
       threads.value[0]?.id
     if (id) await selectThread(id)
-    else if (settings.value.enabled !== false) await newThread()
+    else newThread()
   } catch (error) {
     if (!disposed) errorMessage.value = error.message || String(error)
   } finally {
     if (!disposed) loading.value = false
   }
 }
-watch(
-  () => [task.value.text, task.value.tools?.length, messages.value.length],
-  scrollToEnd
-)
-onMounted(initialize)
+watch(displayMessages, scrollToEnd)
+// 点击浮层外部，即使焦点未发生变化也能收起思考面板。
+function dismissReasoning(event) {
+  const menu = reasoningMenu.value
+  if (menu?.open && !menu.contains(event.target)) menu.open = false
+}
+onMounted(() => {
+  document.addEventListener("pointerdown", dismissReasoning)
+  initialize()
+})
 onBeforeUnmount(() => {
   disposed = true
   historySequence += 1
   unsubscribe?.()
   unsubscribeSettings?.()
+  document.removeEventListener("pointerdown", dismissReasoning)
   clearTimeout(copyTimer)
 })
 </script>
@@ -1831,11 +2222,40 @@ onBeforeUnmount(() => {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  flex-direction: column;
-  gap: 12px;
+  --color-panel: light-dark(#ffffff, #191c1f);
+  --color-panel-soft: light-dark(#fafafa, #22262a);
+  --color-primary-soft: light-dark(#f4f4f5, #263746);
+  --color-line: light-dark(#e5e5e7, #343a40);
+  --color-line-strong: light-dark(#d4d4d8, #4a535c);
+  background: light-dark(#ffffff, #101214);
   overflow: hidden;
   color: var(--color-text);
   font-size: var(--font-size-base);
+  &.assistant-resizing-sidebar {
+    cursor: col-resize;
+    user-select: none;
+    .assistant-sidebar-divider::after {
+      background: var(--color-primary);
+    }
+  }
+  .assistant-sidebar-divider {
+    position: absolute;
+    z-index: 3;
+    inset: 54px auto 0 calc(var(--assistant-sidebar-width) - 2px);
+    width: 10px;
+    touch-action: none;
+    cursor: col-resize;
+    &::after {
+      position: absolute;
+      inset: 0 auto 0 1px;
+      width: 2px;
+      content: "";
+    }
+    &:hover::after,
+    &:focus-visible::after {
+      background: var(--color-primary);
+    }
+  }
   .assistant-button,
   .assistant-icon-button {
     display: inline-flex;
@@ -1882,88 +2302,119 @@ onBeforeUnmount(() => {
     font-size: var(--font-size-sm);
     cursor: pointer;
   }
-  .assistant-header {
+  .assistant-workspace-sidebar {
     display: flex;
+    width: var(--assistant-sidebar-width);
+    min-height: 0;
     flex: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 10px 16px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
+    flex-direction: column;
+    border-right: 1px solid var(--color-line);
     background: var(--color-panel);
-    .assistant-heading {
-      flex: 1;
-      min-width: 0;
-      .assistant-title {
-        margin: 0;
-        font-size: var(--font-size-lg);
-        line-height: 1.3;
-      }
-      .assistant-description {
-        margin: 3px 0 0;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
-        line-height: 1.5;
+    .assistant-sidebar-top,
+    .assistant-sidebar-tabs {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      padding: 8px 10px;
+      .assistant-button {
+        flex: 1;
+        border-color: transparent;
+        &[aria-pressed="true"] {
+          background: var(--color-primary-soft);
+        }
       }
     }
-    .assistant-header-actions {
+    .assistant-sidebar-top {
+      .assistant-sidebar-back {
+        justify-content: flex-start;
+      }
+    }
+    .assistant-draft-button {
+      justify-content: flex-start;
+      margin: 0 12px;
+      border-radius: 10px;
+    }
+    .assistant-sidebar-footer {
       display: flex;
-      align-items: center;
+      flex-direction: column;
+      padding: 7px 10px;
+      gap: 4px;
+      border-top: 1px solid var(--color-line);
+      .assistant-footer-button {
+        justify-content: flex-start;
+        border-color: transparent;
+        .assistant-footer-badge {
+          margin-left: auto;
+          padding: 1px 7px;
+          border-radius: 12px;
+          background: var(--color-primary-soft);
+          color: var(--color-text-muted);
+        }
+      }
+    }
+  }
+  .assistant-stage {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    .assistant-header {
+      display: flex;
+      height: 54px;
       flex: none;
-      gap: 8px;
-      .assistant-connection {
-        display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--color-line);
+      background: var(--color-panel);
+      .assistant-heading,
+      .assistant-header-actions {
+        display: flex;
         align-items: center;
         gap: 6px;
-        margin-right: 8px;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
-        .assistant-connection-dot {
-          width: 6px;
-          height: 6px;
-          border-radius: 50%;
-          background: var(--color-text-soft);
-        }
-        &.assistant-connection-ready .assistant-connection-dot {
-          background: var(--color-success);
+      }
+      .assistant-heading {
+        min-width: 0;
+      }
+      .assistant-header-actions {
+        flex: none;
+        .assistant-connection {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 8px;
+          border-radius: 12px;
+          background: var(--color-primary-soft);
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+          .assistant-connection-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--color-text-soft);
+          }
+          &.assistant-connection-ready .assistant-connection-dot {
+            background: var(--color-success);
+          }
         }
       }
     }
   }
   .assistant-layout {
-    display: grid;
+    position: relative;
+    display: flex;
     flex: 1;
     min-height: 0;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    column-gap: 10px;
-
-    &.assistant-layout-with-workspace {
-      grid-template-columns: 250px minmax(0, 1fr);
-    }
-
-    .assistant-workspace-sidebar {
-      display: flex;
-      min-width: 0;
-      min-height: 0;
-      grid-column: 1;
-      grid-row: 1 / -1;
-      flex-direction: column;
-    }
-
     .assistant-path-bar {
       display: flex;
       min-width: 0;
-      grid-column: -2 / -1;
-      grid-row: 1;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      margin-bottom: 8px;
-      padding: 5px 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--color-line);
       background: var(--color-panel);
 
       .assistant-path {
@@ -2017,7 +2468,14 @@ onBeforeUnmount(() => {
       }
     }
 
-    .assistant-preview {
+    > .assistant-preview {
+      display: flex;
+      flex-direction: column;
+      overflow: auto;
+      background: var(--color-panel);
+      flex: 0 0 44%;
+      min-width: 340px;
+      border-left: 1px solid var(--color-line);
       .assistant-preview-image {
         min-height: 0;
         width: 100%;
@@ -2031,22 +2489,18 @@ onBeforeUnmount(() => {
       }
     }
 
-    > .assistant-workspace {
+    > .assistant-workspace:not(.assistant-preview) {
       display: flex;
       min-width: 0;
       min-height: 0;
-      grid-column: -2 / -1;
-      grid-row: 2;
+      flex: 1;
       flex-direction: column;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
       overflow: hidden;
       .assistant-messages {
         flex: 1;
         min-height: 0;
         overflow-y: auto;
-        padding: 28px 52px 8px;
+        padding: 22px 20px 48px;
         scrollbar-gutter: stable;
         .assistant-earlier {
           display: flex;
@@ -2057,7 +2511,7 @@ onBeforeUnmount(() => {
           max-width: 600px;
           flex-direction: column;
           align-items: center;
-          margin: 36px auto;
+          margin: clamp(32px, 12vh, 120px) auto 28px;
           text-align: center;
           .assistant-welcome-icon {
             display: flex;
@@ -2080,9 +2534,9 @@ onBeforeUnmount(() => {
             line-height: 1.7;
           }
           .assistant-examples {
-            display: flex;
+            display: grid;
             width: 100%;
-            flex-direction: column;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 8px;
             margin-top: 20px;
             .assistant-example {
@@ -2110,8 +2564,14 @@ onBeforeUnmount(() => {
           display: flex;
           align-items: flex-start;
           width: 100%;
-          max-width: 960px;
-          margin: 0 auto 28px;
+          max-width: 760px;
+          margin: 0 auto 22px;
+          gap: 10px;
+          .assistant-message-avatar {
+            flex: none;
+            margin-top: 1px;
+            color: var(--color-text-muted);
+          }
           .assistant-message-main {
             width: fit-content;
             max-width: 100%;
@@ -2151,28 +2611,45 @@ onBeforeUnmount(() => {
                 font-size: var(--font-size-base);
                 line-height: 1.75;
               }
-              .assistant-tool {
-                margin-top: 10px;
+              .assistant-execution {
+                margin-top: 8px;
                 border: 1px solid var(--color-line);
                 border-radius: 6px;
-                .assistant-tool-summary {
+                &[open] {
+                  .assistant-execution-summary {
+                    .assistant-execution-chevron {
+                      transform: rotate(90deg);
+                    }
+                  }
+                }
+                .assistant-execution-summary {
                   display: flex;
                   align-items: center;
                   gap: 8px;
-                  padding: 8px 10px;
+                  padding: 6px 9px;
                   color: var(--color-text-muted);
                   font-size: var(--font-size-xs);
+                  list-style: none;
                   cursor: pointer;
                 }
-                .assistant-tool-detail {
-                  max-height: 240px;
-                  margin: 0;
-                  overflow: auto;
-                  padding: 10px;
+                .assistant-tool {
                   border-top: 1px solid var(--color-line);
-                  white-space: pre-wrap;
-                  overflow-wrap: anywhere;
-                  font-size: var(--font-size-xs);
+                  .assistant-tool-summary {
+                    padding: 6px 9px 6px 26px;
+                    color: var(--color-text-muted);
+                    font-size: var(--font-size-xs);
+                    cursor: pointer;
+                  }
+                  .assistant-tool-detail {
+                    max-height: 240px;
+                    margin: 0;
+                    overflow: auto;
+                    padding: 8px 12px;
+                    border-top: 1px solid var(--color-line);
+                    white-space: pre-wrap;
+                    overflow-wrap: anywhere;
+                    font-size: var(--font-size-xs);
+                  }
                 }
               }
               .assistant-pending {
@@ -2206,35 +2683,23 @@ onBeforeUnmount(() => {
                   }
                 }
               }
-              .assistant-message-copy {
-                position: absolute;
-                top: 0;
-                left: calc(100% + 8px);
-                width: 28px;
-                height: 28px;
-                min-height: 28px;
+            }
+            .assistant-message-actions {
+              display: flex;
+              align-items: center;
+              gap: 3px;
+              margin-top: 6px;
+              .assistant-icon-button {
+                min-height: 26px;
+                width: 26px;
+                height: 26px;
+                padding: 0;
                 border-color: transparent;
-                opacity: 0;
-                pointer-events: none;
+                color: var(--color-text-muted);
                 &.assistant-message-copied {
                   color: var(--color-success);
-                  opacity: 1;
-                  pointer-events: auto;
-                }
-                &:focus-visible {
-                  opacity: 1;
-                  pointer-events: auto;
                 }
               }
-            }
-          }
-          &:hover,
-          &:focus-within {
-            .assistant-message-main
-              .assistant-message-body
-              .assistant-message-copy {
-              opacity: 1;
-              pointer-events: auto;
             }
           }
           &.assistant-message-user {
@@ -2263,17 +2728,16 @@ onBeforeUnmount(() => {
               }
             }
             .assistant-message-main {
+              .assistant-message-actions {
+                justify-content: flex-end;
+              }
               .assistant-message-header {
                 justify-content: flex-end;
               }
               .assistant-message-body {
                 padding: 10px 14px;
-                border-radius: 12px;
-                background: var(--color-primary-soft);
-                .assistant-message-copy {
-                  right: calc(100% + 8px);
-                  left: auto;
-                }
+                border-radius: 18px 18px 4px 18px;
+                background: light-dark(#ececee, #22262a);
                 .assistant-message-text {
                   white-space: pre-wrap;
                 }
@@ -2284,7 +2748,24 @@ onBeforeUnmount(() => {
       }
       .assistant-composer-wrap {
         flex: none;
-        padding: 8px 24px 12px;
+        width: min(100%, 800px);
+        margin: 0 auto;
+        padding: 4px 20px 9px;
+        .assistant-context-bar {
+          display: flex;
+          min-height: 24px;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding-inline: 4px;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+          .assistant-workspace-context {
+            margin: 0;
+            cursor: pointer;
+            font: inherit;
+          }
+        }
         .assistant-hint {
           margin: 0 0 8px;
           color: var(--color-text-muted);
@@ -2317,12 +2798,20 @@ onBeforeUnmount(() => {
           }
         }
         .assistant-composer {
-          padding: 12px;
+          border-radius: 20px;
+          box-shadow: 0 4px 18px #0000000d;
+          &.assistant-composer-note {
+            border-color: var(--color-warning);
+          }
+          padding: 7px 8px;
           border: 1px solid var(--color-line-strong);
-          border-radius: 10px;
+          border-radius: 20px;
           background: var(--color-panel);
           &:focus-within {
             border-color: var(--color-primary);
+          }
+          &.assistant-composer-note:focus-within {
+            border-color: var(--color-warning);
           }
           .assistant-attachments {
             display: flex;
@@ -2343,13 +2832,14 @@ onBeforeUnmount(() => {
           }
           .assistant-input-area {
             position: relative;
-            margin: 0 0 10px;
+            margin: 0 0 6px;
 
             .assistant-input {
+              field-sizing: content;
               display: block;
               box-sizing: border-box;
               width: 100%;
-              height: 60px;
+              height: 54px;
               margin: 0;
               padding: 0 2px;
               resize: none;
@@ -2488,95 +2978,78 @@ onBeforeUnmount(() => {
                 color: var(--color-text-muted);
               }
             }
-            .assistant-note-mode {
-              flex: none;
-            }
-            .assistant-reasoning {
-              position: relative;
-              flex: none;
-
-              .assistant-reasoning-trigger {
-                white-space: nowrap;
-                list-style: none;
-
-                &::-webkit-details-marker {
-                  display: none;
-                }
-              }
-
-              .assistant-reasoning-panel {
-                position: absolute;
-                right: 0;
-                bottom: calc(100% + 8px);
-                z-index: 6;
-                display: flex;
-                width: 176px;
-                flex-direction: column;
-                gap: 2px;
-                padding: 6px;
-                border: 1px solid var(--color-line-strong);
-                border-radius: 8px;
-                background: var(--color-panel);
-                box-shadow: var(--shadow-panel);
-                font-size: var(--font-size-sm);
-
-                .assistant-reasoning-label {
-                  padding: 5px 8px;
-                  color: var(--color-text-muted);
-                  font-size: var(--font-size-xs);
-                }
-
-                .assistant-reasoning-choice {
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 8px;
-                  padding: 6px 8px;
-                  border: 0;
-                  border-radius: 5px;
-                  background: transparent;
-                  color: var(--color-text);
-                  font: inherit;
-                  text-align: start;
-                  cursor: pointer;
-
-                  &:hover:not(:disabled) {
-                    background: var(--color-panel-soft);
-                  }
-
-                  &[aria-pressed="true"] {
-                    background: var(--color-primary-soft);
-                    color: var(--color-primary);
-                  }
-
-                  &:disabled {
-                    cursor: default;
-                    opacity: 0.55;
-                  }
-                }
-              }
-            }
             .assistant-composer-actions {
               display: flex;
-              max-width: 290px;
-              min-width: min-content;
-              flex: 1 1 172px;
+              flex: none;
               align-items: center;
               justify-content: flex-end;
               gap: 6px;
 
-              &:has(.assistant-stop + .assistant-send) {
-                max-width: 410px;
+              .assistant-note-mode {
+                flex: none;
               }
+              .assistant-reasoning {
+                &.assistant-reasoning-disabled {
+                  opacity: 0.55;
+                }
+                position: relative;
+                flex: none;
 
-              .assistant-model-select {
-                min-width: 82px;
-                flex: 0 1 200px;
+                .assistant-reasoning-trigger {
+                  white-space: nowrap;
+                  list-style: none;
+
+                  &::-webkit-details-marker {
+                    display: none;
+                  }
+                }
+
+                .assistant-reasoning-panel {
+                  position: absolute;
+                  right: 0;
+                  bottom: calc(100% + 8px);
+                  z-index: 6;
+                  display: flex;
+                  width: 176px;
+                  padding: 9px 12px;
+                  border: 1px solid var(--color-line-strong);
+                  border-radius: 8px;
+                  background: var(--color-panel);
+                  box-shadow: var(--shadow-panel);
+                  .assistant-reasoning-range {
+                    --assistant-reasoning-progress: calc(
+                      6px + (100% - 12px) * var(--assistant-reasoning-ratio)
+                    );
+                    width: 100%;
+                    height: 16px;
+                    margin: 0;
+                    appearance: none;
+                    border: 0;
+                    background: linear-gradient(
+                        to right,
+                        var(--color-primary) var(--assistant-reasoning-progress),
+                        var(--color-line) 0
+                      )
+                      center / 100% 5px no-repeat;
+                    cursor: pointer;
+                    &::-webkit-slider-thumb {
+                      width: 12px;
+                      height: 12px;
+                      appearance: none;
+                      border: 0;
+                      border-radius: 50%;
+                      background: var(--color-primary);
+                    }
+                  }
+                }
               }
               .assistant-send,
               .assistant-stop {
-                min-width: 84px;
-                white-space: nowrap;
+                width: 36px;
+                height: 36px;
+                min-width: 0;
+                padding: 0;
+                border-radius: 50%;
               }
               .assistant-send {
                 border-color: var(--color-primary-solid);
@@ -2593,7 +3066,7 @@ onBeforeUnmount(() => {
         }
         .assistant-keyboard-hint {
           margin: 6px 0 0;
-          text-align: right;
+          text-align: center;
           color: var(--color-text-soft);
           font-size: var(--font-size-xs);
         }
@@ -2604,6 +3077,18 @@ onBeforeUnmount(() => {
         overflow-wrap: anywhere;
         font-size: var(--font-size-sm);
         line-height: 1.6;
+      }
+    }
+  }
+  &.assistant-narrow {
+    .assistant-layout {
+      .assistant-preview {
+        position: absolute;
+        inset: 0 0 0 auto;
+        z-index: 4;
+        width: min(100%, 540px);
+        min-width: 0;
+        box-shadow: var(--shadow-panel);
       }
     }
   }
@@ -2629,113 +3114,132 @@ onBeforeUnmount(() => {
       flex-direction: column;
     }
   }
-  .assistant-history {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    flex-direction: column;
-    .assistant-sidebar-head {
+  .assistant-workspace-sidebar {
+    .assistant-history {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex: none;
-      padding: 14px 18px;
-      .assistant-sidebar-title {
-        margin: 0;
-        font-size: var(--font-size-sm);
-        color: var(--color-text-muted);
-      }
-    }
-    .assistant-thread-list {
       flex: 1;
       min-height: 0;
-      overflow: auto;
-      padding: 0 10px 16px;
-      .assistant-thread {
-        position: relative;
-        display: flex;
-        align-items: center;
-        margin-bottom: 4px;
-        border-radius: 7px;
-        &.assistant-thread-active {
-          background: var(--color-primary-soft);
-        }
-        &:hover {
-          background: var(--color-panel-soft);
-        }
-        .assistant-thread-select {
-          display: flex;
-          flex: 1;
-          min-width: 0;
-          flex-direction: column;
-          gap: 5px;
-          padding: 12px;
-          border: 0;
-          border-radius: inherit;
-          background: transparent;
-          color: var(--color-text);
-          text-align: left;
-          font: inherit;
-          cursor: pointer;
-          .assistant-thread-title {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            font-size: var(--font-size-base);
+      flex-direction: column;
+      .assistant-thread-list {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        padding: 0 10px 16px;
+        .assistant-thread-group {
+          padding-block: 4px;
+          &.assistant-thread-general {
+            border-top: 1px solid var(--color-line);
           }
-          .assistant-thread-date {
-            color: var(--color-text-muted);
-            font-size: var(--font-size-xs);
+          &[open] {
+            .assistant-thread-group-head {
+              .assistant-group-chevron {
+                transform: rotate(90deg);
+              }
+            }
           }
-        }
-        .assistant-thread-menu {
-          flex: none;
-          margin-right: 8px;
-          .assistant-thread-menu-trigger {
+          .assistant-thread-group-head {
             display: flex;
             align-items: center;
-            justify-content: center;
-            width: 28px;
-            height: 30px;
-            border-radius: 6px;
-            color: var(--color-text-muted);
+            gap: 5px;
+            min-height: 32px;
+            padding: 0 3px;
             cursor: pointer;
             list-style: none;
-            &::-webkit-details-marker {
-              display: none;
-            }
-            &:hover {
-              background: var(--color-panel);
+            color: var(--color-text-muted);
+            font-size: var(--font-size-sm);
+            .assistant-icon-button {
+              margin-left: auto;
+              height: 28px;
+              min-height: 28px;
             }
           }
-          .assistant-thread-delete {
-            position: absolute;
-            top: 48px;
-            right: 8px;
-            z-index: 2;
+          .assistant-thread {
+            position: relative;
             display: flex;
             align-items: center;
-            gap: 6px;
-            padding: 9px 12px;
-            border: 1px solid var(--color-line);
-            border-radius: 6px;
-            background: var(--color-panel);
-            box-shadow: var(--shadow-panel);
-            color: var(--color-danger);
-            font: inherit;
-            font-size: var(--font-size-sm);
-            cursor: pointer;
-            &:disabled {
-              opacity: 0.45;
-              cursor: default;
+            margin-bottom: 4px;
+            border-radius: 7px;
+            &.assistant-thread-active {
+              background: var(--color-primary-soft);
+            }
+            &:hover {
+              background: var(--color-panel-soft);
+            }
+            .assistant-thread-select {
+              display: flex;
+              flex: 1;
+              min-width: 0;
+              flex-direction: column;
+              gap: 5px;
+              padding: 12px;
+              border: 0;
+              border-radius: inherit;
+              background: transparent;
+              color: var(--color-text);
+              text-align: left;
+              font: inherit;
+              cursor: pointer;
+              .assistant-thread-title {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                font-size: var(--font-size-base);
+              }
+              .assistant-thread-date {
+                color: var(--color-text-muted);
+                font-size: var(--font-size-xs);
+              }
+            }
+            .assistant-thread-menu {
+              flex: none;
+              margin-right: 8px;
+              .assistant-thread-menu-trigger {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                width: 28px;
+                height: 30px;
+                border-radius: 6px;
+                color: var(--color-text-muted);
+                cursor: pointer;
+                list-style: none;
+                &::-webkit-details-marker {
+                  display: none;
+                }
+                &:hover {
+                  background: var(--color-panel);
+                }
+              }
+              .assistant-thread-delete {
+                position: absolute;
+                top: 48px;
+                right: 8px;
+                z-index: 2;
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                padding: 9px 12px;
+                border: 1px solid var(--color-line);
+                border-radius: 6px;
+                background: var(--color-panel);
+                box-shadow: var(--shadow-panel);
+                color: var(--color-danger);
+                font: inherit;
+                font-size: var(--font-size-sm);
+                cursor: pointer;
+                &:disabled {
+                  opacity: 0.45;
+                  cursor: default;
+                }
+              }
             }
           }
+          .assistant-thread-empty {
+            margin: 5px 8px;
+            color: var(--color-text-muted);
+            font-size: var(--font-size-sm);
+          }
         }
-      }
-      .assistant-thread-empty {
-        margin: 18px 8px;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-sm);
       }
     }
   }

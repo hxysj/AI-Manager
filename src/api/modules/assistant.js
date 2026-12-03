@@ -4,6 +4,8 @@ import { request, subscribeReady } from "../request"
 export const assistantApi = {
   bootstrap: () => request("assistant:bootstrap"),
   catalog: () => request("assistant:catalog"),
+  registerModel: (targetId, model) =>
+    request("assistant:register-model", { targetId, model }),
   reasoningOptions: (targetId, model) =>
     request("assistant:reasoning-options", { targetId, model }),
   importSkill: (path) => request("assistant:skill-import", { path }),
@@ -11,7 +13,8 @@ export const assistantApi = {
   readSkill: (id) => request("assistant:skill-read", { id }),
   skillFolder: (id) => request("assistant:skill-folder", { id }),
   getState: () => request("assistant:state"),
-  listThreads: (page) => request("assistant:threads", { page }),
+  listThreads: (page, workspaceId) =>
+    request("assistant:threads", { page, workspaceId }),
   createThread: () => request("assistant:create-thread"),
   messages: (threadId, page = 0) =>
     request("assistant:messages", { threadId, page }),

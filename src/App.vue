@@ -5,7 +5,11 @@
     :ready="quickSwitchReady"
   />
 
-  <section v-else-if="isToolWindow" class="tool-window">
+  <section
+    v-else-if="isToolWindow"
+    class="tool-window"
+    :class="{ 'assistant-tool-window': queryTool === 'assistant' }"
+  >
     <AssistantView
       v-if="quickSwitchReady && queryTool === 'assistant'"
       standalone
@@ -43,10 +47,16 @@
   <div
     v-else
     :data-active-view="activeView"
-    :class="['app-shell', { 'app-shell--tool-workspace': toolWorkspaceActive }]"
+    :class="[
+      'app-shell',
+      {
+        'app-shell--tool-workspace':
+          toolWorkspaceActive || activeView === 'assistant'
+      }
+    ]"
   >
     <AppSidebar
-      v-if="!toolWorkspaceActive"
+      v-if="!toolWorkspaceActive && activeView !== 'assistant'"
       :active-view="activeView"
       :collapsed="sidebarCollapsed"
       :nav-items="navItems"
@@ -223,6 +233,7 @@
           :providers="(state.assistantCatalog || state).providers"
           :codex-accounts="(state.assistantCatalog || state).codexAccounts"
           :runtime-models="(state.assistantCatalog || state).runtimeModels"
+          @back="activeView = lastMainView"
         />
 
         <SettingsView
@@ -739,6 +750,18 @@ const state = reactive({
 
 const activeView = ref(
   baseNavItems.some((item) => item.id === queryView) ? queryView : "calendar"
+)
+// 深链接返回默认主页面，从主界面进入时记住实际来源。
+const lastMainView = ref(
+  activeView.value === "assistant" ? "calendar" : activeView.value
+)
+watch(
+  activeView,
+  (view, previous) => {
+    if (view === "assistant" && previous !== "assistant")
+      lastMainView.value = previous
+  },
+  { flush: "sync" }
 )
 const showLogsTab = ref(false)
 // 主窗口重建时从 URL 恢复入口，已有窗口通过事件接收工具请求。
@@ -2459,6 +2482,9 @@ onBeforeUnmount(() => {
   background: var(--color-page);
   transform: scale(0.8);
   transform-origin: left top;
+  &.assistant-tool-window {
+    padding: 0;
+  }
 }
 
 :global(html.quick-switch-html),
@@ -2543,6 +2569,19 @@ onBeforeUnmount(() => {
 
   .app-shell__main {
     padding: 12px;
+  }
+
+  &[data-active-view="assistant"] {
+    .app-shell__main,
+    .app-shell__content {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    .app-shell__content {
+      display: flex;
+      flex-direction: column;
+    }
   }
 }
 

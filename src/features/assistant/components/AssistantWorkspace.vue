@@ -54,7 +54,7 @@
             openMenu($event, { type: 'workspace', item })
           "
           @pointerdown="startDrag($event, { type: 'workspace', item })"
-          @click="toggleFolder(item.id, '')"
+          @click="openWorkspace(item.id)"
         >
           <ChevronRight
             :size="13"
@@ -329,7 +329,12 @@ const props = defineProps({
   revision: { type: String, default: "" },
   catalog: { type: Object, default: null }
 })
-const emit = defineEmits(["change-catalog", "navigate", "preview"])
+const emit = defineEmits([
+  "change-catalog",
+  "navigate",
+  "preview",
+  "select-workspace"
+])
 const activeId = computed(() => props.catalog?.activeId || "")
 const activeWorkspace = computed(() =>
   props.catalog?.workspaces.find((item) => item.id === activeId.value)
@@ -524,6 +529,12 @@ function toggleFolder(workspaceId, path) {
     return
   }
   return openFolder(path, workspaceId)
+}
+
+// 点击根目录同时切换对话归属，折叠目录不清除已选会话。
+async function openWorkspace(id) {
+  await toggleFolder(id, "")
+  if (!disposed && id === activeId.value) emit("select-workspace", id)
 }
 
 async function openFile(workspaceId, path) {

@@ -159,6 +159,18 @@ impl AppState {
         // 模型运行与工具回调不持有全局业务锁，窗口和设置仍可独立响应。
         if let Some(action) = channel.strip_prefix("assistant:") {
             let context = self.assistant_context().await;
+            if action == "register-model" {
+                let paths = context.paths.clone();
+                let result = self.assistant.dispatch(app.clone(), context, action, payload.unwrap_or_else(|| json!({}))).await?;
+                let mut manager = self.manager.lock().await;
+                if manager.paths.storage_files.database == paths.storage_files.database
+                    && crate::core::service_provider_store::active(&paths)?
+                {
+                    refresh_runtime_provider_state(&paths, &mut manager.state)?;
+                    manager.emit_state_changed(&app)?;
+                }
+                return Ok(result);
+            }
             return self.assistant.dispatch(app, context, action, payload.unwrap_or_else(|| json!({}))).await;
         }
         if channel == "settings:save" && payload.as_ref().is_some_and(|item| item["agents"].get("assistant").is_some()) {

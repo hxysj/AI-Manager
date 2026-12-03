@@ -299,20 +299,22 @@ async function runTurn(params, compress = false) {
       )
     )
       disabled.push("read_json_editor", "write_json_editor")
-    const tools = {
-      ...createTools(
-        controller.signal,
-        nativeTool,
-        disabled,
-        params.workspaceMode
-      ),
-      ...Object.fromEntries(
-        Object.entries(memoryTools(store, turnMemory, params)).filter(
-          ([id]) => !disabled.includes(id)
-        )
-      )
-    }
-    if (!disabled.includes("ask_user_choice")) {
+    const tools = params.regenerate
+      ? {}
+      : {
+          ...createTools(
+            controller.signal,
+            nativeTool,
+            disabled,
+            params.workspaceMode
+          ),
+          ...Object.fromEntries(
+            Object.entries(memoryTools(store, turnMemory, params)).filter(
+              ([id]) => !disabled.includes(id)
+            )
+          )
+        }
+    if (!params.regenerate && !disabled.includes("ask_user_choice")) {
       for (const tool of Object.values(tools)) {
         const execute = tool.execute
         tool.execute = (...args) => {
@@ -362,7 +364,8 @@ async function runTurn(params, compress = false) {
                     prompt: prompt.map((message, index) => {
                       if (
                         index >= currentUser ||
-                        (message.role !== "assistant" && message.role !== "tool")
+                        (message.role !== "assistant" &&
+                          message.role !== "tool")
                       )
                         return message
                       return {
@@ -389,6 +392,11 @@ async function runTurn(params, compress = false) {
         }
       ],
       instructions: [
+        ...(params.regenerate
+          ? [
+              "根据上一轮用户输入和已有对话内容重新生成回复。已执行操作以历史工具结果为准，保留失败提示与限制。"
+            ]
+          : []),
         ...(params.workspaceMode
           ? [
               `本轮处于工作区模式，文件与 Git 操作只针对已激活的工作区 ${JSON.stringify(params.workspaceName || "")}。`,
@@ -563,16 +571,23 @@ async function request(method, params) {
     return contextStatus(store, memory, params.threadId, params.settings || {})
   if (method === "threads")
     return memory.listThreads({
-      filter: { resourceId },
+      filter: {
+        resourceId,
+        ...(Object.hasOwn(params, "workspaceId")
+          ? { metadata: { workspaceId: params.workspaceId } }
+          : {})
+      },
       page: params.page || 0,
-      perPage: 50,
+      perPage: Object.hasOwn(params, "workspaceId") ? 1 : 50,
       orderBy: { field: "updatedAt", direction: "DESC" }
     })
   if (method === "create-thread")
     return memory.createThread({
       resourceId,
-      title: "新对话",
-      metadata: {}
+      title:
+        params.message?.slice(0, 32) ||
+        (params.message === "" ? "图片对话" : "新对话"),
+      metadata: { workspaceId: params.workspaceId ?? null }
     })
   if (method === "workspace-index")
     return workspaceIndex(params.storageDir, params.modelDirectory, params)

@@ -548,7 +548,12 @@ fn model_catalog(paths: &AppPaths, assistant: bool) -> Result<Value, ManagerErro
         ELSE p.credentials_ciphertext<>'' END AS hasCredential
         FROM service_provider_configs p LEFT JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type='codex'
         WHERE p.deleted_at IS NULL ORDER BY p.created_at,p.id", &[])?;
-    let models = query(&c, "SELECT id,provider_id AS providerId,upstream_model_id AS name FROM service_provider_model_catalog WHERE enabled=1", &[])?;
+    let model_query = if assistant {
+        "SELECT id,provider_id AS providerId,upstream_model_id AS name,catalog_json AS catalogJson FROM service_provider_model_catalog WHERE enabled=1"
+    } else {
+        "SELECT id,provider_id AS providerId,upstream_model_id AS name FROM service_provider_model_catalog WHERE enabled=1"
+    };
+    let models = query(&c, model_query, &[])?;
     let mut providers = Vec::new();
     let mut accounts = Vec::new();
     for row in rows {
