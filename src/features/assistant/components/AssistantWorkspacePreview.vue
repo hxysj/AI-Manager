@@ -202,6 +202,10 @@ const extensions = {
   js: { id: "javascript", label: "JavaScript", grammar: "javascript" },
   mjs: { id: "javascript", label: "JavaScript", grammar: "javascript" },
   cjs: { id: "javascript", label: "JavaScript", grammar: "javascript" },
+  ts: { id: "typescript", label: "TypeScript", grammar: "typescript" },
+  tsx: { id: "typescript", label: "TypeScript", grammar: "typescript" },
+  mts: { id: "typescript", label: "TypeScript", grammar: "typescript" },
+  cts: { id: "typescript", label: "TypeScript", grammar: "typescript" },
   py: { id: "python", label: "Python", grammar: "python" },
   html: { id: "html", label: "HTML", grammar: "html" },
   htm: { id: "html", label: "HTML", grammar: "html" }
@@ -278,6 +282,9 @@ watchEffect(async (onCleanup) => {
       await import("monaco-editor/esm/vs/editor/editor.api.js")
     if (grammar === "python") {
       await import("monaco-editor/esm/vs/basic-languages/python/python.contribution.js")
+    } else if (grammar === "typescript") {
+      // 直接打开 TypeScript 时也要注册语法，不能依赖之前打开过 Vue 文件。
+      await import("monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution.js")
     } else {
       await import("monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution.js")
       if (grammar === "html") {
@@ -715,6 +722,7 @@ onBeforeUnmount(() => {
 
     .workspace-code-line {
       .workspace-token-keyword,
+      .workspace-token-type,
       .workspace-token-tag,
       .workspace-token-attribute {
         color: var(--color-primary);

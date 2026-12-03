@@ -693,10 +693,109 @@ assert.equal(
   "IPC 初始回包不能覆盖流式事件"
 )
 assert.equal(view.state.busy, true)
+// 等待答复时可准备下一条，模型和档位在实际发送时才保存。
+view.state.task = { ...view.state.task, status: "thinking" }
+await tick()
+const composerNodes = [view.root]
+for (const node of composerNodes) composerNodes.push(...node.children)
+const attachButton = composerNodes.find(
+  (node) => node.props["aria-label"] === "添加文件"
+)
+assert.equal(attachButton.props.disabled, false)
+await attachButton.props.onClick()
+assert.equal(view.state.activeAttachments[0].name, "示例.pdf")
+const reasoningChoice = composerNodes.find(
+  (node) =>
+    node.props.class === "assistant-reasoning-choice" &&
+    node.children.some((child) => child.text === "高")
+)
+assert.ok(reasoningChoice)
+assert.equal(Boolean(reasoningChoice.props.disabled), false)
+reasoningChoice.props.onClick()
+assert.equal(view.state.composerSettings.reasoningEffort, "high")
+const pendingVnodes = [view.vnode.component.subTree]
+let composerModel
+for (const vnode of pendingVnodes) {
+  if (vnode.type === ModelSelect) {
+    composerModel = vnode.component
+    break
+  }
+  if (Array.isArray(vnode.children)) pendingVnodes.push(...vnode.children)
+}
+assert.ok(composerModel)
+assert.equal(composerModel.props.disabled, false)
+await composerModel.setupState.selectModel(
+  JSON.stringify(["claude-provider", "claude-model"])
+)
+await tick()
+reasoningChoice.props.onClick()
+assert.equal(view.state.composerSettings.model, "claude-model")
+assert.equal(view.state.settings.model, "agent-model")
+assert.equal(
+  calls.some(([name]) => name === "settings"),
+  false
+)
+view.state.draft = "@软件"
+view.state.updateSkillMention({
+  currentTarget: { value: "@软件", selectionStart: 3, selectionEnd: 3 }
+})
+await view.state.selectSkill(view.state.matchingSkills[0])
+assert.equal(view.state.skillTokens[0].text, "「@软件周报」")
+view.state.quickNoteMode = true
+await tick()
+const noteModeNodes = [view.root]
+for (const node of noteModeNodes) noteModeNodes.push(...node.children)
+assert.ok(
+  noteModeNodes.some((node) => node.props.class?.includes("assistant-stop"))
+)
+assert.ok(
+  noteModeNodes.some((node) => node.props.class?.includes("assistant-send"))
+)
+view.state.quickNoteMode = false
+view.state.draft = "下一条"
+assert.equal(view.state.canSend, false)
 await view.state.stop()
 await tick()
 assert.equal(view.state.busy, false)
 assert.equal(calls.find((call) => call[0] === "cancel")[1], "new-run")
+const saveBeforeQueuedSend = settingsApi.saveSettings
+let finishQueuedSave
+settingsApi.saveSettings = async (patch) => {
+  await saveBeforeQueuedSend(patch)
+  await new Promise((resolve) => {
+    finishQueuedSave = resolve
+  })
+}
+const queuedSend = view.state.sendMessage()
+await tick()
+assert.equal(calls.at(-1)[0], "settings", "配置保存之后才发出下一轮请求")
+view.state.selectReasoning(2)
+view.state.draft = "再下一条"
+finishQueuedSave()
+await queuedSend
+settingsApi.saveSettings = saveBeforeQueuedSend
+assert.deepEqual(calls.at(-2), [
+  "settings",
+  {
+    agents: {
+      assistant: {
+        targetId: "claude-provider",
+        model: "claude-model",
+        protocol: "auto",
+        reasoningEffort: "high"
+      }
+    }
+  }
+])
+assert.match(calls.at(-1)[1].message, /下一条.*工作区附件.*示例\.pdf/s)
+assert.equal(view.state.draft, "再下一条")
+assert.equal(view.state.settings.reasoningEffort, "high")
+assert.equal(view.state.composerSettings.reasoningEffort, "medium")
+assert.equal(view.state.settings.model, "claude-model")
+view.state.selectReasoning(3)
+assert.equal(view.state.pendingModel, null)
+await view.state.stop()
+await tick()
 view.state.settings.targetId = "local"
 view.state.settings.model = ""
 view.state.draft = "本地模型"
@@ -1313,7 +1412,9 @@ assistantApi.workspacePreview = async (path, id) => {
     })
   return { path, kind: "text", content: `文件 ${path}` }
 }
-const workspaceView = mount(Assistant)
+const workspaceView = mount(Assistant, {
+  providers: [{ id: "codex-provider", name: "API", cli: "codex" }]
+})
 await tick()
 const findWorkspaceNode = (predicate, root = workspaceView.root) => {
   const nodes = [root]
@@ -1346,9 +1447,15 @@ const pathBar = () =>
   findWorkspaceNode((node) => node.props.class === "assistant-path-bar")
 const breadcrumbs = () =>
   workspaceView.state.workspaceBreadcrumbs.map(({ label }) => label)
+const composerWorkspace = () =>
+  findWorkspaceNode(
+    (node) => node.props.class === "assistant-workspace-context"
+  )
 workspaceView.state.draft = "保留聊天草稿"
+assert.equal(composerWorkspace(), undefined)
 await clickWorkspace("打开本地工作区")
 assert.deepEqual(breadcrumbs(), ["主工作区"])
+assert.equal(composerWorkspace().props.title, "主工作区")
 assert.equal(workspaceButton("上一级"), undefined)
 assert.equal(
   findWorkspaceNode((node) => node.props.title === "刷新当前位置", sidebar()),
@@ -1410,6 +1517,7 @@ await clickWorkspace("文档/说明.txt")
 await clickWorkspace("资料")
 await clickWorkspace("D:/archive")
 assert.deepEqual(breadcrumbs(), ["归档工作区"])
+assert.equal(composerWorkspace().props.title, "归档工作区")
 await clickWorkspace("备份.txt")
 finishWorkspacePreview({
   path: "文档/说明.txt",
@@ -1418,6 +1526,17 @@ finishWorkspacePreview({
 })
 await tick()
 assert.equal(workspaceView.state.workspacePreview.path, "备份.txt")
+await clickWorkspace("返回对话")
+await workspaceView.state.submitChat("这个项目有什么文档？")
+assert.deepEqual(calls.findLast(([name]) => name === "send")[1], {
+  threadId: "t1",
+  message: "这个项目有什么文档？",
+  images: [],
+  workspaceMode: true,
+  workspaceId: "archive"
+})
+await workspaceView.state.stop()
+await tick()
 await clickWorkspace("D:/main")
 await clickWorkspace("文档/笔记/内容.txt")
 assert.deepEqual(breadcrumbs(), ["主工作区", "文档", "笔记", "内容.txt"])
@@ -1429,6 +1548,14 @@ await clickWorkspace("笔记", pathBar())
 assert.ok(workspaceButton("文档/笔记/内容.txt"), "面包屑能重开被折叠的祖先")
 await clickWorkspace("打开本地工作区")
 assert.deepEqual(breadcrumbs(), [])
+assert.equal(composerWorkspace(), undefined)
+await workspaceView.state.submitChat("一般问题")
+assert.equal(
+  calls.findLast(([name]) => name === "send")[1].workspaceMode,
+  undefined
+)
+await workspaceView.state.stop()
+await tick()
 assert.equal(workspaceView.state.workspacePreview, null)
 assert.deepEqual(workspaceView.errors, [])
 workspaceView.unmount()

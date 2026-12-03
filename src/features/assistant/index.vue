@@ -378,7 +378,10 @@
           <p v-if="invalidTarget && !local" class="assistant-error">
             模型来源已删除或停用，请重新选择。
           </p>
-          <p v-if="busy && task.threadId !== threadId" class="assistant-hint">
+          <p
+            v-if="running && task.threadId !== threadId"
+            class="assistant-hint"
+          >
             另一个会话正在执行任务
           </p>
           <p
@@ -387,6 +390,17 @@
           >
             本地索引读取失败：{{ task.workspaceNotice }}
           </p>
+          <div
+            v-if="associatedWorkspace"
+            class="assistant-workspace-context"
+            :title="associatedWorkspace.name"
+            role="status"
+          >
+            <FolderOpen :size="14" aria-hidden="true" />
+            <span class="assistant-workspace-context-name">{{
+              associatedWorkspace.name
+            }}</span>
+          </div>
           <div class="assistant-composer">
             <AssistantImages
               :images="images"
@@ -520,7 +534,7 @@
                   type="button"
                   title="添加文件"
                   aria-label="添加文件"
-                  :disabled="!initialized || busy || attaching || quickNoteMode"
+                  :disabled="!initialized || attaching || quickNoteMode"
                   @click="attachFiles"
                 >
                   <Paperclip :size="16" />
@@ -543,7 +557,7 @@
                 :draft="draftMessage"
                 :messages="displayMessages"
                 :thread-id="threadId"
-                :model="settings"
+                :model="composerSettings"
                 @busy="noteSaving = $event"
                 @captured="clearNoteDraft"
               />
@@ -574,12 +588,7 @@
                     class="assistant-reasoning-choice"
                     type="button"
                     :aria-pressed="reasoningIndex === index"
-                    :disabled="
-                      (quickNoteMode ? noteSaving : busy) ||
-                      modelSaving ||
-                      reasoningSaving
-                    "
-                    @click="saveReasoning(index)"
+                    @click="selectReasoning(index)"
                   >
                     <span>{{ label }}</span>
                     <Check
@@ -590,46 +599,50 @@
                   </button>
                 </div>
               </details>
-              <AssistantModelSelect
-                class="assistant-model-select"
-                :settings="settings"
-                :providers="providers"
-                :codex-accounts="codexAccounts"
-                :runtime-models="runtimeModels"
-                :disabled="busy || noteSaving"
-                @change="settings = $event"
-                @saving="modelSaving = $event"
-                @error="errorMessage = $event"
-              />
-              <button
-                v-if="busy && !quickNoteMode"
-                class="assistant-button assistant-stop"
-                type="button"
-                :disabled="task.status === 'cancelling'"
-                @click="stop"
-              >
-                <Square :size="17" />{{
-                  task.status === "cancelling" ? "正在停止…" : "停止"
-                }}
-              </button>
-              <button
-                v-else
-                class="assistant-button assistant-send"
-                type="button"
-                :disabled="!canSend"
-                @click="sendMessage"
-              >
-                <Send :size="16" />{{
-                  quickNoteMode ? (noteSaving ? "整理中…" : "记录") : "发送"
-                }}
-              </button>
+              <div class="assistant-composer-actions">
+                <AssistantModelSelect
+                  class="assistant-model-select"
+                  :settings="composerSettings"
+                  :providers="providers"
+                  :codex-accounts="codexAccounts"
+                  :runtime-models="runtimeModels"
+                  :disabled="!initialized"
+                  :persist="false"
+                  @change="selectComposerModel"
+                  @error="errorMessage = $event"
+                />
+                <button
+                  v-if="busy"
+                  class="assistant-button assistant-stop"
+                  type="button"
+                  :disabled="!running || task.status === 'cancelling'"
+                  @click="stop"
+                >
+                  <Square :size="17" />{{
+                    task.status === "cancelling" ? "正在停止…" : "停止"
+                  }}
+                </button>
+                <button
+                  v-if="!busy || quickNoteMode"
+                  class="assistant-button assistant-send"
+                  type="button"
+                  :disabled="!canSend"
+                  @click="sendMessage"
+                >
+                  <Send :size="16" />{{
+                    quickNoteMode ? (noteSaving ? "整理中…" : "记录") : "发送"
+                  }}
+                </button>
+              </div>
             </div>
           </div>
           <p class="assistant-keyboard-hint">
             {{
               quickNoteMode
                 ? "Enter 记录便签 · Shift + Enter 换行"
-                : "Enter 发送 · Shift + Enter 换行 · 支持粘贴图片"
+                : busy
+                  ? "回复中，可准备下一条消息"
+                  : "Enter 发送 · Shift + Enter 换行 · 支持粘贴图片"
             }}
           </p>
         </div>
@@ -789,7 +802,13 @@ const settings = ref({
   model: "",
   protocol: "auto"
 })
-const local = computed(() => settings.value.targetId === "local")
+// 输入区先保存本窗口的选择，等发送时再应用到助手配置。
+const pendingModel = ref(null)
+const composerSettings = computed(() => ({
+  ...settings.value,
+  ...pendingModel.value
+}))
+const local = computed(() => composerSettings.value.targetId === "local")
 const draft = ref("")
 const quickNoteMode = ref(false)
 const noteSaving = ref(false)
@@ -807,13 +826,12 @@ const errorMessage = ref("")
 const messageList = ref(null)
 const attachments = ref([])
 const attaching = ref(false)
-const modelSaving = ref(false)
 const reasoning = ref(null)
-const reasoningSaving = ref(false)
 const reasoningMenu = ref(null)
 const reasoningLevels = computed(() => reasoning.value?.levels || [])
 const reasoningIndex = computed(
-  () => reasoningLevels.value.indexOf(settings.value.reasoningEffort) + 1
+  () =>
+    reasoningLevels.value.indexOf(composerSettings.value.reasoningEffort) + 1
 )
 const reasoningLabels = computed(() => {
   const effort = reasoning.value?.defaultEffort
@@ -837,6 +855,10 @@ const activeWorkspace = computed(() =>
   workspaceCatalog.value?.workspaces.find(
     (item) => item.id === workspaceCatalog.value.activeId
   )
+)
+// 输入区展示的工作区与发送时绑定的对象一致。
+const associatedWorkspace = computed(() =>
+  workspaceOpen.value ? activeWorkspace.value : null
 )
 // 右侧路径以当前工作区为根，每一段保留可跳转的相对路径。
 const workspaceBreadcrumbs = computed(() => {
@@ -958,13 +980,10 @@ const toolNames = {
   read_json_editor: "读取 JSON 编辑器",
   write_json_editor: "写入 JSON 编辑器"
 }
-const busy = computed(
-  () =>
-    submitting.value ||
-    ["thinking", "working", "replying", "cancelling"].includes(
-      task.value.status
-    )
+const running = computed(() =>
+  ["thinking", "working", "replying", "cancelling"].includes(task.value.status)
 )
+const busy = computed(() => submitting.value || running.value)
 const currentTask = computed(
   () =>
     task.value.threadId === threadId.value &&
@@ -984,43 +1003,41 @@ const statusText = computed(() =>
         cancelled: "已停止"
       }[task.value.status] || "就绪"
 )
-const invalidTarget = computed(
-  () =>
-    settings.value.targetId &&
+const invalidTarget = computed(() => {
+  const { targetId } = composerSettings.value
+  return (
+    targetId &&
     !local.value &&
     !props.providers.some(
-      (item) => item.id === settings.value.targetId && item.enabled !== false
+      (item) => item.id === targetId && item.enabled !== false
     ) &&
     !props.codexAccounts.some(
-      (item) =>
-        `account:${item.id}` === settings.value.targetId &&
-        item.disabled !== true
+      (item) => `account:${item.id}` === targetId && item.disabled !== true
     )
-)
+  )
+})
 const canSend = computed(() =>
   quickNoteMode.value
     ? Boolean(
         draftMessage.value.trim() &&
-        settings.value.targetId &&
-        settings.value.model &&
+        composerSettings.value.targetId &&
+        composerSettings.value.model &&
+        initialized.value &&
         !noteSaving.value &&
-        !modelSaving.value &&
-        !reasoningSaving.value &&
         !invalidTarget.value
       )
     : initialized.value &&
       settings.value.enabled !== false &&
       !busy.value &&
-      !modelSaving.value &&
-      !reasoningSaving.value &&
       !historyLoading.value &&
       Boolean(
         threadId.value &&
+        (!workspaceOpen.value || associatedWorkspace.value) &&
         (draftMessage.value.trim() ||
           images.value.length ||
           activeAttachments.value.length) &&
-        settings.value.targetId &&
-        settings.value.model
+        composerSettings.value.targetId &&
+        composerSettings.value.model
       ) &&
       !invalidTarget.value
 )
@@ -1122,8 +1139,8 @@ async function attachFiles() {
 // 档位按当前模型查询，模型切换时忽略上一组查询的结果。
 watch(
   [
-    () => settings.value.targetId,
-    () => settings.value.model,
+    () => composerSettings.value.targetId,
+    () => composerSettings.value.model,
     () => props.providers,
     () => props.runtimeModels
   ],
@@ -1142,26 +1159,37 @@ watch(
   { immediate: true }
 )
 
-async function saveReasoning(index) {
-  const reasoningEffort = reasoningLevels.value[Number(index) - 1] || ""
-  const { targetId, model } = settings.value
-  reasoningSaving.value = true
-  try {
-    await settingsApi.saveSettings({
-      agents: { assistant: { reasoningEffort } }
-    })
-    if (
-      settings.value.targetId === targetId &&
-      settings.value.model === model
-    ) {
-      settings.value = { ...settings.value, reasoningEffort }
-      if (reasoningMenu.value) reasoningMenu.value.open = false
-    }
-  } catch (cause) {
-    errorMessage.value = cause.message || String(cause)
-  } finally {
-    reasoningSaving.value = false
+function selectComposerModel({
+  targetId,
+  model,
+  protocol,
+  reasoningEffort,
+  contextWindow
+}) {
+  const next = {
+    targetId,
+    model,
+    protocol,
+    reasoningEffort: reasoningEffort || "",
+    ...(contextWindow !== settings.value.contextWindow ? { contextWindow } : {})
   }
+  const saved = {
+    ...settings.value,
+    reasoningEffort: settings.value.reasoningEffort || ""
+  }
+  const changed = Object.entries(next).some(
+    ([key, value]) => value !== saved[key]
+  )
+  // 发送过程中保存的配置即将改变，保留此时重新选回旧值的操作。
+  pendingModel.value = changed || submitting.value ? next : null
+}
+
+function selectReasoning(index) {
+  selectComposerModel({
+    ...composerSettings.value,
+    reasoningEffort: reasoningLevels.value[index - 1] || ""
+  })
+  if (reasoningMenu.value) reasoningMenu.value.open = false
 }
 
 // 点击输入框或移出菜单焦点时收起档位列表。
@@ -1330,7 +1358,12 @@ async function sendMessage() {
 // 选项是新的聊天指令，保留编辑中的草稿和附件。
 async function submitChat(message, sentImages = [], clearDraft = false) {
   if (busy.value || !threadId.value || invalidTarget.value) return
+  const workspace = associatedWorkspace.value
+  if (workspaceOpen.value && !workspace) return
   const id = threadId.value
+  const pending = pendingModel.value
+  const sentDraft = draft.value
+  const filesWorkspace = workspace?.id || activeWorkspace.value?.id
   submitting.value = true
   errorMessage.value = ""
   try {
@@ -1342,21 +1375,27 @@ async function submitChat(message, sentImages = [], clearDraft = false) {
           return { source: skill.source, id: skill.id }
         })
       : []
+    if (pending) {
+      const version = settingsVersion
+      await settingsApi.saveSettings({ agents: { assistant: pending } })
+      if (disposed) return
+      if (version === settingsVersion)
+        settings.value = { ...settings.value, ...pending }
+      if (pending === pendingModel.value) pendingModel.value = null
+    }
     const snapshot = await assistantApi.send({
       threadId: id,
       message,
       images: sentImages,
-      ...(workspaceOpen.value ? { workspaceMode: true } : {}),
-      ...(activeWorkspace.value
-        ? { workspaceId: activeWorkspace.value.id }
-        : {}),
+      ...(workspace ? { workspaceMode: true } : {}),
+      ...(filesWorkspace ? { workspaceId: filesWorkspace } : {}),
       ...(skills.length ? { skills } : {})
     })
     if (disposed) return
     // 事件可能先于 IPC 回包到达，已有进度不能被最初的 thinking 快照覆盖。
     if (task.value.runId !== snapshot.runId) task.value = snapshot
     if (clearDraft) {
-      draft.value = ""
+      if (draft.value === sentDraft) draft.value = ""
       images.value = images.value.filter((image) => !sentImages.includes(image))
     }
     return true
@@ -2204,6 +2243,31 @@ onBeforeUnmount(() => {
           font-size: var(--font-size-xs);
           line-height: 1.6;
         }
+        .assistant-workspace-context {
+          display: inline-flex;
+          max-width: 100%;
+          align-items: center;
+          gap: 6px;
+          margin: 0 0 6px;
+          padding: 3px 8px;
+          border: 1px solid var(--color-line);
+          border-radius: 6px;
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+          font-size: var(--font-size-xs);
+
+          .assistant-workspace-context-label {
+            flex: none;
+            color: var(--color-text-muted);
+          }
+
+          .assistant-workspace-context-name {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
         .assistant-composer {
           padding: 12px;
           border: 1px solid var(--color-line-strong);
@@ -2364,17 +2428,20 @@ onBeforeUnmount(() => {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 8px;
+            justify-content: flex-end;
+            gap: 6px;
             .assistant-composer-tools {
               display: flex;
+              flex: none;
               gap: 4px;
+              margin-inline-end: auto;
               .assistant-icon-button {
                 border-color: transparent;
                 color: var(--color-text-muted);
               }
             }
             .assistant-note-mode {
-              margin-left: auto;
+              flex: none;
             }
             .assistant-reasoning {
               position: relative;
@@ -2441,23 +2508,38 @@ onBeforeUnmount(() => {
                 }
               }
             }
-            .assistant-model-select {
-              width: 200px;
-              min-width: 160px;
-            }
-            .assistant-send,
-            .assistant-stop {
-              min-width: 84px;
-            }
-            .assistant-send {
-              border-color: var(--color-primary-solid);
-              background: var(--color-primary-solid);
-              color: #fff;
-            }
-            .assistant-stop {
-              border-color: var(--color-danger-line);
-              background: var(--color-danger-soft);
-              color: var(--color-danger);
+            .assistant-composer-actions {
+              display: flex;
+              max-width: 290px;
+              min-width: min-content;
+              flex: 1 1 172px;
+              align-items: center;
+              justify-content: flex-end;
+              gap: 6px;
+
+              &:has(.assistant-stop + .assistant-send) {
+                max-width: 410px;
+              }
+
+              .assistant-model-select {
+                min-width: 82px;
+                flex: 0 1 200px;
+              }
+              .assistant-send,
+              .assistant-stop {
+                min-width: 84px;
+                white-space: nowrap;
+              }
+              .assistant-send {
+                border-color: var(--color-primary-solid);
+                background: var(--color-primary-solid);
+                color: #fff;
+              }
+              .assistant-stop {
+                border-color: var(--color-danger-line);
+                background: var(--color-danger-soft);
+                color: var(--color-danger);
+              }
             }
           }
         }

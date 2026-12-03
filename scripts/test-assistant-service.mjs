@@ -1080,7 +1080,11 @@ try {
   assert.equal((await rpc("threads")).total, 1)
   const firstScopedRequest = requests.length
   plans.push(
-    { type: "tool", name: "assistant_workspace_files", args: { operation: "git-pull" } },
+    {
+      type: "tool",
+      name: "assistant_workspace_files",
+      args: { operation: "git-pull" }
+    },
     { text: "当前工作区已完成拉取。" }
   )
   const scoped = await rpc("run", {
@@ -1093,8 +1097,31 @@ try {
   assert.equal(tools.at(-1).name, "assistant_workspace_files")
   assert.equal(tools.at(-1).args.operation, "git-pull")
   const scopedPayload = requests[firstScopedRequest].payload
-  assert.ok(scopedPayload.tools.every(({ name }) => name !== "app_git" && name !== "app_repos"))
+  assert.ok(
+    scopedPayload.tools.every(
+      ({ name }) => name !== "app_git" && name !== "app_repos"
+    )
+  )
   assert.ok(JSON.stringify(scopedPayload).includes("Antigravity-Manager"))
+  plans.push({ text: "端口在 `README.md:8` 中说明。" })
+  const projectReply = await rpc("run", {
+    ...turn(thread.id, "这个项目默认监听哪个端口？"),
+    workspaceMode: true,
+    workspaceAvailable: true,
+    workspaceName: "当前项目",
+    workspaceEvidence: [
+      { path: "README.md", startLine: 8, text: "默认监听 3000 端口" }
+    ]
+  })
+  assert.equal(projectReply.text, "端口在 `README.md:8` 中说明。")
+  const projectPrompt = JSON.stringify(requests.at(-1).payload)
+  assert.ok(projectPrompt.includes("以当前工作区的检索片段和文件为依据"))
+  assert.ok(projectPrompt.includes("默认监听 3000 端口"))
+  assert.ok(
+    projectPrompt.includes(
+      "历史对话和公共记忆里的项目资料不能作为当前工作区的事实"
+    )
+  )
   // 文件问答与改写共用模型配置，核对上下文传递及聊天历史隔离。
   const beforeSelection = await rpc("messages", { threadId: thread.id })
   for (const api of ["responses", "messages", "chat"]) {
