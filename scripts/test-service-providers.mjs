@@ -2198,15 +2198,15 @@ for (const { filename, code } of selectorComponents) {
   await renderToString(selectorApp)
   if (filename.endsWith("AssistantModelSelect.vue")) {
     const official = selector.modelGroups.value.find(
-      (item) => item.targetId === "account:official"
+      (item) => item.value === "account:official"
     )
     assert.deepEqual(
-      official.models.map((item) => item.model),
+      official.children.map((item) => item.value),
       ["own-model"]
     )
     assert.ok(
       !selector.modelGroups.value.some(
-        (item) => item.targetId === "account:account:official"
+        (item) => item.value === "account:account:official"
       )
     )
   } else {

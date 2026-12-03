@@ -544,7 +544,9 @@ try {
   // 切换记录要能在流式回复期间展示，并随原始消息恢复。
   const switchedTurn = {
     ...turn(thread.id, "我刚才让你做了什么？"),
-    model: "next-agent-test"
+    model: "next-agent-test",
+    targetId: "next-provider",
+    providerName: "第二个服务商"
   }
   const modelSwitch = {
     from: {
@@ -563,6 +565,14 @@ try {
     JSON.stringify(requests.at(-1).payload.input).includes("让桌宠读书"),
     "多轮会话自动加载记忆"
   )
+  assert.ok(
+    JSON.stringify(requests.at(-1).payload.input).includes("已让桌宠开始读书。"),
+    "切换服务商后直接携带上一轮回复正文"
+  )
+  assert.ok(
+    requests.at(-1).payload.input.every((item) => item.type !== "item_reference"),
+    "切换服务商不能引用其他上游保存的消息 ID"
+  )
   assert.deepEqual(
     events.filter((event) => event.type === "model-switch"),
     [
@@ -577,7 +587,9 @@ try {
   plans.push({ text: "继续原会话。" })
   await rpc("run", {
     ...turn(thread.id, "继续用这个模型"),
-    model: switchedTurn.model
+    model: switchedTurn.model,
+    targetId: switchedTurn.targetId,
+    providerName: switchedTurn.providerName
   })
   assert.equal(
     events.filter((event) => event.type === "model-switch").length,

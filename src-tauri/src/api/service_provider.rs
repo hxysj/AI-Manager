@@ -1345,6 +1345,7 @@ pub(crate) fn internal_session(
     provider: &str,
     model: &str,
     api: &str,
+    agent: &str,
 ) -> Result<Value, ManagerError> {
     if !store::active(paths)? {
         return Err(store::fail("共享网关未启用"));
@@ -1353,16 +1354,25 @@ pub(crate) fn internal_session(
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let source=store::query(&tx,"SELECT p.name,m.id AS modelId FROM service_provider_configs p
         JOIN service_provider_model_catalog m ON m.provider_id=p.id AND m.upstream_model_id=?2 AND m.enabled=1
-        JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type='codex' AND b.enabled=1
-        WHERE p.id=?1 AND p.enabled=1 AND p.deleted_at IS NULL",&[&provider,&model])?.pop()
-        .ok_or_else(||store::fail("服务商、模型不可用或未授权 Codex；内置文本 Agent 复用 Codex 授权"))?;
+        LEFT JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type=?3
+        WHERE p.id=?1 AND p.enabled=1 AND p.deleted_at IS NULL AND (?3='assistant' OR b.enabled=1)",
+        &[&provider,&model,&agent])?.pop()
+        .ok_or_else(||store::fail(if agent == "assistant" {"共享服务商或模型未启用"} else {"服务商、模型不可用或未授权 Codex"}))?;
     if !["responses", "chat", "messages"].contains(&api) {
         return Err(store::fail("入站协议无效"));
+    }
+    if agent == "assistant" {
+        // 助手按共享目录签发回环令牌，服务商停用时与其他会话一并吊销。
+        tx.execute("INSERT INTO service_provider_agent_bindings(provider_id,agent_type,enabled,updated_at)
+            VALUES(?1,'assistant',1,?2) ON CONFLICT(provider_id,agent_type) DO UPDATE
+            SET enabled=1,updated_at=excluded.updated_at WHERE enabled=0", params![provider,store::now()])?;
     }
     let instance = store::id();
     let token = format!("sk-internal-{}{}", store::id(), store::id());
     tx.execute("INSERT INTO service_agent_instances(id,agent_type,name,config_path,client_protocol,provider_id,model_id,status,sync_status,created_at,updated_at)
-        VALUES(?1,'codex','内置文本 Agent',?2,?3,?4,?5,'active','synced',?6,?6)",params![instance,format!("internal:{instance}"),api,provider,source["modelId"].as_str(),store::now()])?;
+        VALUES(?1,?2,?3,?4,?5,?6,?7,'active','synced',?8,?8)",params![instance,agent,
+            if agent == "assistant" {"应用助手"} else {"内置文本 Agent"},
+            format!("internal:{instance}"),api,provider,source["modelId"].as_str(),store::now()])?;
     tx.execute(
         "INSERT INTO service_gateway_tokens(id,token_hash,token_prefix,instance_id,created_at)
         VALUES(?1,?2,'internal',?3,?4)",

@@ -444,7 +444,7 @@ onMounted(async () => {
       () =>
         appApi.onStateChangedReady((state) => {
           settings.value = state.appSettings?.agents?.assistant || {}
-          if (state.providers) catalog.value = state
+          if (state.providers) catalog.value = state.assistantCatalog || state
           if (settings.value.enabled === false) {
             clearUnfocusedTimer()
             visible.value = false

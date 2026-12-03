@@ -70,6 +70,7 @@ pub fn create_initial_state(
       "usage": usage::build_state(paths)?,
       "codexAccounts": if service_mode { catalog["codexAccounts"].clone() } else { codex_account::read_public_accounts(paths)? },
       "serviceProviders": crate::core::service_provider_store::state(paths)?,
+      "assistantCatalog": if service_mode { crate::core::service_provider_store::assistant_catalog(paths)? } else { Value::Null },
       "codexLoginState": null,
       "providers": if service_mode { catalog["providers"].clone() } else { runtime_provider::read_public_providers(paths)? },
       "rules": rules::build_state(paths, &cli_targets)?,
@@ -94,9 +95,11 @@ pub fn refresh_runtime_provider_state(
         state["serviceProviders"] = crate::core::service_provider_store::state(paths)?;
         let catalog=crate::core::service_provider_store::public_catalog(paths)?;
         for key in ["providers","codexAccounts","runtimeModels","runtimeProfiles"]{state[key]=catalog[key].clone();}
+        state["assistantCatalog"] = crate::core::service_provider_store::assistant_catalog(paths)?;
         state["runtimeProviderState"] = json!({});
         return Ok(());
     }
+    state["assistantCatalog"] = Value::Null;
     let runtime_state = Value::Object(provider_store::read_runtime_state(paths)?);
     let mut runtime_provider_state = runtime_state
         .get("runtimeProviderState")

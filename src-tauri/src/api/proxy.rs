@@ -143,12 +143,11 @@ pub(crate) fn assistant_reasoning(paths: &AppPaths, target: &str, model: &str) -
     if store::active(paths)? {
         let c = database::open(paths)?;
         let provider = store::source_provider_id(&c, target)?;
-        let source = store::query(&c, "SELECT m.catalog_json AS catalogJson, b.options_json AS optionsJson
-            FROM service_provider_model_catalog m
-            JOIN service_provider_agent_bindings b ON b.provider_id=m.provider_id AND b.agent_type='codex' AND b.enabled=1
-            WHERE m.provider_id=?1 AND m.upstream_model_id=?2 AND m.enabled=1", &[&provider, &model])?
+        let source = store::query(&c, "SELECT m.catalog_json AS catalogJson
+            FROM service_provider_model_catalog m JOIN service_provider_configs p ON p.id=m.provider_id
+            WHERE p.id=?1 AND p.enabled=1 AND p.deleted_at IS NULL AND m.upstream_model_id=?2 AND m.enabled=1", &[&provider, &model])?
             .pop().ok_or_else(|| ManagerError::System("所选模型未在 Provider 中启用".into()))?;
-        return codex_models::effective_reasoning(model, &source["catalog"], &source["options"]["reasoningOverrides"][model]);
+        return codex_models::effective_reasoning(model, &source["catalog"], &Value::Null);
     }
     let provider = if is_account_target(target) { Value::Null } else { runtime_provider::find_provider(paths, target)? };
     let runtime = &provider["runtimeConfig"];
@@ -190,8 +189,9 @@ pub(crate) async fn prepare_assistant_target(
         });
     }
     if crate::core::service_provider_store::active(paths)? {
-        let api=match settings.protocol.as_str(){""|"auto"=>"responses","responses"|"chat"|"messages"=>settings.protocol.as_str(),_=>return Err(ManagerError::System("API 协议无效".into()))};
-        let mut target = prepare_service_target(paths,&settings.target_id,&settings.model,api)?;
+        let mut target = prepare_service_target(
+            paths, &settings.target_id, &settings.model, &settings.protocol, "assistant",
+        )?;
         target.info["reasoningEffort"] = json!(selected);
         return Ok(target);
     }
@@ -241,7 +241,7 @@ async fn prepare_text_target(
     api: &str,
 ) -> Result<LlmTarget, ManagerError> {
     if crate::core::service_provider_store::active(paths)? {
-        return prepare_service_target(paths,target_id,model,api);
+        return prepare_service_target(paths,target_id,model,api,"codex");
     }
     let legacy_request=crate::core::service_provider_store::legacy_request(paths)?;
     let target = get_target(paths, cli, &json!({}), target_id)?;
@@ -297,9 +297,19 @@ async fn prepare_text_target(
     })
 }
 
-fn prepare_service_target(paths:&AppPaths,target_id:&str,model:&str,api:&str)->Result<LlmTarget,ManagerError>{
-    let provider=crate::core::service_provider_store::source_provider_id(&crate::core::database::open(paths)?,target_id)?;
-    let session=crate::api::service_provider::internal_session(paths,&provider,model,api)?;
+fn prepare_service_target(paths: &AppPaths, target_id: &str, model: &str, api: &str, agent: &str) -> Result<LlmTarget, ManagerError> {
+    use crate::core::{database, service_provider_store as store};
+    let connection = database::open(paths)?;
+    let provider = store::source_provider_id(&connection, target_id)?;
+    // 助手的自动协议直接沿用共享目录，避免额外的入站协议转换。
+    let config;
+    let api = if agent == "assistant" && matches!(api, "" | "auto") {
+        config = store::config(&connection, &provider)?;
+        store::text(&config, "upstreamProtocol")
+    } else {
+        api
+    };
+    let session = crate::api::service_provider::internal_session(paths, &provider, model, api, agent)?;
     let mut headers=HeaderMap::new();
     headers.insert("content-type",HeaderValue::from_static("application/json"));
     headers.insert("authorization",HeaderValue::from_str(&format!("Bearer {}",session["token"].as_str().unwrap_or("")))
@@ -418,7 +428,7 @@ where
         let profile=catalog["runtimeProfiles"].as_array().and_then(|v|v.iter().find(|item|item["cli"]=="codex"))
             .ok_or_else(||ManagerError::System("请先在配置中心为 Codex 应用服务商".into()))?;
         let requested=payload["model"].as_str().filter(|v|!v.is_empty()).or(profile["model"].as_str()).unwrap_or("");
-        let target=prepare_service_target(paths,profile["providerId"].as_str().unwrap_or(""),requested,"responses")?;
+        let target=prepare_service_target(paths,profile["providerId"].as_str().unwrap_or(""),requested,"responses","codex")?;
         let mut body=payload["body"].as_object().cloned().ok_or_else(||ManagerError::System("JSON Agent 请求体无效".into()))?;
         body.insert("stream".into(),json!(true));
         let response=target.send_agent(Value::Object(body)).await?;

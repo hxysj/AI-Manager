@@ -1,59 +1,42 @@
 <template>
   <div
     class="assistant-model-control"
-    :class="{ 'assistant-model-compact': compact }"
+    :class="{
+      'assistant-model-compact': compact,
+      'assistant-model-saved': settings.model && !selectedModel
+    }"
     :title="settings.model || '选择模型'"
   >
     <Box :size="16" class="assistant-model-icon" />
-    <el-select
-      :model-value="selectedModel || undefined"
+    <el-cascader
+      ref="cascader"
+      :model-value="selectedModel"
+      :options="modelGroups"
       class="assistant-model-field"
       aria-label="当前模型"
-      placeholder="选择 Provider 和模型"
+      :placeholder="settings.model || '选择模型'"
       :popper-class="
         compact
           ? 'assistant-model-menu assistant-model-compact-popper'
           : 'assistant-model-menu'
       "
-      :popper-style="compact ? { maxWidth: 'calc(100vw - 24px)' } : undefined"
       :placement="compact ? 'bottom-end' : 'top-end'"
       :fallback-placements="
         compact ? ['bottom-end'] : ['top-end', 'bottom-end']
       "
-      filterable
-      allow-create
-      default-first-option
+      :show-all-levels="false"
+      :persistent="false"
       :disabled="disabled || modelSaving"
       @update:model-value="selectModel"
       @visible-change="$emit('menu-change', $event)"
-    >
-      <el-option-group
-        v-for="group in visibleModelGroups"
-        :key="group.targetId"
-        :label="group.label"
-      >
-        <el-option
-          v-for="option in group.models"
-          :key="option.value"
-          :value="option.value"
-          :label="option.model"
-          :disabled="group.disabled"
-        />
-        <el-option
-          v-if="!group.models.length"
-          :value="group.targetId"
-          label="暂无模型，请先在配置中添加"
-          disabled
-        />
-      </el-option-group>
-    </el-select>
+    />
   </div>
 </template>
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { Box } from "lucide-vue-next"
-import { ElOption, ElOptionGroup, ElSelect } from "element-plus"
-import "element-plus/es/components/select/style/css"
+import { ElCascader } from "element-plus"
+import "element-plus/es/components/cascader/style/css"
 import { settingsApi } from "@/api"
 import { useAssistantLocalModels } from "@/features/assistant/local-models"
 const props = defineProps({
@@ -67,6 +50,7 @@ const props = defineProps({
 })
 const emit = defineEmits(["change", "saving", "error", "menu-change"])
 const settings = computed(() => props.settings)
+const cascader = ref(null)
 const modelSaving = ref(false)
 const { localModels, localModelsError } = useAssistantLocalModels()
 watch(localModelsError, (error) => {
@@ -85,95 +69,73 @@ watch(
   },
   { flush: "sync" }
 )
-// 选择值同时包含来源和模型，同名模型在不同 Provider 下仍可准确切换。
+// 级联路径分别保存来源和模型，同名模型也能定位到对应的来源。
 const modelGroups = computed(() =>
   [
     {
-      targetId: "local",
+      value: "local",
       label: "本地模型",
-      disabled: !localModels.value.length,
       names: localModels.value.map((model) => model.id)
     },
-    ...props.providers.map((provider) => ({
-      targetId: provider.id,
-      label: `${provider.name} · ${provider.cli === "claude" ? "Claude" : "Codex"} Provider`,
-      disabled: provider.enabled === false,
-      names: [
-        provider.runtimeConfig?.mainModel,
-        ...props.runtimeModels
-          .filter((model) => model.providerId === provider.id)
-          .map((model) => model.name || model.id)
-      ]
-    })),
-    ...props.codexAccounts.map((account) => ({
-      targetId: `account:${account.id}`,
-      label: `Codex 官方 · ${account.email || account.accountId || account.id}`,
-      disabled: account.disabled === true,
-      // 新账号只展示自身模型，旧账号沿用原有目录。
-      names:
-        account.modelNames ||
-        props.runtimeModels
-          .filter((model) =>
-            props.providers.some(
-              (provider) =>
-                provider.id === model.providerId && provider.cli === "codex"
+    ...props.providers
+      .filter((provider) => provider.enabled !== false)
+      .map((provider) => ({
+        value: provider.id,
+        label: provider.serviceManaged
+          ? provider.name
+          : `${provider.name} · ${provider.cli === "claude" ? "Claude" : "Codex"} Provider`,
+        names: [
+          provider.runtimeConfig?.mainModel,
+          ...props.runtimeModels
+            .filter((model) => model.providerId === provider.id)
+            .map((model) => model.name || model.id)
+        ]
+      })),
+    ...props.codexAccounts
+      .filter((account) => account.disabled !== true)
+      .map((account) => ({
+        value: `account:${account.id}`,
+        label: `Codex 官方 · ${account.email || account.accountId || account.id}`,
+        // 新账号只展示自身模型，旧账号沿用原有目录。
+        names:
+          account.modelNames ||
+          props.runtimeModels
+            .filter((model) =>
+              props.providers.some(
+                (provider) =>
+                  provider.id === model.providerId && provider.cli === "codex"
+              )
             )
-          )
-          .map((model) => model.name || model.id)
+            .map((model) => model.name || model.id)
+      }))
+  ].map(({ value, label, names }) => {
+    const children = [...new Set(names.filter(Boolean))].map((model) => ({
+      value: model,
+      label: model
     }))
-  ].map((group) => ({
-    ...group,
-    models: [
-      ...new Set(
-        [
-          ...group.names,
-          group.targetId !== "local" &&
-          group.targetId === settings.value.targetId
-            ? settings.value.model
-            : ""
-        ].filter(Boolean)
-      )
-    ].map((model) => ({
-      model,
-      value: JSON.stringify([group.targetId, model])
-    }))
-  }))
+    if (!children.length)
+      children.push({
+        value: "",
+        label: value === "local" ? "暂无已安装模型" : "暂无配置的模型",
+        disabled: true
+      })
+    return { value, label, children }
+  })
 )
-// 隐藏停用来源及其模型，本地入口保留未安装时的提示。
-const visibleModelGroups = computed(() =>
-  modelGroups.value.filter(
-    (group) => !group.disabled || group.targetId === "local"
-  )
-)
-const selectedModel = computed(() =>
-  settings.value.model &&
-  visibleModelGroups.value.some(
-    (group) => group.targetId === settings.value.targetId
-  )
-    ? JSON.stringify([settings.value.targetId, settings.value.model])
-    : ""
-)
+const selectedModel = computed(() => {
+  const { targetId, model } = settings.value
+  const group = modelGroups.value.find((item) => item.value === targetId)
+  return model && group?.children.some((item) => item.value === model)
+    ? [targetId, model]
+    : undefined
+})
 
-// 两种输入界面共用来源与模型切换，停用来源不能通过自定义模型绕过。
-async function selectModel(value) {
-  if (!value?.trim() || modelSaving.value || props.disabled) return
-  const selected = modelGroups.value.find((group) =>
-    group.models.some((option) => option.value === value)
-  )
-  if (selected?.disabled) return
-  const targetId = selected?.targetId || settings.value.targetId
-  const model =
-    selected?.models.find((option) => option.value === value)?.model ||
-    value.trim()
-  if (
-    !selected &&
-    !modelGroups.value.some(
-      (group) => group.targetId === targetId && !group.disabled
-    )
-  ) {
-    emit("error", "请先选择 Provider 分组下的模型。")
-    return
-  }
+// 只保存当前目录中存在的来源和模型，防止选项失效后仍被提交。
+async function selectModel(path) {
+  const [targetId, model] = path || []
+  if (!model || modelSaving.value || props.disabled) return
+  const group = modelGroups.value.find((item) => item.value === targetId)
+  if (!group?.children.some((item) => item.value === model)) return
   if (model === settings.value.model && targetId === settings.value.targetId)
     return
   const patch =
@@ -187,6 +149,8 @@ async function selectModel(value) {
     patch.protocol = "chat"
     patch.contextWindow = installed.contextWindow
   }
+  // 先收起下拉，再锁定选择器，避免保存时下拉留在桌面浮窗上。
+  cascader.value?.togglePopperVisible(false)
   const version = selectionVersion
   modelSaving.value = true
   emit("saving", true)
@@ -224,28 +188,47 @@ onBeforeUnmount(() => {
     margin-left: 10px;
     color: var(--color-text-muted);
   }
-  .assistant-model-field {
+  :deep(.assistant-model-field) {
     flex: 1;
     min-width: 0;
-    :deep(.el-select__wrapper) {
-      min-height: 34px;
-      padding-left: 8px;
-      border-radius: 7px;
-      background: transparent;
-      box-shadow: none;
+    .el-input {
+      --el-input-height: 34px;
+      --el-input-text-color: var(--color-text);
       font-size: var(--font-size-sm);
+      .el-input__wrapper {
+        padding-left: 8px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        box-shadow: none;
+        .el-input__inner {
+          border: 0;
+          outline: none;
+          box-shadow: none;
+        }
+      }
     }
-    :deep(.el-select__selected-item) {
-      color: var(--color-text);
+  }
+  &.assistant-model-saved {
+    :deep(.assistant-model-field) {
+      .el-input {
+        .el-input__wrapper {
+          .el-input__inner::placeholder {
+            color: var(--color-text);
+          }
+        }
+      }
     }
   }
   &.assistant-model-compact {
     height: 28px;
-    .assistant-model-field {
-      :deep(.el-select__wrapper) {
-        min-height: 26px;
-        padding-right: 6px;
+    :deep(.assistant-model-field) {
+      .el-input {
+        --el-input-height: 26px;
         font-size: var(--font-size-xs);
+        .el-input__wrapper {
+          padding-right: 6px;
+        }
       }
     }
     .assistant-model-icon {
@@ -256,39 +239,34 @@ onBeforeUnmount(() => {
     border-color: var(--color-primary);
   }
 }
-// 桌面窗口展开时为这段滚动列表留出空间。
-:global(.assistant-model-compact-popper .el-select-dropdown__wrap) {
-  max-height: 120px;
-}
-:global(.assistant-model-compact-popper .el-select-dropdown__item),
-:global(.assistant-model-compact-popper .el-select-group__title) {
-  max-width: calc(100vw - 48px);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 </style>
 
 <style lang="less">
-// 下拉层挂载在组件外，仅调整助手的模型列表。
+// 两列独立滚动，桌面浮窗的下拉高度跟随窗口预留空间。
 .assistant-model-menu {
-  .el-select-group__wrap {
-    padding: 3px 0;
-
-    & + .el-select-group__wrap {
-      margin-top: 4px;
-      padding-top: 7px;
-      border-top: 1px solid var(--color-line);
+  --assistant-model-menu-height: 228px;
+  --assistant-model-column-width: 196px;
+  .el-cascader-panel {
+    .el-cascader-menu {
+      width: var(--assistant-model-column-width);
+      min-width: 0;
+      .el-cascader-menu__wrap {
+        height: var(--assistant-model-menu-height);
+      }
     }
-
-    .el-select-group__title {
-      margin: 0 6px 3px;
-      padding: 0 10px;
-      border-left: 2px solid var(--color-line-strong);
-      border-radius: 4px;
-      background: var(--color-panel-soft);
-      color: var(--color-text);
-      line-height: 24px;
+  }
+  &.assistant-model-compact-popper {
+    --assistant-model-menu-height: 120px;
+    --assistant-model-column-width: 176px;
+    .el-cascader-panel {
+      .el-cascader-menu {
+        .el-cascader-menu__wrap {
+          .el-cascader-node {
+            height: 27px;
+            line-height: 27px;
+          }
+        }
+      }
     }
   }
 }

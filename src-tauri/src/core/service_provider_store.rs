@@ -532,6 +532,14 @@ pub(crate) fn source_provider_id(c: &Connection, target: &str) -> Result<String,
 
 // 为现有助手、翻译和图片选择器提供新表的只读投影，不经过旧 Provider 存储。
 pub fn public_catalog(paths: &AppPaths) -> Result<Value, ManagerError> {
+    model_catalog(paths, false)
+}
+
+pub(crate) fn assistant_catalog(paths: &AppPaths) -> Result<Value, ManagerError> {
+    model_catalog(paths, true)
+}
+
+fn model_catalog(paths: &AppPaths, assistant: bool) -> Result<Value, ManagerError> {
     let c = database::open(paths)?;
     let rows = query(&c, "SELECT p.id,p.name,p.icon,p.kind,p.enabled,p.proxy,b.enabled AS authorized,
         p.account_id AS accountId,p.account_email AS email,p.token_expires_at AS expiresAt,p.quota_json AS usageJson,
@@ -549,7 +557,9 @@ pub fn public_catalog(paths: &AppPaths) -> Result<Value, ManagerError> {
             .filter(|m| m["providerId"] == row["id"])
             .map(|m| m["name"].clone())
             .collect::<Vec<_>>();
-        let available = row["enabled"] == 1 && row["authorized"] == 1 && row["hasCredential"] == 1;
+        let available = row["enabled"] == 1
+            && row["hasCredential"] == 1
+            && (assistant || row["authorized"] == 1);
         if row["kind"] != "codex_account" {
             providers.push(json!({"id":row["id"],"name":row["name"],"icon":row["icon"],"cli":"codex","enabled":available,
                 "type":if row["kind"]=="google_account"{"google-account"}else{"openai"},

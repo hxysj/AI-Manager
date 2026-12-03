@@ -9,9 +9,9 @@
     <AssistantView
       v-if="quickSwitchReady && queryTool === 'assistant'"
       standalone
-      :providers="state.providers"
-      :codex-accounts="state.codexAccounts"
-      :runtime-models="state.runtimeModels"
+      :providers="(state.assistantCatalog || state).providers"
+      :codex-accounts="(state.assistantCatalog || state).codexAccounts"
+      :runtime-models="(state.assistantCatalog || state).runtimeModels"
       @vue:mounted="markToolWindowReady"
     />
     <ToolsView
@@ -220,9 +220,9 @@
 
         <AssistantView
           v-else-if="activeView === 'assistant'"
-          :providers="state.providers"
-          :codex-accounts="state.codexAccounts"
-          :runtime-models="state.runtimeModels"
+          :providers="(state.assistantCatalog || state).providers"
+          :codex-accounts="(state.assistantCatalog || state).codexAccounts"
+          :runtime-models="(state.assistantCatalog || state).runtimeModels"
         />
 
         <SettingsView
@@ -240,6 +240,7 @@
           :pending="pending"
           :save-settings="saveSettings"
           :service-providers="state.serviceProviders"
+          :assistant-catalog="state.assistantCatalog"
           :switch-provider-backend="switchProviderBackend"
           :assistant-request="assistantSettingsRequest"
           @export-data="exportDataBackup"
@@ -651,6 +652,7 @@ const state = reactive({
   sessions: [],
   usage: {},
   serviceProviders: {},
+  assistantCatalog: null,
   codexAccounts: [],
   codexLoginState: null,
   claudeProxyState: {
@@ -956,6 +958,9 @@ function updateState(nextState) {
   // 配置中心状态也由后端事件同步，主窗口和独立工具窗口保持一致。
   if ("serviceProviders" in nextState) {
     state.serviceProviders = nextState.serviceProviders || {}
+  }
+  if ("assistantCatalog" in nextState) {
+    state.assistantCatalog = nextState.assistantCatalog
   }
   if ("cliTargets" in nextState) {
     state.cliTargets = nextState.cliTargets || []

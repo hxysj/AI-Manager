@@ -381,11 +381,12 @@ impl AssistantService {
             }
             "catalog" => {
                 let snapshot = app.state::<crate::core::state::AppState>().state_snapshot().await;
+                let catalog = snapshot.get("assistantCatalog").filter(|catalog| catalog.is_object()).unwrap_or(&snapshot);
                 Ok(json!({
                     "tools": tools::catalog(),
-                    "providers": snapshot["providers"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "name": item["name"], "cli": item["cli"], "enabled": item["enabled"], "runtimeConfig": {"mainModel": item["runtimeConfig"]["mainModel"]}})).collect::<Vec<_>>()).unwrap_or_default(),
-                    "codexAccounts": snapshot["codexAccounts"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "email": item["email"], "accountId": item["accountId"], "disabled": item["disabled"]})).collect::<Vec<_>>()).unwrap_or_default(),
-                    "runtimeModels": snapshot["runtimeModels"],
+                    "providers": catalog["providers"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "name": item["name"], "cli": item["cli"], "enabled": item["enabled"], "serviceManaged": item["serviceManaged"], "runtimeConfig": {"mainModel": item["runtimeConfig"]["mainModel"]}})).collect::<Vec<_>>()).unwrap_or_default(),
+                    "codexAccounts": catalog["codexAccounts"].as_array().map(|items| items.iter().map(|item| json!({"id": item["id"], "email": item["email"], "accountId": item["accountId"], "disabled": item["disabled"], "modelNames": item["modelNames"]})).collect::<Vec<_>>()).unwrap_or_default(),
+                    "runtimeModels": catalog["runtimeModels"],
                     "softwareSkills": skill_library::software_catalog(&snapshot),
                     "builtinSkills": skill_library::builtin_catalog(&context)?,
                 }))

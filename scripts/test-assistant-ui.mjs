@@ -451,6 +451,12 @@ async function compile(filename) {
           ElOption: stub,
           ElOptionGroup: stub,
           ElSelect: stub,
+          ElCascader: {
+            setup(_, { expose }) {
+              expose({ togglePopperVisible() {} })
+              return () => vue.h("div")
+            }
+          },
           ElDrawer: {
             props: ["modelValue"],
             setup:
@@ -755,9 +761,7 @@ for (const vnode of pendingVnodes) {
 }
 assert.ok(composerModel)
 assert.equal(composerModel.props.disabled, false)
-await composerModel.setupState.selectModel(
-  JSON.stringify(["claude-provider", "claude-model"])
-)
+await composerModel.setupState.selectModel(["claude-provider", "claude-model"])
 await tick()
 reasoningChoice.props.onClick()
 assert.equal(view.state.composerSettings.model, "claude-model")
@@ -1066,33 +1070,82 @@ const modelView = mount(ModelSelect, {
   ],
   codexAccounts: [
     { id: "usable", accountId: "可用账号", modelNames: ["account-model"] },
-    { id: "disabled", accountId: "已停用账号", disabled: true, modelNames: ["hidden-model"] }
+    {
+      id: "disabled",
+      accountId: "已停用账号",
+      disabled: true,
+      modelNames: ["hidden-model"]
+    }
   ],
+  runtimeModels: [
+    "agent-model",
+    "claude-new",
+    "not-saved",
+    "late-model",
+    "saved-model"
+  ].map((name) => ({ providerId: "claude-provider", name })),
   onChange: (value) => {
     view.state.settings = value
     modelView.vnode.component.props.settings = value
   }
 })
-// 下拉列表只渲染可用来源，已保存的停用来源回到选择提示。
+// 一级只接收可用来源，每个来源的模型作为二级节点传给级联组件。
 const modelNodes = [modelView.root]
 for (const node of modelNodes) modelNodes.push(...node.children)
-const modelLabels = modelNodes.map((node) => node.props.label).filter(Boolean)
-assert.ok(modelLabels.some((label) => label.includes("可用账号")))
-assert.ok(!modelLabels.some((label) => label.includes("已停用")))
-assert.ok(!modelLabels.includes("disabled-model"))
-assert.ok(!modelLabels.includes("hidden-model"))
+const modelField = modelNodes.find(
+  (node) => node.props.class === "assistant-model-field"
+)
+assert.equal(modelField.props.filterable, undefined, "级联触发器不可编辑")
+assert.deepEqual(
+  modelField.props.options.map((group) => group.value),
+  ["local", "codex-provider", "claude-provider", "account:usable"]
+)
+assert.deepEqual(
+  modelField.props.options.find((group) => group.value === "account:usable")
+    .children,
+  [{ value: "account-model", label: "account-model" }]
+)
+const callsBeforeExpand = calls.length
+await modelField.props["onUpdate:modelValue"](["claude-provider"])
+assert.equal(calls.length, callsBeforeExpand, "展开来源不能保存配置")
+assert.deepEqual(
+  modelField.props.options
+    .filter((group) =>
+      group.children.some((model) => model.value === "agent-model")
+    )
+    .map((group) => group.value),
+  ["codex-provider", "claude-provider"]
+)
 const activeModelSettings = view.state.settings
 modelView.vnode.component.props.settings = {
   ...activeModelSettings,
   targetId: "disabled-provider",
   model: "disabled-model"
 }
-assert.equal(modelView.state.selectedModel, "")
-await modelView.state.selectModel("custom-model")
+assert.equal(modelView.state.selectedModel, undefined)
+await modelView.state.selectModel(["disabled-provider", "custom-model"])
 assert.equal(view.state.settings, activeModelSettings)
+modelView.vnode.component.props.settings = {
+  ...activeModelSettings,
+  targetId: "claude-provider",
+  model: "custom-model"
+}
+assert.equal(
+  modelView.state.selectedModel,
+  undefined,
+  "旧的自定义模型不加入目录"
+)
+await tick()
+assert.equal(
+  modelField.props.placeholder,
+  "custom-model",
+  "已保存的模型名称仍然显示"
+)
+await modelView.state.selectModel(["claude-provider", "another-custom-model"])
+assert.equal(calls.length, callsBeforeExpand, "不能保存目录外的模型")
 modelView.vnode.component.props.settings = activeModelSettings
-// 同 Provider 的自定义模型保留协议，跨 Provider 切换同时保存来源和自动协议。
-await modelView.state.selectModel("claude-new")
+// 同 Provider 的模型保留协议，跨 Provider 切换同时保存来源和自动协议。
+await modelView.state.selectModel(["claude-provider", "claude-new"])
 assert.deepEqual(calls.at(-1), [
   "settings",
   { agents: { assistant: { model: "claude-new" } } }
@@ -1104,13 +1157,11 @@ const originalSaveSettings = settingsApi.saveSettings
 settingsApi.saveSettings = async () => {
   throw new Error("模型保存失败")
 }
-await modelView.state.selectModel("not-saved")
+await modelView.state.selectModel(["claude-provider", "not-saved"])
 assert.equal(view.state.settings.model, "claude-new")
 assert.equal(modelErrors.at(-1), "模型保存失败")
 settingsApi.saveSettings = originalSaveSettings
-await modelView.state.selectModel(
-  JSON.stringify(["codex-provider", "agent-model"])
-)
+await modelField.props["onUpdate:modelValue"](["codex-provider", "agent-model"])
 assert.deepEqual(calls.at(-1), [
   "settings",
   {
@@ -1126,9 +1177,7 @@ assert.deepEqual(calls.at(-1), [
 assert.equal(view.state.settings.targetId, "codex-provider")
 assert.equal(view.state.settings.protocol, "auto")
 view.state.settings.targetId = "local"
-await modelView.state.selectModel(
-  JSON.stringify(["claude-provider", "claude-model"])
-)
+await modelView.state.selectModel(["claude-provider", "claude-model"])
 assert.equal(
   view.state.settings.targetId,
   "claude-provider",
@@ -1141,7 +1190,10 @@ settingsApi.saveSettings = () =>
   new Promise((resolve) => {
     finishModelSave = resolve
   })
-const staleSelection = modelView.state.selectModel("late-model")
+const staleSelection = modelView.state.selectModel([
+  "claude-provider",
+  "late-model"
+])
 view.state.settings = { ...view.state.settings, model: "other-window-model" }
 modelView.vnode.component.props.settings = view.state.settings
 finishModelSave({
@@ -1149,7 +1201,10 @@ finishModelSave({
 })
 await staleSelection
 assert.equal(view.state.settings.model, "other-window-model")
-const mergedSelection = modelView.state.selectModel("saved-model")
+const mergedSelection = modelView.state.selectModel([
+  "claude-provider",
+  "saved-model"
+])
 view.state.settings = { ...view.state.settings, sharedMemoryEnabled: false }
 modelView.vnode.component.props.settings = view.state.settings
 finishModelSave({
@@ -1347,17 +1402,15 @@ const localModelView = mount(ModelSelect, {
   onChange: (value) => localSelection.push(value)
 })
 await tick()
-await localModelView.state.selectModel(
-  JSON.stringify(["local", "qwen3.5-0.8b"])
-)
+await localModelView.state.selectModel(["local", "qwen3.5-0.8b"])
 assert.equal(localSelection.at(-1).targetId, "local")
 assert.equal(localSelection.at(-1).contextWindow, 32768)
 installedAssistantModels = []
 for (const callback of localListeners) await callback()
 await tick()
 assert.equal(
-  localModelView.state.modelGroups.find((group) => group.targetId === "local")
-    .disabled,
+  localModelView.state.modelGroups.find((group) => group.value === "local")
+    .children[0].disabled,
   true
 )
 localModelView.unmount()

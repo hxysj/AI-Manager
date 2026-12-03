@@ -348,6 +348,35 @@ async function runTurn(params, compress = false) {
       maxRetries: 0,
       // 框架的错误处理器另有重试策略，需独立关闭瞬时错误重放。
       errorProcessors: [new StreamErrorRetryProcessor({ maxRetries: 0 })],
+      inputProcessors:
+        !params.api || params.api === "responses"
+          ? [
+              {
+                id: "assistant-portable-history",
+                processLLMRequest({ prompt }) {
+                  const currentUser = prompt.findLastIndex(
+                    (message) => message.role === "user"
+                  )
+                  // 历史正文随请求发送，旧上游的消息 ID 和推理数据无法跨服务商使用。
+                  return {
+                    prompt: prompt.map((message, index) => {
+                      if (
+                        index >= currentUser ||
+                        (message.role !== "assistant" && message.role !== "tool")
+                      )
+                        return message
+                      return {
+                        ...message,
+                        content: message.content
+                          .filter((part) => part.type !== "reasoning")
+                          .map(({ providerOptions, ...part }) => part)
+                      }
+                    })
+                  }
+                }
+              }
+            ]
+          : [],
       outputProcessors: [
         {
           id: "assistant-clarification",

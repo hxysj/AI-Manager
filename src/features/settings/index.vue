@@ -555,9 +555,9 @@
           <LocalModelExtension />
           <AssistantExtension
             :model-value="draft.agents.assistant"
-            :providers="providers"
-            :codex-accounts="codexAccounts"
-            :runtime-models="runtimeModels"
+            :providers="assistantCatalog?.providers || providers"
+            :codex-accounts="assistantCatalog?.codexAccounts || codexAccounts"
+            :runtime-models="assistantCatalog?.runtimeModels || runtimeModels"
             :pending="pending"
             :open-request="assistantRequest"
             @save="saveChanges({ agents: { assistant: $event } })"
@@ -734,6 +734,7 @@ const props = defineProps({
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] },
   serviceProviders: { type: Object, default: () => ({}) },
+  assistantCatalog: { type: Object, default: null },
   switchProviderBackend: { type: Function, required: true },
   cliTargets: {
     type: Array,

@@ -281,7 +281,7 @@ fn service_agent_configuration_switches_one_source_and_restores_all_old_director
     service_provider::configure_agent(&f.paths, &targets, &value(&first)).unwrap();
     service_provider::activate(&f.paths, &targets,
         &json!({"agentType":"codex","providerId":first,"configPath":extra})).unwrap();
-    let internal = service_provider::internal_session(&f.paths, &first, "model", "responses").unwrap();
+    let internal = service_provider::internal_session(&f.paths, &first, "model", "responses", "codex").unwrap();
     assert!(service_provider::activate(&f.paths, &targets,
         &json!({"agentType":"codex","providerId":second,"modelId":other_model,"configPath":f.root.join("blocked")}))
         .unwrap_err().to_string().contains("正在使用其他服务商"));
@@ -542,7 +542,7 @@ fn service_google_migration_is_read_only_and_uses_separate_encrypted_credentials
     migrate(&f.paths).unwrap();
     assert_eq!(google_tokens(&c,"old-google").unwrap(),updated);
     assert_eq!(query(&c,"SELECT * FROM providers",&[]).unwrap(),before);
-    assert!(service_provider::internal_session(&f.paths,"old-google","gemini-test","responses").is_ok());
+    assert!(service_provider::internal_session(&f.paths,"old-google","gemini-test","responses","codex").is_ok());
     sync_google_models(&f.paths,"old-google",&[json!({"id":"gemini-new","displayName":"Google 新模型","maxTokens":200000})]).unwrap();
     assert_eq!(query(&c,"SELECT enabled FROM service_provider_models WHERE upstream_model_id='gemini-test'",&[]).unwrap()[0]["enabled"],0);
     let model = query(&c,"SELECT id FROM service_provider_models WHERE upstream_model_id='gemini-new'",&[]).unwrap();
@@ -1472,6 +1472,64 @@ fn service_ledger_settlement_is_once_and_unknown_usage_stays_null() {
 }
 
 #[test]
+fn service_assistant_uses_shared_catalog_without_codex_binding() {
+    let f = Fixture::new();
+    let provider = save(
+        &f.paths,
+        &json!({
+            "name": "助手服务商",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "upstreamProtocol": "chat",
+            "apiKey": "test-secret",
+            "models": [{"upstreamModelId":"chat-model"}]
+        }),
+    )
+    .unwrap();
+    let id = text(&provider, "id");
+    let c = database::open(&f.paths).unwrap();
+    service_provider::switch_backend(&f.paths, "service").unwrap();
+    assert_eq!(public_catalog(&f.paths).unwrap()["providers"][0]["enabled"], false);
+    assert_eq!(assistant_catalog(&f.paths).unwrap()["providers"][0]["enabled"], true);
+    assert!(service_provider::internal_session(&f.paths, id, "chat-model", "chat", "codex").is_err());
+    let settings = crate::core::settings::AssistantSettings {
+        target_id: id.into(),
+        model: "chat-model".into(),
+        protocol: "auto".into(),
+        ..Default::default()
+    };
+    let target = tauri::async_runtime::block_on(crate::api::proxy::prepare_assistant_target(
+        &f.paths,
+        &json!([]),
+        &settings,
+        &crate::api::local_models::LocalModelService::default(),
+    ))
+    .unwrap();
+    assert_eq!(target.info["api"], "chat");
+    let instances = query(&c, "SELECT provider_id AS providerId, client_protocol AS clientProtocol
+        FROM service_agent_instances WHERE agent_type='assistant' AND status='active'", &[]).unwrap();
+    assert_eq!(instances, [json!({"providerId":id,"clientProtocol":"chat"})]);
+    let session = service_provider::internal_session(&f.paths, id, "chat-model", "chat", "assistant").unwrap();
+    let token = text(&session, "token");
+    let identity = service::authorize(&c, token).unwrap();
+    assert_eq!(identity["agentType"], "assistant");
+    assert_eq!(identity["providerId"], id);
+    save(
+        &f.paths,
+        &json!({
+            "id": id,
+            "revision": config(&c, id).unwrap()["revision"],
+            "name": "助手服务商",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "upstreamProtocol": "chat",
+            "enabled": false
+        }),
+    )
+    .unwrap();
+    assert!(service::authorize(&c, token).is_err());
+    assert_eq!(assistant_catalog(&f.paths).unwrap()["providers"][0]["enabled"], false);
+}
+
+#[test]
 fn service_authorization_is_bound_to_agent_and_provider_enablement() {
     let f = Fixture::new();
     let provider = f.provider();
@@ -1712,7 +1770,7 @@ fn service_takeover_recovery_and_switch_refuse_inflight_requests() {
     let provider = f.provider();
     service_provider::switch_backend(&f.paths, "service").unwrap();
     let session =
-        service_provider::internal_session(&f.paths, &provider, "model", "responses").unwrap();
+        service_provider::internal_session(&f.paths, &provider, "model", "responses", "codex").unwrap();
     let c = database::open(&f.paths).unwrap();
     c.execute("INSERT INTO service_gateway_requests(id,instance_id,generation,protocol_in,request_path,state,created_at)
         VALUES('pending',?1,1,'responses','/responses','received',1)",[text(&session,"instanceId")]).unwrap();
