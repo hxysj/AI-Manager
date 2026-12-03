@@ -528,7 +528,7 @@ pub fn show_main_panel(
 
 fn tool_window_title(tool_id: &str) -> Result<&'static str, ManagerError> {
     match tool_id {
-        "assistant" => Ok("应用助手"),
+        "assistant" => Ok("NOVA"),
         "image-workbench" => Ok("图片工作台"),
         "json-agent" => Ok("JSON 智能解析"),
         "quick-notes" => Ok("速记便签"),

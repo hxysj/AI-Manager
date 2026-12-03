@@ -304,12 +304,8 @@
               v-if="!threadId && !currentTask && !loading"
               class="assistant-welcome"
             >
-              <span class="assistant-welcome-icon"
-                ><Bot :size="32" :stroke-width="1.5"
-              /></span>
-              <h2 class="assistant-welcome-title">
-                你好，有什么需要我帮忙的？
-              </h2>
+              <img class="assistant-welcome-icon" :src="novaAvatarUrl" alt="" />
+              <h2 class="assistant-welcome-title">你好，我是 NOVA</h2>
               <p class="assistant-welcome-description">
                 {{
                   associatedWorkspace
@@ -340,16 +336,16 @@
                   formatModelSwitch(message.modelSwitch)
                 }}</span>
               </div>
-              <Bot
+              <img
                 v-if="message.role === 'assistant'"
                 class="assistant-message-avatar"
-                :size="19"
-                aria-hidden="true"
+                :src="novaAvatarUrl"
+                alt=""
               />
               <div class="assistant-message-main">
                 <header class="assistant-message-header">
                   <span class="assistant-message-label">{{
-                    message.role === "user" ? "你" : "应用助手"
+                    message.role === "user" ? "你" : "NOVA"
                   }}</span>
                   <span
                     v-if="
@@ -527,7 +523,7 @@
               </button>
             </div>
             <p v-if="settings.enabled === false" class="assistant-hint">
-              应用助手已关闭，请在设置 → 功能扩展中启用。
+              NOVA 已关闭，请在设置 → 功能扩展中启用。
             </p>
             <p v-if="invalidTarget && !local" class="assistant-error">
               模型来源已删除或停用，请重新选择。
@@ -606,7 +602,7 @@
                   v-model="draft"
                   class="assistant-input"
                   :class="{ 'assistant-input-highlighted': highlightSkill }"
-                  aria-label="给应用助手的指令"
+                  aria-label="给 NOVA 的指令"
                   :aria-autocomplete="quickNoteMode ? undefined : 'list'"
                   :aria-controls="activeMention ? skillOptionsId : undefined"
                   :aria-activedescendant="
@@ -916,7 +912,6 @@ import {
   ChevronDown,
   ChevronRight,
   Braces,
-  Bot,
   Check,
   CircleAlert,
   Copy,
@@ -944,6 +939,7 @@ import "element-plus/es/components/drawer/style/css"
 import { appApi, assistantApi, settingsApi, systemApi } from "@/api"
 import { formatDateTime } from "@/utils/formatters"
 import MarkdownContent from "@/components/MarkdownContent.vue"
+import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
 import AssistantImages from "@/features/assistant/components/AssistantImages.vue"
 import { readAssistantImages } from "@/features/assistant/attachments"
 import AssistantModelSelect from "@/features/assistant/components/AssistantModelSelect.vue"
@@ -2514,14 +2510,9 @@ onBeforeUnmount(() => {
           margin: clamp(32px, 12vh, 120px) auto 28px;
           text-align: center;
           .assistant-welcome-icon {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            width: 52px;
-            height: 52px;
-            border-radius: 12px;
-            background: var(--color-primary-soft);
-            color: var(--color-primary);
+            width: 64px;
+            height: 64px;
+            object-fit: contain;
           }
           .assistant-welcome-title {
             margin: 18px 0 8px;
@@ -2569,8 +2560,9 @@ onBeforeUnmount(() => {
           gap: 10px;
           .assistant-message-avatar {
             flex: none;
-            margin-top: 1px;
-            color: var(--color-text-muted);
+            width: 22px;
+            height: 22px;
+            object-fit: contain;
           }
           .assistant-message-main {
             width: fit-content;

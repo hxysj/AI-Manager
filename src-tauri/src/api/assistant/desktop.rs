@@ -145,7 +145,7 @@ fn open_input(app: &AppHandle) -> Result<(), ManagerError> {
     let service = app.state::<DesktopAssistant>();
     let mut state = service.inner.lock().unwrap();
     if !state.enabled {
-        return Err(failure("应用助手已关闭"));
+        return Err(failure("NOVA 已关闭"));
     }
     state.requested = true;
     let ready = state.ready;
@@ -158,7 +158,7 @@ fn open_input(app: &AppHandle) -> Result<(), ManagerError> {
             "assistant-desktop",
             WebviewUrl::App("index.html?panel=assistant-input".into()),
         )
-        .title("和助手说话")
+        .title("NOVA")
         .inner_size(INPUT_WIDTH, height)
         .decorations(false)
         .resizable(false)
@@ -240,7 +240,7 @@ fn start_hotkey(app: AppHandle, service: DesktopAssistant) -> std::sync::mpsc::S
     let (wake, changes) = mpsc::sync_channel(1);
     let errors = service.clone();
     let result = std::thread::Builder::new()
-        .name("应用助手快捷键".into())
+        .name("NOVA 快捷键".into())
         .spawn(move || {
             let mut signature = String::new();
             let mut registered = false;

@@ -7,55 +7,161 @@
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
+    <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="sparkles" viewBox="0 0 24 24">
+        <path
+          d="M9 3c0 6-2 8-8 8 6 0 8 2 8 8 0-6 2-8 8-8-6 0-8-2-8-8Zm9-2v6m-3-3h6m-1 10v6m-3-3h6"
+        />
+      </symbol>
+      <symbol id="globe" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z" />
+      </symbol>
+      <symbol id="clock" viewBox="0 0 24 24">
+        <path d="M3 12a9 9 0 1 1 3 7M3 12V6m0 6h6m3-5v5l4 2" />
+      </symbol>
+      <symbol id="new" viewBox="0 0 24 24">
+        <path d="M4 4h16v13H9l-5 4V4Zm8 3v7m-3.5-3.5h7" />
+      </symbol>
+      <symbol id="cross" viewBox="0 0 24 24">
+        <path d="m6 6 12 12M6 18 18 6" />
+      </symbol>
+      <symbol id="scan" viewBox="0 0 24 24">
+        <path d="M4 9V5h4m8 0h4v4m0 6v4h-4m-8 0H4v-4m10-1 3 3" />
+        <circle cx="11" cy="11" r="3" />
+      </symbol>
+      <symbol id="chip" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="14" rx="2" />
+        <path
+          d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"
+        />
+      </symbol>
+      <symbol id="brain" viewBox="0 0 24 24">
+        <path
+          d="M12 4a3 3 0 0 0-5 2 4 4 0 0 0-3 6 4 4 0 0 0 2 6 3 3 0 0 0 6 0V4Zm0 0a3 3 0 0 1 5 2 4 4 0 0 1 3 6 4 4 0 0 1-2 6 3 3 0 0 1-6 0m-5-8 2 2m8-2-2 2"
+        />
+      </symbol>
+      <symbol id="chevron" viewBox="0 0 24 24">
+        <path d="m6 9 6 6 6-6" />
+      </symbol>
+      <symbol id="up" viewBox="0 0 24 24">
+        <path d="M12 19V5m-6 6 6-6 6 6" />
+      </symbol>
+      <symbol id="stop-icon" viewBox="0 0 24 24">
+        <rect x="6" y="6" width="12" height="12" rx="2" />
+      </symbol>
+      <symbol id="copy-icon" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="12" rx="2" />
+        <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+      </symbol>
+      <symbol id="trash-icon" viewBox="0 0 24 24">
+        <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5" />
+      </symbol>
+      <symbol id="paperclip" viewBox="0 0 24 24">
+        <path
+          d="m21 11-8 8a5 5 0 0 1-7-7l9-9a3 3 0 0 1 4 4l-9 9a1 1 0 0 1-2-2l8-8"
+        />
+      </symbol>
+    </svg>
     <header class="masthead">
-      <div>
+      <div class="brand">
+        <svg class="icon" aria-hidden="true"><use href="#sparkles" /></svg>
         <h1>网页向导</h1>
-        <span id="connection" class="connection" role="status"
-          >正在连接 AI-Manager</span
+      </div>
+      <div class="header-actions">
+        <button
+          id="site-toggle"
+          class="icon-button"
+          type="button"
+          title="网页与连接"
+          aria-label="网页与连接"
+          aria-expanded="false"
         >
+          <svg class="icon" aria-hidden="true"><use href="#globe" /></svg>
+        </button>
+        <button
+          id="history-toggle"
+          class="icon-button"
+          type="button"
+          title="历史对话"
+          aria-label="历史对话"
+          aria-expanded="false"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#clock" /></svg>
+        </button>
+        <button
+          id="new-thread"
+          class="icon-button"
+          type="button"
+          title="新对话"
+          aria-label="新对话"
+          disabled
+        >
+          <svg class="icon" aria-hidden="true"><use href="#new" /></svg>
+        </button>
+        <button
+          id="close-panel"
+          class="icon-button"
+          type="button"
+          title="收起网页向导"
+          aria-label="收起网页向导"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#cross" /></svg>
+        </button>
       </div>
-      <button id="revoke" type="button" hidden>撤销授权</button>
     </header>
-    <section class="site" aria-label="当前网页">
-      <div class="site-copy">
-        <div id="hostname">未授权网页</div>
-        <div id="page-title" class="subtle">请在目标页点击扩展图标</div>
-      </div>
-      <button id="pick" type="button" disabled>点选元素</button>
+    <div class="site" aria-label="当前网页">
+      <svg class="icon" aria-hidden="true"><use href="#globe" /></svg>
+      <span id="hostname" class="ellipsis">未授权网页</span>
+      <span id="connection" class="connection ellipsis" role="status"
+        >正在连接 AI-Manager</span
+      >
+    </div>
+    <section
+      id="site-details"
+      class="site-details"
+      aria-label="网页与连接"
+      hidden
+    >
+      <span id="page-title" class="ellipsis">请在目标页点击扩展图标</span>
+      <button id="revoke" class="quiet-button" type="button" hidden>
+        撤销授权
+      </button>
     </section>
-    <section class="controls" aria-label="问答设置">
-      <label>服务商<select id="provider" disabled></select></label>
-      <label>模型<select id="model" disabled></select></label>
-      <label
-        >Skill
-        <select id="skill">
-          <option value="web-research">网页阅读与资料整理</option>
-          <option value="browser-automation">网页操作与表单处理</option>
-        </select>
-      </label>
-      <label
-        >站点会话
-        <div class="thread-control">
-          <select id="threads" disabled aria-label="站点会话">
-            <option value="">新会话</option>
-          </select>
-          <button id="new-thread" type="button" disabled title="新建会话">
-            ＋
-          </button>
+    <div id="history-layer" class="history-layer" hidden>
+      <button
+        id="history-backdrop"
+        class="history-backdrop"
+        type="button"
+        aria-label="关闭历史对话"
+      ></button>
+      <section class="history-drawer" aria-label="历史对话">
+        <header class="drawer-heading">
+          <h2>历史对话</h2>
           <button
-            id="delete-thread"
+            id="history-close"
+            class="icon-button"
             type="button"
-            disabled
-            title="删除当前会话"
+            aria-label="关闭历史对话"
           >
-            删除
+            <svg class="icon" aria-hidden="true"><use href="#cross" /></svg>
           </button>
+        </header>
+        <div class="drawer-domain">
+          <svg class="icon" aria-hidden="true"><use href="#globe" /></svg>
+          <span id="history-domain" class="ellipsis">未授权网页</span>
         </div>
-      </label>
-    </section>
+        <div id="history-list" class="history-list"></div>
+      </section>
+    </div>
     <main id="chat" class="chat" aria-label="对话记录">
-      <button id="older" type="button" hidden>加载更早的消息</button>
+      <button id="older" class="quiet-button" type="button" hidden>
+        加载更早的消息
+      </button>
       <div id="messages"></div>
+      <div id="empty-chat" class="empty-chat">
+        输入问题，或先从网页选一个元素。
+      </div>
     </main>
     <section
       id="approval"
@@ -65,19 +171,91 @@
     ></section>
     <form id="compose" class="compose">
       <div id="notice" class="notice" role="status" hidden></div>
+      <div id="attachments" class="attachments" aria-label="已添加图片"></div>
       <div id="elements" class="elements" aria-label="已点选元素"></div>
-      <label class="sr-only" for="prompt">你的问题</label>
+      <label class="sr-only" for="prompt">向 AI 提问</label>
       <textarea
         id="prompt"
-        rows="3"
+        rows="2"
         maxlength="12000"
-        placeholder="问问这页内容，或先点选要问的元素"
-        required
+        placeholder="输入你的问题，按 Enter 发送..."
       ></textarea>
       <div class="compose-actions">
-        <span id="progress" class="subtle" role="status"></span>
-        <button id="stop" type="button" hidden>停止</button>
-        <button id="submit" class="primary" type="submit" disabled>发送</button>
+        <button
+          id="attach"
+          class="icon-button"
+          type="button"
+          title="添加图片附件"
+          aria-label="添加图片附件"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#paperclip" /></svg>
+        </button>
+        <input id="files" type="file" accept="image/*" multiple hidden />
+        <button id="pick" class="quiet-button picker" type="button" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#scan" /></svg>
+          <span id="pick-label">选择元素</span>
+        </button>
+        <span id="progress" class="progress ellipsis" role="status"></span>
+        <div class="compose-settings">
+          <label class="pill mode-pill">
+            <svg class="icon" aria-hidden="true"><use href="#brain" /></svg>
+            <span id="reasoning-label" class="ellipsis">自动</span>
+            <select id="reasoning" aria-label="思考程度">
+              <option value="">自动</option>
+            </select>
+            <svg class="icon chevron" aria-hidden="true">
+              <use href="#chevron" />
+            </svg>
+          </label>
+          <div class="model-control">
+            <button
+              id="model-toggle"
+              class="pill"
+              type="button"
+              title="切换模型"
+              aria-label="切换模型"
+              aria-expanded="false"
+              disabled
+            >
+              <svg class="icon" aria-hidden="true"><use href="#chip" /></svg>
+              <span id="model-label" class="ellipsis">选择模型</span>
+              <svg class="icon chevron" aria-hidden="true">
+                <use href="#chevron" />
+              </svg>
+            </button>
+            <div id="model-menu" class="model-menu" hidden>
+              <label>服务商<select id="provider" disabled></select></label>
+              <label>模型<select id="model" disabled></select></label>
+              <label>
+                网页技能
+                <select id="skill">
+                  <option value="web-research">网页阅读与资料整理</option>
+                  <option value="browser-automation">网页操作与表单处理</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <button
+            id="stop"
+            class="send-button"
+            type="button"
+            title="停止回复"
+            aria-label="停止回复"
+            hidden
+          >
+            <svg class="icon" aria-hidden="true"><use href="#stop-icon" /></svg>
+          </button>
+          <button
+            id="submit"
+            class="send-button"
+            type="submit"
+            title="发送"
+            aria-label="发送"
+            disabled
+          >
+            <svg class="icon" aria-hidden="true"><use href="#up" /></svg>
+          </button>
+        </div>
       </div>
     </form>
     <script type="module" src="panel.js"></script>

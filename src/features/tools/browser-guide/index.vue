@@ -24,16 +24,18 @@
             </option>
           </select>
         </label>
+        <el-button :loading="busy === 'install'" @click="act('install')">
+          在专用 Chrome 中自动安装
+        </el-button>
         <el-button
           type="primary"
-          :loading="busy === 'install'"
-          @click="act('install')"
+          :loading="busy === 'setup'"
+          @click="act('setup')"
         >
-          自动安装到 Chrome
-        </el-button>
-        <el-button :loading="busy === 'setup'" @click="act('setup')">
           {{
-            status.storeAvailable ? "打开商店安装页" : "打开普通 Chrome 扩展页"
+            status.storeAvailable
+              ? "在所选配置中打开安装页"
+              : "打开所选配置的扩展页"
           }}
         </el-button>
         <el-button :disabled="Boolean(busy)" @click="act('directory')"
@@ -54,11 +56,10 @@
           后，再点按钮即可重新打开并加载扩展。
         </p>
         <p v-if="status.storeAvailable" class="guide-line">
-          商店安装适用于日常 Chrome，打开安装页后在 Chrome 中确认添加。
+          在所选配置中打开商店安装页后，点击 Chrome 的「添加至 Chrome」并确认。
         </p>
         <p v-else class="guide-line">
-          如需使用日常 Chrome，请在
-          扩展页开启开发者模式，再点「加载已解压的扩展程序」。
+          在所选配置的扩展页开启开发者模式，再点「加载已解压的扩展程序」。
           {{
             copied
               ? "已复制扩展目录，在文件夹选择框粘贴即可。"

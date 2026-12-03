@@ -2,10 +2,10 @@
   <section class="assistant-extension">
     <article class="assistant-extension-card">
       <div class="assistant-extension-main">
-        <div class="assistant-extension-icon"><Bot :size="24" /></div>
+        <img class="assistant-extension-icon" :src="novaAvatarUrl" alt="" />
         <div class="assistant-extension-copy">
           <div class="assistant-extension-heading">
-            <h3 class="assistant-extension-title">应用助手</h3>
+            <h3 class="assistant-extension-title">NOVA</h3>
             <span class="assistant-extension-status">
               {{ modelValue.enabled !== false ? "已启动" : "已关闭" }}
             </span>
@@ -33,7 +33,7 @@
           }"
           type="button"
           role="switch"
-          aria-label="启用应用助手"
+          aria-label="启用 NOVA"
           :aria-checked="modelValue.enabled !== false"
           :disabled="pending"
           @click="$emit('save', { enabled: modelValue.enabled === false })"
@@ -52,7 +52,7 @@
     <BaseModal
       v-if="showConfig"
       class="assistant-extension-modal"
-      title="应用助手配置"
+      title="NOVA 配置"
       description="配置模型来源、快捷键、上下文压缩和公共记忆。"
       @close="showConfig = false"
     >
@@ -218,7 +218,8 @@
           </label>
           <p class="assistant-extension-hint">
             请按实际模型容量设置。压缩复用当前 Provider
-            和模型，保留本地原始历史；公共记忆可在应用助手中编辑，关闭后保留已有内容。
+            和模型，保留本地原始历史；公共记忆可在 NOVA
+            中编辑，关闭后保留已有内容。
           </p>
         </div>
       </div>
@@ -228,7 +229,8 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { Bot, Settings } from "lucide-vue-next"
+import { Settings } from "lucide-vue-next"
+import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
 import { ElOption, ElOptionGroup, ElSelect } from "element-plus"
 import "element-plus/es/components/select/style/css"
 import BaseModal from "@/components/BaseModal.vue"
@@ -415,15 +417,10 @@ watch(
       gap: 18px;
 
       .assistant-extension-icon {
-        display: flex;
         width: 52px;
         height: 52px;
         flex: none;
-        align-items: center;
-        justify-content: center;
-        border-radius: 14px;
-        background: #eff6ff;
-        color: #2563eb;
+        object-fit: contain;
       }
 
       .assistant-extension-copy {

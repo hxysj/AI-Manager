@@ -20,11 +20,11 @@
         v-if="!collapsed"
         class="app-sidebar-assistant"
         type="button"
-        title="打开应用助手"
-        aria-label="打开应用助手"
+        title="打开 NOVA"
+        aria-label="打开 NOVA"
         @click="$emit('open-assistant')"
       >
-        <Bot :size="17" :stroke-width="1.9" />
+        <img class="app-sidebar-assistant-avatar" :src="novaAvatarUrl" alt="" />
       </button>
       <button
         v-if="!collapsed"
@@ -74,10 +74,11 @@
 </template>
 
 <script setup>
-import { Bot, Moon, Sun } from "lucide-vue-next"
+import { Moon, Sun } from "lucide-vue-next"
 import { ElScrollbar } from "element-plus"
 import "element-plus/es/components/scrollbar/style/css"
 import logoUrl from "@/assets/ai-manager-logo.png?url"
+import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
 // 版本号随应用构建配置更新，避免在界面中重复维护。
 import { version as appVersion } from "../../package.json"
 
@@ -184,6 +185,11 @@ defineEmits([
       &:hover {
         color: var(--color-primary);
         background: var(--color-primary-soft);
+      }
+      .app-sidebar-assistant-avatar {
+        width: 22px;
+        height: 22px;
+        object-fit: contain;
       }
     }
   }

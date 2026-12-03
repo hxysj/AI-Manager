@@ -3,7 +3,7 @@
     v-if="visible"
     ref="panel"
     class="desktop-assistant-input"
-    aria-label="和助手说话"
+    aria-label="和 NOVA 说话"
     tabindex="-1"
     @keydown.esc.stop.prevent="close"
     @paste="pasteImages"
@@ -47,20 +47,23 @@
         editable
         @remove="images = images.filter((image) => image.id !== $event)"
       />
-      <textarea
-        ref="input"
-        v-model="draft"
-        class="desktop-assistant-textarea"
-        aria-label="给助手发消息"
-        :placeholder="
-          quickNoteMode
-            ? '记下要做的事、工作进展或想法…'
-            : '想和我说些什么？支持粘贴图片'
-        "
-        maxlength="30000"
-        rows="2"
-        @keydown="handleKeydown"
-      ></textarea>
+      <div class="desktop-assistant-entry">
+        <img class="desktop-assistant-avatar" :src="novaAvatarUrl" alt="" />
+        <textarea
+          ref="input"
+          v-model="draft"
+          class="desktop-assistant-textarea"
+          aria-label="给 NOVA 发消息"
+          :placeholder="
+            quickNoteMode
+              ? '记下要做的事、工作进展或想法…'
+              : '发消息给 NOVA，支持粘贴图片'
+          "
+          maxlength="30000"
+          rows="2"
+          @keydown="handleKeydown"
+        ></textarea>
+      </div>
       <p v-if="error" class="desktop-assistant-error" role="alert">
         {{ error }}
         <button
@@ -148,6 +151,7 @@ import AssistantImages from "@/features/assistant/components/AssistantImages.vue
 import AssistantChoices from "@/features/assistant/components/AssistantChoices.vue"
 import { readAssistantImages } from "@/features/assistant/attachments"
 import MarkdownContent from "@/components/MarkdownContent.vue"
+import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
 
 const visible = ref(false)
 const draft = ref("")
@@ -546,20 +550,33 @@ onBeforeUnmount(() => {
         background: var(--color-panel-soft);
       }
     }
-    .desktop-assistant-textarea {
-      width: 100%;
-      min-height: 48px;
+    .desktop-assistant-entry {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
       flex: none;
-      padding: 4px 24px 4px 2px;
-      resize: none;
-      border: 0;
-      outline: none;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      line-height: 1.6;
-      &::placeholder {
-        color: var(--color-text-muted);
+      .desktop-assistant-avatar {
+        width: 22px;
+        height: 22px;
+        flex: none;
+        margin-top: 2px;
+        object-fit: contain;
+      }
+      .desktop-assistant-textarea {
+        min-width: 0;
+        min-height: 48px;
+        flex: 1;
+        padding: 4px 24px 4px 2px;
+        resize: none;
+        border: 0;
+        outline: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        line-height: 1.6;
+        &::placeholder {
+          color: var(--color-text-muted);
+        }
       }
     }
     .desktop-assistant-error,

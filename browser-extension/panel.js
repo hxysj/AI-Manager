@@ -1,3 +1,5 @@
+import { reasoningEffortLabels, renderMarkdown } from "./markdown.js"
+
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element])
 )
@@ -29,12 +31,19 @@ let activeTab
 let catalog
 let connected = false
 let threadId = ""
+let threads = []
+let threadPage = 0
+let moreThreads = false
 let run
 let picking = false
 let selected = []
+let draftImages = []
+let addingImages = false
+let reasoningRevision = 0
 let messagePage = 0
 let scopeRevision = 0
 let historyRevision = 0
+let renderFrame = 0
 const previousThreads = new Map()
 const stored = await chrome.storage.local.get("modelChoice")
 
@@ -98,10 +107,14 @@ function connect() {
       }
       if (event.type === "text-delta") {
         run.text += event.text
-        if (run.output.isConnected) {
-          run.output.textContent = run.text
-          scrollToBottom()
-        }
+        const turn = run
+        if (!renderFrame)
+          renderFrame = requestAnimationFrame(() => {
+            renderFrame = 0
+            if (run !== turn || !turn.output.isConnected) return
+            renderReply(turn.output, turn.text)
+            scrollToBottom()
+          })
       }
       if (event.name) ui.progress.textContent = toolLabels[event.name] || ""
     } else if (message.type === "approval") {
@@ -176,22 +189,66 @@ function updateModels() {
   const models = ui.provider.selectedOptions[0]?.models || []
   ui.model.replaceChildren(...models.map((model) => new Option(model, model)))
   if (models.includes(previous)) ui.model.value = previous
+  updateModelChoice()
+}
+
+function updateModelChoice() {
+  const revision = ++reasoningRevision
+  const targetId = ui.provider.value
+  const model = ui.model.value
+  ui.reasoning.replaceChildren(new Option("自动", ""))
   updateControls()
+  if (!connected || !targetId || !model) return
+  void request("reasoning-options", { targetId, model })
+    .then((result) => {
+      if (revision !== reasoningRevision) return
+      for (const level of result.levels || [])
+        ui.reasoning.add(
+          new Option(reasoningEffortLabels[level] || level, level)
+        )
+      const remembered = stored.modelChoice
+      if (
+        remembered?.provider === targetId &&
+        remembered.model === model &&
+        [...ui.reasoning.options].some(
+          (option) => option.value === remembered.effort
+        )
+      )
+        ui.reasoning.value = remembered.effort
+      updateControls()
+    })
+    .catch((error) => {
+      if (revision === reasoningRevision && connected) notify(error.message)
+    })
 }
 
 function updateControls() {
   ui.provider.disabled = !connected || !ui.provider.length || Boolean(run)
   ui.model.disabled = !connected || !ui.model.length || Boolean(run)
   ui.submit.disabled =
-    !connected || !current || !ui.model.value || Boolean(run) || picking
+    !connected ||
+    !current ||
+    !ui.model.value ||
+    Boolean(run) ||
+    picking ||
+    addingImages ||
+    (!ui.prompt.value.trim() && !draftImages.length)
+  ui.submit.hidden = Boolean(run)
   ui.stop.hidden = !run
   ui.pick.disabled = !current || Boolean(run)
-  ui.pick.textContent = picking ? "取消点选" : "点选元素"
+  ui["pick-label"].textContent = picking ? "取消选择" : "选择元素"
+  ui.pick.setAttribute("aria-pressed", String(picking || selected.length > 0))
+  ui["model-toggle"].disabled = ui.provider.disabled
+  ui["model-label"].textContent = ui.model.value || "选择模型"
+  ui["model-toggle"].title = ui.model.value || "切换模型"
+  ui.reasoning.disabled = !connected || ui.reasoning.length < 2 || Boolean(run)
+  ui["reasoning-label"].textContent =
+    ui.reasoning.selectedOptions[0]?.textContent || "自动"
+  ui.attach.disabled = !current || Boolean(run) || addingImages
+  ui.skill.disabled = Boolean(run)
   ui.revoke.hidden = !current
-  ui.threads.disabled = !current || !connected
-  ui["new-thread"].disabled = ui.threads.disabled
-  ui["delete-thread"].disabled =
-    ui.threads.disabled || !threadId || run?.threadId === threadId
+  ui["new-thread"].disabled = !current || !connected || Boolean(run)
+  ui["empty-chat"].hidden = ui.messages.childElementCount > 0
 }
 
 async function refreshScope(force = false) {
@@ -206,9 +263,13 @@ async function refreshScope(force = false) {
   if (previous?.id !== page?.id) {
     if (picking) void request("cancel-pick").catch(() => {})
     selected = []
+    draftImages = []
     renderElements()
+    renderAttachments()
   }
   ui.hostname.textContent = page?.hostname ?? "未授权网页"
+  ui["history-domain"].textContent = ui.hostname.textContent
+  ui.hostname.title = page?.url || ""
   ui["page-title"].textContent =
     page?.title || (page ? page.url : "请在目标页点击扩展图标")
   ui["page-title"].title = page?.url || ""
@@ -219,7 +280,11 @@ async function refreshScope(force = false) {
       return
     ui.messages.replaceChildren()
     ui.older.hidden = true
-    ui.threads.replaceChildren(new Option("新会话", ""))
+    threads = []
+    threadPage = 0
+    moreThreads = false
+    renderHistory()
+    updateControls()
     if (page && connected) await loadThreads(true)
   }
 }
@@ -229,29 +294,116 @@ async function loadThreads(loadHistory) {
   if (!page || !connected) return
   const data = await request("threads")
   if (current?.hostname !== page.hostname) return
-  const threads = data.threads || []
-  const options = [
-    new Option("新会话", ""),
-    ...threads.map((item) => new Option(item.title || "新对话", item.id))
-  ]
-  if (data.hasMore) options.push(new Option("加载更多会话…", "more"))
-  ui.threads.replaceChildren(...options)
-  ui.threads.dataset.page = "0"
-  if (threadId && !threads.some((item) => item.id === threadId)) threadId = ""
+  threads = data.threads || []
+  threadPage = 0
+  moreThreads = data.hasMore
   if (!threadId && !previousThreads.has(page.hostname))
     threadId = threads[0]?.id || ""
-  ui.threads.value = threadId
+  renderHistory()
   updateControls()
   if (loadHistory) await openThread(threadId)
 }
 
-function addMessage(role, text, parent = ui.messages) {
-  const note = document.createElement("div")
+function addMessage(role, text, parent = ui.messages, images = []) {
+  const note = document.createElement("article")
   note.className = "message"
   note.dataset.role = role
-  note.textContent = text
+  const content = document.createElement("div")
+  content.className =
+    role === "assistant" ? "message-content markdown" : "message-content"
+  note.append(content)
+  if (role === "assistant") {
+    const actions = document.createElement("div")
+    actions.className = "message-actions"
+    actions.append(copyButton("复制回复", () => content.markdownText))
+    note.append(actions)
+    renderReply(content, text)
+  } else {
+    content.textContent = text
+    if (images.length) {
+      const gallery = document.createElement("div")
+      gallery.className = "attachments"
+      for (const image of images) gallery.append(imagePreview(image))
+      content.prepend(gallery)
+    }
+  }
   parent.append(note)
-  return note
+  ui["empty-chat"].hidden = true
+  return content
+}
+
+function iconButton(icon, title) {
+  const button = document.createElement("button")
+  button.type = "button"
+  button.className = "icon-button"
+  button.title = title
+  button.setAttribute("aria-label", title)
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+  svg.setAttribute("class", "icon")
+  svg.setAttribute("aria-hidden", "true")
+  const use = document.createElementNS(svg.namespaceURI, "use")
+  use.setAttribute("href", `#${icon}`)
+  svg.append(use)
+  button.append(svg)
+  return button
+}
+
+function copyButton(title, value) {
+  const button = iconButton("copy-icon", title)
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(value())
+      button.title = "已复制"
+    } catch (error) {
+      notify(error.message)
+    }
+  }
+  return button
+}
+
+function renderReply(content, text) {
+  if (content.markdownText === text) return
+  content.markdownText = text
+  const template = document.createElement("template")
+  // Markdown 解析器转义原始 HTML，图片改为链接以免自动访问回复中的外部地址。
+  template.innerHTML = renderMarkdown(text)
+  for (const image of template.content.querySelectorAll("img")) {
+    const link = document.createElement("a")
+    link.href = image.getAttribute("src") || ""
+    link.textContent = image.alt || "查看图片"
+    image.replaceWith(link)
+  }
+  for (const link of template.content.querySelectorAll("a")) {
+    const address = link.getAttribute("href") || ""
+    if (!/^https?:\/\//i.test(address)) {
+      link.replaceWith(document.createTextNode(link.textContent))
+      continue
+    }
+    link.target = "_blank"
+    link.rel = "noopener noreferrer"
+  }
+  for (const pre of template.content.querySelectorAll("pre")) {
+    const code = pre.querySelector("code")
+    const wrapper = document.createElement("div")
+    wrapper.className = "code-block"
+    const header = document.createElement("div")
+    header.className = "code-heading"
+    const label = document.createElement("span")
+    label.textContent = code?.className.replace(/^language-/, "") || "代码"
+    header.append(
+      label,
+      copyButton("复制代码", () => code?.textContent || pre.textContent)
+    )
+    pre.replaceWith(wrapper)
+    wrapper.append(header, pre)
+  }
+  for (const table of template.content.querySelectorAll("table")) {
+    const wrapper = document.createElement("div")
+    wrapper.className = "table-wrap"
+    table.replaceWith(wrapper)
+    wrapper.append(table)
+  }
+  content.replaceChildren(template.content)
 }
 
 async function openThread(id, older = false) {
@@ -264,6 +416,7 @@ async function openThread(id, older = false) {
     ui.messages.replaceChildren()
   }
   updateControls()
+  if (!older) renderHistory()
   if (!id) return
   const page = older ? messagePage + 1 : 0
   const data = await request("messages", { threadId: id, page })
@@ -272,6 +425,19 @@ async function openThread(id, older = false) {
   const history = document.createDocumentFragment()
   for (const message of data.messages ?? []) {
     if (!["user", "assistant"].includes(message.role)) continue
+    const images = (message.content?.parts || []).flatMap((part) => {
+      if (
+        part.type !== "file" ||
+        typeof part.data !== "string" ||
+        !/^image\/(?:png|jpeg|webp|gif)$/.test(part.mimeType)
+      )
+        return []
+      const dataUrl = part.data.startsWith("data:")
+        ? part.data
+        : `data:${part.mimeType};base64,${part.data}`
+      if (!/^data:image\/(?:png|jpeg|webp|gif);base64,/.test(dataUrl)) return []
+      return [{ name: part.filename || "图片", dataUrl }]
+    })
     const text =
       message.content?.parts
         ?.filter((part) => part.type === "text")
@@ -281,11 +447,14 @@ async function openThread(id, older = false) {
       (typeof message.content === "string" ? message.content : "") ||
       message.error ||
       ""
-    if (typeof text === "string" && text)
+    if ((typeof text === "string" && text) || images.length)
       addMessage(
         message.role,
-        text.split("\n\n[本轮用户点选的元素引用]")[0],
-        history
+        (typeof text === "string" ? text : "").split(
+          "\n\n[本轮用户点选的元素引用]"
+        )[0],
+        history,
+        images
       )
   }
   ui.messages.prepend(history)
@@ -302,6 +471,7 @@ function renderElements() {
     ...selected.map((element) => {
       const button = document.createElement("button")
       button.type = "button"
+      button.className = "element-chip ellipsis"
       button.textContent = `${element.label || `<${element.tag}>`} ×`
       button.title = "移除此元素"
       button.onclick = () => {
@@ -313,6 +483,162 @@ function renderElements() {
       return button
     })
   )
+  updateControls()
+}
+
+function imagePreview(image) {
+  const preview = document.createElement("img")
+  preview.src = image.dataUrl
+  preview.alt = image.name
+  preview.className = "attachment-preview"
+  return preview
+}
+
+function renderAttachments() {
+  ui.attachments.replaceChildren(
+    ...draftImages.map((image) => {
+      const tile = document.createElement("div")
+      tile.className = "attachment-tile"
+      const remove = iconButton("cross", `移除 ${image.name}`)
+      remove.onclick = () => {
+        draftImages = draftImages.filter((item) => item.id !== image.id)
+        renderAttachments()
+      }
+      tile.append(imagePreview(image), remove)
+      return tile
+    })
+  )
+  updateControls()
+}
+
+async function attachImages(files) {
+  if (!current || run || addingImages || !files.length) return
+  const bindingId = current.id
+  const room = 3 - draftImages.length
+  if (!room) return notify("每条消息最多添加 3 张图片")
+  addingImages = true
+  notify()
+  updateControls()
+  const failed = []
+  try {
+    for (const file of files.slice(0, room)) {
+      let bitmap
+      try {
+        if (
+          !/^image\/(?:png|jpeg|gif|webp|bmp|avif)$/.test(file.type) ||
+          file.size > 15 * 1024 * 1024
+        )
+          throw new Error("不支持的图片格式或文件超过 15 MB")
+        bitmap = await createImageBitmap(file)
+        const canvas = document.createElement("canvas")
+        const context = canvas.getContext("2d", { alpha: false })
+        const maxSize = Math.max(bitmap.width, bitmap.height)
+        let dataUrl = ""
+        // 浏览器原生消息帧限制为 256 KiB，为正文和附件一起预留空间。
+        for (const dimension of [900, 660, 480, 320]) {
+          const scale = Math.min(1, dimension / maxSize)
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+          context.fillStyle = "#fff"
+          context.fillRect(0, 0, canvas.width, canvas.height)
+          context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+          dataUrl = canvas.toDataURL("image/jpeg", 0.7)
+          if (dataUrl.length <= 56_000) break
+        }
+        if (dataUrl.length > 56_000) throw new Error("压缩后的图片仍然过大")
+        if (current?.id !== bindingId) return
+        draftImages.push({
+          id: crypto.randomUUID(),
+          name: file.name.slice(0, 160) || "图片",
+          dataUrl
+        })
+      } catch (error) {
+        failed.push(`${file.name || "图片"} ${error.message}`)
+      } finally {
+        bitmap?.close()
+      }
+    }
+    if (files.length > room) failed.push("每条消息最多添加 3 张图片")
+    notify(failed.join("\n"))
+  } finally {
+    addingImages = false
+    renderAttachments()
+  }
+}
+
+function showHistory(open) {
+  ui["history-layer"].hidden = !open
+  ui["history-toggle"].setAttribute("aria-expanded", String(open))
+  if (open) {
+    renderHistory()
+    ui["history-close"].focus()
+  } else {
+    ui["history-toggle"].focus()
+  }
+}
+
+function renderHistory() {
+  const list = ui["history-list"]
+  list.replaceChildren()
+  if (!threads.length) {
+    const empty = document.createElement("p")
+    empty.className = "history-empty"
+    empty.textContent = "当前站点暂无对话"
+    list.append(empty)
+  }
+  for (const item of threads) {
+    const row = document.createElement("div")
+    row.className = "history-row"
+    row.classList.toggle("active", item.id === threadId)
+    const select = document.createElement("button")
+    select.type = "button"
+    select.className = "history-select"
+    const title = document.createElement("div")
+    title.className = "ellipsis"
+    title.textContent = item.title || "新对话"
+    const timestamp = new Date(item.updatedAt)
+    select.append(title)
+    if (Number.isFinite(timestamp.valueOf())) {
+      const date = document.createElement("small")
+      date.textContent = timestamp.toLocaleString("zh-CN", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      })
+      select.append(date)
+    }
+    select.onclick = () => {
+      showHistory(false)
+      void openThread(item.id).catch((error) => notify(error.message))
+    }
+    const remove = iconButton("trash-icon", `删除对话 ${title.textContent}`)
+    remove.disabled = run?.threadId === item.id
+    remove.onclick = () => void deleteThread(item.id)
+    row.append(select, remove)
+    list.append(row)
+  }
+  if (!moreThreads) return
+  const more = document.createElement("button")
+  more.className = "quiet-button"
+  more.type = "button"
+  more.textContent = "加载更多会话"
+  more.onclick = async () => {
+    more.disabled = true
+    const hostname = current?.hostname
+    try {
+      const data = await request("threads", { page: threadPage + 1 })
+      if (current?.hostname !== hostname) return
+      threadPage++
+      threads.push(...(data.threads || []))
+      moreThreads = data.hasMore
+      renderHistory()
+    } catch (error) {
+      notify(error.message)
+      more.disabled = false
+    }
+  }
+  list.append(more)
 }
 
 function showApproval(message) {
@@ -366,32 +692,79 @@ ui.pick.onclick = async () => {
 ui.revoke.onclick = () =>
   void request("revoke").catch((error) => notify(error.message))
 ui.provider.onchange = updateModels
-ui.threads.onchange = async () => {
-  try {
-    if (ui.threads.value !== "more") return await openThread(ui.threads.value)
-    const morePage = Number(ui.threads.dataset.page) + 1
-    const hostname = current?.hostname
-    ui.threads.value = threadId
-    const data = await request("threads", { page: morePage })
-    if (current?.hostname !== hostname) return
-    ui.threads.querySelector('option[value="more"]')?.remove()
-    for (const item of data.threads ?? [])
-      ui.threads.add(new Option(item.title || "新对话", item.id))
-    if (data.hasMore) ui.threads.add(new Option("加载更多会话…", "more"))
-    ui.threads.dataset.page = String(morePage)
-  } catch (error) {
-    notify(error.message)
+ui.model.onchange = () => {
+  updateModelChoice()
+  showModels(false)
+}
+ui.reasoning.onchange = updateControls
+ui.attach.onclick = () => ui.files.click()
+ui.files.onchange = () => {
+  void attachImages([...ui.files.files])
+  ui.files.value = ""
+}
+ui.prompt.onpaste = (event) => {
+  const files = [...event.clipboardData.files].filter((file) =>
+    file.type.startsWith("image/")
+  )
+  if (files.length) void attachImages(files)
+}
+ui["site-toggle"].onclick = () => {
+  const details = ui["site-details"]
+  details.hidden = !details.hidden
+  ui["site-toggle"].setAttribute("aria-expanded", String(!details.hidden))
+}
+ui["history-toggle"].onclick = () => showHistory(ui["history-layer"].hidden)
+ui["history-backdrop"].onclick = ui["history-close"].onclick = () =>
+  showHistory(false)
+ui["close-panel"].onclick = () => {
+  if (chrome.sidePanel?.close) {
+    void chrome.sidePanel
+      .close({ windowId })
+      .catch((error) => notify(error.message))
+  } else {
+    window.close()
   }
 }
-ui["new-thread"].onclick = () => {
-  ui.threads.value = ""
-  void openThread("").catch((error) => notify(error.message))
+function showModels(open) {
+  ui["model-menu"].hidden = !open
+  ui["model-toggle"].setAttribute("aria-expanded", String(open))
 }
-ui["delete-thread"].onclick = async () => {
-  if (!threadId || !confirm("删除当前站点会话及其消息？")) return
+ui["model-toggle"].onclick = () => showModels(ui["model-menu"].hidden)
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".model-control")) showModels(false)
+})
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return
+  if (!ui["history-layer"].hidden) showHistory(false)
+  if (!ui["model-menu"].hidden) {
+    showModels(false)
+    ui["model-toggle"].focus()
+  }
+})
+ui.prompt.oninput = updateControls
+ui.prompt.onkeydown = (event) => {
+  if (
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return
+  event.preventDefault()
+  if (!ui.submit.disabled) ui.compose.requestSubmit()
+}
+ui["new-thread"].onclick = () => {
+  if (!ui["history-layer"].hidden) showHistory(false)
+  void openThread("").catch((error) => notify(error.message))
+  ui.prompt.focus()
+}
+async function deleteThread(id) {
+  if (!id || run?.threadId === id || !confirm("删除这条会话及其消息？")) return
+  const hostname = current?.hostname
   try {
-    await request("delete-thread", { threadId })
-    await openThread("")
+    await request("delete-thread", { threadId: id })
+    if (current?.hostname !== hostname) return
+    if (threadId === id) await openThread("")
     await loadThreads(false)
   } catch (error) {
     notify(error.message)
@@ -406,10 +779,12 @@ ui.stop.onclick = () =>
 ui.compose.onsubmit = async (event) => {
   event.preventDefault()
   const message = ui.prompt.value.trim()
-  if (!message || ui.submit.disabled) return
+  if (ui.submit.disabled) return
   const id = crypto.randomUUID()
   const targetId = ui.provider.value
   const model = ui.model.value
+  const effort = ui.reasoning.value
+  const images = draftImages.slice()
   const attachments = selected.map((item) => item.elementId)
   const turn = {
     id,
@@ -421,8 +796,9 @@ ui.compose.onsubmit = async (event) => {
   }
   run = turn
   notify()
-  void chrome.storage.local.set({ modelChoice: { provider: targetId, model } })
-  addMessage("user", message)
+  stored.modelChoice = { provider: targetId, model, effort }
+  void chrome.storage.local.set({ modelChoice: stored.modelChoice })
+  addMessage("user", message, ui.messages, images)
   turn.output = addMessage("assistant", "正在思考…")
   ui.prompt.value = ""
   ui.progress.textContent = "等待回复"
@@ -436,20 +812,25 @@ ui.compose.onsubmit = async (event) => {
         message,
         targetId,
         model,
+        reasoningEffort: effort,
+        images,
         skill: ui.skill.value,
         elements: attachments
       },
       id
     )
-    turn.output.textContent = result.cancelled
-      ? turn.text || "已停止"
-      : result.text || turn.text
+    renderReply(
+      turn.output,
+      result.cancelled ? turn.text || "已停止" : result.text || turn.text
+    )
     if (turn.revision === historyRevision) {
       selected = []
+      draftImages = []
       renderElements()
+      renderAttachments()
     }
   } catch (error) {
-    turn.output.textContent = turn.text || "本轮未完成"
+    renderReply(turn.output, turn.text || "本轮未完成")
     notify(error.message)
     if (turn.revision === historyRevision && !ui.prompt.value)
       ui.prompt.value = message

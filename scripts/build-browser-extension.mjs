@@ -1,0 +1,22 @@
+import { build } from "esbuild"
+
+// 扩展与桌面端共用 Markdown 解析器。产物随扩展打包，无需联网加载脚本。
+await build({
+  stdin: {
+    contents: `
+      import { micromark } from "micromark"
+      import { gfm, gfmHtml } from "micromark-extension-gfm"
+      export { reasoningEffortLabels } from "./src/constants/reasoning-efforts.js"
+      const options = { extensions: [gfm()], htmlExtensions: [gfmHtml()] }
+      export const renderMarkdown = text => micromark(text, options)
+    `,
+    resolveDir: process.cwd()
+  },
+  outfile: "browser-extension/markdown.js",
+  bundle: true,
+  platform: "browser",
+  format: "esm",
+  target: "chrome116",
+  minify: true,
+  legalComments: "eof"
+})

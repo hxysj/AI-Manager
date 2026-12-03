@@ -302,6 +302,9 @@ impl BrowserGuide {
         }
         let mut context = app.state::<AppState>().assistant_context().await;
         context.settings.enabled = true;
+        if method == "reasoning-options" {
+            return self.assistant.dispatch(app.clone(), context, method, params.clone()).await;
+        }
         if method == "catalog" {
             let catalog = self.assistant.dispatch(app.clone(), context, "catalog", Value::Null).await?;
             let accounts = catalog["codexAccounts"].as_array().map(|accounts| {
@@ -334,9 +337,11 @@ impl BrowserGuide {
                 let binding = params["bindingId"].as_str()
                     .filter(|binding| Uuid::parse_str(binding).is_ok())
                     .ok_or_else(|| error("网页授权已失效，请重新点击扩展图标"))?;
-                let message = params["message"].as_str().map(str::trim)
-                    .filter(|text| !text.is_empty() && text.chars().count() <= 12_000)
-                    .ok_or_else(|| error("请输入 12000 字以内的问题"))?;
+                let images = super::images::validate(&params["images"])?;
+                let message = params["message"].as_str().unwrap_or("").trim();
+                if (message.is_empty() && images.is_empty()) || message.chars().count() > 12_000 {
+                    return Err(error("请输入 12000 字以内的问题，或添加图片"));
+                }
                 let target = params["targetId"].as_str().filter(|item| !item.is_empty() && item.len() <= 200)
                     .ok_or_else(|| error("请选择服务商"))?;
                 let model = params["model"].as_str().filter(|item| !item.is_empty() && item.len() <= 300)
@@ -346,7 +351,8 @@ impl BrowserGuide {
                 }
                 context.settings.target_id = target.into();
                 context.settings.model = model.into();
-                context.settings.reasoning_effort.clear();
+                context.settings.reasoning_effort = params["reasoningEffort"].as_str()
+                    .filter(|effort| effort.len() <= 20).unwrap_or_default().to_owned();
                 context.settings.protocol = "auto".into();
                 context.settings.shared_memory_enabled = false;
                 let run = Run {
@@ -389,7 +395,7 @@ impl BrowserGuide {
                         format!("{message}\n\n[本轮用户点选的元素引用] {}", elements.join("、"))
                     };
                     let payload = json!({
-                        "runId":id,"threadId":thread_id,"hostname":hostname,"message":prompt,
+                        "runId":id,"threadId":thread_id,"hostname":hostname,"message":prompt,"images":images,
                         "targetId":context.settings.target_id,"model":context.settings.model,
                         "providerName":provider_name,"api":api,"baseURL":llm.base_url,"token":llm.token,
                         "settings":context.settings,"surface":"browser",
@@ -472,13 +478,35 @@ async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Value, Manag
 
 async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) -> Result<(), ManagerError> {
     let mut bytes = serde_json::to_vec(value)?;
+    if bytes.len() > FRAME_LIMIT && bytes.len() <= 12 * 1024 * 1024
+        && value["type"] == "response" && value["id"].is_string()
+    {
+        // 历史含图片时分片发给扩展，避免超过原生消息帧上限。
+        let response = std::str::from_utf8(&bytes).map_err(|_| error("历史消息编码无效"))?;
+        let mut start = 0;
+        while start < response.len() {
+            let mut end = (start + 32 * 1024).min(response.len());
+            while !response.is_char_boundary(end) { end -= 1; }
+            let packet = serde_json::to_vec(&json!({
+                "type":"response-part","id":value["id"],
+                "text":&response[start..end],"last":end == response.len()
+            }))?;
+            write_packet(output, &packet).await?;
+            start = end;
+        }
+        return Ok(());
+    }
     if bytes.len() > FRAME_LIMIT {
         bytes = serde_json::to_vec(&json!({
             "type":"response","id":value["id"],"error":"响应内容过长，请缩小读取范围"
         }))?;
     }
+    write_packet(output, &bytes).await
+}
+
+async fn write_packet(output: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), ManagerError> {
     output.write_u32_le(bytes.len() as u32).await?;
-    output.write_all(&bytes).await?;
+    output.write_all(bytes).await?;
     output.flush().await?;
     Ok(())
 }

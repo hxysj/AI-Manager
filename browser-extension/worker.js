@@ -89,6 +89,22 @@ function connect() {
   }
   native = port
   port.onMessage.addListener((message) => {
+    if (message.type === "response-part") {
+      const request = requests.get(message.id)
+      if (!request) return
+      request.parts ??= []
+      request.parts.push(message.text)
+      if (!message.last) return
+      try {
+        message = JSON.parse(request.parts.join(""))
+      } catch {
+        message = {
+          type: "response",
+          id: message.id,
+          error: "无法读取完整的会话历史"
+        }
+      }
+    }
     if (message.type === "response") {
       const request = requests.get(message.id)
       requests.delete(message.id)
@@ -391,6 +407,15 @@ async function handlePanel(panel, { id, method, params = {} }) {
     const pick = picks.get(panel)
     if (pick) await invokePage(pick, "cancel_pick")
     return respond({})
+  }
+  if (method === "reasoning-options") {
+    requestNative(
+      method,
+      { targetId: params.targetId, model: params.model },
+      panel,
+      id
+    )
+    return
   }
   const [tab] = await chrome.tabs.query({
     windowId: params.windowId,

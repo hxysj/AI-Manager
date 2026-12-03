@@ -1371,7 +1371,7 @@ pub(crate) fn internal_session(
     let token = format!("sk-internal-{}{}", store::id(), store::id());
     tx.execute("INSERT INTO service_agent_instances(id,agent_type,name,config_path,client_protocol,provider_id,model_id,status,sync_status,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,'active','synced',?8,?8)",params![instance,agent,
-            if agent == "assistant" {"应用助手"} else {"内置文本 Agent"},
+            if agent == "assistant" {"NOVA"} else {"内置文本 Agent"},
             format!("internal:{instance}"),api,provider,source["modelId"].as_str(),store::now()])?;
     tx.execute(
         "INSERT INTO service_gateway_tokens(id,token_hash,token_prefix,instance_id,created_at)

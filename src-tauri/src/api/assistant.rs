@@ -130,7 +130,7 @@ impl AssistantService {
         params: Value,
     ) -> Result<Value, ManagerError> {
         if !context.settings.enabled {
-            return Err(ManagerError::System("应用助手已关闭，请在设置 → 功能扩展中启用".into()));
+            return Err(ManagerError::System("NOVA 已关闭，请在设置 → 功能扩展中启用".into()));
         }
         let mut runtime = self.runtime.lock().await;
         if runtime.as_ref().is_some_and(|previous| previous.storage_dir != context.paths.storage_dir)
@@ -157,7 +157,7 @@ impl AssistantService {
                 std::env::current_exe()?.parent().unwrap_or(std::path::Path::new(""))
                     .join("resources/node/assistant/agent.mjs"),
             ].into_iter().find(|path| path.is_file()).ok_or_else(|| ManagerError::System(
-                "应用助手运行文件缺失，请重新构建或安装应用".into(),
+                "NOVA 运行文件缺失，请重新构建或安装应用".into(),
             ))?;
             let mut command = crate::api::translation::node_command(&entry);
             command
@@ -167,7 +167,7 @@ impl AssistantService {
             #[cfg(windows)]
             command.creation_flags(0x08000000);
             let mut child = command.spawn().map_err(|error| ManagerError::System(format!(
-                "无法启动应用助手，请安装 Node.js 22.13 或更高版本：{error}",
+                "无法启动 NOVA，请安装 Node.js 22.13 或更高版本：{error}",
             )))?;
             let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));
             let pending: Pending = Default::default();
@@ -237,9 +237,9 @@ impl AssistantService {
                 }
                 let details = errors_task.await.unwrap_or_default();
                 let error = if details.trim().is_empty() {
-                    "应用助手进程已退出，请重试".to_string()
+                    "NOVA 进程已退出，请重试".to_string()
                 } else {
-                    format!("应用助手进程已退出：\n{}", details.trim())
+                    format!("NOVA 进程已退出：\n{}", details.trim())
                 };
                 let mut pending = replies.lock().await;
                 pending.closed_error = Some(error.clone());
@@ -351,7 +351,7 @@ impl AssistantService {
                         if ask { "请输入 2000 字以内的问题" } else { "请输入 2000 字以内的改写要求" }.into()
                     ))?;
                 if !context.settings.enabled || context.settings.target_id.is_empty() || context.settings.model.is_empty() {
-                    return Err(ManagerError::System("请启用应用助手并选择模型".into()));
+                    return Err(ManagerError::System("请启用 NOVA 并选择模型".into()));
                 }
                 let target = proxy::prepare_assistant_target(
                     &context.paths, &context.cli_targets, &context.settings, &context.local_models,
@@ -495,7 +495,7 @@ impl AssistantService {
                 let desktop = action == "desktop-send";
                 let compress = action == "compress";
                 if !context.settings.enabled {
-                    return Err(ManagerError::System("应用助手已关闭，请在设置 → 功能扩展中启用".into()));
+                    return Err(ManagerError::System("NOVA 已关闭，请在设置 → 功能扩展中启用".into()));
                 }
                 if compress || (!desktop && !payload["threadId"].is_null()) {
                     validate_thread_id(&payload)?;
