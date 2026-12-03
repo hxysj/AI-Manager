@@ -28,7 +28,7 @@
       @visible-change="$emit('menu-change', $event)"
     >
       <el-option-group
-        v-for="group in modelGroups"
+        v-for="group in visibleModelGroups"
         :key="group.targetId"
         :label="group.label"
       >
@@ -139,8 +139,17 @@ const modelGroups = computed(() =>
     }))
   }))
 )
+// 隐藏停用来源及其模型，本地入口保留未安装时的提示。
+const visibleModelGroups = computed(() =>
+  modelGroups.value.filter(
+    (group) => !group.disabled || group.targetId === "local"
+  )
+)
 const selectedModel = computed(() =>
-  settings.value.model
+  settings.value.model &&
+  visibleModelGroups.value.some(
+    (group) => group.targetId === settings.value.targetId
+  )
     ? JSON.stringify([settings.value.targetId, settings.value.model])
     : ""
 )

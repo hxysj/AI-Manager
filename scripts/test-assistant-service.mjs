@@ -417,6 +417,7 @@ function turn(threadId, message) {
     threadId,
     message,
     targetId: "test-provider",
+    providerName: "测试 Provider",
     model: "agent-test",
     token: "loopback-only",
     baseURL
@@ -540,10 +541,51 @@ try {
     )
   )
   plans.push({ text: "记得，你让桌宠读书。" })
-  await rpc("run", turn(thread.id, "我刚才让你做了什么？"))
+  // 切换记录要能在流式回复期间展示，并随原始消息恢复。
+  const switchedTurn = {
+    ...turn(thread.id, "我刚才让你做了什么？"),
+    model: "next-agent-test"
+  }
+  const modelSwitch = {
+    from: {
+      model: params.model,
+      targetId: params.targetId,
+      providerName: params.providerName
+    },
+    to: {
+      model: switchedTurn.model,
+      targetId: switchedTurn.targetId,
+      providerName: switchedTurn.providerName
+    }
+  }
+  await rpc("run", switchedTurn)
   assert.ok(
     JSON.stringify(requests.at(-1).payload.input).includes("让桌宠读书"),
     "多轮会话自动加载记忆"
+  )
+  assert.deepEqual(
+    events.filter((event) => event.type === "model-switch"),
+    [
+      {
+        type: "model-switch",
+        modelSwitch,
+        runId: switchedTurn.runId,
+        threadId: thread.id
+      }
+    ]
+  )
+  plans.push({ text: "继续原会话。" })
+  await rpc("run", {
+    ...turn(thread.id, "继续用这个模型"),
+    model: switchedTurn.model
+  })
+  assert.equal(
+    events.filter((event) => event.type === "model-switch").length,
+    1
+  )
+  assert.ok(
+    !JSON.stringify(requests.at(-1).payload.input).includes("modelSwitch"),
+    "展示记录不能进入模型上下文"
   )
 
   const other = await rpc("create-thread")
@@ -559,6 +601,16 @@ try {
   assert.ok(
     JSON.stringify(history.messages).includes("记得，你让桌宠读书。"),
     "后台重启后本地记忆仍在"
+  )
+  assert.deepEqual(
+    history.messages
+      .filter((message) => message.content.metadata?.modelSwitch)
+      .map((message) => [message.id, message.content.metadata.modelSwitch]),
+    [[switchedTurn.runId, modelSwitch]]
+  )
+  assert.equal(
+    events.filter((event) => event.type === "model-switch").length,
+    1
   )
   assert.equal((await rpc("threads")).total, 2)
 
@@ -882,6 +934,47 @@ try {
   )
   failureMode = false
   repeatedFailure = undefined
+  plans.push({
+    type: "http-error",
+    status: 502,
+    message: "上游返回 HTTP 502（Bad Gateway）",
+    errorType: "upstream_error"
+  })
+  const failureTurn = {
+    ...turn(upstreamFailureThread.id, "继续未完成的任务"),
+    targetId: "backup-provider",
+    providerName: "备用 Provider"
+  }
+  await assert.rejects(rpc("run", failureTurn), /模型请求失败.*HTTP 502/)
+  const failureHistory = await rpc("messages", {
+    threadId: upstreamFailureThread.id
+  })
+  assert.deepEqual(
+    failureHistory.messages.find((message) => message.id === failureTurn.runId)
+      .content.metadata.modelSwitch,
+    {
+      from: {
+        model: failureTurn.model,
+        targetId: "test-provider",
+        providerName: "测试 Provider"
+      },
+      to: {
+        model: failureTurn.model,
+        targetId: failureTurn.targetId,
+        providerName: failureTurn.providerName
+      }
+    },
+    "同名模型切换来源后，即使请求失败也保留记录"
+  )
+  assert.ok(
+    failureHistory.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.error?.includes("HTTP 502") &&
+        message.content.parts.every((part) => part.type !== "text")
+    ),
+    "首个模型请求失败后，历史中的空白回复应带上错误信息"
+  )
   await rpc("delete-thread", { threadId: upstreamFailureThread.id })
   for (const api of ["chat", "messages"]) {
     const thread = await rpc("create-thread")

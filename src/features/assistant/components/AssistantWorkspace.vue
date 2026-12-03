@@ -1,215 +1,179 @@
 <template>
   <section
+    ref="workspacePanel"
     class="assistant-workspace"
+    :class="{ 'workspace-dragging': dragging }"
     aria-label="本地工作区"
     data-translation-disabled
     @contextmenu.prevent="openMenu($event, { type: 'background' })"
+    @pointerdown.capture="skipDragClick = false"
+    @click.capture="guardDragClick"
   >
-    <div class="workspace-picker">
-      <span>工作区</span>
-      <div class="workspace-management">
-        <button
-          class="workspace-control"
-          type="button"
-          :disabled="saving"
-          @click="chooseDirectory"
-        >
-          <FolderPlus :size="15" aria-hidden="true" />添加目录
-        </button>
-        <button
-          class="workspace-control"
-          type="button"
-          :disabled="saving"
-          @click="createCategory"
-        >
-          新建分类
-        </button>
-        <button
-          class="workspace-control"
-          type="button"
-          :disabled="saving || !activeWorkspace"
-          @click="editWorkspace(activeWorkspace)"
-        >
-          编辑
-        </button>
-        <button
-          v-if="activeWorkspace && activeId !== 'default'"
-          class="workspace-control"
-          type="button"
-          :disabled="saving"
-          @click="showDialog('workspace-remove', activeWorkspace)"
-        >
-          移除
-        </button>
-      </div>
-    </div>
+    <div>工作区</div>
 
     <section
       v-for="[category, items] in groups"
       :key="category"
       class="workspace-category"
+      :class="{
+        'workspace-drop-target': dropTarget === `category:${category}`
+      }"
+      :data-workspace-category="category"
     >
-      <button
-        class="workspace-control workspace-category-label"
-        type="button"
-        :class="{
-          'workspace-drop-target': dropTarget === `category:${category}`
-        }"
-        :aria-expanded="expandedCategories.has(category)"
+      <h3
+        class="workspace-category-label"
+        tabindex="0"
         @contextmenu.prevent.stop="
           openMenu($event, { type: 'category', category })
         "
-        @dragover="allowCategoryDrop($event, category)"
-        @drop.prevent.stop="dropWorkspace(category)"
-        @click="
-          expandedCategories.has(category)
-            ? expandedCategories.delete(category)
-            : expandedCategories.add(category)
+        @keydown.shift.f10.prevent.stop="
+          openMenu($event, { type: 'category', category })
         "
       >
-        <ChevronRight
-          :size="13"
-          class="workspace-chevron"
-          :class="{
-            'workspace-chevron-open': expandedCategories.has(category)
-          }"
-          aria-hidden="true"
-        />
         {{ category }}
-      </button>
-      <template v-if="expandedCategories.has(category)">
-        <div v-for="item in items" :key="item.id" class="workspace-branch">
-          <button
-            class="workspace-control workspace-entry"
-            type="button"
+      </h3>
+      <div v-for="item in items" :key="item.id" class="workspace-branch">
+        <button
+          class="workspace-control workspace-entry"
+          type="button"
+          :class="{
+            'workspace-entry-current': item.id === activeId,
+            'workspace-drag-source':
+              dragPreview?.key === folderKey(item.id, ''),
+            'workspace-drop-target': dropTarget === folderKey(item.id, '')
+          }"
+          :aria-expanded="
+            item.id === activeId && expanded.has(folderKey(item.id, ''))
+          "
+          :disabled="saving"
+          :data-workspace-id="item.id"
+          :data-workspace-entry="folderKey(item.id, '')"
+          data-workspace-directory=""
+          :title="item.path || item.name"
+          @contextmenu.prevent.stop="
+            openMenu($event, { type: 'workspace', item })
+          "
+          @pointerdown="startDrag($event, { type: 'workspace', item })"
+          @click="toggleFolder(item.id, '')"
+        >
+          <ChevronRight
+            :size="13"
+            class="workspace-chevron"
             :class="{
-              'workspace-entry-current': item.id === activeId,
-              'workspace-drop-target': dropTarget === folderKey(item.id, '')
-            }"
-            :aria-expanded="
-              item.id === activeId && expanded.has(folderKey(item.id, ''))
-            "
-            :disabled="saving"
-            :draggable="!saving"
-            :title="item.path || item.name"
-            @contextmenu.prevent.stop="
-              openMenu($event, { type: 'workspace', item })
-            "
-            @dragstart="startDrag($event, { type: 'workspace', item })"
-            @dragend="clearDrag"
-            @dragover="allowFolderDrop($event, item.id, '')"
-            @drop.prevent.stop="dropEntry(item.id, '')"
-            @click="toggleFolder(item.id, '')"
-          >
-            <ChevronRight
-              :size="13"
-              class="workspace-chevron"
-              :class="{
-                'workspace-chevron-open':
-                  item.id === activeId && expanded.has(folderKey(item.id, ''))
-              }"
-              aria-hidden="true"
-            />
-            <FolderOpen
-              v-if="
+              'workspace-chevron-open':
                 item.id === activeId && expanded.has(folderKey(item.id, ''))
-              "
-              :size="15"
-              aria-hidden="true"
-            />
-            <Folder v-else :size="15" aria-hidden="true" />
-            <span class="workspace-entry-name">{{ item.name }}</span>
-          </button>
-          <div
+            }"
+            aria-hidden="true"
+          />
+          <FolderOpen
             v-if="item.id === activeId && expanded.has(folderKey(item.id, ''))"
-            class="workspace-files"
-            aria-label="文件列表"
-          >
-            <template v-for="row in visibleFolders.get(item.id)" :key="row.key">
-              <button
-                v-if="row.kind === 'entry'"
-                class="workspace-control workspace-entry"
-                type="button"
-                :class="{
-                  'workspace-drop-target':
-                    dropTarget === folderKey(item.id, row.path)
-                }"
-                :style="{ paddingInlineStart: `${9 + row.depth * 15}px` }"
-                :aria-expanded="row.directory ? row.open : undefined"
-                :aria-current="
-                  row.directory &&
-                  item.id === activeId &&
-                  row.path === selectedFolder &&
-                  !selectedFile
-                    ? 'location'
-                    : undefined
+            :size="15"
+            aria-hidden="true"
+          />
+          <Folder v-else :size="15" aria-hidden="true" />
+          <span class="workspace-entry-name">{{ item.name }}</span>
+        </button>
+        <div
+          v-if="item.id === activeId && expanded.has(folderKey(item.id, ''))"
+          class="workspace-files"
+          aria-label="文件列表"
+        >
+          <template v-for="row in visibleFolders.get(item.id)" :key="row.key">
+            <button
+              v-if="row.kind === 'entry'"
+              class="workspace-control workspace-entry"
+              type="button"
+              :class="{
+                'workspace-drag-source':
+                  dragPreview?.key === folderKey(item.id, row.path),
+                'workspace-drop-target':
+                  dropTarget === folderKey(item.id, row.path)
+              }"
+              :style="{ paddingInlineStart: `${9 + row.depth * 15}px` }"
+              :aria-expanded="row.directory ? row.open : undefined"
+              :aria-current="
+                row.directory &&
+                item.id === activeId &&
+                row.path === selectedFolder &&
+                !selectedFile
+                  ? 'location'
+                  : undefined
+              "
+              :aria-pressed="
+                row.directory
+                  ? undefined
+                  : item.id === activeId && row.path === selectedFile
+              "
+              :disabled="saving"
+              :data-workspace-id="item.id"
+              :data-workspace-entry="folderKey(item.id, row.path)"
+              :data-workspace-directory="row.directory ? row.path : undefined"
+              :title="row.path"
+              @contextmenu.prevent.stop="
+                openMenu($event, { type: 'entry', item, row })
+              "
+              @pointerdown="startDrag($event, { type: 'entry', item, row })"
+              @click="
+                row.directory
+                  ? toggleFolder(item.id, row.path)
+                  : openFile(item.id, row.path)
+              "
+            >
+              <ChevronRight
+                v-if="row.directory"
+                :size="13"
+                class="workspace-chevron"
+                :class="{ 'workspace-chevron-open': row.open }"
+                aria-hidden="true"
+              />
+              <span v-else class="workspace-chevron" aria-hidden="true" />
+              <component
+                :is="
+                  row.directory ? (row.open ? FolderOpen : Folder) : FileText
                 "
-                :aria-pressed="
-                  row.directory
-                    ? undefined
-                    : item.id === activeId && row.path === selectedFile
-                "
-                :disabled="saving"
-                :draggable="!saving"
-                :title="row.path"
-                @contextmenu.prevent.stop="
-                  openMenu($event, { type: 'entry', item, row })
-                "
-                @dragstart="startDrag($event, { type: 'entry', item, row })"
-                @dragend="clearDrag"
-                @dragover="
-                  row.directory && allowFolderDrop($event, item.id, row.path)
-                "
-                @drop.prevent.stop="
-                  row.directory && dropEntry(item.id, row.path)
-                "
-                @click="
-                  row.directory
-                    ? toggleFolder(item.id, row.path)
-                    : openFile(item.id, row.path)
-                "
-              >
-                <ChevronRight
-                  v-if="row.directory"
-                  :size="13"
-                  class="workspace-chevron"
-                  :class="{ 'workspace-chevron-open': row.open }"
-                  aria-hidden="true"
-                />
-                <span v-else class="workspace-chevron" aria-hidden="true" />
-                <component
-                  :is="
-                    row.directory ? (row.open ? FolderOpen : Folder) : FileText
-                  "
-                  :size="15"
-                  aria-hidden="true"
-                />
-                <span class="workspace-entry-name">{{ row.name }}</span>
-              </button>
-              <button
-                v-else-if="row.kind === 'more' || row.kind === 'error'"
-                class="workspace-control workspace-tree-action"
-                type="button"
-                :style="{ marginInlineStart: `${9 + row.depth * 15}px` }"
-                :title="row.error"
-                @click="loadFolder(item.id, row.path, row.offset)"
-              >
-                {{ row.kind === "more" ? "加载更多" : "读取失败，重试" }}
-              </button>
-              <p
-                v-else
-                class="workspace-placeholder"
-                :style="{ paddingInlineStart: `${9 + row.depth * 15}px` }"
-                role="status"
-              >
-                {{ row.kind === "loading" ? "正在读取目录…" : "空目录" }}
-              </p>
-            </template>
-          </div>
+                :size="15"
+                aria-hidden="true"
+              />
+              <span class="workspace-entry-name">{{ row.name }}</span>
+            </button>
+            <button
+              v-else-if="row.kind === 'more' || row.kind === 'error'"
+              class="workspace-control workspace-tree-action"
+              type="button"
+              :style="{ marginInlineStart: `${9 + row.depth * 15}px` }"
+              :title="row.error"
+              @click="loadFolder(item.id, row.path, row.offset)"
+            >
+              {{ row.kind === "more" ? "加载更多" : "读取失败，重试" }}
+            </button>
+            <p
+              v-else
+              class="workspace-placeholder"
+              :style="{ paddingInlineStart: `${9 + row.depth * 15}px` }"
+              role="status"
+            >
+              {{ row.kind === "loading" ? "正在读取目录…" : "空目录" }}
+            </p>
+          </template>
         </div>
-      </template>
+      </div>
     </section>
-    <p v-if="error && !editor" class="workspace-error" role="alert">{{ error }}</p>
+    <p v-if="error && !editor" class="workspace-error" role="alert">
+      {{ error }}
+    </p>
+    <Teleport v-if="dragPreview" to="body">
+      <div
+        ref="dragPreviewElement"
+        class="workspace-drag-preview"
+        :style="{
+          transform: `translate(${dragPreview.x}px, ${dragPreview.y}px)`
+        }"
+        aria-hidden="true"
+      >
+        <component :is="dragPreview.directory ? Folder : FileText" :size="15" />
+        <span class="workspace-drag-preview-name">{{ dragPreview.name }}</span>
+      </div>
+    </Teleport>
     <Teleport v-if="menu" to="body">
       <div
         ref="menuElement"
@@ -357,13 +321,7 @@ import {
   useId,
   watch
 } from "vue"
-import {
-  ChevronRight,
-  FileText,
-  Folder,
-  FolderOpen,
-  FolderPlus
-} from "lucide-vue-next"
+import { ChevronRight, FileText, Folder, FolderOpen } from "lucide-vue-next"
 import { assistantApi, systemApi } from "@/api"
 
 const props = defineProps({
@@ -395,19 +353,23 @@ const groups = computed(() => {
   return result
 })
 const categoryListId = `workspace-categories-${useId()}`
+const workspacePanel = ref(null)
 const editor = ref(null)
 const dialog = ref(null)
 const menu = ref(null)
 const menuElement = ref(null)
-const dragSource = ref(null)
+const dragging = ref(false)
+const dragPreview = ref(null)
+const dragPreviewElement = ref(null)
 const dropTarget = ref("")
 const saving = ref(false)
 const error = ref("")
 const selectedFolder = ref("")
 const selectedFile = ref("")
-const expandedCategories = reactive(new Set())
 const expanded = reactive(new Set())
 const folders = reactive(new Map())
+let dragSource = null
+let skipDragClick = false
 let previewRequest = 0
 let disposed = false
 const dialogTitles = {
@@ -544,7 +506,6 @@ async function openFolder(path, workspaceId = activeId.value) {
   if (workspaceId !== activeId.value && !(await selectWorkspace(workspaceId)))
     return
   if (disposed || workspaceId !== activeId.value) return
-  expandedCategories.add(activeWorkspace.value.category || defaultCategory)
   selectedFolder.value = path
   closePreview()
   const parts = path ? path.split("/") : []
@@ -629,7 +590,6 @@ defineExpose({ openFolder, openDirectory, refresh, closePreview })
 
 // 目录选择和注册分开，保存前可以填写显示名称和分类。
 async function chooseDirectory(category = defaultCategory) {
-  if (typeof category !== "string") category = defaultCategory
   saving.value = true
   try {
     error.value = ""
@@ -702,12 +662,10 @@ async function saveWorkspace() {
     saved = await changeCatalog(() =>
       assistantApi.moveWorkspace(data.id, data.category)
     )
-    if (saved) expandedCategories.add(data.category)
   } else if (kind.startsWith("category-")) {
     saved = await changeCatalog(() =>
       assistantApi.changeWorkspaceCategory(kind.slice(9), data)
     )
-    if (saved && data.name) expandedCategories.add(data.name)
   } else {
     const joiningName = ["create", "mkdir", "rename"].includes(kind)
     if (joiningName && (!data.name || /[\\/]/.test(data.name))) {
@@ -797,58 +755,60 @@ function runMenuAction(kind) {
   })
 }
 
-// 拖到分类只改工作区归属，文件和目录只在同一工作区的目录之间移动。
+// 主窗口的原生文件拖放会接管 HTML5 拖放，目录树内部移动使用指针事件。
 function startDrag(event, source) {
-  menu.value = null
-  dragSource.value = source
-  event.dataTransfer.effectAllowed = "move"
-  event.dataTransfer.setData("text/plain", source.row?.name || source.item.name)
+  if (
+    saving.value ||
+    !event.isPrimary ||
+    event.button !== 0 ||
+    event.pointerType === "touch"
+  )
+    return
+  clearDrag()
+  dragSource = {
+    ...source,
+    element: event.currentTarget,
+    pointerId: event.pointerId,
+    x: event.clientX,
+    y: event.clientY
+  }
 }
 
-function clearDrag() {
-  dragSource.value = null
+function resetDragPointer() {
+  dragSource = null
+  dragging.value = false
   dropTarget.value = ""
 }
 
-function allowCategoryDrop(event, category) {
-  const source = dragSource.value
-  if (
-    saving.value ||
-    source?.type !== "workspace" ||
-    (source.item.category || defaultCategory) === category
-  ) {
-    dropTarget.value = ""
-    return
-  }
-  event.preventDefault()
-  event.dataTransfer.dropEffect = "move"
-  dropTarget.value = `category:${category}`
+function clearDrag() {
+  resetDragPointer()
+  dragPreview.value = null
 }
 
-async function dropWorkspace(category) {
-  const source = dragSource.value
-  clearDrag()
-  if (
-    saving.value ||
-    source?.type !== "workspace" ||
-    (source.item.category || defaultCategory) === category
-  )
-    return
-  if (
-    await changeCatalog(() =>
-      assistantApi.moveWorkspace(source.item.id, category)
-    )
-  )
-    expandedCategories.add(category)
+function dragDestination(event, source) {
+  const hit = document.elementFromPoint(event.clientX, event.clientY)
+  if (saving.value || !hit || !workspacePanel.value?.contains(hit)) return null
+  if (source.type === "workspace") {
+    const element = hit.closest("[data-workspace-category]")
+    const category = element?.dataset.workspaceCategory
+    if (category && category !== (source.item.category || defaultCategory))
+      return { category, key: `category:${category}`, element }
+    return null
+  }
+  const folder = hit.closest("[data-workspace-directory]")
+  if (!folder) return null
+  const { workspaceId, workspaceDirectory } = folder.dataset
+  if (canMoveTo(source, workspaceId, workspaceDirectory))
+    return {
+      directory: workspaceDirectory,
+      key: folderKey(workspaceId, workspaceDirectory),
+      element: folder
+    }
+  return null
 }
 
 function canMoveTo(source, workspaceId, directory) {
-  if (
-    !source ||
-    source.type !== "entry" ||
-    source.item.id !== workspaceId ||
-    workspaceId !== activeId.value
-  )
+  if (source.item.id !== workspaceId || workspaceId !== activeId.value)
     return false
   const path = source.row.path
   const parent = path.split("/").slice(0, -1).join("/")
@@ -859,22 +819,90 @@ function canMoveTo(source, workspaceId, directory) {
   )
 }
 
-function allowFolderDrop(event, workspaceId, directory) {
-  if (saving.value || !canMoveTo(dragSource.value, workspaceId, directory)) {
-    dropTarget.value = ""
+function updateDrag(event) {
+  const source = dragSource
+  if (event.pointerId !== source?.pointerId) return
+  if (!(event.buttons & 1)) return clearDrag()
+  if (
+    !dragging.value &&
+    Math.hypot(event.clientX - source.x, event.clientY - source.y) < 5
+  )
     return
+  dragging.value = true
+  if (!dragPreview.value) {
+    dragPreview.value = {
+      key: folderKey(source.item.id, source.row?.path || ""),
+      name: source.row?.name || source.item.name,
+      directory: source.type === "workspace" || source.row?.directory,
+      x: event.clientX + 12,
+      y: event.clientY + 8
+    }
   }
-  event.preventDefault()
-  event.dataTransfer.dropEffect = "move"
-  dropTarget.value = folderKey(workspaceId, directory)
+  dragPreview.value.x = event.clientX + 12
+  dragPreview.value.y = event.clientY + 8
+  dropTarget.value = dragDestination(event, source)?.key || ""
 }
 
-function dropEntry(workspaceId, directory) {
-  const source = dragSource.value
-  clearDrag()
-  if (!canMoveTo(source, workspaceId, directory)) return
-  const destination = [directory, source.row.name].filter(Boolean).join("/")
-  return changeEntry("move", workspaceId, source.row.path, destination)
+async function finishDrag(event) {
+  const source = dragSource
+  if (event.pointerId !== source?.pointerId) return
+  const preview = dragPreview.value
+  const target = dragging.value ? dragDestination(event, source) : null
+  skipDragClick = dragging.value
+  resetDragPointer()
+  if (!preview) return
+  let destination = ""
+  let moved = false
+  if (target) {
+    if (source.type === "workspace") {
+      moved = await changeCatalog(() =>
+        assistantApi.moveWorkspace(source.item.id, target.category)
+      )
+    } else {
+      destination = [target.directory, source.row.name]
+        .filter(Boolean)
+        .join("/")
+      moved = await changeEntry(
+        "move",
+        source.item.id,
+        source.row.path,
+        destination
+      )
+    }
+  }
+  // 等目录树渲染完成后落位，取消或移动失败时回到原条目。
+  await nextTick()
+  if (dragPreview.value !== preview) return
+  const card = dragPreviewElement.value
+  const key = moved ? folderKey(source.item.id, destination) : preview.key
+  const row = workspacePanel.value?.querySelector(
+    `[data-workspace-entry="${CSS.escape(key)}"]`
+  )
+  const landing = row || (moved ? target.element : source.element)
+  if (
+    card &&
+    landing?.isConnected &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    if (row) preview.key = key
+    const from = card.getBoundingClientRect()
+    const to = landing.getBoundingClientRect()
+    const animation = card.animate(
+      [
+        { transform: `translate(${from.left}px, ${from.top}px)`, opacity: 1 },
+        { transform: `translate(${to.left}px, ${to.top}px)`, opacity: 0 }
+      ],
+      { duration: 180, easing: "ease-out", fill: "forwards" }
+    )
+    await animation.finished.catch(() => undefined)
+  }
+  if (dragPreview.value === preview) dragPreview.value = null
+}
+
+function guardDragClick(event) {
+  if (!skipDragClick || !event.detail) return
+  event.stopPropagation()
+  skipDragClick = false
 }
 
 async function changeEntry(operation, workspaceId, path, destination) {
@@ -928,6 +956,11 @@ async function changeEntry(operation, workspaceId, path, destination) {
 }
 
 onMounted(async () => {
+  // 在窗口上收尾，松开时即使鼠标已离开侧栏也能清理拖拽状态。
+  window.addEventListener("pointermove", updateDrag)
+  window.addEventListener("pointerup", finishDrag)
+  window.addEventListener("pointercancel", clearDrag)
+  window.addEventListener("blur", clearDrag)
   document.addEventListener("pointerdown", dismissMenu)
   document.addEventListener("keydown", dismissMenuWithEscape)
   if (props.catalog) return
@@ -951,13 +984,6 @@ watch(
   { immediate: true }
 )
 watch(
-  () => activeWorkspace.value?.category,
-  (category) => {
-    if (activeWorkspace.value)
-      expandedCategories.add(category || defaultCategory)
-  }
-)
-watch(
   () => props.revision,
   () => {
     if (!props.busy) refresh()
@@ -966,6 +992,11 @@ watch(
 onBeforeUnmount(() => {
   disposed = true
   ++previewRequest
+  clearDrag()
+  window.removeEventListener("pointermove", updateDrag)
+  window.removeEventListener("pointerup", finishDrag)
+  window.removeEventListener("pointercancel", clearDrag)
+  window.removeEventListener("blur", clearDrag)
   document.removeEventListener("pointerdown", dismissMenu)
   document.removeEventListener("keydown", dismissMenuWithEscape)
 })
@@ -986,14 +1017,23 @@ onBeforeUnmount(() => {
   overflow: auto;
 
   .workspace-category {
+    border-radius: 7px;
+    transition:
+      background-color 140ms ease-out,
+      box-shadow 140ms ease-out;
+
+    &.workspace-drop-target {
+      background: var(--color-primary-soft);
+      box-shadow: inset 0 0 0 1px var(--color-primary);
+    }
+
     .workspace-category-label {
-      width: 100%;
-      min-height: 26px;
-      padding-block: 3px;
-      border-color: transparent;
+      margin: 0 0 3px;
+      padding: 3px 9px;
+      border-radius: 6px;
       color: var(--color-text-muted);
+      font: inherit;
       font-size: var(--font-size-sm);
-      text-align: start;
     }
 
     .workspace-branch {
@@ -1006,6 +1046,15 @@ onBeforeUnmount(() => {
         border-color: transparent;
         text-align: start;
         overflow-wrap: anywhere;
+        user-select: none;
+        transition:
+          background-color 140ms ease-out,
+          border-color 140ms ease-out,
+          opacity 140ms ease-out;
+
+        &.workspace-drag-source {
+          opacity: 0.45;
+        }
 
         &.workspace-entry-current,
         &[aria-current="location"],
@@ -1047,11 +1096,10 @@ onBeforeUnmount(() => {
         }
       }
     }
+  }
 
-    .workspace-category-label.workspace-drop-target {
-      border-color: var(--color-primary);
-      background: var(--color-primary-soft);
-    }
+  &.workspace-dragging .workspace-category .workspace-branch .workspace-entry {
+    cursor: grabbing;
   }
 
   .workspace-chevron {
@@ -1088,24 +1136,6 @@ onBeforeUnmount(() => {
     &:disabled {
       opacity: 0.55;
       cursor: default;
-    }
-  }
-
-  .workspace-picker {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .workspace-picker {
-    flex-wrap: wrap;
-
-    .workspace-management {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
     }
   }
 
@@ -1163,6 +1193,32 @@ onBeforeUnmount(() => {
   .workspace-error {
     margin: 0;
     color: var(--color-danger);
+  }
+}
+
+.workspace-drag-preview {
+  position: fixed;
+  z-index: 2201;
+  inset: 0 auto auto 0;
+  display: flex;
+  box-sizing: border-box;
+  max-width: 224px;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-primary);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  box-shadow: var(--shadow-panel);
+  font-size: var(--font-size-sm);
+  pointer-events: none;
+
+  .workspace-drag-preview-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

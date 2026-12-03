@@ -248,6 +248,25 @@ async function runTurn(params, compress = false) {
       })
       return { compressed: result.observed || result.reflected }
     }
+    // 按会话上一轮实际发送的模型判断切换，选择模型时不写记录。
+    const previous = thread.metadata
+    const current = {
+      model: params.model,
+      targetId: params.targetId,
+      providerName: params.providerName
+    }
+    const modelSwitch =
+      previous?.model &&
+      (previous.model !== params.model || previous.targetId !== params.targetId)
+        ? {
+            from: {
+              model: previous.model,
+              targetId: previous.targetId,
+              providerName: previous.providerName
+            },
+            to: current
+          }
+        : null
     await memory.updateThread({
       id: thread.id,
       title:
@@ -256,8 +275,7 @@ async function runTurn(params, compress = false) {
           : thread.title,
       metadata: {
         ...thread.metadata,
-        targetId: params.targetId,
-        model: params.model
+        ...current
       }
     })
     let choice
@@ -397,11 +415,14 @@ async function runTurn(params, compress = false) {
     })
     let streamError
     modelRequested = true
+    if (modelSwitch) emit({ type: "model-switch", modelSwitch })
     const output = await agent.stream(
       [
         {
           id: params.runId,
           role: "user",
+          // 与用户消息一起持久化，模型切换提示不作为对话正文发送。
+          ...(modelSwitch ? { metadata: { modelSwitch } } : {}),
           content: params.images?.length
             ? [
                 ...(params.message
@@ -526,14 +547,28 @@ async function request(method, params) {
     })
   if (method === "workspace-index")
     return workspaceIndex(params.storageDir, params.modelDirectory, params)
-  if (method === "messages")
-    return memory.recall({
+  if (method === "messages") {
+    const history = await memory.recall({
       threadId: params.threadId,
       resourceId,
       page: params.page || 0,
       perPage: 50,
       orderBy: { field: "createdAt", direction: "DESC" }
     })
+    // 历史消息用与实时回复相同的方式提取上游错误。
+    return {
+      ...history,
+      messages: history.messages.map((message) => {
+        if (message.role !== "assistant") return message
+        const failure = message.content?.parts?.findLast(
+          (part) => part.type === "error"
+        )
+        return failure
+          ? { ...message, error: errorDetail(failure.error) }
+          : message
+      })
+    }
+  }
   if (method === "delete-thread") {
     if (active?.threadId === params.threadId)
       throw new Error("请先停止当前任务")

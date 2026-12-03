@@ -241,6 +241,11 @@
             class="assistant-message"
             :class="{ 'assistant-message-user': message.role === 'user' }"
           >
+            <div v-if="message.modelSwitch" class="assistant-model-switch">
+              <span class="assistant-model-switch-text">{{
+                formatModelSwitch(message.modelSwitch)
+              }}</span>
+            </div>
             <div class="assistant-message-main">
               <header class="assistant-message-header">
                 <span class="assistant-message-label">{{
@@ -1048,6 +1053,7 @@ const visibleMessages = computed(() => {
   const index = messages.value.findLastIndex(
     (message) => message.id === task.value.runId
   )
+  const saved = messages.value[index]
   const history = index < 0 ? messages.value : messages.value.slice(0, index)
   return [
     ...history,
@@ -1056,9 +1062,8 @@ const visibleMessages = computed(() => {
       role: "user",
       text: task.value.message,
       images: task.value.images || [],
-      createdAt: messages.value.find(
-        (message) => message.id === task.value.runId
-      )?.createdAt,
+      createdAt: saved?.createdAt,
+      modelSwitch: saved?.modelSwitch ?? task.value.modelSwitch,
       tools: []
     }
   ]
@@ -1067,8 +1072,8 @@ const visibleMessages = computed(() => {
 const displayMessages = computed(() => [
   ...visibleMessages.value.map((message) => ({
     ...message,
-    status: "completed",
-    statusLabel: "已完成"
+    status: message.error ? "failed" : "completed",
+    statusLabel: message.error ? "执行失败" : "已完成"
   })),
   ...(currentTask.value
     ? [
@@ -1087,6 +1092,24 @@ const displayMessages = computed(() => [
       ]
     : [])
 ])
+
+// 使用发送时的来源名称，旧记录按来源 ID 查询现有配置。
+function formatModelSwitch({ from, to }) {
+  const models = [from, to].map(({ model, targetId, providerName }) => {
+    if (providerName) return `${providerName} / ${model}`
+    if (targetId === "local") return `本地模型 / ${model}`
+    const account = props.codexAccounts.find(
+      (item) => `account:${item.id}` === targetId
+    )
+    const source =
+      props.providers.find((item) => item.id === targetId)?.name ||
+      account?.email ||
+      account?.accountId ||
+      targetId
+    return `${source} / ${model}`
+  })
+  return `模型已切换 · ${models.join(" → ")}`
+}
 
 // 只拦截图片粘贴，普通文字继续由输入框处理。
 async function pasteImages(event) {
@@ -1221,6 +1244,8 @@ function normalizeMessage(message) {
     id: message.id,
     role: message.role,
     createdAt: message.createdAt,
+    error: message.error,
+    modelSwitch: content?.metadata?.modelSwitch,
     // Mastra 将多模态图片持久化为 file part，刷新历史时恢复为图片附件。
     images: parts
       .filter(
@@ -2213,7 +2238,30 @@ onBeforeUnmount(() => {
             }
           }
           &.assistant-message-user {
+            flex-wrap: wrap;
             justify-content: flex-end;
+            .assistant-model-switch {
+              display: flex;
+              width: 100%;
+              align-items: center;
+              gap: 12px;
+              margin: -6px 0 16px;
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+              line-height: 1.6;
+              text-align: center;
+              &::before,
+              &::after {
+                flex: 1;
+                height: 1px;
+                background: var(--color-line);
+                content: "";
+              }
+              .assistant-model-switch-text {
+                max-width: 80%;
+                overflow-wrap: anywhere;
+              }
+            }
             .assistant-message-main {
               .assistant-message-header {
                 justify-content: flex-end;

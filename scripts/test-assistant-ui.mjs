@@ -61,12 +61,21 @@ const history = [
   {
     id: "earlier-answer",
     role: "assistant",
-    content: { parts: [{ type: "text", text: "上一次回答" }] }
+    content: { parts: [{ type: "text", text: "上一次回答" }] },
+    error: "上游返回 HTTP 502（Bad Gateway）"
   },
   {
     id: "old-run",
     role: "user",
-    content: { parts: [{ type: "text", text: "重复指令" }] }
+    content: {
+      parts: [{ type: "text", text: "重复指令" }],
+      metadata: {
+        modelSwitch: {
+          from: { model: "old-model", targetId: "codex-provider" },
+          to: { model: "agent-model", targetId: "codex-provider" }
+        }
+      }
+    }
   },
   {
     id: "old-answer",
@@ -610,6 +619,28 @@ await tick()
 assert.equal(view.state.initialized, true)
 assert.equal(view.state.threadId, "t1")
 assert.equal(view.state.visibleMessages.length, 3, "同名指令的旧轮次不能被隐藏")
+// 从真实挂载的消息卡片读取提示，验证位置和数量。
+function modelSwitchNotices() {
+  const nodes = [view.root]
+  for (const node of nodes) nodes.push(...node.children)
+  return nodes
+    .filter((node) => node.props.class === "assistant-model-switch")
+    .map((node) => {
+      assert.equal(node.parent.children[0], node, "提示位于用户消息正文上方")
+      assert.ok(node.parent.props.class.includes("assistant-message-user"))
+      return node.children[0].text
+    })
+}
+assert.deepEqual(modelSwitchNotices(), [
+  "模型已切换 · API / old-model → API / agent-model"
+])
+const historicalFailure = view.state.displayMessages.find(
+  (message) => message.id === "earlier-answer"
+)
+assert.equal(historicalFailure.status, "failed")
+assert.equal(historicalFailure.statusLabel, "执行失败")
+assert.equal(historicalFailure.error, "上游返回 HTTP 502（Bad Gateway）")
+assert.equal(historicalFailure.text, "上一次回答", "历史错误保留已生成的正文")
 assert.equal(
   view.state.visibleMessages[0].images[0].dataUrl,
   "data:image/png;base64,iVBORw0KGgo=",
@@ -731,6 +762,11 @@ await tick()
 reasoningChoice.props.onClick()
 assert.equal(view.state.composerSettings.model, "claude-model")
 assert.equal(view.state.settings.model, "agent-model")
+assert.deepEqual(
+  modelSwitchNotices(),
+  ["模型已切换 · API / old-model → API / agent-model"],
+  "只切换输入区选项时不增加记录"
+)
 assert.equal(
   calls.some(([name]) => name === "settings"),
   false
@@ -792,6 +828,34 @@ assert.equal(view.state.draft, "再下一条")
 assert.equal(view.state.settings.reasoningEffort, "high")
 assert.equal(view.state.composerSettings.reasoningEffort, "medium")
 assert.equal(view.state.settings.model, "claude-model")
+emit({
+  type: "state",
+  state: {
+    ...view.state.task,
+    status: "thinking",
+    modelSwitch: {
+      from: { model: "agent-model", targetId: "codex-provider" },
+      to: { model: "claude-model", targetId: "claude-provider" }
+    }
+  }
+})
+await tick()
+assert.deepEqual(modelSwitchNotices(), [
+  "模型已切换 · API / old-model → API / agent-model",
+  "模型已切换 · API / agent-model → Claude / claude-model"
+])
+assert.equal(
+  view.state.formatModelSwitch({
+    from: {
+      model: "agent-model",
+      targetId: "removed-provider",
+      providerName: "旧 Provider"
+    },
+    to: { model: "agent-model", targetId: "local" }
+  }),
+  "模型已切换 · 旧 Provider / agent-model → 本地模型 / agent-model",
+  "来源删除后仍显示发送时的名称"
+)
 view.state.selectReasoning(3)
 assert.equal(view.state.pendingModel, null)
 await view.state.stop()
@@ -991,13 +1055,42 @@ const modelView = mount(ModelSelect, {
       cli: "claude",
       name: "Claude",
       runtimeConfig: { mainModel: "claude-model" }
+    },
+    {
+      id: "disabled-provider",
+      cli: "codex",
+      name: "已停用 Provider",
+      enabled: false,
+      runtimeConfig: { mainModel: "disabled-model" }
     }
+  ],
+  codexAccounts: [
+    { id: "usable", accountId: "可用账号", modelNames: ["account-model"] },
+    { id: "disabled", accountId: "已停用账号", disabled: true, modelNames: ["hidden-model"] }
   ],
   onChange: (value) => {
     view.state.settings = value
     modelView.vnode.component.props.settings = value
   }
 })
+// 下拉列表只渲染可用来源，已保存的停用来源回到选择提示。
+const modelNodes = [modelView.root]
+for (const node of modelNodes) modelNodes.push(...node.children)
+const modelLabels = modelNodes.map((node) => node.props.label).filter(Boolean)
+assert.ok(modelLabels.some((label) => label.includes("可用账号")))
+assert.ok(!modelLabels.some((label) => label.includes("已停用")))
+assert.ok(!modelLabels.includes("disabled-model"))
+assert.ok(!modelLabels.includes("hidden-model"))
+const activeModelSettings = view.state.settings
+modelView.vnode.component.props.settings = {
+  ...activeModelSettings,
+  targetId: "disabled-provider",
+  model: "disabled-model"
+}
+assert.equal(modelView.state.selectedModel, "")
+await modelView.state.selectModel("custom-model")
+assert.equal(view.state.settings, activeModelSettings)
+modelView.vnode.component.props.settings = activeModelSettings
 // 同 Provider 的自定义模型保留协议，跨 Provider 切换同时保存来源和自动协议。
 await modelView.state.selectModel("claude-new")
 assert.deepEqual(calls.at(-1), [
@@ -1092,6 +1185,12 @@ assert.equal(
 view.state.historyOpen = true
 await view.state.selectThread("t1")
 assert.equal(view.state.historyOpen, false, "选择历史会话后自动收起抽屉")
+await view.state.selectThread("t2")
+assert.deepEqual(modelSwitchNotices(), [], "其他会话不展示本会话的切换记录")
+await view.state.selectThread("t1")
+assert.deepEqual(modelSwitchNotices(), [
+  "模型已切换 · API / old-model → API / agent-model"
+])
 modelView.unmount()
 view.state.draft = "请检查附件"
 await view.state.attachFiles()
@@ -1455,6 +1554,16 @@ workspaceView.state.draft = "保留聊天草稿"
 assert.equal(composerWorkspace(), undefined)
 await clickWorkspace("打开本地工作区")
 assert.deepEqual(breadcrumbs(), ["主工作区"])
+const projectsHeading = findWorkspaceNode(
+  (node) => node.type === "h3" && node.text.trim() === "项目",
+  sidebar()
+)
+assert.ok(projectsHeading, "分类以分组标题展示")
+assert.equal(projectsHeading.props["aria-expanded"], undefined)
+assert.ok(
+  workspaceButton("D:/archive", sidebar()),
+  "未激活分类的工作区也直接显示"
+)
 assert.equal(composerWorkspace().props.title, "主工作区")
 assert.equal(workspaceButton("上一级"), undefined)
 assert.equal(
@@ -1514,7 +1623,6 @@ assert.equal(workspaceView.state.workspacePreview, null)
 assert.notEqual(chatPane.style.display, "none", "返回对话时恢复同一个聊天区")
 assert.equal(workspaceView.state.draft, "保留聊天草稿")
 await clickWorkspace("文档/说明.txt")
-await clickWorkspace("资料")
 await clickWorkspace("D:/archive")
 assert.deepEqual(breadcrumbs(), ["归档工作区"])
 assert.equal(composerWorkspace().props.title, "归档工作区")
@@ -1542,7 +1650,7 @@ await clickWorkspace("文档/笔记/内容.txt")
 assert.deepEqual(breadcrumbs(), ["主工作区", "文档", "笔记", "内容.txt"])
 assert.ok(workspaceButton("D:/archive"), "其他工作区仍可切换")
 assert.equal(workspaceButton("备份.txt"), undefined, "仅展示激活工作区的文件")
-await clickWorkspace("项目")
+await clickWorkspace("D:/main")
 assert.equal(workspaceButton("文档/笔记/内容.txt"), undefined)
 await clickWorkspace("笔记", pathBar())
 assert.ok(workspaceButton("文档/笔记/内容.txt"), "面包屑能重开被折叠的祖先")

@@ -510,6 +510,7 @@ impl AssistantService {
                     state["threadId"] = payload["threadId"].clone();
                     state["message"] = json!(message);
                     state["images"] = json!(images);
+                    state["modelSwitch"] = Value::Null;
                     state["text"] = json!("");
                     state["error"] = json!("");
                     state["finishedAt"] = json!(0);
@@ -548,6 +549,11 @@ impl AssistantService {
                             futures_util::future::Either::Right((result, _)) => result?,
                         };
                         let api = target.info["api"].clone();
+                        let provider_name = if context.settings.target_id == "local" {
+                            json!("本地模型")
+                        } else {
+                            target.info["providerName"].clone()
+                        };
                         let mut settings = context.settings.clone();
                         if settings.target_id == "local" {
                             settings.context_window = settings.context_window.min(target.info["contextWindow"].as_u64().unwrap());
@@ -575,6 +581,7 @@ impl AssistantService {
                         service.rpc(&app, &context, if compress { "compress" } else { "run" }, json!({
                             "runId": run_id, "threadId": thread_id, "message": message, "images": images,
                             "targetId": context.settings.target_id, "model": context.settings.model,
+                            "providerName": provider_name,
                             "baseURL": proxy.base_url, "token": proxy.token, "api": api,
                             "surface": if desktop { "desktop" } else { "panel" },
                             "workspaceAvailable": workspace_enabled,
@@ -663,6 +670,9 @@ impl AssistantService {
         match event["type"].as_str() {
             Some("context") => {
                 state["contextPhase"] = event["phase"].clone();
+            }
+            Some("model-switch") => {
+                state["modelSwitch"] = event["modelSwitch"].clone();
             }
             Some("text-delta") => {
                 let text = state["text"].as_str().unwrap_or("").to_string()
