@@ -1,6 +1,7 @@
 import {
   Activity,
   Braces,
+  Compass,
   FileDiff,
   GitBranchIcon,
   Image as ImageIcon,
@@ -90,6 +91,14 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       meta: "OpenAI / Claude / Gemini",
       icon: ServerCog,
       theme: "violet"
+    },
+    {
+      id: "browser-guide",
+      label: "网页向导",
+      summary: "在 Chrome 侧栏点选网页元素，调用已配置的模型问答和操作页面。",
+      meta: "Chrome 扩展",
+      icon: Compass,
+      theme: "green"
     },
     {
       // 网页端 MCP 与模型反代分别管理，避免混用两种连接地址和凭据。

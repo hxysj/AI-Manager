@@ -1,0 +1,425 @@
+import { pageCommand } from "./page.js"
+import { pageTool } from "./page-tools.js"
+
+const host = "com.monkeythief.browser_guide"
+const panels = new Set()
+const requests = new Map()
+const approvals = new Map()
+const picks = new Map()
+let native
+let ready = false
+let retryTimer
+
+const storeKey = (tabId) => `page-${tabId}`
+const send = (panel, value) => {
+  if (panels.has(panel)) panel.postMessage(value)
+}
+const broadcast = (value) => panels.forEach((panel) => send(panel, value))
+
+async function binding(tabId) {
+  const key = storeKey(tabId)
+  return (await chrome.storage.session.get(key))[key]
+}
+
+async function invokePage(page, method, args) {
+  const [frame] = await chrome.scripting.executeScript({
+    target: { tabId: page.tabId, documentIds: [page.documentId] },
+    func: ["bind", "pick", "cancel_pick"].includes(method)
+      ? pageCommand
+      : pageTool,
+    args: [method, args ?? {}]
+  })
+  if (!frame || frame.documentId !== page.documentId || frame.error)
+    throw new Error("网页已变化，请重新点击扩展图标")
+  return frame.result
+}
+
+async function revoke(tabId) {
+  const current = await binding(tabId)
+  if (!current) return
+  await chrome.storage.session.remove(storeKey(tabId))
+  for (const pending of approvals.values()) {
+    if (pending.bindingId === current.id) pending.resolve(false)
+  }
+  for (const run of requests.values()) {
+    if (run.method === "send" && run.page.id === current.id) run.cancel.abort()
+  }
+  broadcast({ type: "scope", tabId })
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  // 打开侧栏必须保留点击工具栏图标产生的用户手势。
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.warn)
+  if (!/^https?:/.test(tab.url || "")) return
+  void (async () => {
+    if (await binding(tab.id))
+      return broadcast({ type: "scope", tabId: tab.id })
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: pageCommand,
+      args: ["bind"]
+    })
+    if (!frame?.documentId || !frame.result?.origin) return
+    const page = {
+      ...frame.result,
+      id: crypto.randomUUID(),
+      tabId: tab.id,
+      windowId: tab.windowId,
+      documentId: frame.documentId
+    }
+    // 注入途中跳转时，重新校验文档引用。
+    await invokePage(page, "bind")
+    await chrome.storage.session.set({ [storeKey(tab.id)]: page })
+    broadcast({ type: "scope", tabId: tab.id })
+  })().catch(() => broadcast({ type: "scope", tabId: tab.id }))
+})
+chrome.tabs.onRemoved.addListener((tabId) => void revoke(tabId))
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === "loading") void revoke(tabId)
+})
+
+function connect() {
+  if (native) return
+  let port
+  try {
+    port = chrome.runtime.connectNative(host)
+  } catch {
+    scheduleReconnect()
+    return
+  }
+  native = port
+  port.onMessage.addListener((message) => {
+    if (message.type === "response") {
+      const request = requests.get(message.id)
+      requests.delete(message.id)
+      if (request?.method === "catalog" && !message.error) {
+        ready = true
+        broadcast({
+          type: "connection",
+          connected: true,
+          catalog: message.data
+        })
+      }
+      if (request?.panel) send(request.panel, message)
+    } else if (message.type === "event") {
+      const request = requests.get(message.runId)
+      if (request?.panel) send(request.panel, message)
+    } else if (message.type === "tool") {
+      void performTool(message, port)
+    }
+  })
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError
+    if (native !== port) return
+    native = null
+    ready = false
+    for (const [id, request] of requests) {
+      request.cancel?.abort()
+      if (request.panel)
+        send(request.panel, {
+          type: "response",
+          id,
+          error: "与 AI-Manager 的连接已断开"
+        })
+    }
+    requests.clear()
+    broadcast({ type: "connection", connected: false })
+    scheduleReconnect()
+  })
+  requestNative("catalog")
+}
+
+function scheduleReconnect() {
+  if (retryTimer || !panels.size) return
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    connect()
+  }, 2200)
+}
+
+function requestNative(
+  method,
+  params = {},
+  panel,
+  id = crypto.randomUUID(),
+  page
+) {
+  if (!native) throw new Error("请先在 AI-Manager 的工具页连接 Chrome")
+  const cancel = method === "send" ? new AbortController() : undefined
+  requests.set(id, { method, panel, page, cancel })
+  native.postMessage({ type: "request", id, method, params })
+}
+
+async function performTool(message, port) {
+  const { id, runId, method, bindingId, args } = message
+  const run = requests.get(runId)
+  try {
+    if (
+      !run?.page ||
+      run.page.id !== bindingId ||
+      run.cancel.signal.aborted ||
+      (await binding(run.page.tabId))?.id !== bindingId
+    )
+      throw new Error("网页授权已失效，请重新授权")
+    const data = await executeTool(run, id, method, args)
+    if (native === port) port.postMessage({ type: "tool-result", id, data })
+  } catch (error) {
+    if (native === port)
+      port.postMessage({ type: "tool-result", id, error: error.message })
+  }
+}
+
+async function executeTool(run, id, method, args) {
+  const pages = Object.values(await chrome.storage.session.get(null)).filter(
+    (page) =>
+      page?.hostname === run.page.hostname &&
+      page.windowId === run.page.windowId
+  )
+  const targetId =
+    args.tabId ||
+    (pages.some((item) => item.id === run.targetId)
+      ? run.targetId
+      : run.page.id)
+  const page = pages.find((item) => item.id === targetId)
+  if (!page) throw new Error("当前站点没有这个已授权的标签页")
+  const requireGrant = async () => {
+    if (
+      run.cancel.signal.aborted ||
+      (await binding(page.tabId))?.id !== page.id
+    )
+      throw new Error("网页授权已撤销或任务已停止")
+  }
+  if (method === "list_tabs")
+    return {
+      targetTabId: targetId,
+      contextTabId: run.page.id,
+      activeTabId: run.page.id,
+      tabs: pages.map((item) => ({
+        tabId: item.id,
+        title: item.title,
+        url: item.url,
+        scope: "window"
+      }))
+    }
+  if (method === "switch_tab") {
+    run.targetId = page.id
+    return { targetTabId: page.id, url: page.url }
+  }
+  if (method === "wait_for_page") {
+    const end = Date.now() + (args.timeoutMs || 15000)
+    while (Date.now() < end) {
+      await requireGrant()
+      if (await invokePage(page, method, args))
+        return { ready: true, url: page.url }
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    return { ready: false, url: page.url }
+  }
+  const tabMethods = ["open_tab", "close_tab", "navigate_page", "capture_page"]
+  const needsConfirmation =
+    tabMethods.includes(method) ||
+    [
+      "click_element",
+      "fill_element",
+      "select_option",
+      "press_key",
+      "drag_element"
+    ].includes(method)
+  let url
+  let info
+  if (
+    method === "open_tab" ||
+    (method === "navigate_page" && args.mode === "url")
+  ) {
+    const destination = new URL(args.url)
+    if (
+      !["http:", "https:"].includes(destination.protocol) ||
+      destination.username ||
+      destination.password
+    )
+      throw new Error("只允许打开普通 HTTP 或 HTTPS 页面")
+    url = destination.href
+  }
+  if (needsConfirmation) {
+    info = tabMethods.includes(method)
+      ? { label: url || page.title || page.hostname }
+      : await invokePage(page, method, { ...args, confirmed: false })
+    const approved = await askApproval(run, id, page, method, info, args)
+    if (!approved) throw new Error("用户取消了本次网页操作")
+  }
+  await requireGrant()
+  if (method === "open_tab") {
+    await chrome.tabs.create({ url, active: false, windowId: page.windowId })
+    return { opened: true, needsAuthorization: true, url }
+  }
+  if (method === "close_tab") {
+    await chrome.tabs.remove(page.tabId)
+    if (run.targetId === page.id) run.targetId = null
+    return { closed: true, tabId: page.id }
+  }
+  if (method === "navigate_page") {
+    if (args.mode === "url") await chrome.tabs.update(page.tabId, { url })
+    else if (args.mode === "back") await chrome.tabs.goBack(page.tabId)
+    else if (args.mode === "forward") await chrome.tabs.goForward(page.tabId)
+    else if (args.mode === "reload") await chrome.tabs.reload(page.tabId)
+    else throw new Error("不支持此导航方式")
+    return { navigationStarted: true, needsAuthorization: true }
+  }
+  if (method === "capture_page") {
+    const [active] = await chrome.tabs.query({
+      windowId: page.windowId,
+      active: true
+    })
+    if (active?.id !== page.tabId) throw new Error("请切到待截图的页面后重试")
+    const dataUrl = await chrome.tabs.captureVisibleTab(page.windowId, {
+      format: "jpeg",
+      quality: 58
+    })
+    const [after] = await chrome.tabs.query({
+      windowId: page.windowId,
+      active: true
+    })
+    await requireGrant()
+    if (after?.id !== page.tabId) throw new Error("截图期间标签页已切换")
+    const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob())
+    const scale = Math.min(1, 850 / Math.max(bitmap.width, bitmap.height))
+    const canvas = new OffscreenCanvas(
+      Math.max(1, Math.round(bitmap.width * scale)),
+      Math.max(1, Math.round(bitmap.height * scale))
+    )
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    bitmap.close()
+    const blob = await canvas.convertToBlob({
+      type: "image/jpeg",
+      quality: 0.55
+    })
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    if (bytes.length > 110_000)
+      throw new Error("网页截图过大，请缩小浏览器窗口")
+    let binary = ""
+    for (const byte of bytes) binary += String.fromCharCode(byte)
+    return {
+      tabId: page.id,
+      url: page.url,
+      width: canvas.width,
+      height: canvas.height,
+      mediaType: "image/jpeg",
+      data: btoa(binary)
+    }
+  }
+  const finalArgs = { ...args, confirmed: needsConfirmation }
+  if (info?.ref)
+    finalArgs[method === "drag_element" ? "from" : "target"] = { ref: info.ref }
+  if (info?.toRef) finalArgs.to = { ref: info.toRef }
+  const data = await invokePage(page, method, finalArgs)
+  return { ...data, tabId: page.id }
+}
+
+async function askApproval(run, id, page, method, info, args) {
+  let abort
+  try {
+    return await new Promise((resolve) => {
+      abort = () => resolve(false)
+      run.cancel.signal.addEventListener("abort", abort, { once: true })
+      approvals.set(id, {
+        panel: run.panel,
+        bindingId: page.id,
+        resolve: resolve
+      })
+      if (run.cancel.signal.aborted) return abort()
+      send(run.panel, {
+        type: "approval",
+        id,
+        method,
+        info,
+        url: page.url,
+        text: args.text ?? args.key ?? args.values?.join("、") ?? info.to
+      })
+    })
+  } finally {
+    run.cancel.signal.removeEventListener("abort", abort)
+    approvals.delete(id)
+    send(run.panel, { type: "approval-end", id })
+  }
+}
+
+chrome.runtime.onInstalled.addListener(connect)
+chrome.runtime.onStartup.addListener(connect)
+chrome.runtime.onConnect.addListener((panel) => {
+  if (
+    panel.name !== "browser-guide" ||
+    panel.sender?.url !== chrome.runtime.getURL("panel.html")
+  )
+    return
+  panels.add(panel)
+  panel.onDisconnect.addListener(() => {
+    panels.delete(panel)
+    for (const [id, run] of requests) {
+      if (run.panel !== panel || run.method !== "send") continue
+      run.cancel.abort()
+      if (native) requestNative("cancel", { runId: id })
+    }
+    const pick = picks.get(panel)
+    if (pick) void invokePage(pick, "cancel_pick").catch(() => {})
+    picks.delete(panel)
+  })
+  panel.onMessage.addListener((message) => {
+    void handlePanel(panel, message).catch((error) => {
+      send(panel, { type: "response", id: message.id, error: error.message })
+    })
+  })
+  if (ready) requestNative("catalog")
+  else connect()
+})
+
+async function handlePanel(panel, { id, method, params = {} }) {
+  const respond = (data) => send(panel, { type: "response", id, data })
+  if (method === "approve") {
+    const approval = approvals.get(params.id)
+    if (approval?.panel === panel) approval.resolve(params.approved === true)
+    return respond({})
+  }
+  if (method === "cancel") {
+    const run = requests.get(params.runId)
+    if (run?.panel === panel && run.method === "send") {
+      run.cancel.abort()
+      if (native) requestNative("cancel", { runId: params.runId })
+    }
+    return respond({})
+  }
+  if (method === "cancel-pick") {
+    const pick = picks.get(panel)
+    if (pick) await invokePage(pick, "cancel_pick")
+    return respond({})
+  }
+  const [tab] = await chrome.tabs.query({
+    windowId: params.windowId,
+    active: true
+  })
+  const page = tab ? await binding(tab.id) : null
+  if (method === "scope") return respond({ page, tabId: tab?.id })
+  if (!page || page.id !== params.bindingId)
+    throw new Error("请先在当前网页点击扩展图标授权")
+  if (method === "revoke") {
+    await revoke(page.tabId)
+    return respond({})
+  }
+  if (method === "pick") {
+    picks.set(panel, page)
+    try {
+      return respond(await invokePage(page, "pick"))
+    } finally {
+      picks.delete(panel)
+    }
+  }
+  if (!["threads", "messages", "send", "delete-thread"].includes(method))
+    throw new Error("未知侧栏操作")
+  // 域名和文档绑定只从扩展授权记录取值。
+  requestNative(
+    method,
+    { ...params, origin: page.origin, bindingId: page.id },
+    panel,
+    id,
+    page
+  )
+}

@@ -13,6 +13,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 mod tools;
+pub(crate) mod browser;
 mod skill_library;
 mod workspace;
 pub(crate) mod images;
@@ -49,6 +50,7 @@ pub(super) struct EditorRequest {
 
 #[derive(Clone)]
 pub struct AssistantService {
+    browser_profile: bool,
     runtime: Arc<Mutex<Option<AssistantRuntime>>>,
     state: Arc<Mutex<Value>>,
     active: Arc<Mutex<Option<(String, CancellationToken)>>>,
@@ -61,6 +63,7 @@ pub struct AssistantService {
 impl Default for AssistantService {
     fn default() -> Self {
         Self {
+            browser_profile: false,
             runtime: Default::default(),
             state: Arc::new(Mutex::new(json!({
                 "status": "idle", "runId": "", "threadId": "", "message": "",
@@ -207,6 +210,9 @@ impl AssistantService {
                         }
                     }
                     match message["type"].as_str() {
+                        Some("event") if service.browser_profile => {
+                            handle.state::<browser::BrowserGuide>().publish(&message["event"]).await;
+                        }
                         Some("event") => service.publish(&handle, message["event"].clone()).await,
                         Some("tool") => {
                             let service = service.clone();
@@ -214,7 +220,11 @@ impl AssistantService {
                             let writer = writer.clone();
                             tauri::async_runtime::spawn(async move {
                                 let id = message["id"].clone();
-                                let result = tools::execute(&service, &app, &message).await;
+                                let result = if service.browser_profile {
+                                    app.state::<browser::BrowserGuide>().execute(&message).await
+                                } else {
+                                    tools::execute(&service, &app, &message).await
+                                };
                                 let response = match result {
                                     Ok(result) => json!({"type": "tool-result", "id": id, "result": result}),
                                     Err(error) => json!({"type": "tool-result", "id": id, "error": error.to_string()}),
@@ -240,8 +250,11 @@ impl AssistantService {
             let next = AssistantRuntime {
                 child, input, pending, storage_dir: context.paths.storage_dir.clone(),
             };
+            let profile = if self.browser_profile { "browser" } else { "desktop" };
+            let directory = if self.browser_profile { "browser-assistant" } else { "assistant" };
             let initialized = request_on(&next.input, &next.pending, "initialize", json!({
-                "storageDir": PathBuf::from(&context.paths.storage_dir).join("assistant")
+                "storageDir": PathBuf::from(&context.paths.storage_dir).join(directory),
+                "profile": profile
             })).await;
             if let Err(error) = initialized {
                 return Err(error);

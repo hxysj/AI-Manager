@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>网页向导</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <div>
+        <h1>网页向导</h1>
+        <span id="connection" class="connection" role="status"
+          >正在连接 AI-Manager</span
+        >
+      </div>
+      <button id="revoke" type="button" hidden>撤销授权</button>
+    </header>
+    <section class="site" aria-label="当前网页">
+      <div class="site-copy">
+        <div id="hostname">未授权网页</div>
+        <div id="page-title" class="subtle">请在目标页点击扩展图标</div>
+      </div>
+      <button id="pick" type="button" disabled>点选元素</button>
+    </section>
+    <section class="controls" aria-label="问答设置">
+      <label>服务商<select id="provider" disabled></select></label>
+      <label>模型<select id="model" disabled></select></label>
+      <label
+        >Skill
+        <select id="skill">
+          <option value="web-research">网页阅读与资料整理</option>
+          <option value="browser-automation">网页操作与表单处理</option>
+        </select>
+      </label>
+      <label
+        >站点会话
+        <div class="thread-control">
+          <select id="threads" disabled aria-label="站点会话">
+            <option value="">新会话</option>
+          </select>
+          <button id="new-thread" type="button" disabled title="新建会话">
+            ＋
+          </button>
+          <button
+            id="delete-thread"
+            type="button"
+            disabled
+            title="删除当前会话"
+          >
+            删除
+          </button>
+        </div>
+      </label>
+    </section>
+    <main id="chat" class="chat" aria-label="对话记录">
+      <button id="older" type="button" hidden>加载更早的消息</button>
+      <div id="messages"></div>
+    </main>
+    <section
+      id="approval"
+      class="approval"
+      aria-label="确认页面操作"
+      hidden
+    ></section>
+    <form id="compose" class="compose">
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="elements" class="elements" aria-label="已点选元素"></div>
+      <label class="sr-only" for="prompt">你的问题</label>
+      <textarea
+        id="prompt"
+        rows="3"
+        maxlength="12000"
+        placeholder="问问这页内容，或先点选要问的元素"
+        required
+      ></textarea>
+      <div class="compose-actions">
+        <span id="progress" class="subtle" role="status"></span>
+        <button id="stop" type="button" hidden>停止</button>
+        <button id="submit" class="primary" type="submit" disabled>发送</button>
+      </div>
+    </form>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

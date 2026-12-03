@@ -36,7 +36,9 @@
       "../src/assets/ai-manager-logo.png": "assets/ai-manager-logo.png",
       "../build/icon.png": "assets/icon.png",
       "node/translation-agent.cjs": "node/translation-agent.cjs",
-      "node/assistant": "node/assistant"
+      "node/assistant": "node/assistant",
+      "node/browser-guide-install.mjs": "node/browser-guide-install.mjs",
+      "../browser-extension": "browser-extension"
     },
     "windows": {
       "nsis": {
