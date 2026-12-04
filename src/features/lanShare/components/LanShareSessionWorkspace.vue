@@ -132,9 +132,11 @@
       :current-session="currentSession"
       :service="service"
       :state-version="stateVersion"
+      :saved-file-paths="savedFilePaths"
       @refresh-state="$emit('refresh-state')"
       @preview-file="$emit('preview-file', $event)"
       @download-file="$emit('download-file', $event)"
+      @locate-file="$emit('locate-file', $event)"
     />
 
     <!-- 历史会话抽屉 -->
@@ -209,9 +211,11 @@
         :can-manage-files="Boolean(currentSessionId)"
         :service-running="service.running"
         :state-version="stateVersion"
+        :saved-file-paths="savedFilePaths"
         @refresh-state="$emit('refresh-state')"
         @preview-file="$emit('preview-file', $event)"
         @download-file="$emit('download-file', $event)"
+        @locate-file="$emit('locate-file', $event)"
       />
     </el-drawer>
 
@@ -341,6 +345,7 @@ const props = defineProps({
   currentSession: { type: Object, default: null },
   currentSessionId: { type: String, default: "" },
   service: { type: Object, default: () => ({}) },
+  savedFilePaths: { type: Object, default: () => ({}) },
   stateVersion: { type: Number, default: 0 }
 })
 
@@ -357,6 +362,7 @@ const emit = defineEmits([
   "refresh-state",
   "preview-file",
   "download-file",
+  "locate-file",
   "copy-text"
 ])
 

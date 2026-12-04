@@ -88,10 +88,20 @@
         </div>
         <div class="lan-share-files-row-actions">
           <button
+            v-if="savedFilePaths[file.id]"
             class="lan-share-files-icon-button"
             type="button"
-            title="下载文件"
-            aria-label="下载文件"
+            title="打开所在目录"
+            aria-label="定位已保存的文件"
+            @click="emit('locate-file', savedFilePaths[file.id])"
+          >
+            <FolderOpen :size="14" />
+          </button>
+          <button
+            class="lan-share-files-icon-button"
+            type="button"
+            :title="savedFilePaths[file.id] ? '另存为' : '下载文件'"
+            :aria-label="savedFilePaths[file.id] ? '另存为' : '下载文件'"
             :disabled="!file.enabled"
             @click="emit('download-file', file)"
           >
@@ -131,6 +141,7 @@ import {
   Download,
   Eye,
   FileText,
+  FolderOpen,
   Plus,
   RefreshCw,
   Trash2
@@ -152,13 +163,19 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
+  savedFilePaths: { type: Object, default: () => ({}) },
   stateVersion: {
     type: Number,
     default: 0
   }
 })
 
-const emit = defineEmits(["refresh-state", "preview-file", "download-file"])
+const emit = defineEmits([
+  "refresh-state",
+  "preview-file",
+  "download-file",
+  "locate-file"
+])
 
 const files = ref([])
 const selectedFileIds = ref([])

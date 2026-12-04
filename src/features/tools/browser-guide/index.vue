@@ -1,194 +1,389 @@
 <template>
-  <section class="browser-guide">
-    <header class="service-bar">
-      <div class="service-info">
-        <img :src="simoAvatarUrl" alt="" width="28" height="28" />
-        <div>
-          <h2>SIMO</h2>
-          <p role="status">{{ serviceStatus }}</p>
-        </div>
-      </div>
-      <el-button
-        v-if="status.available"
-        size="small"
-        :loading="working === 'service'"
-        @click="toggleService"
+  <section class="browser-guide" aria-label="SIMO 浏览器助手管理">
+    <div v-if="failure" class="error-banner" role="alert">
+      <AlertCircle :size="16" aria-hidden="true" />
+      <p class="error-text">{{ failure }}</p>
+      <button
+        class="dismiss-error"
+        type="button"
+        aria-label="关闭错误提示"
+        @click="failure = ''"
       >
-        {{ status.enabled ? "停止服务" : "启动服务" }}
-      </el-button>
-    </header>
+        <X :size="15" aria-hidden="true" />
+      </button>
+    </div>
 
-    <p v-if="failure" class="error-copy" role="alert">{{ failure }}</p>
-    <section v-if="status.available" class="chrome-profiles">
-      <h2>Chrome 配置</h2>
-      <ul v-if="profiles.length" class="profile-list">
-        <li v-for="profile in profiles" :key="profile.id" class="profile-row">
-          <Globe :size="16" aria-hidden="true" />
-          <span class="profile-name" :title="profile.name">{{
-            profile.name
-          }}</span>
-          <span
-            class="profile-status"
-            :class="{ connected: profile.connected }"
+    <div class="guide-workspace">
+      <section
+        v-if="status.available || !loaded"
+        class="guide-card chrome-profiles"
+      >
+        <header class="card-heading">
+          <div class="heading-title">
+            <Chrome :size="17" class="chrome-icon" aria-hidden="true" />
+            <h2 class="card-title">Chrome 配置</h2>
+          </div>
+          <span class="count-badge">{{ profiles.length }} 个配置</span>
+        </header>
+        <p v-if="loaded && !status.enabled" class="service-stopped">
+          <Info :size="14" aria-hidden="true" />
+          连接配置时会自动启动服务
+        </p>
+        <ul v-if="profiles.length" class="profile-list">
+          <li
+            v-for="(profile, index) in profiles"
+            :key="profile.id"
+            class="profile-row"
           >
-            {{
-              profile.connected
-                ? "已安装 · 已连接"
-                : profile.installed === true
-                  ? "已安装 · 未连接"
+            <span
+              class="profile-avatar"
+              :class="'avatar-tone-' + (index % 3)"
+              aria-hidden="true"
+            >
+              {{ Array.from(profile.name || profile.id)[0]?.toUpperCase() }}
+            </span>
+            <div class="profile-main">
+              <span class="profile-name" :title="profile.name">{{
+                profile.name
+              }}</span>
+              <span
+                class="profile-status"
+                :class="{
+                  connected: profile.connected,
+                  pending: working === profile.id
+                }"
+              >
+                <span v-if="profile.connected" class="profile-dot" />
+                {{ profileStatus(profile) }}
+              </span>
+            </div>
+            <span
+              v-if="profile.connected"
+              class="profile-connected"
+              title="此配置已连接"
+            >
+              <Check :size="17" aria-hidden="true" />
+            </span>
+            <el-button
+              v-else
+              size="small"
+              class="profile-action"
+              :loading="working === profile.id"
+              :disabled="Boolean(working) && working !== profile.id"
+              :type="profile.installed === false ? 'primary' : 'default'"
+              @click="connectProfile(profile)"
+            >
+              <Download
+                v-if="profile.installed === false && working !== profile.id"
+                :size="13"
+                aria-hidden="true"
+              />
+              <Link2
+                v-else-if="working !== profile.id"
+                :size="13"
+                aria-hidden="true"
+              />
+              {{
+                working === profile.id
+                  ? profile.installed === false
+                    ? "安装中"
+                    : "连接中"
                   : profile.installed === false
-                    ? "未安装"
-                    : "安装状态待确认"
-            }}
-          </span>
-          <el-button
-            v-if="!profile.connected"
-            size="small"
-            :loading="working === profile.id"
-            :disabled="Boolean(working) && working !== profile.id"
-            :type="profile.installed === false ? 'primary' : 'default'"
-            @click="connectProfile(profile)"
-          >
-            {{ profile.installed === false ? "安装扩展" : "连接" }}
-          </el-button>
-        </li>
-      </ul>
-      <p v-else-if="loaded" class="empty-copy">没有找到 Chrome 配置。</p>
-    </section>
+                    ? "安装扩展"
+                    : "连接"
+              }}
+            </el-button>
+          </li>
+        </ul>
+        <p v-else class="profiles-empty">
+          {{ loaded ? "没有找到 Chrome 配置。" : "正在读取 Chrome 配置…" }}
+        </p>
+      </section>
 
-    <section class="history-section">
-      <header class="history-heading">
-        <h2>网站会话</h2>
-        <input
-          v-model.trim="query"
-          class="search-field"
-          type="search"
-          aria-label="搜索网站或会话"
-          placeholder="搜索网站或会话"
-        />
-      </header>
-      <div class="history-workspace">
-        <nav class="site-list" aria-label="网站分组">
-          <button
-            v-for="site in sites"
-            :key="site.hostname"
-            class="site-row"
-            :class="{ selected: site.hostname === currentSite?.hostname }"
-            :aria-pressed="site.hostname === currentSite?.hostname"
-            type="button"
-            @click="selectSite(site)"
-          >
-            <Globe :size="15" aria-hidden="true" />
-            <span :title="site.hostname">{{ site.hostname }}</span>
-            <small>{{ site.threads.length }}</small>
-          </button>
-          <p v-if="!sites.length" class="empty-copy">
-            {{
-              historyLoading
-                ? "正在加载会话…"
-                : query
-                  ? "当前列表没有匹配的会话。"
-                  : "暂无网站会话。"
-            }}
-          </p>
-          <el-button
-            v-if="hasOlderSites"
-            size="small"
-            text
-            :loading="historyLoading"
-            @click="loadHistory(true)"
-          >
-            加载更多会话
-          </el-button>
-        </nav>
+      <section class="guide-card history-section" aria-label="网站会话">
+        <header class="history-heading">
+          <div class="heading-title">
+            <span class="history-heading-icon"
+              ><MessageSquare :size="17" aria-hidden="true"
+            /></span>
+            <h2 class="card-title">网站会话</h2>
+            <span class="count-badge accent"
+              >{{ threads.length }}{{ hasOlderSites ? "+" : "" }}</span
+            >
+          </div>
+          <div class="search-control">
+            <Search :size="15" class="search-icon" aria-hidden="true" />
+            <input
+              v-model.trim="query"
+              class="search-field"
+              type="search"
+              aria-label="搜索网站或会话"
+              placeholder="搜索网站或会话…"
+            />
+            <button
+              v-if="query"
+              class="clear-search"
+              type="button"
+              aria-label="清除搜索"
+              @click="query = ''"
+            >
+              <X :size="14" aria-hidden="true" />
+            </button>
+          </div>
+        </header>
 
-        <div class="site-history">
-          <template v-if="currentSite">
-            <h3>{{ currentSite.hostname }}</h3>
-            <ul class="thread-list">
-              <li v-for="thread in currentSite.threads" :key="thread.id">
-                <button
-                  class="thread-row"
+        <div class="history-workspace">
+          <nav class="site-list" aria-label="网站分组">
+            <button
+              class="site-row"
+              :class="{ selected: !hostname }"
+              :aria-pressed="!hostname"
+              type="button"
+              @click="selectSite('')"
+            >
+              <Layers :size="16" aria-hidden="true" />
+              <span class="site-name">全部网站</span>
+              <span class="site-count"
+                >{{ threads.length }}{{ hasOlderSites ? "+" : "" }}</span
+              >
+            </button>
+            <button
+              v-for="site in sites"
+              :key="site.hostname"
+              class="site-row"
+              :class="{ selected: site.hostname === hostname }"
+              :aria-pressed="site.hostname === hostname"
+              type="button"
+              @click="selectSite(site.hostname)"
+            >
+              <Terminal
+                v-if="
+                  site.hostname === 'localhost' || site.hostname === '127.0.0.1'
+                "
+                :size="16"
+                aria-hidden="true"
+              />
+              <Globe v-else :size="16" aria-hidden="true" />
+              <span class="site-name" :title="site.hostname">{{
+                site.hostname
+              }}</span>
+              <span class="site-count">{{ site.threads.length }}</span>
+            </button>
+          </nav>
+
+          <div class="site-history">
+            <header class="site-history-heading">
+              <div class="site-heading-title">
+                <Globe v-if="hostname" :size="15" aria-hidden="true" />
+                <Layers v-else :size="15" aria-hidden="true" />
+                <h3 class="site-heading-name" :title="hostname || '全部网站'">
+                  {{ hostname || "全部网站" }}
+                </h3>
+              </div>
+              <span class="site-history-count"
+                >{{ visibleThreads.length }} 条会话 · 最近活跃</span
+              >
+            </header>
+            <div class="thread-scroll">
+              <div v-if="historyFailure" class="history-error" role="alert">
+                <AlertCircle :size="16" aria-hidden="true" />
+                <p class="error-text">{{ historyFailure }}</p>
+                <el-button
+                  size="small"
+                  text
+                  :loading="historyLoading"
+                  @click="loadHistory()"
+                  >重试</el-button
+                >
+              </div>
+              <div
+                v-if="!visibleThreads.length"
+                class="history-empty"
+                role="status"
+              >
+                <span class="empty-icon">
+                  <LoaderCircle
+                    v-if="historyLoading"
+                    :size="24"
+                    class="spinning"
+                    aria-hidden="true"
+                  />
+                  <Search v-else-if="query" :size="24" aria-hidden="true" />
+                  <MessageSquare v-else :size="24" aria-hidden="true" />
+                </span>
+                <p class="empty-title">
+                  {{
+                    historyLoading
+                      ? "正在加载会话…"
+                      : query
+                        ? "没有找到匹配的会话"
+                        : "这里会留下你的网页探索记录"
+                  }}
+                </p>
+                <p class="empty-description">
+                  {{
+                    query
+                      ? "试试其他关键词，或清除搜索条件。"
+                      : "在 Chrome 侧栏与 SIMO 对话后，可在这里按网站回顾。"
+                  }}
+                </p>
+                <el-button v-if="query" size="small" @click="query = ''"
+                  >清除搜索</el-button
+                >
+              </div>
+              <ul v-else class="thread-list">
+                <li
+                  v-for="thread in visibleThreads"
+                  :key="thread.id"
+                  class="thread-card"
                   :class="{ selected: thread.id === currentThreadId }"
-                  :aria-expanded="thread.id === currentThreadId"
-                  type="button"
-                  @click="selectThread(thread.id)"
                 >
-                  <span class="thread-title">{{
-                    thread.title || "新对话"
-                  }}</span>
-                  <small v-if="thread.metadata?.profileId">{{
-                    profileName(thread.metadata.profileId)
-                  }}</small>
-                  <time :datetime="thread.updatedAt">{{
-                    formatDate(thread.updatedAt)
-                  }}</time>
-                </button>
-                <div
-                  v-if="thread.id === currentThreadId"
-                  class="thread-preview"
-                >
-                  <el-button
-                    v-if="hasOlderMessages"
-                    size="small"
-                    text
-                    :loading="messageLoading"
-                    @click="loadMessages(true)"
+                  <button
+                    class="thread-row"
+                    :aria-expanded="thread.id === currentThreadId"
+                    :aria-controls="'simo-thread-' + thread.id"
+                    type="button"
+                    @click="selectThread(thread.id)"
                   >
-                    查看更早的消息
-                  </el-button>
-                  <p v-if="messageFailure" class="error-copy" role="alert">
-                    {{ messageFailure }}
-                  </p>
-                  <p
-                    v-else-if="messageLoading && !messages.length"
-                    class="empty-copy"
+                    <span class="thread-main">
+                      <span class="thread-title">{{
+                        thread.title || "新对话"
+                      }}</span>
+                      <span class="thread-meta">
+                        <span v-if="!hostname" class="thread-domain"
+                          ><Globe :size="12" aria-hidden="true" />{{
+                            thread.metadata?.hostname
+                          }}</span
+                        >
+                        <span
+                          v-if="thread.metadata?.profileId"
+                          class="thread-profile"
+                          ><Chrome :size="12" aria-hidden="true" />{{
+                            profileName(thread.metadata.profileId)
+                          }}</span
+                        >
+                        <time
+                          class="thread-time"
+                          :datetime="thread.updatedAt"
+                          >{{ formatDate(thread.updatedAt) }}</time
+                        >
+                      </span>
+                    </span>
+                    <span class="thread-toggle"
+                      >{{ thread.id === currentThreadId ? "收起" : "详情"
+                      }}<ChevronDown
+                        :size="14"
+                        class="thread-chevron"
+                        aria-hidden="true"
+                    /></span>
+                  </button>
+                  <div
+                    v-if="thread.id === currentThreadId"
+                    :id="'simo-thread-' + thread.id"
+                    class="thread-preview"
                   >
-                    正在加载消息…
-                  </p>
-                  <p v-else-if="!messages.length" class="empty-copy">
-                    暂无消息。
-                  </p>
-                  <article
-                    v-for="(message, index) in messages"
-                    :key="message.id || index"
-                    class="conversation-message"
-                  >
-                    <small>{{ message.role === "user" ? "你" : "SIMO" }}</small>
-                    <MarkdownContent
-                      v-if="message.role === 'assistant' && message.text"
-                      :text="message.text"
-                    />
-                    <p v-else-if="message.text">{{ message.text }}</p>
-                    <span v-if="message.images"
-                      >{{ message.images }} 张图片附件</span
+                    <el-button
+                      v-if="hasOlderMessages"
+                      size="small"
+                      text
+                      :loading="messageLoading"
+                      @click="loadMessages(true)"
+                      >查看更早的消息</el-button
                     >
-                  </article>
-                </div>
-              </li>
-            </ul>
-          </template>
-          <p v-else-if="!historyLoading" class="empty-copy">
-            在 Chrome 侧栏发起对话后，会话会显示在这里。
-          </p>
-          <p v-if="historyFailure" class="error-copy" role="alert">
-            {{ historyFailure }}
-          </p>
+                    <p v-if="messageFailure" class="preview-error" role="alert">
+                      {{ messageFailure }}
+                    </p>
+                    <p
+                      v-else-if="messageLoading && !messages.length"
+                      class="preview-notice"
+                    >
+                      <LoaderCircle
+                        :size="15"
+                        class="spinning"
+                        aria-hidden="true"
+                      />正在加载消息…
+                    </p>
+                    <p v-else-if="!messages.length" class="preview-notice">
+                      暂无消息。
+                    </p>
+                    <article
+                      v-for="(message, index) in messages"
+                      :key="message.id || index"
+                      class="conversation-message"
+                      :data-role="message.role"
+                    >
+                      <img
+                        v-if="message.role === 'assistant'"
+                        class="conversation-avatar"
+                        :src="simoAvatarUrl"
+                        alt="SIMO"
+                        width="28"
+                        height="28"
+                      />
+                      <span v-else class="conversation-user">你</span>
+                      <div class="conversation-content">
+                        <MarkdownContent
+                          v-if="message.role === 'assistant' && message.text"
+                          :text="message.text"
+                        />
+                        <p v-else-if="message.text" class="conversation-text">
+                          {{ message.text }}
+                        </p>
+                        <span
+                          v-if="message.images"
+                          class="conversation-attachments"
+                          >{{ message.images }} 张图片附件</span
+                        >
+                      </div>
+                    </article>
+                  </div>
+                </li>
+              </ul>
+            </div>
+            <footer v-if="hasOlderSites" class="history-footer">
+              <span class="history-order"
+                >已加载 {{ threads.length }} 条会话</span
+              >
+              <el-button
+                size="small"
+                text
+                :loading="historyLoading"
+                @click="loadHistory(true)"
+                >加载更多会话</el-button
+              >
+            </footer>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue"
-import { Globe } from "lucide-vue-next"
+import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Chrome,
+  Download,
+  Globe,
+  Info,
+  Layers,
+  Link2,
+  LoaderCircle,
+  MessageSquare,
+  Search,
+  Terminal,
+  X
+} from "lucide-vue-next"
 import simoAvatarUrl from "../../../../browser-extension/simo-avatar.png?url"
 import { ElButton } from "element-plus"
 import "element-plus/es/components/button/style/css"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 import { request } from "@/api/request"
 
+const emit = defineEmits(["status-change"])
 const status = ref({ available: false, connected: false, enabled: false })
 const profiles = ref([])
 const loaded = ref(false)
@@ -205,6 +400,7 @@ const messages = ref([])
 const messageLoading = ref(false)
 const messageFailure = ref("")
 const hasOlderMessages = ref(false)
+const refreshing = ref(false)
 let historyPage = 0
 let messagePage = 0
 let messageRevision = 0
@@ -219,30 +415,54 @@ const serviceStatus = computed(() => {
   return count ? `运行中 · ${count} 个配置已连接` : "运行中 · 等待配置连接"
 })
 
+// 页头复用工具容器，状态和操作仍由 SIMO 页面统一管理。
+watch(
+  [status, profiles, loaded, working, refreshing],
+  () => {
+    emit("status-change", {
+      ...status.value,
+      loaded: loaded.value,
+      working: working.value,
+      refreshing: refreshing.value,
+      label: !loaded.value
+        ? "正在检查"
+        : !status.value.available
+          ? "不可用"
+          : status.value.enabled
+            ? "运行中"
+            : "已停止",
+      description: serviceStatus.value
+    })
+  },
+  { immediate: true }
+)
+
 const sites = computed(() => {
   const groups = new Map()
-  const keyword = query.value.toLowerCase()
   for (const thread of threads.value) {
     const domain = thread.metadata?.hostname
-    if (
-      !domain ||
-      !(
-        domain.toLowerCase().includes(keyword) ||
-        thread.title?.toLowerCase().includes(keyword)
-      )
-    )
-      continue
+    if (!domain) continue
     if (!groups.has(domain))
       groups.set(domain, { hostname: domain, threads: [] })
     groups.get(domain).threads.push(thread)
   }
   return [...groups.values()]
 })
-const currentSite = computed(
-  () =>
-    sites.value.find((site) => site.hostname === hostname.value) ||
-    sites.value[0]
-)
+// 搜索叠加网站筛选，全部网站按最近活跃时间汇总真实会话。
+const visibleThreads = computed(() => {
+  const keyword = query.value.toLowerCase()
+  return threads.value
+    .filter((thread) => {
+      const domain = thread.metadata?.hostname || ""
+      return (
+        (!hostname.value || domain === hostname.value) &&
+        (!keyword ||
+          domain.toLowerCase().includes(keyword) ||
+          thread.title?.toLowerCase().includes(keyword))
+      )
+    })
+    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
+})
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   month: "2-digit",
   day: "2-digit",
@@ -257,6 +477,14 @@ function formatDate(value) {
 
 function profileName(id) {
   return profiles.value.find((profile) => profile.id === id)?.name || id
+}
+
+function profileStatus(profile) {
+  if (working.value === profile.id)
+    return profile.installed === false ? "正在安装扩展…" : "正在连接…"
+  if (profile.connected) return "已连接"
+  if (profile.installed === true) return "已安装 · 未连接"
+  return profile.installed === false ? "未安装" : "安装状态待确认"
 }
 
 async function refresh() {
@@ -287,6 +515,16 @@ async function toggleService() {
     failure.value = error.message || String(error)
   } finally {
     working.value = ""
+  }
+}
+
+async function refreshAll() {
+  if (refreshing.value || working.value) return
+  refreshing.value = true
+  try {
+    await Promise.all([refresh(), loadHistory()])
+  } finally {
+    refreshing.value = false
   }
 }
 
@@ -328,10 +566,12 @@ async function loadHistory(older = false) {
 }
 
 function selectSite(site) {
-  hostname.value = site.hostname
+  hostname.value = site
   currentThreadId.value = ""
   messageRevision++
   messageLoading.value = false
+  messageFailure.value = ""
+  messages.value = []
 }
 
 function selectThread(id) {
@@ -405,234 +645,704 @@ onUnmounted(() => {
   clearInterval(timer)
   window.removeEventListener("focus", refresh)
 })
+
+defineExpose({ refreshAll, toggleService })
 </script>
 
 <style scoped lang="less">
 .browser-guide {
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
+  flex: 1;
   min-width: 0;
-  padding: 14px 18px;
+  min-height: 0;
+  overflow: auto;
+  padding: 22px 24px;
+  background: var(--color-panel-soft);
+  color: var(--color-text);
+  font-size: 14px;
+  container-type: inline-size;
+  scrollbar-color: var(--color-line-strong) transparent;
 
-  h2,
-  h3,
-  p {
-    margin: 0;
-  }
-  h2 {
-    font-size: 14px;
-  }
-  h3 {
-    font-size: 13px;
-    overflow-wrap: anywhere;
-  }
-
-  .service-bar,
-  .chrome-profiles,
-  .history-section {
-    min-width: 0;
-    border: 1px solid var(--el-border-color-light);
-    border-radius: 10px;
-    background: var(--el-bg-color);
-  }
-
-  .service-bar {
+  .error-banner {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 12px 14px;
-
-    .service-info {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-
-      svg {
-        color: var(--el-color-primary);
-      }
-      p {
-        margin-top: 2px;
-        font-size: 12px;
-        color: var(--el-text-color-secondary);
-      }
-    }
-  }
-
-  .chrome-profiles > h2 {
-    padding: 10px 14px;
-  }
-  .profile-list,
-  .thread-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-
-  .profile-list {
-    max-height: 190px;
-    overflow: auto;
-
-    .profile-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-height: 41px;
-      padding: 6px 14px;
-      border-top: 1px solid var(--el-border-color-lighter);
-
-      svg {
-        flex: none;
-        color: var(--el-text-color-secondary);
-      }
-      .profile-name {
-        flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .profile-status {
-        flex: none;
-        font-size: 12px;
-        color: var(--el-text-color-secondary);
-      }
-      .connected {
-        color: var(--el-color-success);
-      }
-    }
-  }
-
-  .history-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--el-border-color-light);
+    max-width: 1240px;
+    margin: 0 auto 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-danger-line);
+    border-radius: 9px;
+    background: var(--color-danger-soft);
+    color: var(--color-danger);
 
-    .search-field {
-      width: min(210px, 55%);
-      padding: 4px 8px;
-      border: 1px solid var(--el-border-color);
-      border-radius: 6px;
-      background: var(--el-bg-color);
-      color: var(--el-text-color-primary);
-    }
-  }
-
-  .history-workspace {
-    display: grid;
-    grid-template-columns: minmax(112px, 28%) minmax(0, 1fr);
-    min-height: 210px;
-
-    .site-list {
-      padding: 6px;
-      border-right: 1px solid var(--el-border-color-light);
-
-      .site-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        width: 100%;
-        padding: 7px 8px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--el-text-color-regular);
-        cursor: pointer;
-
-        svg {
-          flex: none;
-        }
-        span {
-          flex: 1;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-          text-align: left;
-        }
-        small {
-          color: var(--el-text-color-secondary);
-        }
-      }
-    }
-
-    .site-history {
+    .error-text {
+      flex: 1;
       min-width: 0;
-      padding: 10px;
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .dismiss-error {
+      display: grid;
+      flex: none;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+    }
+  }
 
-      .thread-list {
-        margin-top: 7px;
-      }
-      .thread-row {
+  .guide-workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    max-width: 1240px;
+    margin: 0 auto;
+
+    .guide-card {
+      min-width: 0;
+      overflow: hidden;
+      border: 1px solid var(--color-line);
+      border-radius: 12px;
+      background: var(--color-panel);
+      box-shadow: 0 1px 3px #14213a06;
+    }
+    .count-badge {
+      flex: none;
+      padding: 2px 7px;
+      border-radius: 12px;
+      background: var(--color-panel-soft);
+      color: var(--color-text-muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .count-badge.accent {
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+    .heading-title {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 9px;
+    }
+    .card-title {
+      margin: 0;
+      font-size: 14px;
+      white-space: nowrap;
+    }
+
+    .chrome-profiles {
+      flex: none;
+      .card-heading {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
+        justify-content: space-between;
         gap: 8px;
-        width: 100%;
-        padding: 7px 8px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--el-text-color-regular);
-        text-align: left;
-        cursor: pointer;
-
-        .thread-title {
-          flex: 1 1 130px;
-          overflow-wrap: anywhere;
-        }
-        small,
-        time {
+        padding: 15px 17px;
+        border-bottom: 1px solid var(--color-line);
+        .chrome-icon {
           flex: none;
-          font-size: 11px;
-          color: var(--el-text-color-secondary);
+          color: var(--color-primary);
         }
+      }
+      .service-stopped {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        margin: 0;
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--color-warning-line);
+        background: var(--color-warning-soft);
+        color: var(--color-warning);
+        font-size: 12px;
+      }
+      .profile-list {
+        max-height: 230px;
+        overflow: auto;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        .profile-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          min-height: 62px;
+          padding: 10px 18px;
+          border-bottom: 1px solid var(--color-line);
+          &:last-child {
+            border-bottom: 0;
+          }
+          .profile-avatar {
+            display: grid;
+            flex: 0 0 32px;
+            width: 32px;
+            height: 32px;
+            place-items: center;
+            border: 1px solid var(--color-info-line);
+            border-radius: 50%;
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+            font-size: 13px;
+          }
+          .avatar-tone-1 {
+            border-color: var(--color-warning-line);
+            background: var(--color-warning-soft);
+            color: var(--color-warning);
+          }
+          .avatar-tone-2 {
+            border-color: var(--color-success-line);
+            background: var(--color-success-soft);
+            color: var(--color-success);
+          }
+          .profile-main {
+            display: flex;
+            flex: 1;
+            min-width: 0;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 5px;
+            .profile-name {
+              max-width: 100%;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+            .profile-status {
+              display: inline-flex;
+              align-items: center;
+              flex-wrap: wrap;
+              gap: 4px;
+              color: var(--color-text-muted);
+              font-size: 12px;
+              line-height: 1.4;
+              &.connected {
+                color: var(--color-success);
+              }
+              &.pending {
+                color: var(--color-primary);
+              }
+              .profile-dot {
+                width: 5px;
+                height: 5px;
+                border-radius: 50%;
+                background: currentColor;
+              }
+            }
+          }
+          .profile-connected {
+            display: grid;
+            flex: none;
+            width: 26px;
+            height: 26px;
+            place-items: center;
+            border-radius: 50%;
+            background: var(--color-success-soft);
+            color: var(--color-success);
+          }
+          .profile-action {
+            flex: none;
+            height: 29px;
+            padding: 0 9px;
+            border-radius: 7px;
+            font-size: 12px;
+          }
+          .profile-action :deep(.el-button__text),
+          .profile-action :deep(span) {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+          }
+        }
+      }
+      .profiles-empty {
+        margin: 0;
+        padding: 22px 17px;
+        color: var(--color-text-muted);
+        font-size: 13px;
       }
     }
 
-    .site-row:hover,
-    .thread-row:hover,
-    .selected {
-      background: var(--el-color-primary-light-9);
-      color: var(--el-color-primary);
-    }
+    .history-section {
+      display: flex;
+      align-self: stretch;
+      flex: 1;
+      min-height: 300px;
+      flex-direction: column;
 
-    .thread-preview {
-      padding: 6px 8px;
-
-      .conversation-message {
-        margin-bottom: 8px;
-        padding: 7px 9px;
-        border: 1px solid var(--el-border-color-lighter);
-        border-radius: 6px;
-        overflow-wrap: anywhere;
-
-        small {
-          display: block;
-          margin-bottom: 3px;
-          color: var(--el-text-color-secondary);
+      .history-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 66px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--color-line);
+        .history-heading-icon {
+          display: grid;
+          flex: none;
+          width: 28px;
+          height: 28px;
+          place-items: center;
+          border-radius: 8px;
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
         }
-        p {
-          white-space: pre-wrap;
+        .search-control {
+          position: relative;
+          flex: 0 1 240px;
+          min-width: 0;
+          .search-icon {
+            position: absolute;
+            left: 10px;
+            top: 50%;
+            color: var(--color-text-soft);
+            transform: translateY(-50%);
+            pointer-events: none;
+          }
+          .search-field {
+            width: 100%;
+            min-width: 0;
+            height: 33px;
+            padding: 0 29px 0 32px;
+            border: 1px solid var(--color-line);
+            border-radius: 8px;
+            outline: none;
+            background: var(--color-panel-soft);
+            color: var(--color-text);
+            font: inherit;
+            font-size: 13px;
+            transition:
+              border-color 0.15s,
+              box-shadow 0.15s;
+          }
+          .search-field::placeholder {
+            color: var(--color-text-soft);
+          }
+          .search-field::-webkit-search-cancel-button {
+            display: none;
+          }
+          .search-field:focus {
+            border-color: var(--color-primary);
+            background: var(--color-panel);
+            box-shadow: 0 0 0 2px var(--color-primary-soft);
+          }
+          .clear-search {
+            position: absolute;
+            top: 50%;
+            right: 5px;
+            display: grid;
+            width: 22px;
+            height: 22px;
+            place-items: center;
+            padding: 0;
+            border: 0;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--color-text-muted);
+            cursor: pointer;
+            transform: translateY(-50%);
+          }
+        }
+      }
+      .history-workspace {
+        display: grid;
+        flex: 1;
+        min-height: 0;
+        grid-template-columns: 210px minmax(0, 1fr);
+        .site-list {
+          display: flex;
+          min-width: 0;
+          min-height: 0;
+          overflow-y: auto;
+          flex-direction: column;
+          gap: 4px;
+          padding: 10px 8px;
+          border-right: 1px solid var(--color-line);
+          background: color-mix(
+            in srgb,
+            var(--color-panel-soft) 55%,
+            var(--color-panel)
+          );
+          .site-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            min-height: 38px;
+            padding: 8px;
+            border: 0;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--color-text-muted);
+            font: inherit;
+            font-size: 12px;
+            text-align: left;
+            cursor: pointer;
+            transition:
+              background 0.15s,
+              color 0.15s;
+            &:hover {
+              background: var(--color-panel-soft);
+              color: var(--color-text);
+            }
+            &.selected {
+              background: var(--color-primary-soft);
+              color: var(--color-primary);
+            }
+            :deep(svg) {
+              flex: none;
+            }
+            .site-name {
+              flex: 1;
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+            .site-count {
+              flex: none;
+              min-width: 20px;
+              padding: 1px 5px;
+              border-radius: 10px;
+              background: var(--color-panel);
+              color: inherit;
+              font-size: 11px;
+              text-align: center;
+              font-variant-numeric: tabular-nums;
+            }
+          }
+        }
+        .site-history {
+          display: flex;
+          min-width: 0;
+          min-height: 0;
+          flex-direction: column;
+          .site-history-heading {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-height: 51px;
+            padding: 13px 18px;
+            border-bottom: 1px solid var(--color-line);
+            .site-heading-title {
+              display: flex;
+              min-width: 0;
+              align-items: center;
+              gap: 7px;
+              color: var(--color-text-muted);
+              .site-heading-name {
+                max-width: 100%;
+                overflow: hidden;
+                margin: 0;
+                color: var(--color-text);
+                font-size: 13px;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+            }
+            .site-history-count {
+              flex: none;
+              color: var(--color-text-soft);
+              font-size: 12px;
+            }
+          }
+          .thread-scroll {
+            flex: 1;
+            min-height: 0;
+            padding: 14px;
+            overflow: auto;
+            .history-error {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              margin-bottom: 12px;
+              padding: 8px 10px;
+              border-radius: 7px;
+              background: var(--color-danger-soft);
+              color: var(--color-danger);
+              font-size: 13px;
+            }
+            .history-error .error-text {
+              flex: 1;
+              min-width: 0;
+              margin: 0;
+              overflow-wrap: anywhere;
+            }
+            .history-empty {
+              display: flex;
+              min-height: 300px;
+              flex-direction: column;
+              align-items: center;
+              justify-content: center;
+              gap: 9px;
+              padding: 24px 15px;
+              text-align: center;
+              .empty-icon {
+                display: grid;
+                width: 48px;
+                height: 48px;
+                margin-bottom: 4px;
+                place-items: center;
+                border: 1px solid var(--color-line);
+                border-radius: 12px;
+                background: var(--color-panel-soft);
+                color: var(--color-text-soft);
+              }
+              .empty-title {
+                margin: 0;
+                font-size: 14px;
+              }
+              .empty-description {
+                max-width: 260px;
+                margin: 0 0 4px;
+                color: var(--color-text-soft);
+                font-size: 12px;
+                line-height: 1.75;
+              }
+            }
+            .thread-list {
+              display: grid;
+              gap: 10px;
+              margin: 0;
+              padding: 0;
+              list-style: none;
+              .thread-card {
+                min-width: 0;
+                overflow: hidden;
+                border: 1px solid var(--color-line);
+                border-radius: 10px;
+                transition: border-color 0.15s;
+                &:hover {
+                  border-color: var(--color-line-strong);
+                }
+                &.selected {
+                  border-color: var(--color-info-line);
+                }
+                .thread-row {
+                  display: flex;
+                  align-items: flex-start;
+                  gap: 12px;
+                  width: 100%;
+                  padding: 14px;
+                  border: 0;
+                  background: var(--color-panel);
+                  color: var(--color-text);
+                  font: inherit;
+                  text-align: left;
+                  cursor: pointer;
+                  &:hover {
+                    background: color-mix(
+                      in srgb,
+                      var(--color-panel-soft) 50%,
+                      var(--color-panel)
+                    );
+                  }
+                  .thread-main {
+                    display: flex;
+                    flex: 1;
+                    min-width: 0;
+                    flex-direction: column;
+                    gap: 9px;
+                    .thread-title {
+                      font-size: 14px;
+                      line-height: 1.65;
+                      overflow-wrap: anywhere;
+                    }
+                    .thread-meta {
+                      display: flex;
+                      flex-wrap: wrap;
+                      align-items: center;
+                      gap: 7px 10px;
+                      color: var(--color-text-soft);
+                      font-size: 12px;
+                      line-height: 1.5;
+                      .thread-domain,
+                      .thread-profile {
+                        display: inline-flex;
+                        min-width: 0;
+                        max-width: 100%;
+                        align-items: center;
+                        gap: 4px;
+                        overflow-wrap: anywhere;
+                      }
+                      .thread-profile {
+                        padding: 1px 5px;
+                        border-radius: 5px;
+                        background: var(--color-panel-soft);
+                        color: var(--color-text-muted);
+                      }
+                      .thread-time {
+                        font-variant-numeric: tabular-nums;
+                      }
+                    }
+                  }
+                  .thread-toggle {
+                    display: inline-flex;
+                    flex: none;
+                    align-items: center;
+                    gap: 4px;
+                    margin-top: 3px;
+                    color: var(--color-text-soft);
+                    font-size: 12px;
+                  }
+                  .thread-chevron {
+                    transition: transform 0.18s;
+                  }
+                  &[aria-expanded="true"] .thread-chevron {
+                    transform: rotate(180deg);
+                  }
+                }
+                .thread-preview {
+                  padding: 14px;
+                  border-top: 1px solid var(--color-line);
+                  background: var(--color-panel-soft);
+                  .preview-error {
+                    margin: 0;
+                    color: var(--color-danger);
+                    font-size: 13px;
+                    overflow-wrap: anywhere;
+                  }
+                  .preview-notice {
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                    margin: 0;
+                    color: var(--color-text-muted);
+                    font-size: 13px;
+                  }
+                  .conversation-message {
+                    display: flex;
+                    align-items: flex-start;
+                    gap: 9px;
+                    min-width: 0;
+                    margin-bottom: 15px;
+                    &:last-child {
+                      margin-bottom: 0;
+                    }
+                    .conversation-avatar {
+                      flex: none;
+                      object-fit: contain;
+                    }
+                    .conversation-user {
+                      display: grid;
+                      flex: 0 0 28px;
+                      width: 28px;
+                      height: 28px;
+                      place-items: center;
+                      border: 1px solid var(--color-line);
+                      border-radius: 7px;
+                      background: var(--color-panel);
+                      color: var(--color-text-muted);
+                      font-size: 12px;
+                    }
+                    .conversation-content {
+                      flex: 1;
+                      min-width: 0;
+                      padding-top: 3px;
+                      font-size: 13px;
+                      line-height: 1.75;
+                      overflow-wrap: anywhere;
+                      :deep(.markdown-content) {
+                        font-size: inherit;
+                        line-height: inherit;
+                      }
+                      .conversation-text {
+                        margin: 0;
+                        white-space: pre-wrap;
+                      }
+                      .conversation-attachments {
+                        color: var(--color-text-muted);
+                        font-size: 12px;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          .history-footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-height: 41px;
+            padding: 8px 18px;
+            border-top: 1px solid var(--color-line);
+            color: var(--color-text-soft);
+            font-size: 12px;
+          }
         }
       }
     }
   }
 
-  .error-copy,
-  .empty-copy {
-    padding: 6px 10px;
-    font-size: 12px;
+  .spinning {
+    animation: simo-management-spin 1s linear infinite;
   }
-  .error-copy {
-    color: var(--el-color-danger);
-    overflow-wrap: anywhere;
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
   }
-  .empty-copy {
-    color: var(--el-text-color-secondary);
+}
+
+@container (max-width: 550px) {
+  .browser-guide .guide-workspace {
+    .history-section {
+      .history-heading {
+        padding: 13px 14px;
+        flex-direction: column;
+        align-items: stretch;
+
+        .search-control {
+          flex: none;
+          width: 100%;
+        }
+      }
+      .history-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        .site-list {
+          flex-direction: row;
+          overflow-x: auto;
+          padding: 8px;
+          border-right: 0;
+          border-bottom: 1px solid var(--color-line);
+        }
+        .site-list .site-row {
+          flex: none;
+          width: auto;
+          max-width: 230px;
+        }
+        .site-history .thread-scroll {
+          padding: 10px;
+        }
+      }
+    }
+  }
+}
+@media (max-width: 700px) {
+  .browser-guide {
+    padding: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .browser-guide .spinning {
+    animation: none;
+  }
+}
+@keyframes simo-management-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 </style>

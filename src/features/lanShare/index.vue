@@ -462,6 +462,7 @@
         :current-session-id="currentSessionId"
         :service="state.service"
         :state-version="stateVersion"
+        :saved-file-paths="state.savedFilePaths"
         @select-session="selectSession"
         @delete-session="deleteSession"
         @create-session="createNewSession"
@@ -474,6 +475,7 @@
         @refresh-state="loadState"
         @preview-file="openPreviewDialog"
         @download-file="downloadFile"
+        @locate-file="openSavedFileDirectory"
         @copy-text="copyText"
       />
       <div v-else class="cyber-workspace-empty">
@@ -542,8 +544,10 @@
       :preview-kind="previewDialog.previewKind"
       :text-content="previewDialog.textContent"
       :saving="savingFile"
+      :saved-path="state.savedFilePaths[previewDialog.file?.id]"
       @close="closePreviewDialog"
       @download="downloadFile"
+      @locate="openSavedFileDirectory"
     />
 
     <!-- 文件保存成功提示 -->
@@ -671,7 +675,7 @@
           <button
             class="drop-save-btn drop-save-btn--primary"
             type="button"
-            @click="openSavedFileDirectory"
+            @click="openSavedFileDirectory()"
           >
             <FolderOpen :size="16" />
             <span>打开所在目录</span>
@@ -1075,6 +1079,7 @@ const state = reactive({
   devices: [],
   sessions: [],
   groups: [],
+  savedFilePaths: {},
   native: {
     deviceName: "",
     peers: [],
@@ -1523,6 +1528,7 @@ function applyState(payload) {
   state.sessions = nextState.sessions || []
   state.groups = nextState.groups || []
   state.messages = nextState.messages || []
+  if (nextState.savedFilePaths) state.savedFilePaths = nextState.savedFilePaths
   state.native = nextState.native || state.native
   if (nextState.native?.error) {
     showRightToast(nextState.native.error)
@@ -2019,10 +2025,11 @@ async function downloadFile(file) {
     })
     if (!targetPath) return
     await lanShareApi.saveFile({ fileId: file.id, targetPath })
+    // 保存回包后立即更新附件上的定位入口。
+    state.savedFilePaths = { ...state.savedFilePaths, [file.id]: targetPath }
     savedFile.value = {
       name: file.name,
-      path: targetPath,
-      directory: targetPath.replace(/[\\/][^\\/]*$/, "") || targetPath
+      path: targetPath
     }
   } catch (error) {
     createMessage.error(`保存失败：${error?.message || error}`)
@@ -2060,12 +2067,13 @@ async function copySavedFilePath() {
   }
 }
 
-async function openSavedFileDirectory() {
-  if (!savedFile.value?.directory) return
+async function openSavedFileDirectory(targetPath = savedFile.value?.path) {
+  if (!targetPath) return
   try {
-    await systemApi.openPath({ targetPath: savedFile.value.directory })
+    // 用保存后的完整路径定位文件，包含保存时修改过的文件名。
+    await systemApi.openPath({ targetPath, revealInDirectory: true })
   } catch (error) {
-    createMessage.error(`打开目录失败：${error?.message || error}`)
+    createMessage.error(`定位文件失败：${error?.message || error}`)
   }
 }
 

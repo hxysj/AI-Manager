@@ -42,7 +42,8 @@
       class="tools-view-detail-page"
       :class="{
         'tools-view-notes': activeTool === 'quick-notes',
-        'tools-view-mcp': activeTool === 'web-mcp'
+        'tools-view-mcp': activeTool === 'web-mcp',
+        'tools-view-simo': activeTool === 'browser-guide'
       }"
     >
       <header class="tools-view-detail-head">
@@ -50,10 +51,14 @@
           v-if="!standalone"
           class="tools-view-back"
           type="button"
+          :title="activeTool === 'browser-guide' ? '返回工具中心' : undefined"
+          :aria-label="
+            activeTool === 'browser-guide' ? '返回工具中心' : undefined
+          "
           @click="closeTool"
         >
           <ArrowLeft :size="15" />
-          工具列表
+          <span v-if="activeTool !== 'browser-guide'">工具列表</span>
         </button>
         <div
           v-if="
@@ -87,7 +92,43 @@
         >
           <Layers :size="20" class="tools-view-gateway-badge-icon" />
         </div>
-        <div class="tools-view-detail-title">
+        <nav
+          v-if="activeTool === 'browser-guide'"
+          class="tools-view-simo-title"
+          aria-label="工具导航"
+        >
+          <button
+            v-if="!standalone"
+            class="simo-breadcrumb"
+            type="button"
+            @click="closeTool"
+          >
+            工具中心
+          </button>
+          <span
+            v-if="!standalone"
+            class="simo-breadcrumb-divider"
+            aria-hidden="true"
+            >/</span
+          >
+          <img
+            class="simo-header-avatar"
+            :src="activeToolMeta.iconUrl"
+            alt=""
+            width="24"
+            height="24"
+          />
+          <span class="simo-header-name">SIMO</span>
+          <span
+            class="simo-header-status"
+            :class="{ active: browserStatus.enabled }"
+            :title="browserStatus.description"
+            role="status"
+          >
+            <span class="simo-status-dot" />{{ browserStatus.label }}
+          </span>
+        </nav>
+        <div v-else class="tools-view-detail-title">
           <span data-emphasis class="tools-view-detail-name">{{
             activeToolMeta?.label || "工具"
           }}</span>
@@ -210,6 +251,48 @@
             <RefreshCw :size="15" :class="{ spinning: isGatewayLoading }" />
           </button>
         </div>
+        <div
+          v-if="activeTool === 'browser-guide'"
+          class="tools-view-simo-actions"
+        >
+          <button
+            class="tools-view-icon-btn tools-view-icon-btn--square"
+            type="button"
+            title="刷新配置与会话"
+            aria-label="刷新配置与会话"
+            :disabled="
+              browserStatus.refreshing || Boolean(browserStatus.working)
+            "
+            @click="browserGuideRef?.refreshAll()"
+          >
+            <RefreshCw
+              :size="16"
+              :class="{ spinning: browserStatus.refreshing }"
+            />
+          </button>
+          <button
+            v-if="browserStatus.available"
+            class="simo-service-button"
+            :class="{ start: !browserStatus.enabled }"
+            type="button"
+            :disabled="!browserStatus.loaded || Boolean(browserStatus.working)"
+            @click="browserGuideRef?.toggleService()"
+          >
+            <LoaderCircle
+              v-if="browserStatus.working === 'service'"
+              :size="14"
+              class="spinning"
+              aria-hidden="true"
+            />
+            <Square
+              v-else-if="browserStatus.enabled"
+              :size="12"
+              aria-hidden="true"
+            />
+            <Play v-else :size="13" aria-hidden="true" />
+            {{ browserStatus.enabled ? "停止服务" : "启动服务" }}
+          </button>
+        </div>
         <div v-if="activeTool === 'quick-notes'" class="tools-notes-actions">
           <button
             class="tools-notes-icon"
@@ -303,7 +386,11 @@
         @status-change="gatewayStatus = $event"
       />
       <WebMcp v-else-if="activeTool === 'web-mcp'" />
-      <BrowserGuide v-else-if="activeTool === 'browser-guide'" />
+      <BrowserGuide
+        v-else-if="activeTool === 'browser-guide'"
+        ref="browserGuideRef"
+        @status-change="browserStatus = $event"
+      />
       <CodexPetManager v-else-if="activeTool === 'codex-pets'" />
       <PortMonitor
         v-else-if="activeTool === 'port-monitor'"
@@ -347,14 +434,17 @@ import {
   GitBranchIcon,
   Image as ImageIcon,
   Layers,
+  LoaderCircle,
   Moon,
   PanelsTopLeft,
+  Play,
   RefreshCw,
   ScanLine,
   Search,
   ListFilter,
   MoreHorizontal,
-  Sun
+  Sun,
+  Square
 } from "lucide-vue-next"
 import { getToolItems } from "@/features/tools/constant"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
@@ -453,6 +543,16 @@ const gatewayRef = ref(null)
 // 使用手册由 MCP 模块管理，工具栏只负责打开。
 const webMcpGuide = ref(null)
 const gatewayStatus = ref({ enabled: false, loading: false, busy: false })
+const browserGuideRef = ref(null)
+const browserStatus = ref({
+  available: false,
+  enabled: false,
+  loaded: false,
+  working: "",
+  refreshing: false,
+  label: "正在检查",
+  description: ""
+})
 
 const isGatewayActive = computed(() => {
   return Boolean(
@@ -1253,6 +1353,171 @@ onMounted(() => {
       font: inherit;
       font-size: var(--font-size-sm);
       white-space: nowrap;
+    }
+  }
+}
+
+.tools-view-detail-page.tools-view-simo {
+  gap: 0;
+
+  .tools-view-detail-head {
+    min-height: 58px;
+    gap: 10px;
+    padding: 10px 22px;
+    background: var(--color-panel);
+
+    .tools-view-back {
+      width: 32px;
+      height: 32px;
+      flex: 0 0 32px;
+      padding: 0;
+      color: var(--color-text-muted);
+    }
+
+    .tools-view-simo-title {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      align-items: center;
+      gap: 9px;
+
+      .simo-breadcrumb {
+        flex: none;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--color-text-soft);
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+
+        &:hover {
+          color: var(--color-text);
+        }
+      }
+
+      .simo-breadcrumb-divider {
+        color: var(--color-line-strong);
+        font-size: 14px;
+      }
+
+      .simo-header-avatar {
+        flex: none;
+        object-fit: contain;
+      }
+
+      .simo-header-name {
+        color: var(--color-text);
+        font-size: 15px;
+      }
+
+      .simo-header-status {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 8px;
+        border: 1px solid var(--color-line);
+        border-radius: 20px;
+        background: var(--color-panel-soft);
+        color: var(--color-text-muted);
+        font-size: 12px;
+        line-height: 1.6;
+
+        .simo-status-dot {
+          width: 5px;
+          height: 5px;
+          border-radius: 50%;
+          background: currentColor;
+        }
+
+        &.active {
+          border-color: var(--color-success-line);
+          background: var(--color-success-soft);
+          color: var(--color-success);
+        }
+      }
+    }
+
+    .tools-view-simo-actions {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 8px;
+
+      .simo-service-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: 88px;
+        height: 32px;
+        padding: 0 11px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text-muted);
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        transition:
+          background 0.15s,
+          border-color 0.15s,
+          color 0.15s;
+
+        &:hover:not(:disabled) {
+          border-color: var(--color-danger-line);
+          background: var(--color-danger-soft);
+          color: var(--color-danger);
+        }
+
+        &.start {
+          border-color: var(--color-primary-solid);
+          background: var(--color-primary-solid);
+          color: #fff;
+
+          &:hover:not(:disabled) {
+            filter: brightness(1.08);
+          }
+        }
+
+        &:disabled {
+          opacity: 0.5;
+          cursor: default;
+        }
+      }
+    }
+
+    .tools-view-icon-btn,
+    .tools-view-theme {
+      width: 32px;
+      height: 32px;
+      flex-basis: 32px;
+      border-radius: 8px;
+    }
+  }
+}
+
+@media (max-width: 650px) {
+  .tools-view-detail-page.tools-view-simo .tools-view-detail-head {
+    gap: 7px;
+    padding-inline: 14px;
+
+    .tools-view-simo-title {
+      gap: 6px;
+
+      .simo-breadcrumb,
+      .simo-breadcrumb-divider {
+        display: none;
+      }
+    }
+
+    .tools-view-open-main {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      gap: 0;
+      font-size: 0;
     }
   }
 }

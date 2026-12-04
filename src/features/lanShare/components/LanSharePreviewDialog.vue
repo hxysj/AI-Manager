@@ -173,16 +173,25 @@
               该文件格式（{{
                 file?.mimeType || "未知格式"
               }}）暂无法在线解析。<br />
-              您可以下载到本地后，使用相应的专业程序打开。
+              {{
+                savedPath
+                  ? "可以定位已保存的文件并使用本地程序打开。"
+                  : "您可以下载到本地后，使用相应的专业程序打开。"
+              }}
             </p>
             <button
               class="lan-share-preview-unsupported-btn"
               type="button"
               :disabled="saving"
-              @click="emit('download', file)"
+              @click="
+                savedPath ? emit('locate', savedPath) : emit('download', file)
+              "
             >
-              <Download :size="15" />
-              <span>{{ saving ? "正在保存…" : "立即下载" }}</span>
+              <FolderOpen v-if="savedPath" :size="15" />
+              <Download v-else :size="15" />
+              <span>{{
+                savedPath ? "打开所在目录" : saving ? "正在保存…" : "立即下载"
+              }}</span>
             </button>
           </div>
         </div>
@@ -190,7 +199,9 @@
         <!-- 底部栏 -->
         <footer class="lan-share-preview-actions">
           <div class="lan-share-preview-hint">
-            <span>文件已就绪 · 支持保存到本地任意目录</span>
+            <span :title="savedPath">{{
+              savedPath ? "已保存到本地" : "支持保存到本地任意目录"
+            }}</span>
           </div>
           <div class="lan-share-preview-buttons">
             <button
@@ -201,13 +212,29 @@
               关闭
             </button>
             <button
-              class="lan-share-preview-btn lan-share-preview-btn--primary"
+              class="lan-share-preview-btn"
+              :class="
+                savedPath
+                  ? 'lan-share-preview-btn--cancel'
+                  : 'lan-share-preview-btn--primary'
+              "
               type="button"
               :disabled="saving"
               @click="emit('download', file)"
             >
               <Download :size="15" />
-              <span>{{ saving ? "保存中…" : "下载文件" }}</span>
+              <span>{{
+                saving ? "保存中…" : savedPath ? "另存为" : "下载文件"
+              }}</span>
+            </button>
+            <button
+              v-if="savedPath"
+              class="lan-share-preview-btn lan-share-preview-btn--primary"
+              type="button"
+              @click="emit('locate', savedPath)"
+            >
+              <FolderOpen :size="15" />
+              <span>打开所在目录</span>
             </button>
           </div>
         </footer>
@@ -226,6 +253,7 @@ import {
   FileCode,
   FileText,
   Film,
+  FolderOpen,
   Image,
   Music,
   X
@@ -252,13 +280,14 @@ const props = defineProps({
     type: String,
     default: ""
   },
+  savedPath: { type: String, default: "" },
   saving: {
     type: Boolean,
     default: false
   }
 })
 
-const emit = defineEmits(["close", "download"])
+const emit = defineEmits(["close", "download", "locate"])
 
 const textCopied = ref(false)
 let copyTimer = null

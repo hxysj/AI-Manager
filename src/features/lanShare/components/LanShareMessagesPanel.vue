@@ -197,8 +197,10 @@
                 :files="message.attachments"
                 :service="service"
                 :session-id="currentSessionId"
+                :saved-file-paths="savedFilePaths"
                 @preview="$emit('preview-file', $event)"
                 @download="$emit('download-file', $event)"
+                @locate="$emit('locate-file', $event)"
               />
 
               <!-- 后台正在发送的文件与进度卡片 -->
@@ -591,9 +593,15 @@ const props = defineProps({
   currentSession: { type: Object, default: null },
   chatMode: { type: String, default: "direct" },
   service: { type: Object, default: () => ({}) },
+  savedFilePaths: { type: Object, default: () => ({}) },
   stateVersion: { type: Number, default: 0 }
 })
-const emit = defineEmits(["refresh-state", "preview-file", "download-file"])
+const emit = defineEmits([
+  "refresh-state",
+  "preview-file",
+  "download-file",
+  "locate-file"
+])
 
 const panelRef = ref(null)
 const messageListRef = ref(null)

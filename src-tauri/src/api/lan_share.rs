@@ -186,6 +186,13 @@ pub struct LanShareDownload {
     pub created_at: u64,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LanShareSavedFile {
+    file_id: String,
+    path: String,
+}
+
 impl LanShareServerRegistry {
     pub fn new() -> Self {
         Self {
@@ -506,16 +513,20 @@ pub async fn get_state(
     registry: &LanShareServerRegistry,
     paths: &AppPaths,
 ) -> Result<Value, ManagerError> {
-    let (files, devices, mut sessions, groups, messages) = {
+    let (files, devices, mut sessions, groups, messages, saved_file_paths) = {
         let _storage = registry.storage.lock().await;
         let files = read_array::<LanShareFile>(&paths.lan_share_files.files)?;
         let devices = read_array::<LanShareDevice>(&paths.lan_share_files.devices)?;
         let mut sessions = read_array::<LanShareSession>(&paths.lan_share_files.sessions)?;
         let groups = read_array::<LanShareGroup>(&paths.lan_share_files.groups)?;
         let messages = read_array::<LanShareMessage>(&paths.lan_share_files.messages)?;
+        let saved_file_paths = read_array::<LanShareSavedFile>(&paths.lan_share_files.saved_files)?
+            .into_iter()
+            .map(|record| (record.file_id, record.path))
+            .collect::<HashMap<_, _>>();
 
         fill_session_ips(paths, &devices, &mut sessions).await?;
-        (files, devices, sessions, groups, messages)
+        (files, devices, sessions, groups, messages, saved_file_paths)
     };
     sort_sessions(&mut sessions);
     // 删除设备时默认保留历史会话，但这些历史不应继续占用悬浮窗未读数。
@@ -620,6 +631,7 @@ pub async fn get_state(
         },
         "native": runtime.native.snapshot(),
         "files": files,
+        "savedFilePaths": saved_file_paths,
         "devices": devices,
         "sessions": sessions
             .iter()
@@ -1474,6 +1486,18 @@ pub async fn save_file(
         ));
     }
     tokio::fs::copy(&source_path, &target_path).await?;
+    // 本地另存路径只进入桌面状态，附件的局域网传输数据不包含该路径。
+    {
+        let _storage = registry.storage.lock().await;
+        let record_path = &paths.lan_share_files.saved_files;
+        let mut records = read_array::<LanShareSavedFile>(record_path)?;
+        records.retain(|record| record.file_id != file_id);
+        records.push(LanShareSavedFile {
+            file_id,
+            path: target_path.clone(),
+        });
+        write_json(record_path, &json!(records)).await?;
+    }
     Ok(lan_share_response(json!({ "targetPath": target_path })))
 }
 

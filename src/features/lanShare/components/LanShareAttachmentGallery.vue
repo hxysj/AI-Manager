@@ -66,12 +66,21 @@
             <button
               v-if="expanded || index === 0"
               class="attachment-download"
+              :class="{ 'attachment-locate': savedFilePaths[entry.file.id] }"
               type="button"
-              :aria-label="`下载第 ${entry.position} 张图片`"
-              title="下载图片"
-              @click="$emit('download', entry.file)"
-              ><Download :size="15"
-            /></button>
+              :aria-label="
+                savedFilePaths[entry.file.id]
+                  ? `定位第 ${entry.position} 张图片`
+                  : `下载第 ${entry.position} 张图片`
+              "
+              :title="
+                savedFilePaths[entry.file.id] ? '打开所在目录' : '下载图片'
+              "
+              @click="openAttachment(entry.file)"
+            >
+              <FolderOpen v-if="savedFilePaths[entry.file.id]" :size="15" />
+              <Download v-else :size="15" />
+            </button>
           </div>
         </Transition>
       </div>
@@ -147,10 +156,9 @@
             <FileText v-else :size="24" :stroke-width="1.8" />
           </div>
           <span class="attachment-document-copy">
-            <span
-              class="attachment-document-name"
-              :title="currentFile.name"
-            >{{ currentFile.name }}</span>
+            <span class="attachment-document-name" :title="currentFile.name">{{
+              currentFile.name
+            }}</span>
             <span class="attachment-document-kind">{{
               kind === "image"
                 ? "图片加载失败"
@@ -165,12 +173,17 @@
         </button>
         <button
           class="attachment-download"
+          :class="{ 'attachment-locate': savedFilePaths[currentFile.id] }"
           type="button"
-          title="下载附件"
-          aria-label="下载附件"
-          @click="$emit('download', currentFile)"
-          ><Download :size="15"
-        /></button>
+          :title="savedFilePaths[currentFile.id] ? '打开所在目录' : '下载附件'"
+          :aria-label="
+            savedFilePaths[currentFile.id] ? '定位已保存的附件' : '下载附件'
+          "
+          @click="openAttachment(currentFile)"
+        >
+          <FolderOpen v-if="savedFilePaths[currentFile.id]" :size="15" />
+          <Download v-else :size="15" />
+        </button>
       </div>
       <div v-if="files.length > 1" class="attachment-navigation">
         <button
@@ -207,6 +220,7 @@ import {
   ChevronUp,
   Download,
   FileText,
+  FolderOpen,
   ImageOff,
   Layers
 } from "lucide-vue-next"
@@ -214,11 +228,19 @@ import { fileKind, fileUrl, formatFileSize } from "@/features/lanShare/utils"
 
 const props = defineProps({
   files: { type: Array, default: () => [] },
+  savedFilePaths: { type: Object, default: () => ({}) },
   service: { type: Object, default: () => ({}) },
   sessionId: { type: String, default: "" }
 })
 // 附件和预览窗口统一交给页面调用本地保存流程。
-defineEmits(["preview", "download"])
+const emit = defineEmits(["preview", "download", "locate"])
+
+function openAttachment(file) {
+  const path = props.savedFilePaths[file.id]
+  if (path) emit("locate", path)
+  else emit("download", file)
+}
+
 const activeIndex = ref(0)
 const failed = ref(false)
 const expanded = ref(false)
@@ -392,6 +414,10 @@ function scrollImages(event) {
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.15s ease;
+    &.attachment-locate {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
   .attachment-image-button:focus-visible,
   .attachment-document:focus-visible,

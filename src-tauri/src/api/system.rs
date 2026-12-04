@@ -25,6 +25,8 @@ struct SelectFileFilter {
 #[serde(rename_all = "camelCase")]
 struct OpenPathPayload {
     target_path: Option<String>,
+    #[serde(default)]
+    reveal_in_directory: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -194,9 +196,13 @@ pub fn open_path(app: &AppHandle, payload: Option<Value>) -> Result<Value, Manag
         return Ok(json!(false));
     }
 
-    app.opener()
-        .open_path(target_path, None::<&str>)
-        .map_err(|error| ManagerError::System(error.to_string()))?;
+    let opener = app.opener();
+    let result = if payload.reveal_in_directory {
+        opener.reveal_item_in_dir(target_path)
+    } else {
+        opener.open_path(target_path, None::<&str>)
+    };
+    result.map_err(|error| ManagerError::System(error.to_string()))?;
 
     Ok(json!(true))
 }

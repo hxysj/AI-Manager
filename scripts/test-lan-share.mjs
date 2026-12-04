@@ -143,7 +143,13 @@ const code = transformSync(
 ).code
 new Function("require", "module", "exports", code)(
   (name) => {
-    if (name === "@/api") return { lanShareApi: api, systemApi: {} }
+    if (name === "@/api")
+      return {
+        lanShareApi: api,
+        systemApi: {
+          openPath: async (payload) => calls.push({ openPath: payload })
+        }
+      }
     if (name === "@/utils/message")
       return { createMessage: { success() {}, error() {}, info() {} } }
     if (name === "./utils")
@@ -367,19 +373,24 @@ const anotherGroupDevice = state.groupDevices.find(
 )
 state.toggleGroupDevice(anotherGroupDevice)
 await state.createGroup()
-assert.deepEqual(calls.at(-1).createGroup.deviceIds.sort(), ["candidate", "known"])
-state.state.native.peers.find((device) => device.id === "candidate").remoteDeleted =
-  true
+assert.deepEqual(calls.at(-1).createGroup.deviceIds.sort(), [
+  "candidate",
+  "known"
+])
+state.state.native.peers.find(
+  (device) => device.id === "candidate"
+).remoteDeleted = true
 assert.ok(!state.groupDevices.some((device) => device.id === "candidate"))
 assert.deepEqual(state.selectedGroupDeviceIds, ["known"])
-state.state.native.peers.find((device) => device.id === "candidate").remoteDeleted =
-  false
+state.state.native.peers.find(
+  (device) => device.id === "candidate"
+).remoteDeleted = false
 state.newGroup.deviceIds = ["known"]
 state.toggleGroupDevice(nativeGroupDevice)
 assert.deepEqual(state.newGroup.deviceIds, [])
 state.createGroupOpen = false
 
-// 验证文件保存成功弹框与路径剪贴板交互
+// 保存后定位与复制都使用保存时选定的完整路径。
 let copiedPath = ""
 Object.defineProperty(globalThis.navigator, "clipboard", {
   value: {
@@ -391,13 +402,19 @@ Object.defineProperty(globalThis.navigator, "clipboard", {
 })
 state.savedFile = {
   name: "opencode-dev.zip",
-  path: "D:\\GithubObject\\opencode-dev.zip",
-  directory: "D:\\GithubObject"
+  path: "D:\\GithubObject\\另存 档案.zip"
 }
 assert.equal(state.savedPathCopied, false)
 await state.copySavedFilePath()
 assert.equal(state.savedPathCopied, true)
-assert.equal(copiedPath, "D:\\GithubObject\\opencode-dev.zip")
+assert.equal(copiedPath, "D:\\GithubObject\\另存 档案.zip")
+await state.openSavedFileDirectory()
+assert.deepEqual(calls.at(-1), {
+  openPath: {
+    targetPath: "D:\\GithubObject\\另存 档案.zip",
+    revealInDirectory: true
+  }
+})
 state.savedFile = null
 
 renderer.render(null, root)
@@ -554,7 +571,11 @@ for (const fileName of [
     panel.displayMessages.map((message) => message.id),
     ["before-ip-change", localIpChange.id, remoteIpChange.id, "after-ip-change"]
   )
-  assert.equal(panel.ipChangesByMessageId.size, 0, "系统提示后不再重复推断 IP 变化")
+  assert.equal(
+    panel.ipChangesByMessageId.size,
+    0,
+    "系统提示后不再重复推断 IP 变化"
+  )
   api.listMessages = async () => []
   await panel.loadMessages()
   assert.equal(
@@ -709,7 +730,9 @@ for (const fileName of [
     assert.equal(uploaded[0].name, file.name)
     assert.equal(uploaded[0].uploadId, uploaded[1].uploadId)
     assert.equal(uploaded[1].bytes.length, 7)
-    assert.ok(uploaded.every((chunk) => chunk.bytes.every((byte) => byte === 42)))
+    assert.ok(
+      uploaded.every((chunk) => chunk.bytes.every((byte) => byte === 42))
+    )
     assert.deepEqual(sent.at(-1).attachmentOrder, [
       { id: `uploaded-${uploaded[0].uploadId}` },
       { path: "D:/mixed-file.bin" }
@@ -822,9 +845,12 @@ assert.deepEqual(errorsDuringRuntime, [])
 {
   const nativeCalls = []
   const requestModule = { exports: {} }
-  const requestCode = transformSync(readFileSync("src/api/request.js", "utf8"), {
-    format: "cjs"
-  }).code
+  const requestCode = transformSync(
+    readFileSync("src/api/request.js", "utf8"),
+    {
+      format: "cjs"
+    }
+  ).code
   new Function("require", "module", "exports", requestCode)(
     (name) => {
       if (name === "@tauri-apps/api/core")
@@ -949,7 +975,8 @@ async function openGuestPage({
     Uint8Array,
     crypto: webcrypto,
     location: {
-      search: "?token=guest-token" + (inviteCode ? "&invite=" + inviteCode : ""),
+      search:
+        "?token=guest-token" + (inviteCode ? "&invite=" + inviteCode : ""),
       protocol: "http:",
       host: "192.168.1.1:17631",
       hostname: "192.168.1.1",
@@ -1181,7 +1208,9 @@ assert.equal(
   0
 )
 assert.ok(
-  !guestWithInvite.requests.some((request) => request.path.startsWith("/api/groups")),
+  !guestWithInvite.requests.some((request) =>
+    request.path.startsWith("/api/groups")
+  ),
   "网页端不能加载、加入或退出群聊"
 )
 

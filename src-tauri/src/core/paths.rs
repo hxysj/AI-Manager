@@ -73,6 +73,7 @@ pub struct LanShareFiles {
     pub groups: String,
     pub messages: String,
     pub downloads: String,
+    pub saved_files: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -172,6 +173,7 @@ pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
             groups: path_text(lan_share_dir.join("groups.json")),
             messages: path_text(lan_share_dir.join("messages.json")),
             downloads: path_text(lan_share_dir.join("downloads.json")),
+            saved_files: path_text(lan_share_dir.join("saved-files.json")),
         },
     }
 }
