@@ -67,7 +67,9 @@ async fn dispatch_api(
             .map_err(|error| error.to_string());
     }
     // MCP 配置和短时授权码只经过本地 IPC，避免输入和返回值进入诊断日志。
-    if channel.starts_with("app-log:") || channel.starts_with("web-mcp:") {
+    if channel.starts_with("app-log:") || channel.starts_with("web-mcp:")
+        || channel == "lan-share:input-share"
+    {
         return state
             .dispatch(app, &channel, payload)
             .await

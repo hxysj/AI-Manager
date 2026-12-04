@@ -6,6 +6,7 @@ import {
   GitBranchIcon,
   Image as ImageIcon,
   Images,
+  Keyboard,
   Network,
   PawPrint,
   Plug,
@@ -127,6 +128,14 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       meta: "手动扫描",
       icon: Share2,
       theme: "violet"
+    },
+    {
+      id: "input-share",
+      label: "键鼠共享",
+      summary: "在已配对的 Windows 电脑之间共享键盘和鼠标，从屏幕边缘切换控制。",
+      meta: "局域网 / Windows",
+      icon: Keyboard,
+      theme: "blue"
     }
   ]
 

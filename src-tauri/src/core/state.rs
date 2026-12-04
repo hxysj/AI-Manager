@@ -238,6 +238,7 @@ impl AppState {
                 | "lan-share:retry-message"
                 | "lan-share:add-files"
                 | "lan-share:file-info"
+                | "lan-share:input-share"
         ) {
             let (registry, paths) = {
                 let manager = self.manager.lock().await;
@@ -252,6 +253,7 @@ impl AppState {
                     lan_share::retry_message(app, &registry, &paths, payload).await
                 }
                 "lan-share:file-info" => lan_share::file_info(payload).await,
+                "lan-share:input-share" => lan_share::input_share_action(&registry, &paths, payload).await,
                 _ => {
                     let result = lan_share::add_files(&registry, &paths, payload).await?;
                     lan_share::broadcast_files_changed(&registry).await?;

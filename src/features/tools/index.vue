@@ -368,6 +368,10 @@
         @status-change="gitToolStatus = $event"
       />
       <LanShareView v-else-if="activeTool === 'lan-share'" />
+      <InputShare
+        v-else-if="activeTool === 'input-share'"
+        @open-lan-share="openLanShare"
+      />
       <QuickNotes
         v-else-if="activeTool === 'quick-notes'"
         ref="notesRef"
@@ -447,6 +451,7 @@ import {
   Square
 } from "lucide-vue-next"
 import { getToolItems } from "@/features/tools/constant"
+import { appApi } from "@/api"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
@@ -478,6 +483,9 @@ const WebMcp = defineAsyncComponent(
 )
 const BrowserGuide = defineAsyncComponent(
   () => import("@/features/tools/browser-guide/index.vue")
+)
+const InputShare = defineAsyncComponent(
+  () => import("@/features/tools/input-share/index.vue")
 )
 
 // 图片工作台按需加载，进入工具后再读取任务和官方账号。
@@ -591,6 +599,11 @@ const noteRequest = ref(null)
 function openTool(toolId) {
   if (toolId === "image-workbench") imageGenerationMode.value = "web"
   activeTool.value = toolId
+}
+
+function openLanShare() {
+  if (props.standalone) void appApi.openToolWindow({ toolId: "lan-share" })
+  else openTool("lan-share")
 }
 
 function closeTool() {

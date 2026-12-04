@@ -9,6 +9,8 @@ const DISCOVERY_PROTOCOL: &str = "monkey-thief-device-drop-v2";
 const PAIRING_LIFETIME: u64 = 90_000;
 
 mod discovery;
+#[cfg(windows)]
+mod input_share;
 mod transport;
 use transport::{secure_call, TransportAuth};
 
@@ -48,6 +50,33 @@ pub(super) struct Config {
     pub(super) transfer: transfer::Settings,
     #[serde(default)]
     pub(super) transfer_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_preference: Option<InputPreference>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum InputEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum InputRole {
+    Source,
+    Receiver,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InputPreference {
+    peer_id: String,
+    role: InputRole,
+    edge: InputEdge,
+    clipboard: bool,
 }
 
 fn migrate_transfer_config(config: &mut Config) {
@@ -68,6 +97,7 @@ impl Default for Config {
             revoked_peers: Vec::new(),
             transfer: transfer::Settings::default(),
             transfer_configured: true,
+            input_preference: None,
         }
     }
 }
@@ -81,6 +111,8 @@ pub(super) struct Pairing {
 
 #[derive(Default)]
 pub(super) struct NativeRuntime {
+    #[cfg(windows)]
+    input_share: input_share::Sessions,
     pub(super) config: Config,
     pub(super) nearby: HashMap<String, Peer>,
     pub(super) pairing: HashMap<String, Pairing>,
@@ -98,6 +130,8 @@ pub(super) struct NativeRuntime {
 
 impl NativeRuntime {
     pub(super) fn stop(&mut self) {
+        #[cfg(windows)]
+        self.input_share.stop();
         if let Some(handle) = self.handle.take() {
             handle.abort();
         }
@@ -196,6 +230,9 @@ impl NativeRuntime {
             }
         }
         config.peers.retain(|trusted| trusted.peer.id != device_id);
+        if config.input_preference.as_ref().is_some_and(|item| item.peer_id == device_id) {
+            config.input_preference = None;
+        }
         config
             .remote_deleted_peers
             .retain(|remote_id| remote_id != device_id);
@@ -257,6 +294,20 @@ impl NativeRuntime {
                 "id": id, "name": request.peer.name, "ip": request.peer.ip, "code": pairing_code(&request.secret)
             })).collect::<Vec<_>>()
         })
+    }
+}
+
+pub async fn input_share_action(
+    registry: &LanShareServerRegistry,
+    paths: &AppPaths,
+    payload: Value,
+) -> Result<Value, ManagerError> {
+    #[cfg(windows)]
+    return input_share::action(registry, paths, payload).await.map(lan_share_response);
+    #[cfg(not(windows))]
+    {
+        let _ = (registry, paths, payload);
+        Ok(lan_share_response(json!({"supported": false})))
     }
 }
 
@@ -356,6 +407,8 @@ pub(super) async fn start(
                             now_millis().saturating_sub(request.created_at) < PAIRING_LIFETIME
                         });
                     }
+                    #[cfg(windows)]
+                    input_share::auto_connect(&task_registry).await;
                     emit_native_changed(&app, &task_registry).await;
                 },
                 scan_req = scan_rx.recv().fuse() => {
@@ -1089,6 +1142,10 @@ async fn process_secure_operation(
     bytes: Bytes,
 ) -> Result<Value, ManagerError> {
     match operation {
+        #[cfg(windows)]
+        "input-open" | "input-frame" | "input-close" => {
+            input_share::remote(registry, peer, operation, payload).await
+        }
         "info" | "ping" => {
             let runtime = registry.inner.lock().await;
             Ok(json!(Peer {
@@ -1653,6 +1710,9 @@ where
                     | "message"
                     | "group-sync"
                     | "device-removed"
+            ) || cfg!(windows) && matches!(
+                operation.as_str(),
+                "input-open" | "input-frame" | "input-close"
             ),
             _ => false,
         } && !(auth.receiver.is_empty() && operation != "info");
@@ -1674,7 +1734,9 @@ where
         if scope == "paired" {
             peer.last_seen_at = now_millis();
             peer_origin(&peer)?;
-            peer_changed = refresh_peer(registry, paths, &peer, &auth.secret).await?;
+            if !operation.starts_with("input-") {
+                peer_changed = refresh_peer(registry, paths, &peer, &auth.secret).await?;
+            }
         }
         if peer_changed {
             if let Some(app) = app {
@@ -2204,6 +2266,82 @@ async fn deliver_to_peer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn input_share_requires_paired_consent_and_preserves_frame_order() {
+        tauri::async_runtime::block_on(async {
+            let registry = LanShareServerRegistry::new();
+            let paths = crate::core::paths::resolve_app_paths(&std::env::temp_dir().join(create_id()));
+            let peer = Peer {
+                id: "native-sender".into(),
+                name: "控制电脑".into(),
+                ip: "127.0.0.1".into(),
+                port: DEFAULT_PORT,
+                ..Peer::default()
+            };
+            let auth = TransportAuth {
+                sender: peer.id.clone(),
+                receiver: "native-receiver".into(),
+                secret: "paired-test-secret".into(),
+                pairing_id: String::new(),
+            };
+            {
+                let mut runtime = registry.inner.lock().await;
+                runtime.handle = Some(tauri::async_runtime::spawn(futures_util::future::pending::<()>()));
+                runtime.native.config.id = auth.receiver.clone();
+                runtime.native.config.peers.push(TrustedPeer {
+                    peer: peer.clone(),
+                    secret: auth.secret.clone(),
+                    secure: true,
+                });
+            }
+            let id = uuid::Uuid::new_v4();
+            let open = || json!({"id":id,"edge":"right","clipboard":true});
+            let invoke = |op, payload| {
+                let registry = &registry;
+                let paths = &paths;
+                let auth = &auth;
+                async move {
+                    let packet = encrypted_test_packet(auth, op, payload);
+                    let request = encrypted_test_request(auth, &packet);
+                    let response = handle_secure_request(
+                        request, registry, paths, None, "127.0.0.1:9000".parse().unwrap(),
+                    ).await.unwrap();
+                    decoded_test_response(response, auth, &packet).await
+                }
+            };
+            assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
+            {
+                let mut runtime = registry.inner.lock().await;
+                runtime.native.config.input_preference = Some(InputPreference {
+                    peer_id: peer.id.clone(),
+                    role: InputRole::Receiver,
+                    edge: InputEdge::Left,
+                    clipboard: false,
+                });
+                // 按实际启动路径序列化和恢复设备配置。
+                let saved = serde_json::to_vec(&runtime.native.config).unwrap();
+                runtime.native.config = serde_json::from_slice(&saved).unwrap();
+            }
+            let (status, response) = invoke("input-open", open()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response["data"]["clipboard"], false);
+            let frame = |sequence, clipboard| json!({"id":id,"sequence":sequence,"events":[],"clipboard":clipboard});
+            assert_eq!(invoke("input-frame", frame(2, Value::Null)).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(invoke("input-frame", frame(1, json!("未授权的文本"))).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::OK);
+            assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
+            assert_eq!(
+                invoke("input-open", json!({"id":uuid::Uuid::new_v4(),"edge":"right"})).await.0,
+                StatusCode::OK
+            );
+            let mut runtime = registry.inner.lock().await;
+            runtime.native.stop();
+            runtime.handle.take().unwrap().abort();
+        });
+    }
 
     #[test]
     fn hidden_nodes_reject_discovery_but_keep_authenticated_peers_and_persist_settings() {

@@ -1,0 +1,716 @@
+use super::{error, Edge, Input, ManagerError};
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    mem::size_of,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use windows_sys::Win32::{
+    Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+    System::{
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+            OpenClipboard, SetClipboardData,
+        },
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
+    },
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+const EDGE_INSET: i32 = 24;
+const CLIPBOARD_TEXT: u32 = 13;
+
+#[derive(Clone, Copy)]
+struct Desktop {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+}
+
+impl Desktop {
+    fn read() -> Self {
+        unsafe {
+            Self {
+                left: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                top: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                width: GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                height: GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+            }
+        }
+    }
+
+    fn clamp(self, point: POINT) -> POINT {
+        POINT {
+            x: point.x.clamp(self.left, self.left + self.width - 1),
+            y: point.y.clamp(self.top, self.top + self.height - 1),
+        }
+    }
+
+    fn crossing(self, edge: Edge, point: POINT, dx: i32, dy: i32) -> bool {
+        match edge {
+            Edge::Left => dx < 0 && point.x <= self.left + 1,
+            Edge::Right => dx > 0 && point.x >= self.left + self.width - 2,
+            Edge::Top => dy < 0 && point.y <= self.top + 1,
+            Edge::Bottom => dy > 0 && point.y >= self.top + self.height - 2,
+        }
+    }
+
+    fn offset(self, edge: Edge, point: POINT) -> u16 {
+        let (position, length) = match edge {
+            Edge::Left | Edge::Right => (point.y - self.top, self.height),
+            Edge::Top | Edge::Bottom => (point.x - self.left, self.width),
+        };
+        (10_000 * position.clamp(0, length - 1) / (length - 1).max(1)) as u16
+    }
+
+    fn entry(self, edge: Edge, offset: u16) -> POINT {
+        let offset = i32::from(offset);
+        let x = self.left + (self.width - 1) * offset / 10_000;
+        let y = self.top + (self.height - 1) * offset / 10_000;
+        self.clamp(match edge {
+            Edge::Left => POINT {
+                x: self.left + EDGE_INSET,
+                y,
+            },
+            Edge::Right => POINT {
+                x: self.left + self.width - EDGE_INSET - 1,
+                y,
+            },
+            Edge::Top => POINT {
+                x,
+                y: self.top + EDGE_INSET,
+            },
+            Edge::Bottom => POINT {
+                x,
+                y: self.top + self.height - EDGE_INSET - 1,
+            },
+        })
+    }
+}
+
+fn cursor() -> Option<POINT> {
+    let mut point = POINT::default();
+    (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)
+}
+
+pub(super) fn place_cursor(edge: Edge, offset: u16) -> Option<()> {
+    let point = Desktop::read().entry(edge, offset);
+    (unsafe { SetCursorPos(point.x, point.y) } != 0).then_some(())
+}
+
+#[derive(Default)]
+pub(super) struct Capture {
+    pub(super) cancel: CancellationToken,
+    started: AtomicBool,
+    user_stopped: AtomicBool,
+    away: Mutex<Option<(Edge, u16)>>,
+    last_return: Mutex<Option<Instant>>,
+    events: Mutex<VecDeque<Input>>,
+}
+
+impl Capture {
+    pub(super) fn started(&self) -> bool {
+        self.started.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn user_stopped(&self) -> bool {
+        self.user_stopped.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.away.lock().unwrap().is_some()
+    }
+
+    pub(super) fn return_local(&self, target_offset: Option<u16>) {
+        let away = self.away.lock().unwrap().take();
+        self.events.lock().unwrap().clear();
+        if let Some((edge, offset)) = away {
+            *self.last_return.lock().unwrap() = Some(Instant::now());
+            place_cursor(edge, target_offset.unwrap_or(offset));
+        }
+    }
+
+    pub(super) fn drain(&self, events: &mut Vec<Input>, limit: usize) {
+        let mut pending = self.events.lock().unwrap();
+        let count = pending.len().min(limit);
+        events.extend(pending.drain(..count));
+    }
+
+    fn push(&self, input: Input) -> bool {
+        let mut events = self.events.lock().unwrap();
+        // 合并相邻的高频位移，保留按键与点击前后的事件顺序。
+        if let (Some(Input::Move { dx, dy }), Input::Move { dx: x, dy: y }) =
+            (events.back_mut(), input)
+        {
+            *dx = (*dx + x).clamp(-32767, 32767);
+            *dy = (*dy + y).clamp(-32767, 32767);
+            return true;
+        }
+        if events.len() >= super::MAX_EVENTS * 2 {
+            self.cancel.cancel();
+            return false;
+        }
+        events.push_back(input);
+        true
+    }
+}
+
+struct Hooks {
+    capture: Arc<Capture>,
+    edge: Edge,
+    // 被转发的实体按键在返回本机后放行时，只吞掉之前未投递给本机的抬起事件。
+    intercepted_keys: HashSet<(u16, bool)>,
+    intercepted_buttons: HashSet<u8>,
+}
+
+thread_local! {
+    static HOOKS: RefCell<Option<Hooks>> = const { RefCell::new(None) };
+}
+
+impl Hooks {
+    fn key(&mut self, input: &KBDLLHOOKSTRUCT) -> bool {
+        let down = input.flags & LLKHF_UP == 0;
+        let extended = input.flags & LLKHF_EXTENDED != 0;
+        let scan = input.scanCode as u16;
+        let held = (scan, extended);
+        let control =
+            self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x1d) || key_down(VK_CONTROL);
+        let alt = self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x38)
+            || input.flags & LLKHF_ALTDOWN != 0
+            || key_down(VK_MENU);
+        if down && input.vkCode == u32::from(VK_ESCAPE) && control && alt {
+            self.capture.user_stopped.store(true, Ordering::Relaxed);
+            self.capture.cancel.cancel();
+            return true;
+        }
+        if !self.capture.active() {
+            return !down && self.intercepted_keys.remove(&held);
+        }
+        if down {
+            self.intercepted_keys.insert(held);
+        } else {
+            self.intercepted_keys.remove(&held);
+        }
+        scan != 0
+            && scan <= 255
+            && self.capture.push(Input::Key {
+                scan,
+                extended,
+                down,
+            })
+    }
+
+    fn mouse(&mut self, message: u32, input: &MSLLHOOKSTRUCT) -> bool {
+        if message == WM_MOUSEMOVE {
+            let Some(current) = cursor() else {
+                return false;
+            };
+            let dx = input.pt.x - current.x;
+            let dy = input.pt.y - current.y;
+            if self.capture.active() {
+                return (dx == 0 && dy == 0)
+                    || self.capture.push(Input::Move {
+                        dx: dx.clamp(-32767, 32767),
+                        dy: dy.clamp(-32767, 32767),
+                    });
+            }
+            let desktop = Desktop::read();
+            let cooling = self
+                .capture
+                .last_return
+                .lock()
+                .unwrap()
+                .is_some_and(|time| time.elapsed() < Duration::from_millis(250));
+            if !cooling
+                && desktop.crossing(self.edge, input.pt, dx, dy)
+                && ![
+                    VK_CONTROL,
+                    VK_MENU,
+                    VK_SHIFT,
+                    VK_LWIN,
+                    VK_RWIN,
+                    VK_LBUTTON,
+                    VK_RBUTTON,
+                    VK_MBUTTON,
+                    VK_XBUTTON1,
+                    VK_XBUTTON2,
+                ]
+                .into_iter()
+                .any(key_down)
+            {
+                let offset = desktop.offset(self.edge, input.pt);
+                if !self.capture.push(Input::Enter { offset }) {
+                    return false;
+                }
+                *self.capture.away.lock().unwrap() = Some((self.edge, offset));
+                // 光标停在本机内部，避免边缘钳位使外向的移动量被截断。
+                place_cursor(self.edge, offset);
+                return true;
+            }
+            return false;
+        }
+        let upper = (input.mouseData >> 16) as u16;
+        let active = self.capture.active();
+        let event = match message {
+            WM_LBUTTONDOWN | WM_LBUTTONUP => Some((1, message == WM_LBUTTONDOWN)),
+            WM_RBUTTONDOWN | WM_RBUTTONUP => Some((2, message == WM_RBUTTONDOWN)),
+            WM_MBUTTONDOWN | WM_MBUTTONUP => Some((3, message == WM_MBUTTONDOWN)),
+            WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                Some((if upper == 1 { 4 } else { 5 }, message == WM_XBUTTONDOWN))
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                return active
+                    && self.capture.push(Input::Wheel {
+                        delta: upper as i16,
+                        horizontal: message == WM_MOUSEHWHEEL,
+                    });
+            }
+            _ => None,
+        };
+        let Some((button, down)) = event else {
+            return false;
+        };
+        if !active {
+            return !down && self.intercepted_buttons.remove(&button);
+        }
+        if down {
+            self.intercepted_buttons.insert(button);
+        } else {
+            self.intercepted_buttons.remove(&button);
+        }
+        self.capture.push(Input::Button { button, down })
+    }
+}
+
+fn key_down(key: u16) -> bool {
+    (unsafe { GetAsyncKeyState(i32::from(key)) }) < 0
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, message: WPARAM, value: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let input = unsafe { &*(value as *const MSLLHOOKSTRUCT) };
+        if input.flags & LLMHF_INJECTED == 0
+            && HOOKS.with(|slot| {
+                slot.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut slot| {
+                        slot.as_mut()
+                            .filter(|hooks| !hooks.capture.cancel.is_cancelled())
+                            .map(|hooks| hooks.mouse(message as u32, input))
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(null_mut(), code, message, value) }
+}
+
+unsafe extern "system" fn keyboard_hook(code: i32, message: WPARAM, value: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let input = unsafe { &*(value as *const KBDLLHOOKSTRUCT) };
+        if input.flags & LLKHF_INJECTED == 0
+            && HOOKS.with(|slot| {
+                slot.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut slot| {
+                        slot.as_mut()
+                            .filter(|hooks| !hooks.capture.cancel.is_cancelled())
+                            .map(|hooks| hooks.key(input))
+                    })
+                    .unwrap_or(false)
+            })
+        {
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(null_mut(), code, message, value) }
+}
+
+pub(super) async fn start_capture(capture: Arc<Capture>, edge: Edge) -> Result<(), ManagerError> {
+    let (ready, result) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("keyboard-mouse-share".into())
+        .spawn(move || unsafe {
+            let instance = GetModuleHandleW(null());
+            let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0);
+            let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0);
+            if !mouse.is_null() && !keyboard.is_null() {
+                HOOKS.with(|slot| {
+                    *slot.borrow_mut() = Some(Hooks {
+                        capture: capture.clone(),
+                        edge,
+                        intercepted_keys: HashSet::new(),
+                        intercepted_buttons: HashSet::new(),
+                    })
+                });
+                capture.started.store(true, Ordering::Relaxed);
+                let _ = ready.send(Ok(()));
+                let mut message = MSG::default();
+                while !capture.cancel.is_cancelled() {
+                    MsgWaitForMultipleObjects(0, null(), 0, 20, QS_ALLINPUT);
+                    while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if message.message == WM_QUIT {
+                            capture.cancel.cancel();
+                            break;
+                        }
+                        TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+            } else {
+                let _ = ready.send(Err(error("无法启用 Windows 键鼠捕获")));
+            }
+            if !mouse.is_null() {
+                UnhookWindowsHookEx(mouse);
+            }
+            if !keyboard.is_null() {
+                UnhookWindowsHookEx(keyboard);
+            }
+        })?;
+    result
+        .await
+        .map_err(|_| error("无法启动 Windows 键鼠捕获"))?
+}
+
+fn send(input: INPUT) -> Result<(), ManagerError> {
+    if unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } == 1 {
+        Ok(())
+    } else {
+        Err(error("Windows 拒绝了目标窗口的键鼠输入"))
+    }
+}
+
+fn keyboard(scan: u16, extended: bool, down: bool) -> Result<(), ManagerError> {
+    let mut flags = KEYEVENTF_SCANCODE;
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    send(INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wScan: scan,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    })
+}
+
+fn mouse(flags: u32, data: u32) -> Result<(), ManagerError> {
+    send(INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                mouseData: data,
+                ..Default::default()
+            },
+        },
+    })
+}
+
+fn button_event(button: u8, down: bool) -> Result<(), ManagerError> {
+    let (pressed, released, data) = match button {
+        1 => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        2 => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        3 => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        4 => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+        5 => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
+        _ => return Err(error("鼠标按键无效")),
+    };
+    mouse(if down { pressed } else { released }, data)
+}
+
+#[derive(Default)]
+pub(super) struct HeldInput {
+    buttons: HashSet<u8>,
+    keys: HashSet<(u16, bool)>,
+}
+
+impl HeldInput {
+    pub(super) fn apply(&mut self, input: Input, edge: Edge) -> Result<Option<u16>, ManagerError> {
+        match input {
+            Input::Enter { .. } => {}
+            Input::Move { dx, dy } => {
+                let current = cursor().ok_or_else(|| error("无法读取目标设备光标"))?;
+                let desktop = Desktop::read();
+                let next = desktop.clamp(POINT {
+                    x: current.x + dx,
+                    y: current.y + dy,
+                });
+                if self.buttons.is_empty() && desktop.crossing(edge, next, dx, dy) {
+                    return Ok(Some(desktop.offset(edge, next)));
+                }
+                if unsafe { SetCursorPos(next.x, next.y) } == 0 {
+                    return Err(error("无法移动目标设备光标"));
+                }
+            }
+            Input::Button { button, down } => {
+                if down {
+                    button_event(button, true)?;
+                    self.buttons.insert(button);
+                } else if self.buttons.contains(&button) {
+                    button_event(button, false)?;
+                    self.buttons.remove(&button);
+                }
+            }
+            Input::Key {
+                scan,
+                extended,
+                down,
+            } => {
+                if down {
+                    keyboard(scan, extended, true)?;
+                    self.keys.insert((scan, extended));
+                } else if self.keys.contains(&(scan, extended)) {
+                    keyboard(scan, extended, false)?;
+                    self.keys.remove(&(scan, extended));
+                }
+            }
+            Input::Wheel { delta, horizontal } => {
+                mouse(
+                    if horizontal {
+                        MOUSEEVENTF_HWHEEL
+                    } else {
+                        MOUSEEVENTF_WHEEL
+                    },
+                    i32::from(delta) as u32,
+                )?;
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn release(&mut self) {
+        for (scan, extended) in self.keys.drain() {
+            let _ = keyboard(scan, extended, false);
+        }
+        for button in self.buttons.drain() {
+            let _ = button_event(button, false);
+        }
+    }
+}
+
+impl Drop for HeldInput {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+struct Clipboard(HWND);
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        unsafe {
+            CloseClipboard();
+            if !self.0.is_null() {
+                DestroyWindow(self.0);
+            }
+        }
+    }
+}
+
+pub(super) struct ClipboardSync {
+    seen: u32,
+    pending: Option<String>,
+}
+
+impl ClipboardSync {
+    pub(super) fn new() -> Self {
+        Self {
+            seen: unsafe { GetClipboardSequenceNumber() },
+            pending: None,
+        }
+    }
+
+    pub(super) fn apply(&mut self, text: String) {
+        self.pending = Some(text);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        if let Some(text) = self.pending.as_deref() {
+            if let Ok(sequence) = write_clipboard(text) {
+                self.seen = sequence;
+                self.pending = None;
+            }
+        }
+    }
+
+    pub(super) fn exchange(&mut self, incoming: Option<String>) -> Option<String> {
+        if let Some(text) = incoming {
+            self.apply(text);
+            return None;
+        }
+        self.flush();
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        if self.pending.is_some() || self.seen == sequence {
+            return None;
+        }
+        // 读取失败时等待下一帧。同步写入产生的序列号已记录，避免双端回传。
+        let (text, read_sequence) = read_clipboard().ok()?;
+        self.seen = read_sequence;
+        text
+    }
+}
+
+fn read_clipboard() -> Result<(Option<String>, u32), ManagerError> {
+    let limit = super::MAX_CLIPBOARD;
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return Err(error("剪贴板正在使用，请重试"));
+        }
+        let _clipboard = Clipboard(null_mut());
+        let handle = GetClipboardData(CLIPBOARD_TEXT);
+        let sequence = GetClipboardSequenceNumber();
+        if handle.is_null() {
+            return Ok((None, sequence));
+        }
+        let size = GlobalSize(handle) / 2;
+        let bytes = GlobalLock(handle);
+        if bytes.is_null() {
+            return Err(error("无法读取剪贴板"));
+        }
+        let units = std::slice::from_raw_parts(bytes.cast::<u16>(), size.min(limit + 1));
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
+        let text = String::from_utf16_lossy(&units[..end]);
+        GlobalUnlock(handle);
+        if end > limit || text.len() > limit {
+            return Ok((None, sequence));
+        }
+        // 加密封包的 JSON 元数据有限额，控制字符转义后也需给输入事件留出空间。
+        if serde_json::to_string(&text)?.len() > 128 * 1024 {
+            return Ok((None, sequence));
+        }
+        Ok((Some(text), sequence))
+    }
+}
+
+fn write_clipboard(text: &str) -> Result<u32, ManagerError> {
+    if text.len() > super::MAX_CLIPBOARD || text.contains('\0') {
+        return Err(error("剪贴板文本无效或超过 64 KB"));
+    }
+    let data: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        // 设置剪贴板所有者需要本线程的窗口句柄，使用不可见的消息窗口。
+        let class = [83u16, 84, 65, 84, 73, 67, 0];
+        let owner = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        if owner.is_null() {
+            return Err(error("无法打开剪贴板窗口"));
+        }
+        if OpenClipboard(owner) == 0 {
+            DestroyWindow(owner);
+            return Err(error("剪贴板正在使用，请重试"));
+        }
+        let _clipboard = Clipboard(owner);
+        let handle: HANDLE = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
+        if handle.is_null() {
+            return Err(error("无法分配剪贴板数据"));
+        }
+        let storage = GlobalLock(handle);
+        if storage.is_null() {
+            GlobalFree(handle);
+            return Err(error("无法写入剪贴板"));
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), storage.cast::<u16>(), data.len());
+        GlobalUnlock(handle);
+        if EmptyClipboard() == 0 || SetClipboardData(CLIPBOARD_TEXT, handle).is_null() {
+            GlobalFree(handle);
+            return Err(error("无法写入剪贴板"));
+        }
+        Ok(GetClipboardSequenceNumber())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_share_keeps_click_order_and_merges_high_rate_mouse_motion() {
+        let capture = Capture::default();
+        assert!(capture.push(Input::Enter { offset: 5000 }));
+        for _ in 0..1000 {
+            assert!(capture.push(Input::Move { dx: 1, dy: -2 }));
+        }
+        assert!(capture.push(Input::Button {
+            button: 1,
+            down: true
+        }));
+        assert!(capture.push(Input::Move { dx: 3, dy: 4 }));
+        assert!(capture.push(Input::Button {
+            button: 1,
+            down: false
+        }));
+        let mut events = Vec::new();
+        capture.drain(&mut events, 128);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Input::Enter { offset: 5000 },
+                Input::Move {
+                    dx: 1000,
+                    dy: -2000
+                },
+                Input::Button {
+                    button: 1,
+                    down: true
+                },
+                Input::Move { dx: 3, dy: 4 },
+                Input::Button {
+                    button: 1,
+                    down: false
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn input_share_crosses_only_the_configured_edge_in_the_outward_direction() {
+        let desktop = Desktop {
+            left: -1920,
+            top: -1080,
+            width: 3840,
+            height: 2160,
+        };
+        let right = POINT { x: 1919, y: 0 };
+        assert!(desktop.crossing(Edge::Right, right, 3, 0));
+        assert!(!desktop.crossing(Edge::Right, right, -3, 0));
+        assert!(!desktop.crossing(Edge::Left, right, 3, 0));
+        let offset = desktop.offset(Edge::Right, right);
+        let entry = desktop.entry(Edge::Right, offset);
+        assert_eq!(entry.x, 1919 - EDGE_INSET);
+        assert!((entry.y - right.y).abs() <= 1);
+    }
+}

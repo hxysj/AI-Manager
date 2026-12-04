@@ -41,7 +41,7 @@ mod attachments;
 mod native;
 mod transfer;
 pub use attachments::{clipboard_files, discard_uploads, upload_local_chunk};
-pub use native::{connect_peer, respond_pairing};
+pub use native::{connect_peer, input_share_action, respond_pairing};
 
 pub const DEFAULT_PORT: u16 = 17631;
 pub const EVENT_STATE_CHANGED: &str = "lan-share:state-changed";

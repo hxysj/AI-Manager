@@ -540,6 +540,7 @@ fn tool_window_title(tool_id: &str) -> Result<&'static str, ManagerError> {
         "multi-protocol-gateway" => Ok("多协议反代"),
         "git" => Ok("Git 管理"),
         "lan-share" => Ok("设备快传"),
+        "input-share" => Ok("键鼠共享"),
         "codex-pets" => Ok("Codex 宠物"),
         _ => Err(ManagerError::System("工具不存在".to_string())),
     }
