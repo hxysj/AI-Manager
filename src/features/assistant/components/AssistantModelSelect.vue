@@ -132,6 +132,7 @@ import { ElCascader } from "element-plus"
 import "element-plus/es/components/cascader/style/css"
 import { assistantApi, settingsApi } from "@/api"
 import { useAssistantLocalModels } from "@/features/assistant/local-models"
+import { assistantModelGroups } from "@/features/assistant/model-options"
 const props = defineProps({
   settings: { type: Object, required: true },
   providers: { type: Array, default: () => [] },
@@ -166,75 +167,13 @@ watch(
 )
 // 级联路径分别保存来源和模型，同名模型也能定位到对应的来源。
 const modelGroups = computed(() =>
-  [
-    {
-      value: "local",
-      label: "本地模型",
-      names: localModels.value.map((model) => model.id)
-    },
-    ...props.providers
-      .filter((provider) => provider.enabled !== false)
-      .map((provider) => ({
-        value: provider.id,
-        label: provider.serviceManaged
-          ? provider.name
-          : `${provider.name} · ${provider.cli === "claude" ? "Claude" : "Codex"} Provider`,
-        names: [
-          provider.runtimeConfig?.mainModel,
-          ...props.runtimeModels
-            .filter((model) => model.providerId === provider.id)
-            .map((model) => model.name || model.id)
-        ]
-      })),
-    ...props.codexAccounts
-      .filter((account) => account.disabled !== true)
-      .map((account) => ({
-        value: `account:${account.id}`,
-        label: `Codex 官方 · ${account.email || account.accountId || account.id}`,
-        // 新账号只展示自身模型，旧账号沿用原有目录。
-        names:
-          account.modelNames ||
-          props.runtimeModels
-            .filter((model) =>
-              props.providers.some(
-                (provider) =>
-                  provider.id === model.providerId && provider.cli === "codex"
-              )
-            )
-            .map((model) => model.name || model.id)
-      }))
-  ].map(({ value, label, names }) => {
-    const children = [
-      ...new Set(
-        [...names, ...(customModels.value[value] || [])].filter(Boolean)
-      )
-    ].map((model) => {
-      const data = props.runtimeModels.find(
-        (item) => item.providerId === value && (item.name || item.id) === model
-      )
-      return {
-        value: model,
-        label: model,
-        ...(props.chatMenu
-          ? {
-              tags: [
-                ...(value === "local" ? ["本地"] : []),
-                ...(data?.catalog?.supportsVision ? ["图片"] : []),
-                ...(data?.catalog?.supported_reasoning_levels?.length
-                  ? ["推理"]
-                  : [])
-              ]
-            }
-          : {})
-      }
-    })
-    if (!children.length)
-      children.push({
-        value: "",
-        label: value === "local" ? "暂无已安装模型" : "暂无配置的模型",
-        disabled: true
-      })
-    return { value, label, children }
+  assistantModelGroups({
+    providers: props.providers,
+    codexAccounts: props.codexAccounts,
+    runtimeModels: props.runtimeModels,
+    localModels: localModels.value,
+    customModels: customModels.value,
+    chatMenu: props.chatMenu
   })
 )
 const selectedModel = computed(() => {

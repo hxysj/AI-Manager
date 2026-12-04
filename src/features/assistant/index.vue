@@ -952,6 +952,7 @@ import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
 import AssistantImages from "@/features/assistant/components/AssistantImages.vue"
 import { readAssistantImages } from "@/features/assistant/attachments"
 import AssistantModelSelect from "@/features/assistant/components/AssistantModelSelect.vue"
+import { assistantModelSwitch } from "@/features/assistant/model-options"
 import QuickNoteCapture from "@/features/quick-notes/components/QuickNoteCapture.vue"
 import AssistantCapabilities from "@/features/assistant/components/AssistantCapabilities.vue"
 import AssistantMemory from "@/features/assistant/components/AssistantMemory.vue"
@@ -1383,21 +1384,8 @@ const displayMessages = computed(() =>
 )
 
 // 使用发送时的来源名称，旧记录按来源 ID 查询现有配置。
-function formatModelSwitch({ from, to }) {
-  const models = [from, to].map(({ model, targetId, providerName }) => {
-    if (providerName) return `${providerName} / ${model}`
-    if (targetId === "local") return `本地模型 / ${model}`
-    const account = props.codexAccounts.find(
-      (item) => `account:${item.id}` === targetId
-    )
-    const source =
-      props.providers.find((item) => item.id === targetId)?.name ||
-      account?.email ||
-      account?.accountId ||
-      targetId
-    return `${source} / ${model}`
-  })
-  return `模型已切换 · ${models.join(" → ")}`
+function formatModelSwitch(change) {
+  return assistantModelSwitch(change, props)
 }
 
 // 只拦截图片粘贴，普通文字继续由输入框处理。

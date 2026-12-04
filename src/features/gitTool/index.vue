@@ -4976,7 +4976,7 @@ function showErrorMessage(error) {
   }
 }
 
-:global(:root[data-theme="dark"]) {
+:root[data-theme="dark"] {
   .git-tool {
     .git-tool-branch.git-tool-branch-active {
       background: rgba(37, 99, 235, 0.16);

@@ -1039,7 +1039,7 @@ function clearInput() {
   }
 }
 
-:global(:root[data-theme="dark"]) .coordinate-tool,
+:root[data-theme="dark"] .coordinate-tool,
 .tools-view--dark .coordinate-tool {
   .coordinate-tool-stage-wrap {
     background: #111827;

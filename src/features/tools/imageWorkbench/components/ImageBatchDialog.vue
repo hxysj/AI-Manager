@@ -1921,8 +1921,8 @@ onBeforeUnmount(() => {
 /* =========================================================================
    暗色主题适配 (Dark Mode)
    ========================================================================= */
-:global(:root[data-theme="dark"]),
-.tools-view--dark & {
+:root[data-theme="dark"] .image-batch-modal,
+.tools-view--dark .image-batch-modal {
   .batch-modal-badge {
     background: #2563eb;
     box-shadow: 0 2px 8px rgba(37, 99, 235, 0.4);

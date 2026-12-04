@@ -1,4 +1,9 @@
-import { reasoningEffortLabels, renderMarkdown } from "./markdown.js"
+import {
+  assistantModelGroups,
+  assistantModelSwitch,
+  reasoningEffortLabels,
+  renderMarkdown
+} from "./markdown.js"
 
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element])
@@ -47,8 +52,13 @@ let historyRevision = 0
 let renderFrame = 0
 let skillMention
 let composing = false
+let modelGroups = []
+let modelProvider = ""
+let refreshingModels = false
+let modelCatalogTask
+let routingMode = ""
 const previousThreads = new Map()
-const stored = await chrome.storage.local.get("modelChoice")
+const stored = await chrome.storage.local.get(["modelChoice", "modelChoices"])
 
 function notify(text = "") {
   ui.notice.textContent = text
@@ -81,6 +91,7 @@ function connect() {
       if (message.error) entry?.reject(new Error(message.error))
       else entry?.resolve(message.data)
     } else if (message.type === "connection") {
+      const reconnecting = !connected || !catalog
       connected = message.connected
       ui.connection.dataset.connected = String(connected)
       ui.connection.textContent = connected
@@ -90,7 +101,8 @@ function connect() {
         catalog = message.catalog
         updateProviders()
         renderSkillTags()
-        void refreshScope(true).catch((error) => notify(error.message))
+        if (reconnecting)
+          void refreshScope(true).catch((error) => notify(error.message))
       }
       updateControls()
     } else if (
@@ -111,16 +123,17 @@ function connect() {
       }
       if (event.type === "text-delta") {
         run.text += event.text
-        run.output.hidden = false
         const turn = run
         if (!renderFrame)
           renderFrame = requestAnimationFrame(() => {
             renderFrame = 0
             if (run !== turn || !turn.output.isConnected) return
-            renderReply(turn.output, turn.text)
+            renderTraceText(turn)
             scrollToBottom()
           })
       }
+      if (event.type === "model-switch")
+        showModelSwitch(run.output.closest(".message"), event.modelSwitch)
       if (event.type.startsWith("tool-")) updateToolStep(run, event)
     } else if (message.type === "approval") {
       if (run?.id === message.runId) showApproval(run, message)
@@ -147,48 +160,40 @@ function connect() {
 }
 
 function updateProviders() {
-  const existing = ui.provider.value || stored.modelChoice?.provider
-  const providers = (catalog.providers ?? []).filter(
-    (item) => item.enabled !== false && item.enabled !== 0
+  const groups = assistantModelGroups({ ...catalog, chatMenu: true })
+  if (
+    catalog.routingMode === routingMode &&
+    JSON.stringify(groups) === JSON.stringify(modelGroups)
   )
-  const fallback = (catalog.runtimeModels ?? []).filter((model) =>
-    providers.some(
-      (provider) => provider.id === model.providerId && provider.cli === "codex"
-    )
-  )
-  const groups = providers.map((provider) => ({
-    id: provider.id,
-    label: provider.name,
-    models: [
-      provider.runtimeConfig?.mainModel,
-      ...(catalog.runtimeModels ?? [])
-        .filter((model) => model.providerId === provider.id)
-        .map((model) => model.name || model.id)
-    ]
-  }))
-  ;(catalog.codexAccounts ?? [])
-    .filter((account) => !account.disabled)
-    .forEach((account, index) =>
-      groups.push({
-        id: `account:${account.id}`,
-        label: `Codex 官方账号 ${index + 1}`,
-        models:
-          account.modelNames ?? fallback.map((model) => model.name || model.id)
-      })
-    )
+    return
+  const remembered =
+    stored.modelChoices?.[catalog.routingMode] || stored.modelChoice
+  const sameMode = routingMode === catalog.routingMode
+  const existing = (sameMode && ui.provider.value) || remembered?.provider
+  const previous = (sameMode && ui.model.value) || remembered?.model
+  routingMode = catalog.routingMode
+  modelGroups = groups
   const options = groups.map((group) => {
-    const option = new Option(group.label || group.id, group.id)
-    option.models = [...new Set(group.models.filter(Boolean))]
+    const option = new Option(group.label, group.value)
+    option.models = group.children
+      .filter((model) => !model.disabled)
+      .map((model) => model.value)
     return option
   })
   ui.provider.replaceChildren(...options)
-  if (options.some((option) => option.value === existing))
+  if (
+    options.some((option) => option.value === existing && option.models.length)
+  )
     ui.provider.value = existing
-  updateModels()
+  else
+    ui.provider.value =
+      options.find((option) => option.models.length)?.value || ""
+  updateModels(previous)
+  modelProvider = ui.provider.value || groups[0]?.value
+  renderModelMenu()
 }
 
-function updateModels() {
-  const previous = ui.model.value || stored.modelChoice?.model
+function updateModels(previous = ui.model.value) {
   const models = ui.provider.selectedOptions[0]?.models || []
   ui.model.replaceChildren(...models.map((model) => new Option(model, model)))
   if (models.includes(previous)) ui.model.value = previous
@@ -233,6 +238,7 @@ function updateControls() {
     !current ||
     !ui.model.value ||
     Boolean(run) ||
+    refreshingModels ||
     picking ||
     addingImages ||
     (!ui.prompt.value.trim() && !draftImages.length)
@@ -243,7 +249,12 @@ function updateControls() {
   ui.pick.setAttribute("aria-pressed", String(picking || selected.length > 0))
   ui["model-toggle"].disabled = ui.provider.disabled
   ui["model-label"].textContent = ui.model.value || "选择模型"
-  ui["model-toggle"].title = ui.model.value || "切换模型"
+  ui["model-provider-label"].textContent =
+    ui.provider.selectedOptions[0]?.text || ""
+  ui["model-toggle"].title =
+    [ui.provider.selectedOptions[0]?.text, ui.model.value]
+      .filter(Boolean)
+      .join(" / ") || "切换模型"
   ui.reasoning.disabled = !connected || ui.reasoning.length < 2 || Boolean(run)
   ui["reasoning-label"].textContent =
     ui.reasoning.selectedOptions[0]?.textContent || "自动"
@@ -322,26 +333,31 @@ function addMessage(
   const content = document.createElement("div")
   content.className =
     role === "assistant" ? "message-content markdown" : "message-content"
-  note.append(content)
   if (role === "assistant") {
-    const heading = document.createElement("div")
-    heading.className = "message-author"
+    // 头像独占左侧一列，过程、正文和消息操作都在右侧对齐。
     const avatar = document.createElement("img")
+    avatar.className = "message-avatar"
     avatar.src = "simo-avatar.png"
-    avatar.alt = ""
-    avatar.width = 24
-    avatar.height = 24
-    heading.append(avatar, "SIMO")
-    note.prepend(heading)
+    avatar.alt = "SIMO"
+    avatar.width = 36
+    avatar.height = 36
+    const column = document.createElement("div")
+    column.className = "message-column"
+    const answerLabel = document.createElement("div")
+    answerLabel.className = "message-answer-label"
+    answerLabel.textContent = "最终回答"
+    answerLabel.hidden = true
     const actions = document.createElement("div")
     actions.className = "message-actions"
     actions.append(copyButton("复制回复", () => content.markdownText))
-    note.append(actions)
+    column.append(answerLabel, content, actions)
+    note.append(avatar, column)
     actions.hidden = streaming || !text?.trim()
     if (streaming) note.dataset.streaming = "true"
     content.hidden = !text?.trim()
     renderReply(content, text)
   } else {
+    note.append(content)
     content.textContent = text
     if (images.length) {
       const gallery = document.createElement("div")
@@ -353,6 +369,20 @@ function addMessage(
   parent.append(note)
   ui["empty-chat"].hidden = true
   return content
+}
+
+function showModelSwitch(message, change) {
+  if (
+    !change?.from ||
+    !change?.to ||
+    message.previousElementSibling?.classList.contains("model-switch")
+  )
+    return
+  const record = document.createElement("div")
+  record.className = "model-switch"
+  record.setAttribute("role", "status")
+  record.textContent = assistantModelSwitch(change, catalog)
+  message.before(record)
 }
 
 function iconButton(icon, title) {
@@ -433,23 +463,78 @@ function renderReply(content, text) {
 function startTrace(output) {
   const trace = document.createElement("details")
   trace.className = "run-trace"
-  const title = document.createElement("summary")
+  const toggle = document.createElement("summary")
+  toggle.className = "trace-toggle"
+  const heading = document.createElement("span")
+  heading.className = "trace-heading"
+  const title = document.createElement("span")
   title.className = "trace-title"
   title.textContent = "正在思考"
   title.dataset.pending = "true"
+  const count = document.createElement("span")
+  count.className = "trace-count"
+  count.hidden = true
+  heading.append(title, count)
+  const control = document.createElement("span")
+  control.className = "trace-control"
+  const action = document.createElement("span")
+  action.textContent = "展开"
+  const chevron = iconButton("chevron", "展开执行过程").firstElementChild
+  control.append(action, chevron)
+  toggle.append(heading, control)
+  toggle.setAttribute("aria-expanded", "false")
+  trace.addEventListener("toggle", () => {
+    toggle.setAttribute("aria-expanded", String(trace.open))
+    action.textContent = trace.open ? "收起" : "展开"
+  })
   const steps = document.createElement("ol")
   steps.className = "trace-steps"
-  trace.open = true
-  trace.append(title, steps)
-  output.before(trace)
-  return { title, steps, tools: new Map() }
+  trace.append(toggle, steps)
+  output.parentElement.prepend(trace)
+  return { element: trace, title, count, steps, tools: new Map() }
+}
+
+function traceEntry(trace) {
+  const entry = document.createElement("li")
+  entry.className = "trace-entry"
+  const marker = document.createElement("span")
+  marker.className = "trace-marker"
+  marker.textContent = String(trace.steps.childElementCount + 1).padStart(
+    2,
+    "0"
+  )
+  marker.setAttribute("aria-hidden", "true")
+  const content = document.createElement("div")
+  content.className = "trace-entry-content"
+  entry.append(marker, content)
+  trace.steps.append(entry)
+  return { entry, content }
+}
+
+function traceNote(trace, text) {
+  const { entry, content } = traceEntry(trace)
+  const label = document.createElement("span")
+  label.className = "trace-note-label"
+  label.textContent = "执行说明"
+  const body = document.createElement("div")
+  body.className = "trace-note markdown"
+  renderReply(body, text)
+  content.append(label, body)
+  return { entry, body }
+}
+
+function renderTraceText(turn) {
+  if (!turn.text.trim()) return
+  turn.pendingNote ??= traceNote(turn.trace, turn.text)
+  renderReply(turn.pendingNote.body, turn.text)
 }
 
 function traceSection(step, label, value) {
   if (value == null || value === "") return
-  const details = document.createElement("details")
+  const details = document.createElement("div")
   details.className = "trace-data"
-  const title = document.createElement("summary")
+  const title = document.createElement("div")
+  title.className = "trace-data-label"
   title.textContent = label
   const body = document.createElement("pre")
   body.textContent =
@@ -461,29 +546,46 @@ function traceSection(step, label, value) {
 function traceStep(trace, id, name) {
   let step = trace.tools.get(id)
   if (step) return step
-  const row = document.createElement("li")
+  const { content } = traceEntry(trace)
+  const row = document.createElement("details")
   row.className = "trace-step"
   row.dataset.state = "pending"
-  const header = document.createElement("div")
+  const header = document.createElement("summary")
   header.className = "trace-step-heading"
+  header.setAttribute("aria-expanded", "false")
+  row.addEventListener("toggle", () =>
+    header.setAttribute("aria-expanded", String(row.open))
+  )
+  const heading = document.createElement("span")
+  heading.className = "trace-tool-heading"
   const title = document.createElement("span")
+  title.className = "trace-tool-title"
   title.textContent = toolLabels[name] || name
+  const detail = document.createElement("span")
+  detail.className = "trace-tool-detail ellipsis"
+  detail.textContent = name
+  detail.title = name
+  heading.append(title, detail)
   const state = document.createElement("small")
   state.textContent = "执行中"
-  header.append(title, state)
-  row.append(header)
-  trace.steps.append(row)
-  step = { row, state }
+  const chevron = iconButton("chevron", "展开工具详情").firstElementChild
+  chevron.classList.add("trace-chevron")
+  header.append(heading, state, chevron)
+  const body = document.createElement("div")
+  body.className = "trace-step-body"
+  row.append(header, body)
+  content.append(row)
+  step = { row, state, body, detail }
   trace.tools.set(id, step)
+  trace.count.hidden = false
+  trace.count.textContent = `${trace.tools.size} 次调用`
   return step
 }
 
 function updateToolStep(turn, event) {
   if (event.type === "tool-start" && turn.text.trim()) {
-    const note = document.createElement("li")
-    note.className = "trace-note"
-    note.textContent = turn.text
-    turn.trace.steps.append(note)
+    renderTraceText(turn)
+    turn.pendingNote = null
     turn.text = ""
     turn.output.hidden = true
   }
@@ -494,7 +596,14 @@ function updateToolStep(turn, event) {
     return
   }
   if (event.type === "tool-start") {
-    traceSection(step.row, "输入", event.input)
+    traceSection(step.body, "调用参数", event.input)
+    const input = event.input || {}
+    const detail =
+      input.query || input.url || input.ref || input.elementId || input.id
+    if (typeof detail === "string") {
+      step.detail.textContent = detail
+      step.detail.title = detail
+    }
     turn.trace.title.textContent = "正在执行"
     return
   }
@@ -522,12 +631,12 @@ function updateToolStep(turn, event) {
     ]
       .filter(Boolean)
       .join(" · ")
-    if (note.textContent) step.row.append(note)
+    if (note.textContent) step.body.append(note)
   }
   if (!step.resultShown || failed) {
     traceSection(
-      step.row,
-      failed ? "错误" : "输出",
+      step.body,
+      failed ? "错误信息" : "获取结果",
       failed ? event.error : event.output
     )
     step.resultShown = true
@@ -541,6 +650,8 @@ function updateToolStep(turn, event) {
 
 function finishReply(turn, status, finalText = "") {
   const hasFinal = Boolean(finalText.trim())
+  renderTraceText(turn)
+  if (hasFinal && status === "done") turn.pendingNote?.entry.remove()
   turn.output.hidden = !hasFinal
   if (hasFinal) renderReply(turn.output, finalText)
   const message = turn.output.closest(".message")
@@ -556,14 +667,16 @@ function finishReply(turn, status, finalText = "") {
         ? "已停止"
         : "本轮未完成"
   turn.trace.title.dataset.pending = "false"
+  turn.trace.element.dataset.status = status
   for (const step of turn.trace.tools.values()) {
     if (step.row.dataset.state !== "pending") continue
     step.row.dataset.state = "error"
     step.state.textContent = "未完成"
   }
   if (hasFinal && status === "done") {
-    turn.trace.title.parentElement.open = false
-    turn.trace.title.parentElement.hidden = !turn.trace.steps.childElementCount
+    turn.trace.element.hidden = !turn.trace.steps.childElementCount
+    message.querySelector(".message-answer-label").hidden =
+      !turn.trace.steps.childElementCount
   }
 }
 
@@ -629,20 +742,25 @@ async function openThread(id, older = false) {
         history,
         images
       )
+      if (message.content?.metadata?.modelSwitch)
+        showModelSwitch(
+          output.closest(".message"),
+          message.content.metadata.modelSwitch
+        )
       if (message.role === "assistant" && calls.length) {
         const trace = startTrace(output)
         trace.title.textContent = "执行过程"
         trace.title.dataset.pending = "false"
-        trace.title.parentElement.open = false
+        trace.element.open = false
+        output
+          .closest(".message")
+          .querySelector(".message-answer-label").hidden = !finalText.trim()
         for (const part of parts.slice(
           0,
           parts.findLastIndex((part) => part.toolInvocation) + 1
         )) {
           if (part.type === "text" && part.text) {
-            const note = document.createElement("li")
-            note.className = "trace-note"
-            note.textContent = part.text
-            trace.steps.append(note)
+            traceNote(trace, part.text)
           }
           const call = part.toolInvocation
           if (!call) continue
@@ -655,10 +773,10 @@ async function openThread(id, older = false) {
             : result == null
               ? "未返回"
               : "已返回"
-          traceSection(step.row, "输入", call.args)
+          traceSection(step.body, "调用参数", call.args)
           traceSection(
-            step.row,
-            "输出",
+            step.body,
+            failed ? "错误信息" : "获取结果",
             result?.mediaType && result?.data
               ? { url: result.url, mediaType: result.mediaType }
               : result
@@ -883,8 +1001,10 @@ function showApproval(turn, message) {
     item.append(button)
   }
   approvals.set(message.id, item)
-  step.row.append(item)
-  turn.trace.title.parentElement.open = true
+  step.body.append(item)
+  step.row.open = true
+  turn.trace.title.textContent = "等待执行确认"
+  turn.trace.element.open = true
   scrollToBottom()
 }
 
@@ -910,7 +1030,7 @@ ui.pick.onclick = async () => {
     updateControls()
   }
 }
-ui.provider.onchange = updateModels
+ui.provider.onchange = () => updateModels()
 ui.model.onchange = () => {
   updateModelChoice()
   showModels(false)
@@ -942,8 +1062,133 @@ ui["close-panel"].onclick = () => {
 function showModels(open) {
   ui["model-menu"].hidden = !open
   ui["model-toggle"].setAttribute("aria-expanded", String(open))
+  if (open) {
+    modelProvider = ui.provider.value || modelGroups[0]?.value
+    ui["model-search"].value = ""
+    renderModelMenu()
+    void refreshModelCatalog().catch((error) => notify(error.message))
+  }
+}
+
+// 打开菜单和发送前重读目录，网关开关切换后不再使用旧 Provider 列表。
+function refreshModelCatalog() {
+  if (modelCatalogTask) return modelCatalogTask
+  refreshingModels = true
+  updateControls()
+  modelCatalogTask = request("catalog").finally(() => {
+    modelCatalogTask = null
+    refreshingModels = false
+    updateControls()
+  })
+  return modelCatalogTask
+}
+
+function renderModelMenu() {
+  ui["model-sources"].replaceChildren(
+    ...modelGroups.map((group) => {
+      const button = document.createElement("button")
+      button.type = "button"
+      button.className = "model-option"
+      button.dataset.provider = group.value
+      button.setAttribute("aria-pressed", String(group.value === modelProvider))
+      const label = document.createElement("span")
+      label.className = "ellipsis"
+      label.textContent = group.label
+      button.title = group.label
+      const chevron = iconButton("chevron", "查看模型").firstElementChild
+      chevron.classList.add("source-chevron")
+      button.append(label, chevron)
+      button.onpointerenter = button.onclick = () => {
+        modelProvider = group.value
+        for (const source of ui["model-sources"].children)
+          source.setAttribute("aria-pressed", String(source === button))
+        renderModelOptions()
+      }
+      button.onkeydown = (event) => {
+        if (event.key === "ArrowRight") ui["model-search"].focus()
+      }
+      return button
+    })
+  )
+  renderModelOptions()
+}
+
+function renderModelOptions() {
+  const group = modelGroups.find((item) => item.value === modelProvider)
+  const query = ui["model-search"].value.trim().toLowerCase()
+  const options = (group?.children || []).filter((model) =>
+    model.label.toLowerCase().includes(query)
+  )
+  ui["model-options"].replaceChildren(
+    ...options.map((model) => {
+      const button = document.createElement("button")
+      button.type = "button"
+      button.className = "model-option"
+      button.disabled = model.disabled || Boolean(run)
+      button.title = model.label
+      button.dataset.model = model.value
+      const selected =
+        ui.provider.value === group.value && ui.model.value === model.value
+      button.setAttribute("aria-pressed", String(selected))
+      const label = document.createElement("span")
+      label.className = "ellipsis"
+      label.textContent = model.label
+      button.append(label)
+      for (const tag of model.tags || []) {
+        const badge = document.createElement("span")
+        badge.className = "model-tag"
+        badge.textContent = tag
+        button.append(badge)
+      }
+      if (selected) {
+        const check = document.createElement("span")
+        check.className = "model-check"
+        check.textContent = "✓"
+        button.append(check)
+      }
+      button.onclick = () => {
+        if (run) return
+        ui.provider.value = group.value
+        updateModels(model.value)
+        ui.reasoning.value = ""
+        stored.modelChoice = {
+          provider: group.value,
+          model: model.value,
+          effort: ""
+        }
+        stored.modelChoices ??= {}
+        stored.modelChoices[routingMode] = stored.modelChoice
+        void chrome.storage.local.set({
+          modelChoice: stored.modelChoice,
+          modelChoices: stored.modelChoices
+        })
+        showModels(false)
+        updateControls()
+        ui["model-toggle"].focus()
+      }
+      return button
+    })
+  )
+  if (!options.length) {
+    const empty = document.createElement("p")
+    empty.className = "model-empty"
+    empty.textContent = "没有匹配的模型"
+    ui["model-options"].append(empty)
+  }
+}
+
+ui["model-search"].oninput = renderModelOptions
+ui["model-search"].onkeydown = (event) => {
+  if (event.key !== "Enter") return
+  event.preventDefault()
+  event.stopPropagation()
+  ui["model-options"].querySelector("button:not(:disabled)")?.click()
 }
 ui["model-toggle"].onclick = () => showModels(ui["model-menu"].hidden)
+window.addEventListener("focus", () => {
+  if (connected && !run)
+    void refreshModelCatalog().catch((error) => notify(error.message))
+})
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".model-control")) showModels(false)
 })
@@ -1257,6 +1502,23 @@ ui.compose.onsubmit = async (event) => {
   event.preventDefault()
   const message = ui.prompt.value.trim()
   if (ui.submit.disabled) return
+  const previousTarget = ui.provider.value
+  const previousModel = ui.model.value
+  try {
+    await refreshModelCatalog()
+  } catch (error) {
+    notify(error.message)
+    return
+  }
+  if (ui.submit.disabled) return
+  if (
+    ui.provider.value !== previousTarget ||
+    ui.model.value !== previousModel
+  ) {
+    notify("模型目录已更新，请选择本轮使用的模型")
+    showModels(true)
+    return
+  }
   const id = crypto.randomUUID()
   const targetId = ui.provider.value
   const model = ui.model.value
@@ -1286,7 +1548,12 @@ ui.compose.onsubmit = async (event) => {
   run = turn
   notify()
   stored.modelChoice = { provider: targetId, model, effort }
-  void chrome.storage.local.set({ modelChoice: stored.modelChoice })
+  stored.modelChoices ??= {}
+  stored.modelChoices[routingMode] = stored.modelChoice
+  void chrome.storage.local.set({
+    modelChoice: stored.modelChoice,
+    modelChoices: stored.modelChoices
+  })
   addMessage("user", message, ui.messages, images)
   turn.output = addMessage("assistant", "", ui.messages, [], true)
   turn.trace = startTrace(turn.output)

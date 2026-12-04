@@ -3481,7 +3481,7 @@ onBeforeUnmount(() => {
   /* =====================================================================
      暗色模式适配 (Dark Theme Support)
      ===================================================================== */
-  :global(:root[data-theme="dark"]),
+  :root[data-theme="dark"] &,
   .tools-view--dark & {
     &-toolbar {
       background: var(--color-panel);

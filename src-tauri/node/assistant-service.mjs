@@ -507,9 +507,8 @@ async function runTurn(params, compress = false) {
       {
         memory: { thread: params.threadId, resource: resourceId },
         abortSignal: controller.signal,
-        maxSteps: browserGuide ? 8 : 12,
-        stopWhen: ({ steps }) =>
-          Boolean(choice) || steps.length >= (browserGuide ? 8 : 12),
+        // 不按工具轮数截断任务；模型完成、用户停止或等待澄清时结束。
+        stopWhen: () => Boolean(choice),
         modelSettings: {
           maxRetries: 0,
           maxOutputTokens: contextPolicy(params.settings).outputReserve

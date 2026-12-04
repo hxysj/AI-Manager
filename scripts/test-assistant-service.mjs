@@ -463,6 +463,24 @@ try {
   assert.equal(result.text, "已让桌宠开始读书。")
   assert.equal(tools.length, 1)
   assert.equal(tools[0].args.action, "read_book")
+  // 连续工具轮数超过原来的 8/12 轮后，仍须继续到最终回答。
+  const longThread = await rpc("create-thread")
+  const beforeLongTools = tools.length
+  plans.push(
+    ...Array.from({ length: 16 }, () => ({
+      type: "tool",
+      name: "set_pet_action",
+      args: { action: "read_book" }
+    })),
+    { text: "长任务全部完成。" }
+  )
+  const longResult = await rpc(
+    "run",
+    turn(longThread.id, "连续执行长任务并返回最终结果")
+  )
+  assert.equal(longResult.text, "长任务全部完成。")
+  assert.equal(tools.length - beforeLongTools, 16)
+  await rpc("delete-thread", { threadId: longThread.id })
   assert.ok(
     events.some(
       (event) => event.type === "text-delta" && event.text.includes("读书")

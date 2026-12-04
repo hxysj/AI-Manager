@@ -648,7 +648,7 @@ onMounted(() => {
   }
 }
 
-:global(:root[data-theme="dark"]),
+:root[data-theme="dark"],
 .tools-view--dark {
   .tools-view-tool {
     background: var(--color-panel);

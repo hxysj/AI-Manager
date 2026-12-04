@@ -2192,7 +2192,7 @@ onBeforeUnmount(() => {
   }
 
   /* 暗色模式适配 */
-  :global(:root[data-theme="dark"]),
+  :root[data-theme="dark"] &,
   .tools-view--dark & {
     :deep(.base-modal__panel) {
       box-shadow:

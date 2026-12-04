@@ -632,6 +632,11 @@ async function handlePanel(panel, { id, method, params = {} }) {
     if (pick) await invokePage(pick, "cancel_pick")
     return respond({})
   }
+  if (method === "catalog") {
+    const { profileKey } = await chrome.storage.local.get("profileKey")
+    requestNative(method, { profileKey }, panel, id)
+    return
+  }
   if (method === "reasoning-options") {
     requestNative(
       method,

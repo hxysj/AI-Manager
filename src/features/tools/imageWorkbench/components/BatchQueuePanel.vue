@@ -1076,8 +1076,8 @@ watch(
   font-weight: 500;
 }
 
-:global(:root[data-theme="dark"]) .batch-queue-panel,
-:global(.tools-view--dark) .batch-queue-panel {
+:root[data-theme="dark"] .batch-queue-panel,
+.tools-view--dark .batch-queue-panel {
   background: var(--color-panel);
   border-color: var(--color-line);
   .batch-queue-table-card {

@@ -30,7 +30,9 @@
             </span>
             <span class="stat-divider">|</span>
             <span class="stat-group">
-              <strong class="stat-num stat-num--blue">{{ processCount }}</strong>
+              <strong class="stat-num stat-num--blue">{{
+                processCount
+              }}</strong>
               <span class="stat-unit">个程序</span>
             </span>
           </div>
@@ -244,12 +246,7 @@
                     >
                       {{ port.protectedReason }}
                     </span>
-                    <span
-                      v-else
-                      class="process-sub"
-                    >
-                      PID {{ port.pid }}
-                    </span>
+                    <span v-else class="process-sub"> PID {{ port.pid }} </span>
                   </div>
                 </div>
               </td>
@@ -467,9 +464,17 @@ function getProcessVisual(port) {
     return { type: "shield" }
   }
   if (
-    ["node", "python", "python3", "pwsh", "powershell", "cmd", "bash", "java", "go"].some(
-      (term) => name.includes(term)
-    )
+    [
+      "node",
+      "python",
+      "python3",
+      "pwsh",
+      "powershell",
+      "cmd",
+      "bash",
+      "java",
+      "go"
+    ].some((term) => name.includes(term))
   ) {
     return { type: "terminal" }
   }
@@ -1130,7 +1135,7 @@ defineExpose({
   }
 
   /* 暗色模式适配 */
-  :global(:root[data-theme="dark"]),
+  :root[data-theme="dark"] &,
   .tools-view--dark & {
     .port-monitor-toolbar-card {
       background: var(--color-panel);

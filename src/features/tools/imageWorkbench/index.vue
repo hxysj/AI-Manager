@@ -5800,7 +5800,7 @@ defineExpose({
     }
   }
 
-  :global(:root[data-theme="dark"]),
+  :root[data-theme="dark"] &,
   .tools-view--dark & {
     .create-panel {
       .panel-head .panel-head-badge {

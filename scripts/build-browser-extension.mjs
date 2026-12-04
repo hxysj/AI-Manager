@@ -7,6 +7,7 @@ await build({
       import { micromark } from "micromark"
       import { gfm, gfmHtml } from "micromark-extension-gfm"
       export { reasoningEffortLabels } from "./src/constants/reasoning-efforts.js"
+      export { assistantModelGroups, assistantModelSwitch } from "./src/features/assistant/model-options.js"
       const options = { extensions: [gfm()], htmlExtensions: [gfmHtml()] }
       export const renderMarkdown = text => micromark(text, options)
     `,

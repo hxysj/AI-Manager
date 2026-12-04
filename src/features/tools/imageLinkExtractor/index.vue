@@ -1497,7 +1497,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", handleKeydown))
   }
 
   /* 暗色模式适配 */
-  :global(:root[data-theme="dark"]),
+  :root[data-theme="dark"] &,
   .tools-view--dark & {
     .image-extractor-card-panel {
       background: var(--color-panel);

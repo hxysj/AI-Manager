@@ -203,14 +203,43 @@
             >
               <svg class="icon" aria-hidden="true"><use href="#chip" /></svg>
               <span id="model-label" class="ellipsis">选择模型</span>
+              <span
+                id="model-provider-label"
+                class="model-provider-label ellipsis"
+              ></span>
               <svg class="icon chevron" aria-hidden="true">
                 <use href="#chevron" />
               </svg>
             </button>
             <div id="model-menu" class="model-menu" hidden>
-              <label>服务商<select id="provider" disabled></select></label>
-              <label>模型<select id="model" disabled></select></label>
+              <div
+                id="model-sources"
+                class="model-sources"
+                aria-label="服务商"
+              ></div>
+              <div class="model-column">
+                <input
+                  id="model-search"
+                  class="model-search"
+                  type="search"
+                  placeholder="搜索模型"
+                  aria-label="搜索模型"
+                  autocomplete="off"
+                />
+                <div
+                  id="model-options"
+                  class="model-options"
+                  aria-label="模型"
+                ></div>
+              </div>
             </div>
+            <select
+              id="provider"
+              aria-label="当前服务商"
+              hidden
+              disabled
+            ></select>
+            <select id="model" aria-label="当前模型" hidden disabled></select>
           </div>
           <button
             id="stop"

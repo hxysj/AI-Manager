@@ -303,18 +303,23 @@ impl BrowserGuide {
                     self.connected_profiles.lock().await.insert(client.id, profile);
                 }
             }
+            // 目录与请求都按 NOVA 的当前网关模式取值，不缓存连接建立时的来源。
+            let routing_mode = if crate::core::service_provider_store::active(&context.paths)? {
+                "service"
+            } else { "legacy" };
+            let local_models = context.local_models.installed(&context.paths, "assistant").await?;
             let catalog = self.assistant.dispatch(app.clone(), context, "catalog", Value::Null).await?;
             let accounts = catalog["codexAccounts"].as_array().map(|accounts| {
                 accounts.iter().map(|account| json!({
-                    "id":account["id"], "disabled":account["disabled"], "modelNames":account["modelNames"]
+                    "id":account["id"], "email":account["email"], "accountId":account["accountId"],
+                    "disabled":account["disabled"], "modelNames":account["modelNames"]
                 })).collect::<Vec<_>>()
             }).unwrap_or_default();
             return Ok(json!({
                 "providers":catalog["providers"], "codexAccounts":accounts,
+                "routingMode":routing_mode, "localModels":local_models["models"],
                 "skills":browser_skills(),
-                "runtimeModels":catalog["runtimeModels"].as_array().map(|models| models.iter().map(|model| json!({
-                    "providerId":model["providerId"],"name":model["name"],"id":model["id"]
-                })).collect::<Vec<_>>()).unwrap_or_default()
+                "runtimeModels":catalog["runtimeModels"]
             }));
         }
         let url = params["origin"].as_str().and_then(|value| url::Url::parse(value).ok())
@@ -380,7 +385,11 @@ impl BrowserGuide {
                         Either::Right((result, _)) => result?,
                     };
                     let api = target.info["api"].clone();
-                    let provider_name = target.info["providerName"].clone();
+                    let provider_name = if context.settings.target_id == "local" {
+                        context.settings.context_window = context.settings.context_window
+                            .min(target.info["contextWindow"].as_u64().unwrap());
+                        json!("本地模型")
+                    } else { target.info["providerName"].clone() };
                     let llm = LlmProxy::start_assistant(context.paths.clone(), target).await?;
                     let thread_id = if params["threadId"].is_null() {
                         self.assistant.rpc(app, &context, "create-thread", json!({
@@ -431,6 +440,7 @@ impl BrowserGuide {
         if let Some(run) = run.filter(|run| !run.cancel.is_cancelled()) {
             let data = match event["type"].as_str() {
                 Some("text-delta") => json!({"type":"text-delta","text":event["text"]}),
+                Some("model-switch") => json!({"type":"model-switch","modelSwitch":event["modelSwitch"]}),
                 Some("tool-start" | "tool-end" | "tool-error") => json!({
                     "type":event["type"],"id":event["id"],"name":event["name"],
                     "input":event["input"],

@@ -1178,7 +1178,7 @@ onMounted(loadPets)
 }
 
 /* 适配暗色模式特殊颜色 */
-:global(:root[data-theme="dark"]),
+:root[data-theme="dark"],
 .tools-view--dark {
   .codex-pet-manager {
     .codex-pet-manager-badge,
