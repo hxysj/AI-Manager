@@ -27,8 +27,9 @@ impl TransportAuth {
     }
 
     pub fn aad(&self) -> String {
+        let protocol = if self.sender.starts_with(INPUT_PREFIX) { INPUT_PROTOCOL } else { DISCOVERY_PROTOCOL };
         format!(
-            "{DISCOVERY_PROTOCOL}|request|{}|{}|{}|{}",
+            "{protocol}|request|{}|{}|{}|{}",
             self.sender,
             self.receiver,
             self.scope(),
@@ -62,7 +63,8 @@ pub(super) fn pair_secret(
     let public = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(remote_public)
         .map_err(|_| ManagerError::System("设备配对公钥无效。".into()))?;
-    let transcript = format!("{DISCOVERY_PROTOCOL}|{initiator}|{receiver}|{request_id}|{initiator_public}|{receiver_public}");
+    let protocol = if initiator.starts_with(INPUT_PREFIX) { INPUT_PROTOCOL } else { DISCOVERY_PROTOCOL };
+    let transcript = format!("{protocol}|{initiator}|{receiver}|{request_id}|{initiator_public}|{receiver_public}");
     let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, transcript.as_bytes());
     let remote = agreement::UnparsedPublicKey::new(&agreement::X25519, public);
     let key = agreement::agree_ephemeral(private, &remote, |shared| {
@@ -218,8 +220,9 @@ pub(super) async fn secure_call(
         Some(control) => reqwest::Body::wrap_stream(control.bytes_stream(Bytes::from(encrypted))),
         None => reqwest::Body::from(encrypted),
     };
+    let endpoint = if auth.sender.starts_with(INPUT_PREFIX) { INPUT_ENDPOINT } else { "/api/native/secure" };
     let response = client
-        .post(format!("{origin}/api/native/secure"))
+        .post(format!("{origin}{endpoint}"))
         .header("x-lan-version", VERSION)
         .header("x-lan-sender", &auth.sender)
         .header("x-lan-receiver", &auth.receiver)

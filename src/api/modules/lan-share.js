@@ -2,7 +2,6 @@ import { invokeWithDiagnostics, request, subscribe } from "../request"
 
 export const lanShareApi = {
   getState: () => request("lan-share:state"),
-  inputShare: (payload) => request("lan-share:input-share", payload),
   setAccessIp: (payload) => request("lan-share:set-access-ip", payload),
   getClipboardFiles: () => request("lan-share:clipboard-files"),
   getFileInfo: (payload) => request("lan-share:file-info", payload),

@@ -43,7 +43,8 @@
       :class="{
         'tools-view-notes': activeTool === 'quick-notes',
         'tools-view-mcp': activeTool === 'web-mcp',
-        'tools-view-simo': activeTool === 'browser-guide'
+        'tools-view-simo': activeTool === 'browser-guide',
+        'tools-view-input-share': activeTool === 'input-share'
       }"
     >
       <header class="tools-view-detail-head">
@@ -64,6 +65,7 @@
           v-if="
             activeTool === 'port-monitor' ||
             activeTool === 'quick-notes' ||
+            (activeTool === 'input-share' && !standalone) ||
             (activeTool === 'web-mcp' && !standalone)
           "
           class="tools-view-header-divider"
@@ -347,7 +349,17 @@
           打开主面板
         </button>
         <button
-          v-if="activeTool !== 'git'"
+          v-if="activeTool === 'input-share'"
+          class="tools-view-theme"
+          type="button"
+          title="刷新设备状态"
+          aria-label="刷新设备状态"
+          @click="inputShareRef?.refresh()"
+        >
+          <RefreshCw :size="17" aria-hidden="true" />
+        </button>
+        <button
+          v-else-if="activeTool !== 'git'"
           class="tools-view-theme"
           type="button"
           :title="themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'"
@@ -370,7 +382,7 @@
       <LanShareView v-else-if="activeTool === 'lan-share'" />
       <InputShare
         v-else-if="activeTool === 'input-share'"
-        @open-lan-share="openLanShare"
+        ref="inputShareRef"
       />
       <QuickNotes
         v-else-if="activeTool === 'quick-notes'"
@@ -451,7 +463,6 @@ import {
   Square
 } from "lucide-vue-next"
 import { getToolItems } from "@/features/tools/constant"
-import { appApi } from "@/api"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
@@ -552,6 +563,7 @@ const gatewayRef = ref(null)
 const webMcpGuide = ref(null)
 const gatewayStatus = ref({ enabled: false, loading: false, busy: false })
 const browserGuideRef = ref(null)
+const inputShareRef = ref(null)
 const browserStatus = ref({
   available: false,
   enabled: false,
@@ -599,11 +611,6 @@ const noteRequest = ref(null)
 function openTool(toolId) {
   if (toolId === "image-workbench") imageGenerationMode.value = "web"
   activeTool.value = toolId
-}
-
-function openLanShare() {
-  if (props.standalone) void appApi.openToolWindow({ toolId: "lan-share" })
-  else openTool("lan-share")
 }
 
 function closeTool() {
@@ -1531,6 +1538,25 @@ onMounted(() => {
       padding: 0;
       gap: 0;
       font-size: 0;
+    }
+  }
+}
+
+.tools-view-detail-page.tools-view-input-share {
+  .tools-view-detail-head {
+    padding-block: 5px 12px;
+
+    .tools-view-detail-title {
+      gap: 3px;
+
+      .tools-view-detail-name {
+        font-size: 17px;
+        line-height: 1.14;
+      }
+
+      .tools-view-detail-summary {
+        font-size: 12px;
+      }
     }
   }
 }

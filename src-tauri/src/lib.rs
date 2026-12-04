@@ -68,7 +68,7 @@ async fn dispatch_api(
     }
     // MCP 配置和短时授权码只经过本地 IPC，避免输入和返回值进入诊断日志。
     if channel.starts_with("app-log:") || channel.starts_with("web-mcp:")
-        || channel == "lan-share:input-share"
+        || channel == "input-share:action"
     {
         return state
             .dispatch(app, &channel, payload)
@@ -334,6 +334,9 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Err(error) = state.restore_input_share_service().await {
+                        eprintln!("键鼠共享后台服务启动失败：{error}");
+                    }
                     if let Err(error) = state.start_lan_share_service(app_handle.clone()).await {
                         eprintln!("设备快传后台服务启动失败：{error}");
                         let root = state.user_data_path();

@@ -1,6 +1,7 @@
 use super::{
-    peer_origin, secure_call, AppPaths, InputEdge as Edge, InputPreference, InputRole,
-    LanShareRuntime, LanShareServerRegistry, ManagerError, Peer, TransportAuth,
+    peer_origin, secure_call, AppPaths, Config, InputEdge as Edge, InputLayout, InputPreference,
+    InputRole, LanShareRuntime, LanShareServerRegistry, ManagerError, Peer, TransportAuth,
+    INPUT_PREFIX,
 };
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,109 @@ const INVITE: Duration = Duration::from_secs(120);
 const PANEL_LEASE: Duration = Duration::from_secs(8);
 const MAX_EVENTS: usize = 128;
 const MAX_CLIPBOARD: usize = 64 * 1024;
+const PORT: u16 = super::INPUT_PORT;
+
+async fn bind_listener(
+    ports: impl IntoIterator<Item = u16>,
+) -> Result<tokio::net::TcpListener, ManagerError> {
+    for port in ports {
+        match tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(cause) if cause.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(cause) => return Err(error(&format!("键鼠共享无法监听端口 {port}：{cause}"))),
+        }
+    }
+    Err(error("键鼠共享的监听端口均已被占用"))
+}
+
+pub(super) async fn start_service(
+    registry: &LanShareServerRegistry,
+    paths: &AppPaths,
+) -> Result<(), ManagerError> {
+    let mut runtime = registry.inner.lock().await;
+    if runtime
+        .handle
+        .as_ref()
+        .is_some_and(|task| !task.inner().is_finished())
+    {
+        return Ok(());
+    }
+    let path = registry.config_file(paths);
+    let mut config: Config = match tokio::fs::read(&path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let preferred = config.input_port.filter(|port| super::is_input_port(*port));
+    let candidates = preferred.into_iter().chain(
+        std::iter::once(PORT)
+            .chain(super::INPUT_ALTERNATE_PORTS)
+            .filter(|port| Some(*port) != preferred),
+    );
+    let listener = bind_listener(candidates).await?;
+    let port = listener.local_addr()?.port();
+    let new_identity = config.id.is_empty();
+    if new_identity {
+        config.id = format!("{INPUT_PREFIX}{}", Uuid::new_v4());
+        config.name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "本机".into());
+    }
+    if new_identity || config.input_port != Some(port) {
+        config.input_port = Some(port);
+        super::write_json(&path, &json!(config)).await?;
+    }
+    runtime.native.config = config;
+    runtime.port = port;
+    runtime.lan_ip = super::available_lan_ips()?
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let service_registry = registry.clone();
+    let service_paths = paths.clone();
+    runtime.handle = Some(tauri::async_runtime::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        let mut requests = tokio::time::interval(Duration::from_secs(3));
+        let mut last_probe = None;
+        loop {
+            futures_util::select! {
+                incoming = listener.accept().fuse() => {
+                    let Ok((stream, address)) = incoming else { break };
+                    while connections.try_join_next().is_some() {}
+                    if connections.len() >= 64
+                        || !matches!(address.ip(), std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() || ip.is_loopback())
+                    {
+                        continue;
+                    }
+                    let _ = stream.set_nodelay(true);
+                    let registry = service_registry.clone();
+                    let paths = service_paths.clone();
+                    connections.spawn(async move {
+                        let handler = hyper::service::service_fn(move |request| {
+                            let registry = registry.clone();
+                            let paths = paths.clone();
+                            async move {
+                                super::handle_secure_request(request, &registry, &paths, None, address).await
+                            }
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(hyper_util::rt::TokioIo::new(stream), handler)
+                            .await;
+                    });
+                },
+                _ = requests.tick().fuse() => {
+                    if last_probe.is_none_or(|time: Instant| time.elapsed() >= Duration::from_secs(9)) {
+                        super::probe_known_peers(&service_registry, &service_paths, None).await;
+                        last_probe = Some(Instant::now());
+                        if let Ok(ips) = super::available_lan_ips() {
+                            service_registry.inner.lock().await.lan_ip = ips.into_iter().next().unwrap_or_default();
+                        }
+                    }
+                    auto_connect(&service_registry).await;
+                },
+            }
+        }
+    }));
+    Ok(())
+}
 
 impl Edge {
     fn opposite(self) -> Self {
@@ -32,11 +136,77 @@ impl Edge {
     }
 }
 
+impl InputLayout {
+    fn edge_to(&self, peer_id: &str) -> Option<Edge> {
+        let local = self.slots.iter().position(|id| id == "local")?;
+        let peer = self.slots.iter().position(|id| id == peer_id)?;
+        let columns = if self.two_rows { 2 } else { 4 };
+        if peer / columns == local / columns {
+            return match peer.cmp(&local) {
+                std::cmp::Ordering::Less => Some(Edge::Left),
+                std::cmp::Ordering::Greater => Some(Edge::Right),
+                std::cmp::Ordering::Equal => None,
+            };
+        }
+        (peer % columns == local % columns).then_some(if peer < local {
+            Edge::Top
+        } else {
+            Edge::Bottom
+        })
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn input_share_listener_skips_busy_port() {
+        tauri::async_runtime::block_on(async {
+            let occupied = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+                .await
+                .unwrap();
+            let busy_port = occupied.local_addr().unwrap().port();
+            let listener = bind_listener([busy_port, 0]).await.unwrap();
+            assert_ne!(listener.local_addr().unwrap().port(), busy_port);
+        });
+    }
+
+    #[test]
+    fn input_share_layout_uses_grid_direction_after_cards_move() {
+        let layout = |two_rows, slots: [&str; 4]| InputLayout {
+            two_rows,
+            slots: slots.map(str::to_owned),
+        };
+        assert_eq!(
+            layout(false, ["local", "", "peer", ""]).edge_to("peer"),
+            Some(Edge::Right)
+        );
+        assert_eq!(
+            layout(false, ["peer", "", "local", ""]).edge_to("peer"),
+            Some(Edge::Left)
+        );
+        assert_eq!(
+            layout(true, ["peer", "", "local", ""]).edge_to("peer"),
+            Some(Edge::Top)
+        );
+        assert_eq!(
+            layout(true, ["local", "", "peer", ""]).edge_to("peer"),
+            Some(Edge::Bottom)
+        );
+        assert_eq!(
+            layout(true, ["local", "", "", "peer"]).edge_to("peer"),
+            None
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Input {
     Enter {
         offset: u16,
+        edge: Option<Edge>,
     },
     Move {
         dx: i32,
@@ -60,7 +230,7 @@ enum Input {
 impl Input {
     fn valid(self) -> bool {
         match self {
-            Self::Enter { offset } => offset <= 10_000,
+            Self::Enter { offset, .. } => offset <= 10_000,
             Self::Move { dx, dy } => dx.unsigned_abs() <= 32767 && dy.unsigned_abs() <= 32767,
             Self::Button { button, .. } => (1..=5).contains(&button),
             Self::Wheel { .. } => true,
@@ -74,6 +244,7 @@ struct Frame {
     sequence: u64,
     events: Vec<Input>,
     clipboard: Option<String>,
+    edge: Option<Edge>,
 }
 
 #[derive(Clone)]
@@ -105,7 +276,6 @@ impl Link {
 
 struct Outbound {
     id: Uuid,
-    edge: Edge,
     link: Link,
     capture: Arc<Capture>,
 }
@@ -153,7 +323,7 @@ impl Sessions {
             json!({
                 "mode": if session.capture.active() { "controlling" } else if session.capture.started() { "ready" } else { "connecting" },
                 "peerId": session.link.peer.id,
-                "edge": session.edge,
+                "edge": session.capture.edge(),
                 "error": self.error
             })
         } else if let Some(session) = &self.inbound {
@@ -192,7 +362,10 @@ pub(super) async fn action(
 ) -> Result<Value, ManagerError> {
     let method = super::string_value(payload.get("action"));
     let peer_id = super::string_value(payload.get("peerId"));
-    let _storage = if matches!(method.as_str(), "stop" | "allow" | "start") {
+    let _storage = if matches!(
+        method.as_str(),
+        "stop" | "allow" | "start" | "save-layout" | "unpair"
+    ) {
         Some(registry.storage.lock().await)
     } else {
         None
@@ -202,29 +375,107 @@ pub(super) async fn action(
         "status" => {
             let online = runtime.handle.is_some();
             let local = runtime.native.config.name.clone();
+            let address = (!runtime.lan_ip.is_empty())
+                .then(|| format!("{}:{}", runtime.lan_ip, runtime.port));
             let native = runtime.native.snapshot();
             let preference = runtime.native.config.input_preference.clone();
+            let layout = runtime.native.config.input_layout.clone();
             let sessions = &mut runtime.native.input_share;
             sessions.panel_seen = Some(Instant::now());
             let mut snapshot = sessions.snapshot();
             snapshot["supported"] = json!(true);
             snapshot["running"] = json!(online);
             snapshot["localName"] = json!(local);
+            snapshot["address"] = json!(address);
+            snapshot["pairingRequests"] = native["pairingRequests"].clone();
             snapshot["automatic"] = json!(preference);
+            snapshot["layout"] = json!(layout);
             snapshot["paused"] = json!(sessions.paused);
             snapshot["peers"] = json!(native["peers"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|peer| peer["paired"] == true)
+                .filter(|peer| peer["paired"] == true || peer["pairingCode"].is_string())
                 .collect::<Vec<_>>());
             Ok(snapshot)
+        }
+        "unpair" => {
+            if runtime.native.authenticate(&peer_id).is_none() {
+                return Err(error("这台设备已经解除配对"));
+            }
+            let mut config = runtime.native.config.clone();
+            if let Some(index) = config
+                .peers
+                .iter()
+                .position(|trusted| trusted.peer.id == peer_id)
+            {
+                let removed = config.peers.remove(index);
+                config
+                    .revoked_peers
+                    .retain(|trusted| trusted.peer.id != peer_id);
+                if config.revoked_peers.len() >= 100 {
+                    config.revoked_peers.remove(0);
+                }
+                config.revoked_peers.push(removed);
+            }
+            if config
+                .input_preference
+                .as_ref()
+                .is_some_and(|pref| pref.peer_id == peer_id)
+            {
+                config.input_preference = None;
+            }
+            if let Some(layout) = &mut config.input_layout {
+                for slot in &mut layout.slots {
+                    if *slot == peer_id {
+                        slot.clear();
+                    }
+                }
+            }
+            super::write_json(&registry.config_file(paths), &json!(config)).await?;
+            runtime.native.config = config;
+            runtime.native.nearby.remove(&peer_id);
+            runtime.native.input_share.stop();
+            Ok(json!(true))
+        }
+        "save-layout" => {
+            if runtime.native.config.id.is_empty() {
+                return Err(error("请先启动设备快传服务"));
+            }
+            let layout: InputLayout = serde_json::from_value(payload["layout"].clone())?;
+            let mut seen = std::collections::HashSet::new();
+            if !layout.slots.iter().any(|id| id == "local")
+                || layout.slots.iter().filter(|id| !id.is_empty()).any(|id| {
+                    !seen.insert(id) || id != "local" && runtime.native.authenticate(id).is_none()
+                })
+            {
+                return Err(error("设备布局包含重复或未配对的设备"));
+            }
+            let mut config = runtime.native.config.clone();
+            if let Some(preference) = config.input_preference.as_mut() {
+                if let Some(edge) = layout.edge_to(&preference.peer_id) {
+                    preference.edge = edge;
+                }
+            }
+            config.input_layout = Some(layout);
+            super::write_json(&registry.config_file(paths), &json!(config)).await?;
+            runtime.native.config = config;
+            if let Some(session) = &runtime.native.input_share.outbound {
+                let edge = runtime
+                    .native
+                    .config
+                    .input_layout
+                    .as_ref()
+                    .and_then(|layout| layout.edge_to(&session.link.peer.id));
+                session.capture.set_edge(edge);
+            }
+            Ok(json!(true))
         }
         "stop" => {
             runtime.native.input_share.stop();
             runtime.native.input_share.paused = true;
             runtime.native.input_share.error.clear();
-            save_preference(&mut runtime, paths, None).await?;
+            save_preference(&mut runtime, registry, paths, None).await?;
             Ok(json!(true))
         }
         "allow" | "start" => {
@@ -234,7 +485,7 @@ pub(super) async fn action(
             runtime
                 .native
                 .authenticate(&peer_id)
-                .ok_or_else(|| error("请先在设备快传中配对这台设备"))?;
+                .ok_or_else(|| error("请先在键鼠共享中配对这台设备"))?;
             let remember = payload["remember"] == true;
             if !remember && !runtime.native.online(&peer_id) {
                 return Err(error("所选设备当前离线"));
@@ -243,6 +494,16 @@ pub(super) async fn action(
             if sessions.outbound.is_some() || sessions.inbound.is_some() {
                 return Err(error("请先结束当前键鼠连接"));
             }
+            let edge = if method == "start" {
+                match runtime.native.config.input_layout.as_ref() {
+                    Some(layout) => layout
+                        .edge_to(&peer_id)
+                        .ok_or_else(|| error("请先将两台电脑放在同一行或同一列"))?,
+                    None => serde_json::from_value(payload["edge"].clone())?,
+                }
+            } else {
+                serde_json::from_value(payload["edge"].clone())?
+            };
             let preference = InputPreference {
                 peer_id,
                 role: if method == "start" {
@@ -250,10 +511,16 @@ pub(super) async fn action(
                 } else {
                     InputRole::Receiver
                 },
-                edge: serde_json::from_value(payload["edge"].clone())?,
+                edge,
                 clipboard: payload["clipboard"] == true,
             };
-            save_preference(&mut runtime, paths, remember.then(|| preference.clone())).await?;
+            save_preference(
+                &mut runtime,
+                registry,
+                paths,
+                remember.then(|| preference.clone()),
+            )
+            .await?;
             let sessions = &mut runtime.native.input_share;
             sessions.paused = false;
             sessions.error.clear();
@@ -282,6 +549,7 @@ pub(super) async fn action(
 
 async fn save_preference(
     runtime: &mut LanShareRuntime,
+    registry: &LanShareServerRegistry,
     paths: &AppPaths,
     preference: Option<InputPreference>,
 ) -> Result<(), ManagerError> {
@@ -290,7 +558,7 @@ async fn save_preference(
     }
     let mut config = runtime.native.config.clone();
     config.input_preference = preference;
-    super::write_json(&paths.lan_share_files.config, &json!(config)).await?;
+    super::write_json(&registry.config_file(paths), &json!(config)).await?;
     runtime.native.config = config;
     Ok(())
 }
@@ -327,9 +595,13 @@ fn begin_source(
     };
     let id = Uuid::new_v4();
     let capture = Arc::new(Capture::default());
+    let edge = match runtime.native.config.input_layout.as_ref() {
+        Some(layout) => layout.edge_to(&preference.peer_id),
+        None => Some(preference.edge),
+    };
+    capture.set_edge(edge);
     runtime.native.input_share.outbound = Some(Outbound {
         id,
-        edge: preference.edge,
         link: link.clone(),
         capture: capture.clone(),
     });
@@ -447,13 +719,21 @@ pub(super) async fn remote(
             }
             inbound.sequence = frame.sequence;
             inbound.touched = Instant::now();
+            if !inbound.active {
+                if let Some(edge) = frame.edge {
+                    inbound.edge = edge;
+                }
+            }
             let clipboard = inbound
                 .clipboard
                 .as_mut()
                 .and_then(|clipboard| clipboard.exchange(frame.clipboard));
             let mut offset_to_return = None;
             for event in frame.events {
-                if let Input::Enter { offset } = event {
+                if let Input::Enter { offset, edge } = event {
+                    if let Some(edge) = edge {
+                        inbound.edge = edge;
+                    }
                     inbound.held.release();
                     windows::place_cursor(inbound.edge.opposite(), offset)
                         .ok_or_else(|| error("无法移动目标设备光标"))?;
@@ -518,7 +798,7 @@ async fn run_source(
         opened = true;
         let mut clipboard =
             (handshake["clipboard"] == true && preference.clipboard).then(ClipboardSync::new);
-        windows::start_capture(capture.clone(), preference.edge).await?;
+        windows::start_capture(capture.clone()).await?;
         {
             let mut runtime = registry.inner.lock().await;
             let sessions = &mut runtime.native.input_share;
@@ -566,7 +846,8 @@ async fn run_source(
             let response = futures_util::select! {
                 _ = capture.cancel.cancelled().fuse() => return Ok(()),
                 result = link.call("input-frame", json!({
-                    "id":id,"sequence":sequence,"events":events,"clipboard":copied
+                    "id":id,"sequence":sequence,"events":events,"clipboard":copied,
+                    "edge":capture.edge()
                 })).fuse() => result?,
             };
             sent = Instant::now();

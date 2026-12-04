@@ -112,12 +112,23 @@ pub(super) struct Capture {
     pub(super) cancel: CancellationToken,
     started: AtomicBool,
     user_stopped: AtomicBool,
+    edge: Mutex<Option<Edge>>,
     away: Mutex<Option<(Edge, u16)>>,
     last_return: Mutex<Option<Instant>>,
     events: Mutex<VecDeque<Input>>,
 }
 
 impl Capture {
+    pub(super) fn edge(&self) -> Option<Edge> {
+        let away = *self.away.lock().unwrap();
+        away.map(|(edge, _)| edge)
+            .or_else(|| *self.edge.lock().unwrap())
+    }
+
+    pub(super) fn set_edge(&self, edge: Option<Edge>) {
+        *self.edge.lock().unwrap() = edge;
+    }
+
     pub(super) fn started(&self) -> bool {
         self.started.load(Ordering::Relaxed)
     }
@@ -166,7 +177,6 @@ impl Capture {
 
 struct Hooks {
     capture: Arc<Capture>,
-    edge: Edge,
     // 被转发的实体按键在返回本机后放行时，只吞掉之前未投递给本机的抬起事件。
     intercepted_keys: HashSet<(u16, bool)>,
     intercepted_buttons: HashSet<u8>,
@@ -223,6 +233,9 @@ impl Hooks {
                         dy: dy.clamp(-32767, 32767),
                     });
             }
+            let Some(edge) = self.capture.edge() else {
+                return false;
+            };
             let desktop = Desktop::read();
             let cooling = self
                 .capture
@@ -231,7 +244,7 @@ impl Hooks {
                 .unwrap()
                 .is_some_and(|time| time.elapsed() < Duration::from_millis(250));
             if !cooling
-                && desktop.crossing(self.edge, input.pt, dx, dy)
+                && desktop.crossing(edge, input.pt, dx, dy)
                 && ![
                     VK_CONTROL,
                     VK_MENU,
@@ -247,13 +260,16 @@ impl Hooks {
                 .into_iter()
                 .any(key_down)
             {
-                let offset = desktop.offset(self.edge, input.pt);
-                if !self.capture.push(Input::Enter { offset }) {
+                let offset = desktop.offset(edge, input.pt);
+                if !self.capture.push(Input::Enter {
+                    offset,
+                    edge: Some(edge),
+                }) {
                     return false;
                 }
-                *self.capture.away.lock().unwrap() = Some((self.edge, offset));
+                *self.capture.away.lock().unwrap() = Some((edge, offset));
                 // 光标停在本机内部，避免边缘钳位使外向的移动量被截断。
-                place_cursor(self.edge, offset);
+                place_cursor(edge, offset);
                 return true;
             }
             return false;
@@ -337,7 +353,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, message: WPARAM, value: LPARA
     unsafe { CallNextHookEx(null_mut(), code, message, value) }
 }
 
-pub(super) async fn start_capture(capture: Arc<Capture>, edge: Edge) -> Result<(), ManagerError> {
+pub(super) async fn start_capture(capture: Arc<Capture>) -> Result<(), ManagerError> {
     let (ready, result) = oneshot::channel();
     std::thread::Builder::new()
         .name("keyboard-mouse-share".into())
@@ -349,7 +365,6 @@ pub(super) async fn start_capture(capture: Arc<Capture>, edge: Edge) -> Result<(
                 HOOKS.with(|slot| {
                     *slot.borrow_mut() = Some(Hooks {
                         capture: capture.clone(),
-                        edge,
                         intercepted_keys: HashSet::new(),
                         intercepted_buttons: HashSet::new(),
                     })
@@ -660,7 +675,10 @@ mod tests {
     #[test]
     fn input_share_keeps_click_order_and_merges_high_rate_mouse_motion() {
         let capture = Capture::default();
-        assert!(capture.push(Input::Enter { offset: 5000 }));
+        assert!(capture.push(Input::Enter {
+            offset: 5000,
+            edge: Some(Edge::Left)
+        }));
         for _ in 0..1000 {
             assert!(capture.push(Input::Move { dx: 1, dy: -2 }));
         }
@@ -678,7 +696,10 @@ mod tests {
         assert!(matches!(
             events.as_slice(),
             [
-                Input::Enter { offset: 5000 },
+                Input::Enter {
+                    offset: 5000,
+                    edge: Some(Edge::Left)
+                },
                 Input::Move {
                     dx: 1000,
                     dy: -2000

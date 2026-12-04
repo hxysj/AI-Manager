@@ -6,6 +6,15 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const DISCOVERY_PROTOCOL: &str = "monkey-thief-device-drop-v2";
+const INPUT_PREFIX: &str = "native-input-";
+const INPUT_PROTOCOL: &str = "monkey-thief-input-share-v1";
+const INPUT_ENDPOINT: &str = "/api/input-share/secure";
+const INPUT_PORT: u16 = 17632;
+const INPUT_ALTERNATE_PORTS: std::ops::RangeInclusive<u16> = 17652..=17671;
+
+fn is_input_port(port: u16) -> bool {
+    port == INPUT_PORT || INPUT_ALTERNATE_PORTS.contains(&port)
+}
 const PAIRING_LIFETIME: u64 = 90_000;
 
 mod discovery;
@@ -52,9 +61,13 @@ pub(super) struct Config {
     pub(super) transfer_configured: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_preference: Option<InputPreference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_layout: Option<InputLayout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_port: Option<u16>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum InputEdge {
     Left,
@@ -79,6 +92,13 @@ struct InputPreference {
     clipboard: bool,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InputLayout {
+    two_rows: bool,
+    slots: [String; 4],
+}
+
 fn migrate_transfer_config(config: &mut Config) {
     // 传输策略不再开放配置，启动时统一恢复固定默认值。
     config.transfer = transfer::Settings::default();
@@ -98,6 +118,8 @@ impl Default for Config {
             transfer: transfer::Settings::default(),
             transfer_configured: true,
             input_preference: None,
+            input_layout: None,
+            input_port: None,
         }
     }
 }
@@ -233,6 +255,13 @@ impl NativeRuntime {
         if config.input_preference.as_ref().is_some_and(|item| item.peer_id == device_id) {
             config.input_preference = None;
         }
+        if let Some(layout) = &mut config.input_layout {
+            for slot in &mut layout.slots {
+                if slot == device_id {
+                    slot.clear();
+                }
+            }
+        }
         config
             .remote_deleted_peers
             .retain(|remote_id| remote_id != device_id);
@@ -297,20 +326,38 @@ impl NativeRuntime {
     }
 }
 
-pub async fn input_share_action(
+pub async fn input_share_command(
+    app: tauri::AppHandle,
     registry: &LanShareServerRegistry,
     paths: &AppPaths,
     payload: Value,
 ) -> Result<Value, ManagerError> {
     #[cfg(windows)]
-    return input_share::action(registry, paths, payload).await.map(lan_share_response);
+    {
+        input_share::start_service(registry, paths).await?;
+        return match payload["action"].as_str() {
+            Some("pair") => connect_peer(app, registry, paths, payload).await,
+            Some("respond-pairing") => respond_pairing(app, registry, paths, payload).await,
+            _ => input_share::action(registry, paths, payload).await.map(lan_share_response),
+        };
+    }
     #[cfg(not(windows))]
     {
-        let _ = (registry, paths, payload);
+        let _ = (app, registry, paths, payload);
         Ok(lan_share_response(json!({"supported": false})))
     }
 }
 
+pub async fn restore_input_share(
+    registry: &LanShareServerRegistry, paths: &AppPaths,
+) -> Result<(), ManagerError> {
+    #[cfg(windows)]
+    if Path::new(&registry.config_file(paths)).is_file() {
+        input_share::start_service(registry, paths).await?;
+    }
+    let _ = (registry, paths);
+    Ok(())
+}
 fn pairing_code(secret: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(secret.as_bytes());
@@ -407,8 +454,6 @@ pub(super) async fn start(
                             now_millis().saturating_sub(request.created_at) < PAIRING_LIFETIME
                         });
                     }
-                    #[cfg(windows)]
-                    input_share::auto_connect(&task_registry).await;
                     emit_native_changed(&app, &task_registry).await;
                 },
                 scan_req = scan_rx.recv().fuse() => {
@@ -474,6 +519,7 @@ async fn schedule_peer_check(
         pairing_id: String::new(),
     };
     let checking = candidate.clone();
+    let input_port = registry.input_only.then_some(runtime.port);
     // 地址认证与文件发送分别运行，长传输不能阻塞发现心跳。
     let task = tauri::async_runtime::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
@@ -485,7 +531,15 @@ async fn schedule_peer_check(
         };
         let response = match tokio::time::timeout(
             Duration::from_secs(2),
-            secure_call(&client, &candidate, &auth, "ping", json!({}), &[], None),
+            secure_call(
+                &client,
+                &candidate,
+                &auth,
+                "ping",
+                input_port.map_or_else(|| json!({}), |port| json!({"listenPort": port})),
+                &[],
+                None,
+            ),
         )
         .await
         {
@@ -688,7 +742,7 @@ async fn mark_remote_deleted(
             .config
             .remote_deleted_peers
             .push(device_id.to_string());
-        write_json(&paths.lan_share_files.config, &json!(runtime.native.config)).await?;
+        write_json(&registry.config_file(paths), &json!(runtime.native.config)).await?;
     }
     if let Some(task) = runtime.native.delivery_tasks.remove(device_id) {
         task.abort();
@@ -735,23 +789,16 @@ async fn remember(
     paths: &AppPaths,
     trusted: TrustedPeer,
 ) -> Result<(), ManagerError> {
-    upsert_device(
-        registry,
-        paths,
-        &trusted.peer.id,
-        &trusted.peer.name,
-        "MonkeyThief/Desktop",
-        &trusted.peer.ip,
-    )
-    .await?;
+    if !registry.input_only {
+        upsert_device(
+            registry, paths, &trusted.peer.id, &trusted.peer.name,
+            "MonkeyThief/Desktop", &trusted.peer.ip,
+        ).await?;
+    }
     let _storage = registry.storage.lock().await;
-    ensure_session(
-        paths,
-        &trusted.peer.id,
-        "",
-        &trusted.peer.name,
-        &trusted.peer.ip,
-    )?;
+    if !registry.input_only {
+        ensure_session(paths, &trusted.peer.id, "", &trusted.peer.name, &trusted.peer.ip)?;
+    }
     let mut runtime = registry.inner.lock().await;
     let mut config = runtime.native.config.clone();
     config
@@ -765,7 +812,7 @@ async fn remember(
         .revoked_peers
         .retain(|revoked| revoked.peer.id != trusted.peer.id);
     config.peers.push(trusted.clone());
-    write_json(&paths.lan_share_files.config, &json!(config)).await?;
+    write_json(&registry.config_file(paths), &json!(config)).await?;
     runtime
         .native
         .nearby
@@ -799,7 +846,9 @@ async fn refresh_peer(
         }
     }
     if changed {
-        write_json(&paths.lan_share_files.config, &json!(runtime.native.config)).await?;
+        write_json(&registry.config_file(paths), &json!(runtime.native.config)).await?;
+    }
+    if changed && !registry.input_only {
         let mut devices: Vec<LanShareDevice> = read_array(&paths.lan_share_files.devices)?;
         let mut old_ip = previous_ip;
         if let Some(device) = devices.iter_mut().find(|device| device.id == peer.id) {
@@ -832,7 +881,7 @@ pub async fn connect_peer(
             .map_err(|_| ManagerError::System("连接地址格式不正确。".into()))?;
         Peer {
             ip: url.host_str().unwrap_or_default().into(),
-            port: url.port().unwrap_or(DEFAULT_PORT),
+            port: url.port().unwrap_or(if registry.input_only { INPUT_PORT } else { DEFAULT_PORT }),
             ..Peer::default()
         }
     } else {
@@ -885,9 +934,9 @@ pub async fn connect_peer(
             return Ok(lan_share_response(json!(true)));
         }
     }
-    if !is_native_id(&peer.id) || peer.id.len() > 80 {
+    if !is_native_id(&peer.id) || peer.id.starts_with(INPUT_PREFIX) != registry.input_only {
         return Err(ManagerError::System(
-            "对方不是兼容的设备快传客户端。".into(),
+            "对方没有开启对应的配对服务。".into(),
         ));
     }
     let (private_key, public_key) = transport::keypair()?;
@@ -977,7 +1026,9 @@ pub async fn connect_peer(
                 runtime.native.error = error.to_string();
             }
         }
-        let _ = emit_state_changed(&app, &task_registry, &task_paths).await;
+        if !task_registry.input_only {
+            let _ = emit_state_changed(&app, &task_registry, &task_paths).await;
+        }
     });
     {
         let mut runtime = registry.inner.lock().await;
@@ -988,6 +1039,9 @@ pub async fn connect_peer(
         } else {
             handle.abort();
         }
+    }
+    if registry.input_only {
+        return Ok(lan_share_response(json!(true)));
     }
     get_state(registry, paths).await
 }
@@ -1033,6 +1087,9 @@ pub async fn respond_pairing(
         .get_mut(&identifier)
     {
         request.status = if accepted { "accepted" } else { "rejected" }.into();
+    }
+    if registry.input_only {
+        return Ok(lan_share_response(json!(true)));
     }
     emit_state_changed(&app, registry, paths).await?;
     get_state(registry, paths).await
@@ -1535,7 +1592,8 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     // 禁止旧明文接口回退，避免配对密钥和附件再次暴露。
-    if request.method() != Method::POST || request.uri().path() != "/api/native/secure" {
+    let endpoint = if registry.input_only { INPUT_ENDPOINT } else { "/api/native/secure" };
+    if request.method() != Method::POST || request.uri().path() != endpoint {
         return Ok(api_error(
             StatusCode::UPGRADE_REQUIRED,
             "设备快传已启用加密，请更新双方软件并重新配对。",
@@ -1560,6 +1618,7 @@ where
     let scope = header("x-lan-scope");
     let pairing_id = header("x-lan-pairing");
     if !is_native_id(&sender)
+        || sender.starts_with(INPUT_PREFIX) != registry.input_only
         || sender.len() > 80
         || !sender.chars().all(|character| {
             character.is_ascii_alphanumeric() || character == '-' || character == '_'
@@ -1701,6 +1760,9 @@ where
             "pairing" => {
                 operation == "pair-status" && metadata["payload"]["requestId"] == pairing_id
             }
+            "paired" if registry.input_only => matches!(operation.as_str(),
+                "ping" | "device-removed" | "input-open" | "input-frame" | "input-close"
+            ),
             "paired" => matches!(
                 operation.as_str(),
                 "ping"
@@ -1710,9 +1772,6 @@ where
                     | "message"
                     | "group-sync"
                     | "device-removed"
-            ) || cfg!(windows) && matches!(
-                operation.as_str(),
-                "input-open" | "input-frame" | "input-close"
             ),
             _ => false,
         } && !(auth.receiver.is_empty() && operation != "info");
@@ -1733,6 +1792,16 @@ where
         let mut peer_changed = false;
         if scope == "paired" {
             peer.last_seen_at = now_millis();
+            // 通过已认证的心跳同步实际监听端口，已有配对可跟随端口变更。
+            if registry.input_only && operation == "ping" {
+                if let Some(port) = metadata["payload"]["listenPort"]
+                    .as_u64()
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|port| is_input_port(*port))
+                {
+                    peer.port = port;
+                }
+            }
             peer_origin(&peer)?;
             if !operation.starts_with("input-") {
                 peer_changed = refresh_peer(registry, paths, &peer, &auth.secret).await?;
@@ -2271,10 +2340,10 @@ mod tests {
     #[test]
     fn input_share_requires_paired_consent_and_preserves_frame_order() {
         tauri::async_runtime::block_on(async {
-            let registry = LanShareServerRegistry::new();
+            let registry = LanShareServerRegistry::for_input_share();
             let paths = crate::core::paths::resolve_app_paths(&std::env::temp_dir().join(create_id()));
             let peer = Peer {
-                id: "native-sender".into(),
+                id: "native-input-sender".into(),
                 name: "控制电脑".into(),
                 ip: "127.0.0.1".into(),
                 port: DEFAULT_PORT,
@@ -2282,7 +2351,7 @@ mod tests {
             };
             let auth = TransportAuth {
                 sender: peer.id.clone(),
-                receiver: "native-receiver".into(),
+                receiver: "native-input-receiver".into(),
                 secret: "paired-test-secret".into(),
                 pairing_id: String::new(),
             };
@@ -2332,12 +2401,21 @@ mod tests {
             assert_eq!(invoke("input-frame", frame(1, json!("未授权的文本"))).await.0, StatusCode::BAD_REQUEST);
             assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::OK);
             assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                invoke("input-frame", json!({"id":id,"sequence":2,"events":[],"edge":"top"})).await.0,
+                StatusCode::OK
+            );
+            let status = input_share::action(&registry, &paths, json!({"action":"status"})).await.unwrap();
+            assert_eq!(status["edge"], "bottom");
             assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
             assert_eq!(
                 invoke("input-open", json!({"id":uuid::Uuid::new_v4(),"edge":"right"})).await.0,
                 StatusCode::OK
             );
+            let next_port = *INPUT_ALTERNATE_PORTS.start();
+            assert_eq!(invoke("ping", json!({"listenPort":next_port})).await.0, StatusCode::OK);
             let mut runtime = registry.inner.lock().await;
+            assert_eq!(runtime.native.authenticate(&peer.id).unwrap().peer.port, next_port);
             runtime.native.stop();
             runtime.handle.take().unwrap().abort();
         });
@@ -2566,7 +2644,7 @@ mod tests {
     fn encrypted_test_request(auth: &TransportAuth, packet: &[u8]) -> Request<Full<Bytes>> {
         Request::builder()
             .method(Method::POST)
-            .uri("/api/native/secure")
+            .uri(if auth.sender.starts_with(INPUT_PREFIX) { INPUT_ENDPOINT } else { "/api/native/secure" })
             .header("x-lan-version", transport::VERSION)
             .header("x-lan-sender", &auth.sender)
             .header("x-lan-receiver", &auth.receiver)

@@ -35,6 +35,7 @@ pub struct ManagerState {
 
 pub struct AppState {
     manager: Mutex<ManagerState>,
+    input_share: lan_share::LanShareServerRegistry,
     user_data_path: PathBuf,
     close_action: RwLock<String>,
     git_tool_lock: Mutex<()>,
@@ -101,6 +102,7 @@ impl AppState {
         Self {
             user_data_path: manager.user_data_path.clone(),
             manager: Mutex::new(manager),
+            input_share: lan_share::LanShareServerRegistry::for_input_share(),
             close_action: RwLock::new(close_action),
             git_tool_lock: Mutex::new(()),
             local_models: local_models::LocalModelService::default(),
@@ -117,6 +119,12 @@ impl AppState {
         channel: &str,
         payload: Option<Value>,
     ) -> Result<Value, ManagerError> {
+        if channel == "input-share:action" {
+            let paths = self.manager.lock().await.paths.clone();
+            return lan_share::input_share_command(
+                app, &self.input_share, &paths, payload.unwrap_or_else(|| json!({})),
+            ).await;
+        }
         if let Some(action) = channel.strip_prefix("web-mcp:") {
             let paths = self.manager.lock().await.paths.clone();
             return self.web_mcp.dispatch(&paths, action, payload.unwrap_or(Value::Null)).await;
@@ -238,7 +246,6 @@ impl AppState {
                 | "lan-share:retry-message"
                 | "lan-share:add-files"
                 | "lan-share:file-info"
-                | "lan-share:input-share"
         ) {
             let (registry, paths) = {
                 let manager = self.manager.lock().await;
@@ -253,7 +260,6 @@ impl AppState {
                     lan_share::retry_message(app, &registry, &paths, payload).await
                 }
                 "lan-share:file-info" => lan_share::file_info(payload).await,
-                "lan-share:input-share" => lan_share::input_share_action(&registry, &paths, payload).await,
                 _ => {
                     let result = lan_share::add_files(&registry, &paths, payload).await?;
                     lan_share::broadcast_files_changed(&registry).await?;
@@ -635,6 +641,11 @@ impl AppState {
         };
         let _ = lan_share::start_service(app, &registry, &paths, Value::Null).await?;
         Ok(())
+    }
+
+    pub async fn restore_input_share_service(&self) -> Result<(), ManagerError> {
+        let paths = self.manager.lock().await.paths.clone();
+        lan_share::restore_input_share(&self.input_share, &paths).await
     }
 
     pub async fn state_snapshot(&self) -> Value {
