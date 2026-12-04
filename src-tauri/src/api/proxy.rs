@@ -1,4 +1,4 @@
-use crate::api::{codex_account, google_gateway, runtime_provider};
+use crate::api::{codex_account, google_gateway, runtime_provider, service_provider::InternalAgent};
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;
 use crate::core::provider_key_usage::KeyRequest;
@@ -169,6 +169,17 @@ pub(crate) async fn prepare_assistant_target(
     settings: &crate::core::settings::AssistantSettings,
     local_models: &crate::api::local_models::LocalModelService,
 ) -> Result<LlmTarget, ManagerError> {
+    prepare_assistant_target_for(paths, cli_targets, settings, local_models, InternalAgent::Nova)
+        .await
+}
+
+pub(crate) async fn prepare_assistant_target_for(
+    paths: &AppPaths,
+    cli_targets: &Value,
+    settings: &crate::core::settings::AssistantSettings,
+    local_models: &crate::api::local_models::LocalModelService,
+    client: InternalAgent,
+) -> Result<LlmTarget, ManagerError> {
     let selected = settings.reasoning_effort.trim();
     if !selected.is_empty() && !assistant_reasoning(paths, &settings.target_id, &settings.model)?
         ["levels"].as_array().is_some_and(|levels| levels.iter().any(|level| level == selected))
@@ -190,7 +201,7 @@ pub(crate) async fn prepare_assistant_target(
     }
     if crate::core::service_provider_store::active(paths)? {
         let mut target = prepare_service_target(
-            paths, &settings.target_id, &settings.model, &settings.protocol, "assistant",
+            paths, &settings.target_id, &settings.model, &settings.protocol, client,
         )?;
         target.info["reasoningEffort"] = json!(selected);
         return Ok(target);
@@ -241,7 +252,7 @@ async fn prepare_text_target(
     api: &str,
 ) -> Result<LlmTarget, ManagerError> {
     if crate::core::service_provider_store::active(paths)? {
-        return prepare_service_target(paths,target_id,model,api,"codex");
+        return prepare_service_target(paths,target_id,model,api,InternalAgent::Text);
     }
     let legacy_request=crate::core::service_provider_store::legacy_request(paths)?;
     let target = get_target(paths, cli, &json!({}), target_id)?;
@@ -297,19 +308,19 @@ async fn prepare_text_target(
     })
 }
 
-fn prepare_service_target(paths: &AppPaths, target_id: &str, model: &str, api: &str, agent: &str) -> Result<LlmTarget, ManagerError> {
+fn prepare_service_target(paths: &AppPaths, target_id: &str, model: &str, api: &str, client: InternalAgent) -> Result<LlmTarget, ManagerError> {
     use crate::core::{database, service_provider_store as store};
     let connection = database::open(paths)?;
     let provider = store::source_provider_id(&connection, target_id)?;
     // 助手的自动协议直接沿用共享目录，避免额外的入站协议转换。
     let config;
-    let api = if agent == "assistant" && matches!(api, "" | "auto") {
+    let api = if client.agent_type() == "assistant" && matches!(api, "" | "auto") {
         config = store::config(&connection, &provider)?;
         store::text(&config, "upstreamProtocol")
     } else {
         api
     };
-    let session = crate::api::service_provider::internal_session(paths, &provider, model, api, agent)?;
+    let session = crate::api::service_provider::internal_session(paths, &provider, model, api, client)?;
     let mut headers=HeaderMap::new();
     headers.insert("content-type",HeaderValue::from_static("application/json"));
     headers.insert("authorization",HeaderValue::from_str(&format!("Bearer {}",session["token"].as_str().unwrap_or("")))
@@ -428,7 +439,7 @@ where
         let profile=catalog["runtimeProfiles"].as_array().and_then(|v|v.iter().find(|item|item["cli"]=="codex"))
             .ok_or_else(||ManagerError::System("请先在配置中心为 Codex 应用服务商".into()))?;
         let requested=payload["model"].as_str().filter(|v|!v.is_empty()).or(profile["model"].as_str()).unwrap_or("");
-        let target=prepare_service_target(paths,profile["providerId"].as_str().unwrap_or(""),requested,"responses","codex")?;
+        let target=prepare_service_target(paths,profile["providerId"].as_str().unwrap_or(""),requested,"responses",InternalAgent::Text)?;
         let mut body=payload["body"].as_object().cloned().ok_or_else(||ManagerError::System("JSON Agent 请求体无效".into()))?;
         body.insert("stream".into(),json!(true));
         let response=target.send_agent(Value::Object(body)).await?;

@@ -1340,18 +1340,35 @@ pub(crate) fn recover(paths: &AppPaths) -> Result<(), ManagerError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum InternalAgent {
+    Nova,
+    Simo,
+    Text,
+}
+
+impl InternalAgent {
+    pub(crate) fn agent_type(self) -> &'static str {
+        match self {
+            Self::Nova | Self::Simo => "assistant",
+            Self::Text => "codex",
+        }
+    }
+}
+
 pub(crate) fn internal_session(
     paths: &AppPaths,
     provider: &str,
     model: &str,
     api: &str,
-    agent: &str,
+    client: InternalAgent,
 ) -> Result<Value, ManagerError> {
     if !store::active(paths)? {
         return Err(store::fail("共享网关未启用"));
     }
     let mut c = database::open(paths)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let agent = client.agent_type();
     let source=store::query(&tx,"SELECT p.name,m.id AS modelId FROM service_provider_configs p
         JOIN service_provider_model_catalog m ON m.provider_id=p.id AND m.upstream_model_id=?2 AND m.enabled=1
         LEFT JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type=?3
@@ -1369,9 +1386,14 @@ pub(crate) fn internal_session(
     }
     let instance = store::id();
     let token = format!("sk-internal-{}{}", store::id(), store::id());
+    // 用量的 Session 列取实例名称，网关授权仍按 Agent 类型处理。
+    let name = match client {
+        InternalAgent::Nova => "NOVA",
+        InternalAgent::Simo => "SIMO",
+        InternalAgent::Text => "内置文本 Agent",
+    };
     tx.execute("INSERT INTO service_agent_instances(id,agent_type,name,config_path,client_protocol,provider_id,model_id,status,sync_status,created_at,updated_at)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,'active','synced',?8,?8)",params![instance,agent,
-            if agent == "assistant" {"NOVA"} else {"内置文本 Agent"},
+        VALUES(?1,?2,?3,?4,?5,?6,?7,'active','synced',?8,?8)",params![instance,agent,name,
             format!("internal:{instance}"),api,provider,source["modelId"].as_str(),store::now()])?;
     tx.execute(
         "INSERT INTO service_gateway_tokens(id,token_hash,token_prefix,instance_id,created_at)

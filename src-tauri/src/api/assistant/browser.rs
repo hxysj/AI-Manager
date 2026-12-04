@@ -1,5 +1,5 @@
 use super::{AssistantService, validate_thread_id};
-use crate::api::{llm_proxy::LlmProxy, proxy};
+use crate::api::{llm_proxy::LlmProxy, proxy, service_provider::InternalAgent};
 use crate::core::{error::ManagerError, state::AppState};
 use futures_util::future::{Either, select};
 use serde_json::{Value, json};
@@ -379,7 +379,13 @@ impl BrowserGuide {
                 let result = async {
                     let target = match select(
                         Box::pin(run.cancel.cancelled()),
-                        Box::pin(proxy::prepare_assistant_target(&context.paths, &context.cli_targets, &context.settings, &context.local_models)),
+                        Box::pin(proxy::prepare_assistant_target_for(
+                            &context.paths,
+                            &context.cli_targets,
+                            &context.settings,
+                            &context.local_models,
+                            InternalAgent::Simo,
+                        )),
                     ).await {
                         Either::Left(_) => return Ok(json!({"cancelled":true})),
                         Either::Right((result, _)) => result?,

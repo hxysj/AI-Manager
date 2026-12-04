@@ -210,8 +210,7 @@ function requestNative(
   params = {},
   panel,
   id = crypto.randomUUID(),
-  page,
-  autoExecute = false
+  page
 ) {
   if (!native) throw new Error("请先在 AI-Manager 的工具页连接 Chrome")
   const cancel = method === "send" ? new AbortController() : undefined
@@ -220,8 +219,7 @@ function requestNative(
     panel,
     page,
     bindingId: page?.id,
-    cancel,
-    autoExecute
+    cancel
   })
   native.postMessage({ type: "request", id, method, params })
 }
@@ -345,8 +343,9 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     info = tabMethods.includes(method)
       ? { label: url || page.title || page.hostname }
       : await invokePage(page, method, { ...args, confirmed: false })
-    // 自动执行沿用同一套目标校验和结果复查，只跳过侧栏确认。
-    if (!run.autoExecute) {
+    // 以扩展保存的权限为准，侧栏缓存和工具参数不能决定是否确认。
+    const { autoExecute } = await chrome.storage.local.get("autoExecute")
+    if (autoExecute !== true) {
       const approved = await askApproval(run, {
         id,
         runId,
@@ -682,14 +681,12 @@ async function handlePanel(panel, { id, method, params = {} }) {
   }
   if (!["threads", "messages", "send", "delete-thread"].includes(method))
     throw new Error("未知侧栏操作")
-  // 执行模式仅由侧栏设置，域名和文档绑定只从扩展授权记录取值。
-  const { autoExecute, ...payload } = params
+  // 域名和文档绑定只从扩展授权记录取值。
   requestNative(
     method,
-    { ...payload, origin: page.origin, bindingId: page.id },
+    { ...params, origin: page.origin, bindingId: page.id },
     panel,
     id,
-    page,
-    method === "send" && autoExecute === true
+    page
   )
 }

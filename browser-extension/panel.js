@@ -50,6 +50,9 @@ let messagePage = 0
 let scopeRevision = 0
 let historyRevision = 0
 let renderFrame = 0
+let followMessages = true
+let lastChatTop = 0
+let savingExecutionMode = false
 let skillMention
 let composing = false
 let modelGroups = []
@@ -132,20 +135,31 @@ function connect() {
           renderFrame = requestAnimationFrame(() => {
             renderFrame = 0
             if (run !== turn || !turn.output.isConnected) return
-            renderTraceText(turn)
+            if (turn.text.trim()) {
+              turn.output.hidden = false
+              renderReply(turn.output, turn.text)
+            }
             scrollToBottom()
           })
       }
-      if (event.type === "model-switch")
+      if (event.type === "model-switch") {
         showModelSwitch(run.question, event.modelSwitch)
-      if (event.type.startsWith("tool-")) updateToolStep(run, event)
+        scrollToBottom()
+      }
+      if (event.type.startsWith("tool-")) {
+        updateToolStep(run, event)
+        scrollToBottom()
+      }
     } else if (message.type === "approval") {
       if (run?.id === message.runId) showApproval(run, message)
     } else if (message.type === "approval-end") {
       approvals.get(message.id)?.remove()
       approvals.delete(message.id)
-      if (run?.id === message.runId && !approvals.size)
+      if (run?.id === message.runId && !approvals.size) {
         run.trace.title.textContent = "正在执行"
+        lastChatTop = ui.chat.scrollTop
+        scrollToBottom()
+      }
     }
   })
   channel.onDisconnect.addListener(() => {
@@ -246,12 +260,13 @@ function updateControls() {
     !ui.model.value ||
     Boolean(run) ||
     refreshingModels ||
+    savingExecutionMode ||
     picking ||
     addingImages ||
     (!ui.prompt.value.trim() && !draftImages.length)
   ui.submit.hidden = Boolean(run)
   ui.stop.hidden = !run
-  ui["execution-toggle"].disabled = Boolean(run)
+  ui["execution-toggle"].disabled = Boolean(run) || savingExecutionMode
   ui.pick.disabled = !current || Boolean(run)
   ui["pick-label"].textContent = picking ? "取消选择" : "选择元素"
   ui.pick.setAttribute("aria-pressed", String(picking || selected.length > 0))
@@ -524,11 +539,11 @@ function traceEntry(trace) {
   content.className = "trace-entry-content"
   entry.append(marker, content)
   trace.steps.append(entry)
-  return { entry, content }
+  return content
 }
 
 function traceNote(trace, text) {
-  const { entry, content } = traceEntry(trace)
+  const content = traceEntry(trace)
   const label = document.createElement("span")
   label.className = "trace-note-label"
   label.textContent = "执行说明"
@@ -536,13 +551,6 @@ function traceNote(trace, text) {
   body.className = "trace-note markdown"
   renderReply(body, text)
   content.append(label, body)
-  return { entry, body }
-}
-
-function renderTraceText(turn) {
-  if (!turn.text.trim()) return
-  turn.pendingNote ??= traceNote(turn.trace, turn.text)
-  renderReply(turn.pendingNote.body, turn.text)
 }
 
 function traceSection(step, label, value, collapsible = false) {
@@ -562,7 +570,7 @@ function traceSection(step, label, value, collapsible = false) {
 function traceStep(trace, id, name) {
   let step = trace.tools.get(id)
   if (step) return step
-  const { content } = traceEntry(trace)
+  const content = traceEntry(trace)
   const row = document.createElement("details")
   row.className = "trace-step"
   row.dataset.state = "pending"
@@ -600,8 +608,8 @@ function traceStep(trace, id, name) {
 
 function updateToolStep(turn, event) {
   if (event.type === "tool-start" && turn.text.trim()) {
-    renderTraceText(turn)
-    turn.pendingNote = null
+    // 工具调用前的文字归入执行过程，后续回复继续显示在对话中。
+    traceNote(turn.trace, turn.text)
     turn.text = ""
     turn.output.hidden = true
   }
@@ -667,8 +675,7 @@ function updateToolStep(turn, event) {
 
 function finishReply(turn, status, finalText = "") {
   const hasFinal = Boolean(finalText.trim())
-  renderTraceText(turn)
-  if (hasFinal && status === "done") turn.pendingNote?.entry.remove()
+  if (!hasFinal && turn.text.trim()) traceNote(turn.trace, turn.text)
   turn.output.hidden = !hasFinal
   if (hasFinal) renderReply(turn.output, finalText)
   const message = turn.output.closest(".message")
@@ -813,11 +820,22 @@ async function openThread(id, older = false) {
   }
   ui.messages.prepend(history)
   ui.older.hidden = !data.hasMore
-  if (!older) scrollToBottom()
+  if (!older) scrollToBottom(true)
 }
 
-function scrollToBottom() {
-  if (!approvals.size) ui.chat.scrollTop = ui.chat.scrollHeight
+// 用户离开对话末尾后暂停跟随，滚回末尾时恢复。
+ui.chat.addEventListener("scroll", () => {
+  const { scrollTop, scrollHeight, clientHeight } = ui.chat
+  if (scrollTop === lastChatTop) return
+  followMessages = scrollHeight - clientHeight - scrollTop <= 2
+  lastChatTop = scrollTop
+})
+
+function scrollToBottom(force = false) {
+  if (approvals.size || (!force && !followMessages)) return
+  followMessages = true
+  ui.chat.scrollTop = ui.chat.scrollHeight
+  lastChatTop = ui.chat.scrollTop
 }
 
 function renderElements() {
@@ -1061,6 +1079,7 @@ function showApproval(turn, message) {
   showExecutionMenu(false)
   closeSkillMention()
   actions.scrollIntoView({ block: "nearest" })
+  lastChatTop = ui.chat.scrollTop
 }
 
 ui.pick.onclick = async () => {
@@ -1148,21 +1167,32 @@ function showExecutionMenu(open) {
 }
 
 renderExecutionMode()
+// 同步同一 Chrome 配置下其他侧栏保存的执行模式。
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.autoExecute) return
+  stored.autoExecute = changes.autoExecute.newValue
+  renderExecutionMode()
+})
 ui["execution-toggle"].onclick = () =>
   showExecutionMenu(ui["execution-menu"].hidden)
 for (const [id, autoExecute] of [
   ["execution-manual", false],
   ["execution-auto", true]
 ]) {
-  ui[id].onclick = () => {
-    if (run) return
-    stored.autoExecute = autoExecute
-    renderExecutionMode()
+  ui[id].onclick = async () => {
+    if (run || savingExecutionMode) return
     ui["execution-toggle"].focus()
     showExecutionMenu(false)
-    void chrome.storage.local
-      .set({ autoExecute })
-      .catch((error) => notify(error.message))
+    savingExecutionMode = true
+    updateControls()
+    try {
+      await chrome.storage.local.set({ autoExecute })
+    } catch (error) {
+      notify(error.message)
+    } finally {
+      savingExecutionMode = false
+      updateControls()
+    }
   }
 }
 
@@ -1666,7 +1696,7 @@ ui.compose.onsubmit = async (event) => {
   closeSkillMention()
   renderSkillTags()
   ui.progress.textContent = "等待回复"
-  scrollToBottom()
+  scrollToBottom(true)
   updateControls()
   try {
     const result = await request(
@@ -1677,7 +1707,6 @@ ui.compose.onsubmit = async (event) => {
         targetId,
         model,
         reasoningEffort: effort,
-        autoExecute: stored.autoExecute === true,
         images,
         skillIds,
         elements: attachments
@@ -1706,6 +1735,7 @@ ui.compose.onsubmit = async (event) => {
     run = null
     ui.progress.textContent = ""
     updateControls()
+    scrollToBottom()
     if (
       current?.hostname === turn.hostname &&
       turn.revision === historyRevision
