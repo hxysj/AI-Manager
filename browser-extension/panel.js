@@ -7,6 +7,7 @@ const windowId = (await chrome.windows.getCurrent()).id
 const pending = new Map()
 const approvals = new Map()
 const toolLabels = {
+  load_browser_skill: "加载网页技能",
   list_tabs: "读取标签页",
   open_tab: "打开网页",
   switch_tab: "切换标签页",
@@ -44,6 +45,8 @@ let messagePage = 0
 let scopeRevision = 0
 let historyRevision = 0
 let renderFrame = 0
+let skillMention
+let composing = false
 const previousThreads = new Map()
 const stored = await chrome.storage.local.get("modelChoice")
 
@@ -86,6 +89,7 @@ function connect() {
       if (message.catalog) {
         catalog = message.catalog
         updateProviders()
+        renderSkillTags()
         void refreshScope(true).catch((error) => notify(error.message))
       }
       updateControls()
@@ -94,7 +98,7 @@ function connect() {
       (!activeTab || message.tabId === activeTab)
     ) {
       void refreshScope().catch((error) => notify(error.message))
-    } else if (message.type === "event" && run?.id === message.runId) {
+    } else if (message.type === "event" && run && run.id === message.runId) {
       const event = message.event
       if (event.type === "thread") {
         run.threadId = event.threadId
@@ -245,7 +249,6 @@ function updateControls() {
   ui["reasoning-label"].textContent =
     ui.reasoning.selectedOptions[0]?.textContent || "自动"
   ui.attach.disabled = !current || Boolean(run) || addingImages
-  ui.skill.disabled = Boolean(run)
   ui.revoke.hidden = !current
   ui["new-thread"].disabled = !current || !connected || Boolean(run)
   ui["empty-chat"].hidden = ui.messages.childElementCount > 0
@@ -257,7 +260,7 @@ async function refreshScope(force = false) {
   if (revision !== scopeRevision) return
   const page = result.page
   activeTab = result.tabId
-  if (!force && page?.id === current?.id) return
+  if (!force && page && page.id === current?.id) return
   const previous = current
   current = page
   if (previous?.id !== page?.id) {
@@ -267,17 +270,22 @@ async function refreshScope(force = false) {
     renderElements()
     renderAttachments()
   }
-  ui.hostname.textContent = page?.hostname ?? "未授权网页"
-  ui["history-domain"].textContent = ui.hostname.textContent
-  ui.hostname.title = page?.url || ""
+  ui.hostname.textContent = page?.hostname ?? result.issue ?? "当前页不可读取"
+  ui["history-domain"].textContent = page?.hostname ?? "当前页不可读取"
+  ui.hostname.title = page?.url || result.issue || ""
   ui["page-title"].textContent =
-    page?.title || (page ? page.url : "请在目标页点击扩展图标")
-  ui["page-title"].title = page?.url || ""
+    page?.title || (page ? page.url : result.issue || "请切换到普通网站")
+  ui["page-title"].title = ui.hostname.title
   updateControls()
   if (previous?.hostname !== page?.hostname || force) {
-    threadId = page ? previousThreads.get(page.hostname) || "" : ""
-    if (run?.hostname === page?.hostname && run.revision === historyRevision)
+    if (
+      run &&
+      run.hostname === page?.hostname &&
+      run.revision === historyRevision
+    )
       return
+    threadId = page ? previousThreads.get(page.hostname) || "" : ""
+    historyRevision++
     ui.messages.replaceChildren()
     ui.older.hidden = true
     threads = []
@@ -741,15 +749,278 @@ document.addEventListener("keydown", (event) => {
     ui["model-toggle"].focus()
   }
 })
-ui.prompt.oninput = updateControls
-ui.prompt.onkeydown = (event) => {
+function closeSkillMention() {
+  skillMention = null
+  ui["skill-menu"].hidden = true
+  ui.prompt.removeAttribute("aria-controls")
+  ui.prompt.removeAttribute("aria-activedescendant")
+}
+
+function skillTags(text) {
+  const skills = catalog?.skills || []
+  return Array.from(text.matchAll(/「[@＠]([^」\r\n]+)」/gu)).flatMap(
+    (match) =>
+      skills.some(({ name }) => name === match[1])
+        ? [
+            {
+              start: match.index,
+              end: match.index + match[0].length,
+              text: match[0]
+            }
+          ]
+        : []
+  )
+}
+
+// 标签和正文共用输入框的行宽与滚动位置，实际编辑由原生输入框处理。
+function renderSkillTags() {
+  const input = ui.prompt
+  const mirror = ui["prompt-mirror"]
+  const tags = composing ? [] : skillTags(input.value)
+  mirror.hidden = !tags.length
+  input.classList.toggle("highlighted", Boolean(tags.length))
+  mirror.replaceChildren()
+  if (!tags.length) return
+  let offset = 0
+  for (const tag of tags) {
+    const element = document.createElement("span")
+    element.className = "skill-tag"
+    element.textContent = tag.text
+    mirror.append(input.value.slice(offset, tag.start), element)
+    offset = tag.end
+  }
+  mirror.append(
+    input.value.slice(offset),
+    input.value.endsWith("\n") ? "\u200b" : ""
+  )
+  mirror.style.height = `${input.offsetHeight}px`
+  mirror.scrollTop = input.scrollTop
+}
+
+function wholeSkillRange(start, end) {
+  for (const tag of skillTags(ui.prompt.value)) {
+    if (start < tag.end && end > tag.start) {
+      start = Math.min(start, tag.start)
+      end = Math.max(end, tag.end)
+    }
+  }
+  return [start, end]
+}
+
+function expandSkillSelection() {
+  const input = ui.prompt
+  const [start, end] = wholeSkillRange(input.selectionStart, input.selectionEnd)
+  if (start !== input.selectionStart || end !== input.selectionEnd)
+    input.setSelectionRange(start, end, input.selectionDirection)
+}
+
+function deleteSkillTags(event, backward, forward) {
+  const input = ui.prompt
+  let { selectionStart: start, selectionEnd: end } = input
+  if (start === end) {
+    if (backward) start = Math.max(0, start - 1)
+    if (forward) end = Math.min(input.value.length, end + 1)
+  }
+  const [first, last] = wholeSkillRange(start, end)
   if (
-    event.key !== "Enter" ||
-    event.shiftKey ||
-    event.isComposing ||
-    event.keyCode === 229
+    !skillTags(input.value).some((tag) => first < tag.end && last > tag.start)
+  )
+    return false
+  event.preventDefault()
+  input.setRangeText("", first, last, "end")
+  closeSkillMention()
+  renderSkillTags()
+  updateControls()
+  return true
+}
+
+function updateSkillMention() {
+  const input = ui.prompt
+  if (composing) return
+  const end = input.selectionStart
+  const match =
+    end === input.selectionEnd
+      ? input.value
+          .slice(0, end)
+          .match(/(?<![\w.+-])[@＠]([^@＠\s，。！？；、」]*)$/u)
+      : null
+  if (!match || run) return closeSkillMention()
+  const start = end - match[0].length
+  if (skillTags(input.value).some((tag) => start < tag.end && end > tag.start))
+    return closeSkillMention()
+  const query = match[1].normalize("NFKC").toLowerCase()
+  if (skillMention?.start === start && skillMention.query === query) return
+  const options = (catalog?.skills || []).filter(
+    ({ id, name }) => id.includes(query) || name?.toLowerCase().includes(query)
+  )
+  skillMention = { start, end, query, options, index: 0 }
+  ui["skill-options"].replaceChildren(
+    ...options.map((skill, index) => {
+      const option = document.createElement("li")
+      option.className = "skill-option"
+      option.id = `skill-option-${index}`
+      option.setAttribute("role", "option")
+      const heading = document.createElement("div")
+      heading.className = "skill-option-heading"
+      const name = document.createElement("span")
+      name.className = "ellipsis"
+      name.textContent = skill.name
+      const source = document.createElement("span")
+      source.className = "skill-option-source"
+      source.textContent = "内置"
+      heading.append(name, source)
+      option.append(heading)
+      if (skill.description) {
+        const description = document.createElement("span")
+        description.className = "skill-option-description ellipsis"
+        description.textContent = skill.description
+        option.append(description)
+      }
+      option.onpointerdown = (event) => event.preventDefault()
+      option.onpointerenter = () => {
+        skillMention.index = index
+        highlightSkillMention()
+      }
+      option.onclick = () => selectSkillMention(skill)
+      return option
+    })
+  )
+  ui["skill-empty"].hidden = Boolean(options.length)
+  ui["skill-menu"].hidden = false
+  input.setAttribute("aria-controls", "skill-options")
+  highlightSkillMention()
+}
+
+function highlightSkillMention() {
+  const { index } = skillMention
+  const options = ui["skill-options"].children
+  for (const [position, option] of Array.from(options).entries())
+    option.setAttribute("aria-selected", String(position === index))
+  if (options[index]) {
+    ui.prompt.setAttribute("aria-activedescendant", options[index].id)
+    options[index].scrollIntoView({ block: "nearest" })
+  } else {
+    ui.prompt.removeAttribute("aria-activedescendant")
+  }
+}
+
+function selectSkillMention(skill) {
+  const input = ui.prompt
+  const { start, end } = skillMention
+  const text = `「@${skill.name}」`
+  if (input.value.length - (end - start) + text.length > input.maxLength) return
+  input.setRangeText(text, start, end, "end")
+  closeSkillMention()
+  input.focus()
+  renderSkillTags()
+  updateControls()
+}
+
+ui.prompt.oninput = (event) => {
+  updateControls()
+  renderSkillTags()
+  if (!event.isComposing) updateSkillMention()
+}
+ui.prompt.onbeforeinput = (event) => {
+  if (event.isComposing || composing) return
+  if (event.inputType.startsWith("delete") && event.cancelable)
+    deleteSkillTags(
+      event,
+      event.inputType.endsWith("Backward"),
+      event.inputType.endsWith("Forward")
+    )
+  else if (event.inputType.startsWith("insert")) expandSkillSelection()
+}
+ui.prompt.oncut = expandSkillSelection
+ui.prompt.addEventListener("compositionstart", () => {
+  composing = true
+  expandSkillSelection()
+  closeSkillMention()
+  renderSkillTags()
+})
+ui.prompt.addEventListener("compositionend", () => {
+  composing = false
+  renderSkillTags()
+  updateSkillMention()
+})
+ui.prompt.onscroll = () => {
+  ui["prompt-mirror"].scrollTop = ui.prompt.scrollTop
+}
+ui.prompt.onclick = () => {
+  const input = ui.prompt
+  if (!composing && input.selectionStart === input.selectionEnd) {
+    const cursor = input.selectionStart
+    const [start, end] = wholeSkillRange(cursor, cursor)
+    if (start !== end) {
+      const edge = cursor - start < end - cursor ? start : end
+      input.setSelectionRange(edge, edge)
+    }
+  }
+  updateSkillMention()
+}
+ui.prompt.onkeyup = (event) => {
+  if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
+    updateSkillMention()
+}
+ui.prompt.onblur = closeSkillMention
+ui.prompt.onkeydown = (event) => {
+  if (event.isComposing || event.keyCode === 229 || composing) return
+  if (
+    ["Backspace", "Delete"].includes(event.key) &&
+    deleteSkillTags(event, event.key === "Backspace", event.key === "Delete")
   )
     return
+  const input = ui.prompt
+  if (
+    !event.shiftKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    input.selectionStart === input.selectionEnd &&
+    ["ArrowLeft", "ArrowRight"].includes(event.key)
+  ) {
+    const cursor = input.selectionStart
+    const left = event.key === "ArrowLeft"
+    const [start, end] = wholeSkillRange(
+      left ? cursor - 1 : cursor,
+      left ? cursor : cursor + 1
+    )
+    const edge = left ? start : end
+    if (Math.abs(cursor - edge) > 1) {
+      event.preventDefault()
+      input.setSelectionRange(edge, edge)
+      closeSkillMention()
+      return
+    }
+  }
+  if (skillMention) {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      closeSkillMention()
+      return
+    }
+    if (
+      skillMention.options.length &&
+      ["ArrowDown", "ArrowUp"].includes(event.key)
+    ) {
+      event.preventDefault()
+      const count = skillMention.options.length
+      const step = event.key === "ArrowDown" ? 1 : -1
+      skillMention.index = (skillMention.index + step + count) % count
+      highlightSkillMention()
+      return
+    }
+    if (
+      skillMention.options.length &&
+      event.key === "Enter" &&
+      !event.shiftKey
+    ) {
+      event.preventDefault()
+      selectSkillMention(skillMention.options[skillMention.index])
+      return
+    }
+  }
+  if (event.key !== "Enter" || event.shiftKey) return
   event.preventDefault()
   if (!ui.submit.disabled) ui.compose.requestSubmit()
 }
@@ -786,6 +1057,18 @@ ui.compose.onsubmit = async (event) => {
   const effort = ui.reasoning.value
   const images = draftImages.slice()
   const attachments = selected.map((item) => item.elementId)
+  // 从当前文本提取引用，编辑或删除引用后会按修改后的文本发送。
+  const mentions = new Set(
+    Array.from(
+      message.matchAll(/(?<![\w.+-])[@＠]([^@＠\s，。！？；、」,.!?;]+)/gu),
+      (match) => match[1].normalize("NFKC").toLowerCase()
+    )
+  )
+  const skillIds = (catalog?.skills || [])
+    .filter(
+      ({ id, name }) => mentions.has(id) || mentions.has(name?.toLowerCase())
+    )
+    .map(({ id }) => id)
   const turn = {
     id,
     hostname: current.hostname,
@@ -801,6 +1084,8 @@ ui.compose.onsubmit = async (event) => {
   addMessage("user", message, ui.messages, images)
   turn.output = addMessage("assistant", "正在思考…")
   ui.prompt.value = ""
+  closeSkillMention()
+  renderSkillTags()
   ui.progress.textContent = "等待回复"
   scrollToBottom()
   updateControls()
@@ -814,7 +1099,7 @@ ui.compose.onsubmit = async (event) => {
         model,
         reasoningEffort: effort,
         images,
-        skill: ui.skill.value,
+        skillIds,
         elements: attachments
       },
       id
@@ -834,6 +1119,7 @@ ui.compose.onsubmit = async (event) => {
     notify(error.message)
     if (turn.revision === historyRevision && !ui.prompt.value)
       ui.prompt.value = message
+    renderSkillTags()
   } finally {
     run = null
     ui.progress.textContent = ""

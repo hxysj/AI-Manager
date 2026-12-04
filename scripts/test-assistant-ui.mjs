@@ -524,6 +524,7 @@ async function compile(filename) {
           }
         }
       }
+      if (name === "@/assets/nova-avatar.webp?url") return "/nova-avatar.webp"
       if (name.endsWith(".css") || name.startsWith("element-plus/")) return {}
       if (
         [

@@ -15,7 +15,14 @@
           @click="openTool(tool.id)"
         >
           <span class="tools-view-tool-icon">
-            <component :is="tool.icon" :size="24" :stroke-width="2.1" />
+            <img
+              v-if="tool.iconUrl"
+              :src="tool.iconUrl"
+              alt=""
+              width="28"
+              height="28"
+            />
+            <component v-else :is="tool.icon" :size="24" :stroke-width="2.1" />
           </span>
           <span class="tools-view-tool-main">
             <span class="tools-view-tool-head">

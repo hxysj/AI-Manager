@@ -3,16 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>网页向导</title>
+    <title>SIMO</title>
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
     <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-      <symbol id="sparkles" viewBox="0 0 24 24">
-        <path
-          d="M9 3c0 6-2 8-8 8 6 0 8 2 8 8 0-6 2-8 8-8-6 0-8-2-8-8Zm9-2v6m-3-3h6m-1 10v6m-3-3h6"
-        />
-      </symbol>
       <symbol id="globe" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
         <path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z" />
@@ -65,8 +60,14 @@
     </svg>
     <header class="masthead">
       <div class="brand">
-        <svg class="icon" aria-hidden="true"><use href="#sparkles" /></svg>
-        <h1>网页向导</h1>
+        <img
+          class="brand-avatar"
+          src="simo-avatar.png"
+          alt=""
+          width="26"
+          height="26"
+        />
+        <h1>SIMO</h1>
       </div>
       <div class="header-actions">
         <button
@@ -103,8 +104,8 @@
           id="close-panel"
           class="icon-button"
           type="button"
-          title="收起网页向导"
-          aria-label="收起网页向导"
+          title="收起 SIMO"
+          aria-label="收起 SIMO"
         >
           <svg class="icon" aria-hidden="true"><use href="#cross" /></svg>
         </button>
@@ -112,7 +113,7 @@
     </header>
     <div class="site" aria-label="当前网页">
       <svg class="icon" aria-hidden="true"><use href="#globe" /></svg>
-      <span id="hostname" class="ellipsis">未授权网页</span>
+      <span id="hostname" class="ellipsis">正在读取当前网页</span>
       <span id="connection" class="connection ellipsis" role="status"
         >正在连接 AI-Manager</span
       >
@@ -123,9 +124,9 @@
       aria-label="网页与连接"
       hidden
     >
-      <span id="page-title" class="ellipsis">请在目标页点击扩展图标</span>
+      <span id="page-title" class="ellipsis">正在读取当前网页</span>
       <button id="revoke" class="quiet-button" type="button" hidden>
-        撤销授权
+        暂停读取
       </button>
     </section>
     <div id="history-layer" class="history-layer" hidden>
@@ -149,7 +150,7 @@
         </header>
         <div class="drawer-domain">
           <svg class="icon" aria-hidden="true"><use href="#globe" /></svg>
-          <span id="history-domain" class="ellipsis">未授权网页</span>
+          <span id="history-domain" class="ellipsis">正在读取当前网页</span>
         </div>
         <div id="history-list" class="history-list"></div>
       </section>
@@ -173,13 +174,27 @@
       <div id="notice" class="notice" role="status" hidden></div>
       <div id="attachments" class="attachments" aria-label="已添加图片"></div>
       <div id="elements" class="elements" aria-label="已点选元素"></div>
-      <label class="sr-only" for="prompt">向 AI 提问</label>
-      <textarea
-        id="prompt"
-        rows="2"
-        maxlength="12000"
-        placeholder="输入你的问题，按 Enter 发送..."
-      ></textarea>
+      <div class="prompt-area">
+        <label class="sr-only" for="prompt">向 AI 提问</label>
+        <div
+          id="prompt-mirror"
+          class="prompt-text prompt-mirror"
+          aria-hidden="true"
+          hidden
+        ></div>
+        <textarea
+          id="prompt"
+          class="prompt-text"
+          rows="2"
+          maxlength="12000"
+          aria-autocomplete="list"
+          placeholder="输入问题，@ 引用技能，Enter 发送"
+        ></textarea>
+        <div id="skill-menu" class="skill-menu" hidden>
+          <ul id="skill-options" role="listbox" aria-label="选择网页技能"></ul>
+          <p id="skill-empty" class="skill-empty" hidden>没有匹配的 Skill</p>
+        </div>
+      </div>
       <div class="compose-actions">
         <button
           id="attach"
@@ -226,13 +241,6 @@
             <div id="model-menu" class="model-menu" hidden>
               <label>服务商<select id="provider" disabled></select></label>
               <label>模型<select id="model" disabled></select></label>
-              <label>
-                网页技能
-                <select id="skill">
-                  <option value="web-research">网页阅读与资料整理</option>
-                  <option value="browser-automation">网页操作与表单处理</option>
-                </select>
-              </label>
             </div>
           </div>
           <button

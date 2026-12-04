@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "网页向导 · AI-Manager",
+  "name": "SIMO · AI-Manager",
   "description": "点选网页元素，使用 AI-Manager 的服务商模型阅读和操作当前网页。",
   "version": "1.0.0",
   "minimum_chrome_version": "116",
@@ -12,7 +12,13 @@
     "storage",
     "nativeMessaging"
   ],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "externally_connectable": { "matches": ["http://127.0.0.1/*"] },
   "background": { "service_worker": "worker.js", "type": "module" },
-  "action": { "default_title": "网页向导 · 授权并打开侧栏" },
+  "icons": { "128": "simo-avatar.png" },
+  "action": {
+    "default_title": "打开 SIMO",
+    "default_icon": "simo-avatar.png"
+  },
   "side_panel": { "default_path": "panel.html" }
 }

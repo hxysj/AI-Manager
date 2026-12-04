@@ -6,11 +6,13 @@ const panels = new Set()
 const requests = new Map()
 const approvals = new Map()
 const picks = new Map()
+const bindingTasks = new Map()
 let native
 let ready = false
 let retryTimer
 
 const storeKey = (tabId) => `page-${tabId}`
+const pauseKey = (tabId) => `paused-${tabId}`
 const send = (panel, value) => {
   if (panels.has(panel)) panel.postMessage(value)
 }
@@ -47,35 +49,75 @@ async function revoke(tabId) {
   broadcast({ type: "scope", tabId })
 }
 
-chrome.action.onClicked.addListener((tab) => {
-  // 打开侧栏必须保留点击工具栏图标产生的用户手势。
-  chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.warn)
-  if (!/^https?:/.test(tab.url || "")) return
-  void (async () => {
-    if (await binding(tab.id))
-      return broadcast({ type: "scope", tabId: tab.id })
+async function scopeFor(tab) {
+  if (!tab) return { issue: "当前窗口没有可读取的网页" }
+  if (!tab.url) return { issue: "请检查 Chrome 中 SIMO 的站点访问设置" }
+  if (!/^https?:/.test(tab.url))
+    return { issue: "Chrome 系统页面不支持网页读取，请切换到普通网站" }
+  if (tab.status === "loading") return { issue: "正在等待网页加载" }
+  const pending = bindingTasks.get(tab.id)
+  if (pending?.url === tab.url) return pending.result
+  // 侧栏初次打开和切换网页可能同时请求绑定，同一文档只生成一个引用。
+  const result = (pending ? pending.result.then(() => bindPage(tab)) : bindPage(tab))
+    .finally(() => {
+      if (bindingTasks.get(tab.id)?.result === result) bindingTasks.delete(tab.id)
+    })
+  bindingTasks.set(tab.id, { url: tab.url, result })
+  return result
+}
+
+async function bindPage(tab) {
+  const access = pauseKey(tab.id)
+  if ((await chrome.storage.session.get(access))[access])
+    return { issue: "已暂停读取，点击工具栏的 SIMO 图标恢复" }
+  const saved = await binding(tab.id)
+  if (saved?.location === tab.url) return { page: saved }
+  try {
     const [frame] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: pageCommand,
       args: ["bind"]
     })
-    if (!frame?.documentId || !frame.result?.origin) return
+    const current = await chrome.tabs.get(tab.id)
+    if (
+      current.url !== tab.url ||
+      current.status === "loading" ||
+      !frame?.documentId ||
+      !frame.result?.origin
+    )
+      return { issue: "正在等待网页加载" }
     const page = {
       ...frame.result,
       id: crypto.randomUUID(),
       tabId: tab.id,
       windowId: tab.windowId,
+      location: current.url,
       documentId: frame.documentId
     }
-    // 注入途中跳转时，重新校验文档引用。
-    await invokePage(page, "bind")
+    if ((await chrome.storage.session.get(access))[access])
+      return { issue: "已暂停读取，点击工具栏的 SIMO 图标恢复" }
     await chrome.storage.session.set({ [storeKey(tab.id)]: page })
-    broadcast({ type: "scope", tabId: tab.id })
-  })().catch(() => broadcast({ type: "scope", tabId: tab.id }))
+    return { page }
+  } catch {
+    return { issue: "Chrome 未允许读取此网页。请检查扩展的站点访问设置" }
+  }
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  // 打开侧栏必须保留点击工具栏图标产生的用户手势。
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.warn)
+  void chrome.storage.session
+    .remove(pauseKey(tab.id))
+    .then(() => scopeFor(tab))
+    .finally(() => broadcast({ type: "scope", tabId: tab.id }))
 })
-chrome.tabs.onRemoved.addListener((tabId) => void revoke(tabId))
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void chrome.storage.session.remove(pauseKey(tabId))
+  void revoke(tabId)
+})
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === "loading") void revoke(tabId)
+  if (change.status === "complete") broadcast({ type: "scope", tabId })
 })
 
 function connect() {
@@ -117,6 +159,7 @@ function connect() {
         })
       }
       if (request?.panel) send(request.panel, message)
+      if (request?.complete) request.complete(message)
     } else if (message.type === "event") {
       const request = requests.get(message.runId)
       if (request?.panel) send(request.panel, message)
@@ -131,6 +174,7 @@ function connect() {
     ready = false
     for (const [id, request] of requests) {
       request.cancel?.abort()
+      request.complete?.({ error: "与 AI-Manager 的连接已断开" })
       if (request.panel)
         send(request.panel, {
           type: "response",
@@ -142,7 +186,9 @@ function connect() {
     broadcast({ type: "connection", connected: false })
     scheduleReconnect()
   })
-  requestNative("catalog")
+  void chrome.storage.local.get("profileKey").then(({ profileKey }) => {
+    if (native === port) requestNative("catalog", { profileKey })
+  })
 }
 
 function scheduleReconnect() {
@@ -361,6 +407,34 @@ async function askApproval(run, id, page, method, info, args) {
 
 chrome.runtime.onInstalled.addListener(connect)
 chrome.runtime.onStartup.addListener(connect)
+chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
+  if (
+    message?.type !== "pair-profile" ||
+    !/^http:\/\/127\.0\.0\.1:\d+\/browser-guide\/?$/.test(sender.url || "")
+  )
+    return
+  connect()
+  if (!native) {
+    respond({ error: "无法连接 AI-Manager" })
+    return
+  }
+  const id = crypto.randomUUID()
+  requests.set(id, {
+    complete: async ({ data, error }) => {
+      if (error) return respond({ error })
+      await chrome.storage.local.set({ profileKey: data.profileKey })
+      requestNative("catalog", { profileKey: data.profileKey })
+      respond({ connected: true })
+    }
+  })
+  native.postMessage({
+    type: "request",
+    id,
+    method: "pair-profile",
+    params: { ticket: message.ticket }
+  })
+  return true
+})
 chrome.runtime.onConnect.addListener((panel) => {
   if (
     panel.name !== "browser-guide" ||
@@ -421,11 +495,13 @@ async function handlePanel(panel, { id, method, params = {} }) {
     windowId: params.windowId,
     active: true
   })
+  if (method === "scope")
+    return respond({ ...(await scopeFor(tab)), tabId: tab?.id })
   const page = tab ? await binding(tab.id) : null
-  if (method === "scope") return respond({ page, tabId: tab?.id })
-  if (!page || page.id !== params.bindingId)
+  if (!page || page.id !== params.bindingId || page.location !== tab.url)
     throw new Error("请先在当前网页点击扩展图标授权")
   if (method === "revoke") {
+    await chrome.storage.session.set({ [pauseKey(page.tabId)]: true })
     await revoke(page.tabId)
     return respond({})
   }

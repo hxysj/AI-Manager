@@ -27,7 +27,7 @@ import {
 
 let store
 let memory
-let active
+const activeRuns = new Map()
 let browserGuide = false
 const pendingTools = new Map()
 const cancelledRuns = new Set()
@@ -100,7 +100,7 @@ function errorDetail(error) {
   return `${message}${suffix}`
 }
 
-function nativeTool(name, args, signal) {
+function nativeTool(name, args, signal, { runId, surface }) {
   if (signal.aborted) throw new Error("任务已停止")
   const id = randomUUID()
   return new Promise((resolve, reject) => {
@@ -122,8 +122,8 @@ function nativeTool(name, args, signal) {
     send({
       type: "tool",
       id,
-      runId: active.runId,
-      surface: active.surface,
+      runId,
+      surface,
       name,
       args
     })
@@ -210,18 +210,22 @@ async function respondToSelection(params, ask) {
 }
 
 async function runTurn(params, compress = false) {
-  if (active) throw new Error("已有任务正在执行，请先停止或等待完成")
+  if (
+    (!browserGuide && activeRuns.size) ||
+    [...activeRuns.values()].some((run) => run.threadId === params.threadId)
+  )
+    throw new Error("已有任务正在执行，请先停止或等待完成")
   if (cancelledRuns.delete(params.runId)) return { cancelled: true }
-  // 浏览器实例按完整主机名为会话和模型上下文定界。
-  const resourceId = await historyScope(params, true)
   const controller = new AbortController()
   // 工具窗口需要知道任务来自主面板还是桌面悬浮窗。
-  active = {
+  const run = {
     runId: params.runId,
     threadId: params.threadId,
     surface: params.surface,
     controller
   }
+  activeRuns.set(params.runId, run)
+  const callNative = (name, args, signal) => nativeTool(name, args, signal, run)
   const emit = (event) =>
     send({
       type: "event",
@@ -229,9 +233,12 @@ async function runTurn(params, compress = false) {
     })
   const model = assistantModel(params)
   let turnMemory
+  let scope
   let modelRequested = false
   let completedToolCount = 0
   try {
+    scope = await historyScope(params, true)
+    const resourceId = scope
     const shared = browserGuide ? { text: "" } : await publicMemory(store)
     turnMemory = createAssistantMemory(
       store,
@@ -307,7 +314,7 @@ async function runTurn(params, compress = false) {
     )
       disabled.push("read_json_editor", "write_json_editor")
     const tools = browserGuide
-      ? browserTools(controller.signal, nativeTool, params.skill, (query) =>
+      ? browserTools(controller.signal, callNative, (query) =>
           searchSiteHistory(resourceId, query, params.threadId)
         )
       : params.regenerate
@@ -315,7 +322,7 @@ async function runTurn(params, compress = false) {
         : {
             ...createTools(
               controller.signal,
-              nativeTool,
+              callNative,
               disabled,
               params.workspaceMode
             ),
@@ -407,7 +414,11 @@ async function runTurn(params, compress = false) {
         }
       ],
       instructions: browserGuide
-        ? browserInstructions(params.skillInstructions, params.hostname)
+        ? browserInstructions(
+            params.hostname,
+            params.browserSkills,
+            params.selectedSkills
+          )
         : [
             ...(params.regenerate
               ? [
@@ -555,9 +566,12 @@ async function runTurn(params, compress = false) {
     throw new Error(`${phase}：${errorDetail(error)}`)
   } finally {
     try {
-      await turnMemory?.settled({ threadId: params.threadId, resourceId })
+      await turnMemory?.settled({
+        threadId: params.threadId,
+        resourceId: scope
+      })
     } finally {
-      active = null
+      activeRuns.delete(params.runId)
     }
   }
 }
@@ -567,7 +581,9 @@ async function historyScope(params, verifyThread = false) {
   const hostname = params.hostname
   if (typeof hostname !== "string" || !hostname || hostname.length > 253)
     throw new Error("缺少有效的网页域名")
-  const scope = `browser:${hostname}`
+  const scope = params.profileId
+    ? `browser:${params.profileId}:${hostname}`
+    : `browser:${hostname}`
   if (verifyThread) {
     const thread = await memory.getThreadById({ threadId: params.threadId })
     if (thread?.resourceId !== scope) throw new Error("当前域名下没有该会话")
@@ -631,11 +647,17 @@ async function request(method, params) {
     return respondToSelection(params, method === "ask")
   if (method === "public-memory") return publicMemory(store)
   if (method === "save-public-memory") {
-    if (active) throw new Error("请等待当前任务结束后编辑公共记忆")
+    if (activeRuns.size) throw new Error("请等待当前任务结束后编辑公共记忆")
     return savePublicMemory(store, params.text, params.previous)
   }
   if (method === "context")
     return contextStatus(store, memory, params.threadId, params.settings || {})
+  if (browserGuide && method === "history")
+    return memory.listThreads({
+      page: params.page || 0,
+      perPage: 50,
+      orderBy: { field: "updatedAt", direction: "DESC" }
+    })
   if (method === "threads")
     return memory.listThreads({
       filter: {
@@ -655,15 +677,24 @@ async function request(method, params) {
         params.message?.slice(0, 32) ||
         (params.message === "" ? "图片对话" : "新对话"),
       metadata: browserGuide
-        ? { hostname: params.hostname }
+        ? { hostname: params.hostname, profileId: params.profileId }
         : { workspaceId: params.workspaceId ?? null }
     })
   if (method === "workspace-index")
     return workspaceIndex(params.storageDir, params.modelDirectory, params)
-  if (method === "messages") {
+  if (
+    method === "messages" ||
+    (browserGuide && method === "history-messages")
+  ) {
+    const scope =
+      method === "history-messages"
+        ? (await memory.getThreadById({ threadId: params.threadId }))
+            ?.resourceId
+        : await historyScope(params, true)
+    if (!scope) throw new Error("找不到该会话")
     const history = await memory.recall({
       threadId: params.threadId,
-      resourceId: await historyScope(params, true),
+      resourceId: scope,
       page: params.page || 0,
       perPage: browserGuide ? 20 : 50,
       orderBy: { field: "createdAt", direction: "DESC" }
@@ -684,19 +715,22 @@ async function request(method, params) {
   }
   if (method === "delete-thread") {
     if (browserGuide) await historyScope(params, true)
-    if (active?.threadId === params.threadId)
+    if (
+      [...activeRuns.values()].some((run) => run.threadId === params.threadId)
+    )
       throw new Error("请先停止当前任务")
     await memory.deleteThread(params.threadId)
     return { deleted: true }
   }
   if (method === "cancel") {
-    if (active?.runId === params.runId) active.controller.abort()
+    const run = activeRuns.get(params.runId)
+    if (run) run.controller.abort()
     else {
       cancelledRuns.add(params.runId)
       if (cancelledRuns.size > 100)
         cancelledRuns.delete(cancelledRuns.values().next().value)
     }
-    return { cancelling: active?.runId === params.runId }
+    return { cancelling: Boolean(run) }
   }
   if (method === "run" || method === "compress")
     return runTurn(params, method === "compress")
@@ -728,7 +762,7 @@ input.on("line", (line) => {
     )
 })
 input.on("close", async () => {
-  active?.controller.abort()
+  for (const run of activeRuns.values()) run.controller.abort()
   await memory?.settled()
   await store?.close()
 })

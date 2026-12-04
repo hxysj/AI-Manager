@@ -154,6 +154,7 @@ async function loadComponent(filename) {
       if (name === "lucide-vue-next") return new Proxy({}, { get: () => stub })
       if (name === "element-plus")
         return { ElOption: stub, ElOptionGroup: stub, ElSelect: stub }
+      if (name === "@/assets/nova-avatar.webp?url") return "/nova-avatar.webp"
       if (name.includes("/style/css")) return {}
       if (components.has(name))
         return { __esModule: true, default: components.get(name) }
@@ -730,7 +731,7 @@ assert.equal(assistantSettings.state.activeTab, "agents")
 const assistantSwitch = () =>
   find(
     assistantSettings.root,
-    (item) => item.props["aria-label"] === "启用应用助手"
+    (item) => item.props["aria-label"] === "启用 NOVA"
   )[0]
 assert.equal(assistantSwitch().props["aria-checked"], true)
 assistantSettings.state.draft.agents.translation.model = "未提交的翻译模型"

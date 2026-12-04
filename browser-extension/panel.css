@@ -89,10 +89,9 @@ button:disabled {
 .brand {
   gap: 7px;
 }
-.brand .icon {
-  width: 17px;
-  height: 17px;
-  color: var(--blue);
+.brand .brand-avatar {
+  flex: none;
+  object-fit: contain;
 }
 .brand h1 {
   margin: 0;
@@ -421,18 +420,51 @@ button:disabled {
 .compose:focus-within {
   border-color: var(--blue);
 }
-#prompt {
+.prompt-area {
+  position: relative;
+  min-width: 0;
+}
+.prompt-text {
+  display: block;
   width: 100%;
   min-height: 54px;
   max-height: 28vh;
+  margin: 0;
   padding: 4px;
   resize: none;
   border: 0;
   outline: 0;
   background: transparent;
+  font: inherit;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: auto;
+  scrollbar-gutter: stable;
 }
 #prompt::placeholder {
   color: var(--subtle);
+}
+#prompt.highlighted {
+  position: relative;
+  color: transparent;
+  caret-color: var(--text);
+}
+#prompt.highlighted::selection {
+  color: transparent;
+  background: color-mix(in srgb, var(--blue) 24%, transparent);
+}
+.prompt-mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.skill-tag {
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--blue);
+  box-decoration-break: clone;
 }
 .compose-actions,
 .compose-settings {
@@ -534,6 +566,57 @@ button:disabled {
   height: 29px;
   border: 1px solid var(--border);
   border-radius: 6px;
+  background: var(--soft);
+}
+.skill-menu {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: min(340px, 100%);
+  max-height: min(226px, 40vh);
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 30px #0b234426;
+}
+.skill-menu ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.skill-option {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.skill-option-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.skill-option-source,
+.skill-option-description,
+.skill-empty {
+  color: var(--muted);
+  font-size: 11px;
+}
+.skill-option-source {
+  flex: none;
+}
+.skill-empty {
+  margin: 0;
+  padding: 8px;
+}
+.skill-option[aria-selected="true"] {
+  color: var(--blue);
   background: var(--soft);
 }
 .send-button {

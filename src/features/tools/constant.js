@@ -14,6 +14,7 @@ import {
   Share2,
   StickyNote
 } from "lucide-vue-next"
+import simoAvatarUrl from "../../../browser-extension/simo-avatar.png?url"
 
 // 工具中心、悬浮窗和设置共用入口，保持名称、图标及可用条件一致。
 export function getToolItems({ cliTargets = [], repos = [] } = {}) {
@@ -94,10 +95,11 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
     },
     {
       id: "browser-guide",
-      label: "网页向导",
+      label: "SIMO",
       summary: "在 Chrome 侧栏点选网页元素，调用已配置的模型问答和操作页面。",
       meta: "Chrome 扩展",
       icon: Compass,
+      iconUrl: simoAvatarUrl,
       theme: "green"
     },
     {

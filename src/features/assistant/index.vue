@@ -2223,6 +2223,7 @@ onBeforeUnmount(() => {
   --color-primary-soft: light-dark(#f4f4f5, #263746);
   --color-line: light-dark(#e5e5e7, #343a40);
   --color-line-strong: light-dark(#d4d4d8, #4a535c);
+  --assistant-header-height: 54px;
   background: light-dark(#ffffff, #101214);
   overflow: hidden;
   color: var(--color-text);
@@ -2237,7 +2238,8 @@ onBeforeUnmount(() => {
   .assistant-sidebar-divider {
     position: absolute;
     z-index: 3;
-    inset: 54px auto 0 calc(var(--assistant-sidebar-width) - 2px);
+    inset: var(--assistant-header-height) auto 0
+      calc(var(--assistant-sidebar-width) - 2px);
     width: 10px;
     touch-action: none;
     cursor: col-resize;
@@ -2321,8 +2323,12 @@ onBeforeUnmount(() => {
       }
     }
     .assistant-sidebar-top {
+      height: var(--assistant-header-height);
+      flex: none;
+      padding-block: 0;
       .assistant-sidebar-back {
         justify-content: flex-start;
+        line-height: 1;
       }
     }
     .assistant-draft-button {
@@ -2357,7 +2363,7 @@ onBeforeUnmount(() => {
     flex-direction: column;
     .assistant-header {
       display: flex;
-      height: 54px;
+      height: var(--assistant-header-height);
       flex: none;
       align-items: center;
       justify-content: space-between;
