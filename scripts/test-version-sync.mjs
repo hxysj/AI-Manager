@@ -141,7 +141,8 @@ try {
   for (const path of [
     "test-command.mjs",
     "build-translation-agent.mjs",
-    "build-assistant.mjs"
+    "build-assistant.mjs",
+    "build-browser-extension.mjs"
   ]) {
     await writeFile(
       join(fixtureRoot, "scripts", path),

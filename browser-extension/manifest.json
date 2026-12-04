@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SIMO · AI-Manager",
   "description": "点选网页元素，使用 AI-Manager 的服务商模型阅读和操作当前网页。",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvBleyLP3CUlU1du2pLfBpyR4mCBSXPEfKzhZHtZbkeyDgns86/fbj7ZrfM0GOBkRaViwBmuB3Va9f2bb+Y+bwkHpqExDTOe47aoKH7cEZ15kygR9U4RePQJlRhom0GSWQZ+wE1aFhJoKImZSfc+uvcUFV+DdXp93h3Yq1VoBkS3nRiCelEK2WW/niT6f/hKCbLzmgwTp8800EcR2Y0F7R/253AhifucOpNhFC0NqgL4buAhV+3EV286YseYtLCgdcjASZRoor9C/tOdLrl5BA8vR1NBnNIOIuxoE13y6jywYoJhcyi47Ksep/l4/5FPoJdZd/KPn0qd1zFUpYXRREQIDAQAB",
   "permissions": [
