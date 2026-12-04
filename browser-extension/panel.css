@@ -10,7 +10,7 @@
   --send: #3263eb;
   --notice: light-dark(#fff7df, #403421);
   font:
-    13px/1.55 "Microsoft YaHei UI",
+    15px/1.6 "Microsoft YaHei UI",
     "PingFang SC",
     sans-serif;
 }
@@ -28,6 +28,7 @@ body {
   margin: 0;
   color: var(--text);
   background: var(--surface);
+  font: inherit;
 }
 button,
 select,
@@ -74,9 +75,7 @@ button:disabled {
 
 .masthead,
 .brand,
-.header-actions,
-.site,
-.site-details {
+.header-actions {
   display: flex;
   align-items: center;
 }
@@ -88,6 +87,7 @@ button:disabled {
 }
 .brand {
   gap: 7px;
+  min-width: 0;
 }
 .brand .brand-avatar {
   flex: none;
@@ -95,10 +95,11 @@ button:disabled {
 }
 .brand h1 {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
 }
 .header-actions {
   gap: 2px;
+  flex: none;
 }
 .icon-button,
 .quiet-button {
@@ -119,7 +120,7 @@ button:disabled {
 .quiet-button {
   min-height: 26px;
   padding: 3px 7px;
-  font-size: 11px;
+  font-size: 13px;
 }
 .icon-button:hover:not(:disabled),
 .quiet-button:hover:not(:disabled),
@@ -127,35 +128,17 @@ button:disabled {
   background: var(--soft);
   color: var(--blue);
 }
-.site {
-  flex: 0 0 30px;
-  gap: 6px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--soft);
-  color: var(--muted);
-  font-size: 11px;
-}
-.site .icon,
 .drawer-domain .icon {
   width: 12px;
   height: 12px;
   color: var(--subtle);
 }
 .connection {
-  margin-left: auto;
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .connection[data-connected="true"] {
   display: none;
-}
-.site-details {
-  justify-content: space-between;
-  flex: 0 0 auto;
-  gap: 10px;
-  padding: 5px 14px;
-  border-bottom: 1px solid var(--border);
-  color: var(--muted);
 }
 
 .history-layer {
@@ -201,7 +184,7 @@ button:disabled {
   border-radius: 6px;
   color: var(--muted);
   background: var(--soft);
-  font-size: 11px;
+  font-size: 13px;
 }
 .history-list {
   min-height: 0;
@@ -239,7 +222,7 @@ button:disabled {
 .history-empty {
   padding: 3px 5px;
   color: var(--subtle);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .chat {
@@ -266,6 +249,18 @@ button:disabled {
   flex-direction: column;
   margin: 0 0 13px;
   min-width: 0;
+}
+.message-author {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.message-author img {
+  flex: none;
+  object-fit: contain;
 }
 .message-content {
   min-width: 0;
@@ -298,6 +293,9 @@ button:disabled {
 .message-actions .icon {
   width: 13px;
   height: 13px;
+}
+.message[data-streaming="true"] .code-heading button {
+  visibility: hidden;
 }
 .markdown {
   line-height: 1.65;
@@ -333,7 +331,7 @@ button:disabled {
 }
 .markdown :is(code, pre) {
   font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 12px;
+  font-size: 13px;
 }
 .markdown :not(pre) > code {
   padding: 1px 4px;
@@ -487,7 +485,7 @@ button:disabled {
 }
 .progress {
   color: var(--subtle);
-  font-size: 11px;
+  font-size: 12px;
 }
 .progress:empty {
   display: none;
@@ -505,7 +503,7 @@ button:disabled {
   border-radius: 7px;
   background: var(--soft);
   color: var(--text);
-  font-size: 11px;
+  font-size: 13px;
 }
 .pill:hover:not(:disabled) {
   border-color: var(--border);
@@ -558,7 +556,7 @@ button:disabled {
   display: grid;
   gap: 4px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 .model-menu select {
   width: 100%;
@@ -606,7 +604,7 @@ button:disabled {
 .skill-option-description,
 .skill-empty {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 13px;
 }
 .skill-option-source {
   flex: none;
@@ -684,31 +682,120 @@ button:disabled {
   border-radius: 6px;
   background: var(--soft);
   color: var(--blue);
-  font-size: 11px;
+  font-size: 13px;
 }
-.notice,
-.approval {
+.notice {
   padding: 6px 8px;
   border-radius: 7px;
   background: var(--notice);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.run-trace {
+  margin-bottom: 7px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--soft);
+  font-size: 14px;
+}
+.trace-title,
+.trace-data summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+}
+.trace-title[data-pending="true"]::after {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-left: 8px;
+  border: 1.5px solid var(--border);
+  border-right-color: var(--blue);
+  border-radius: 50%;
+  content: "";
+  animation: trace-spin 0.8s linear infinite;
+}
+@keyframes trace-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trace-title[data-pending="true"]::after {
+    animation: none;
+  }
+}
+.trace-steps {
+  display: grid;
+  gap: 6px;
+  margin: 7px 0 2px;
+  padding: 0;
+  list-style: none;
+}
+.trace-note {
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.trace-step {
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.trace-step-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.trace-step-heading small {
+  flex: none;
   font-size: 12px;
+  color: var(--muted);
 }
-.approval {
-  margin: 0 12px 6px;
-  max-height: 25vh;
+.trace-step[data-state="pending"] small {
+  color: var(--blue);
+}
+.trace-step[data-state="error"] small {
+  color: light-dark(#b42318, #ffaba1);
+}
+.trace-data {
+  margin-top: 3px;
+}
+.trace-data pre {
+  max-height: 220px;
+  margin: 4px 0;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    13px/1.55 Consolas,
+    monospace;
 }
-.approval p {
-  margin: 0 0 5px;
+.trace-approval {
+  margin-top: 5px;
+  padding: 6px 0 2px;
+  border-top: 1px solid var(--border);
 }
-.approval button {
+.trace-approval p {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.trace-approval button {
   margin-right: 6px;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
+}
+.trace-approval button:first-of-type {
+  border-color: var(--blue);
+  color: var(--blue);
 }
 
 @media (max-width: 360px) {

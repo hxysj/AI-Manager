@@ -100,7 +100,7 @@ function errorDetail(error) {
   return `${message}${suffix}`
 }
 
-function nativeTool(name, args, signal, { runId, surface }) {
+function nativeTool(name, args, signal, { runId, surface }, toolCallId) {
   if (signal.aborted) throw new Error("任务已停止")
   const id = randomUUID()
   return new Promise((resolve, reject) => {
@@ -124,6 +124,7 @@ function nativeTool(name, args, signal, { runId, surface }) {
       id,
       runId,
       surface,
+      toolCallId,
       name,
       args
     })
@@ -225,7 +226,8 @@ async function runTurn(params, compress = false) {
     controller
   }
   activeRuns.set(params.runId, run)
-  const callNative = (name, args, signal) => nativeTool(name, args, signal, run)
+  const callNative = (name, args, signal, toolCallId) =>
+    nativeTool(name, args, signal, run, toolCallId)
   const emit = (event) =>
     send({
       type: "event",
@@ -517,17 +519,22 @@ async function runTurn(params, compress = false) {
         }
       }
     )
+    let browserText = ""
     for await (const chunk of output.fullStream) {
       const payload = chunk.payload || {}
-      if (chunk.type === "text-delta")
+      if (chunk.type === "text-delta") {
+        if (browserGuide) browserText += payload.text
         emit({ type: "text-delta", text: payload.text })
-      if (chunk.type === "tool-call")
+      }
+      if (chunk.type === "tool-call") {
+        if (browserGuide) browserText = ""
         emit({
           type: "tool-start",
           id: payload.toolCallId,
           name: payload.toolName,
           input: payload.args
         })
+      }
       if (chunk.type === "tool-result") {
         if (!payload.isError) completedToolCount++
         emit({
@@ -551,7 +558,7 @@ async function runTurn(params, compress = false) {
     if (streamError || output.error)
       throw new Error(errorDetail(streamError || output.error))
     if (choice) return { text: choice.question }
-    const text = await output.text
+    const text = browserGuide ? browserText : await output.text
     // 空白响应不能报告为成功，避免用户反复补充同一个已明确的要求。
     if (!text?.trim())
       throw new Error(

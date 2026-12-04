@@ -88,6 +88,44 @@ export function pageTool(method, args) {
     return result.trimEnd()
   }
   const scroller = document.scrollingElement
+  if (method === "observe_page") {
+    let target
+    try {
+      target = resolve(args.target)
+    } catch {
+      // 动作可能移除原先的元素，继续记录页面状态。
+    }
+    const elements = Array.from(
+      document.querySelectorAll(
+        "h1,h2,dialog,[role=dialog],[role=alert],[role=status],[aria-expanded],[aria-selected],button,a[href]"
+      )
+    )
+      .filter(visible)
+      .slice(0, 35)
+      .map((node) => ({
+        tag: node.localName,
+        label: label(node),
+        expanded: node.getAttribute("aria-expanded"),
+        selected: node.getAttribute("aria-selected")
+      }))
+    let matches = null
+    if (target && args.action === "fill_element") {
+      const value = target.isContentEditable ? target.textContent : target.value
+      matches =
+        args.clear === false ? value?.endsWith(args.text) : value === args.text
+    }
+    if (target instanceof HTMLSelectElement && args.action === "select_option")
+      matches =
+        JSON.stringify(
+          Array.from(target.selectedOptions, (option) => option.value).sort()
+        ) === JSON.stringify([...args.values].sort())
+    return {
+      ...source,
+      elements,
+      matches,
+      text: visibleText(root).slice(0, 3500)
+    }
+  }
   if (method === "inspect_page") {
     const nodes = [
       ...document.querySelectorAll(

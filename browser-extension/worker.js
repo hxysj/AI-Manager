@@ -36,7 +36,7 @@ async function invokePage(page, method, args) {
   return frame.result
 }
 
-async function revoke(tabId) {
+async function revoke(tabId, paused = false) {
   const current = await binding(tabId)
   if (!current) return
   await chrome.storage.session.remove(storeKey(tabId))
@@ -44,7 +44,8 @@ async function revoke(tabId) {
     if (pending.bindingId === current.id) pending.resolve(false)
   }
   for (const run of requests.values()) {
-    if (run.method === "send" && run.page.id === current.id) run.cancel.abort()
+    if (paused && run.method === "send" && run.page.tabId === tabId)
+      run.cancel.abort()
   }
   broadcast({ type: "scope", tabId })
 }
@@ -54,14 +55,16 @@ async function scopeFor(tab) {
   if (!tab.url) return { issue: "请检查 Chrome 中 SIMO 的站点访问设置" }
   if (!/^https?:/.test(tab.url))
     return { issue: "Chrome 系统页面不支持网页读取，请切换到普通网站" }
-  if (tab.status === "loading") return { issue: "正在等待网页加载" }
+  if (tab.status === "loading")
+    return { loading: true, issue: "正在等待网页加载" }
   const pending = bindingTasks.get(tab.id)
   if (pending?.url === tab.url) return pending.result
   // 侧栏初次打开和切换网页可能同时请求绑定，同一文档只生成一个引用。
-  const result = (pending ? pending.result.then(() => bindPage(tab)) : bindPage(tab))
-    .finally(() => {
-      if (bindingTasks.get(tab.id)?.result === result) bindingTasks.delete(tab.id)
-    })
+  const result = (
+    pending ? pending.result.then(() => bindPage(tab)) : bindPage(tab)
+  ).finally(() => {
+    if (bindingTasks.get(tab.id)?.result === result) bindingTasks.delete(tab.id)
+  })
   bindingTasks.set(tab.id, { url: tab.url, result })
   return result
 }
@@ -116,8 +119,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void revoke(tabId)
 })
 chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.status === "loading") void revoke(tabId)
-  if (change.status === "complete") broadcast({ type: "scope", tabId })
+  if (change.status === "loading") {
+    void revoke(tabId)
+  } else if (change.status === "complete" || change.url) {
+    broadcast({ type: "scope", tabId })
+  }
 })
 
 function connect() {
@@ -208,22 +214,17 @@ function requestNative(
 ) {
   if (!native) throw new Error("请先在 AI-Manager 的工具页连接 Chrome")
   const cancel = method === "send" ? new AbortController() : undefined
-  requests.set(id, { method, panel, page, cancel })
+  requests.set(id, { method, panel, page, bindingId: page?.id, cancel })
   native.postMessage({ type: "request", id, method, params })
 }
 
 async function performTool(message, port) {
-  const { id, runId, method, bindingId, args } = message
+  const { id, runId, method, bindingId, args, toolCallId } = message
   const run = requests.get(runId)
   try {
-    if (
-      !run?.page ||
-      run.page.id !== bindingId ||
-      run.cancel.signal.aborted ||
-      (await binding(run.page.tabId))?.id !== bindingId
-    )
+    if (!run?.page || run.bindingId !== bindingId || run.cancel.signal.aborted)
       throw new Error("网页授权已失效，请重新授权")
-    const data = await executeTool(run, id, method, args)
+    const data = await executeTool(run, { id, runId, method, args, toolCallId })
     if (native === port) port.postMessage({ type: "tool-result", id, data })
   } catch (error) {
     if (native === port)
@@ -231,19 +232,49 @@ async function performTool(message, port) {
   }
 }
 
-async function executeTool(run, id, method, args) {
+async function runPage(run, tabId, origin) {
+  if (run.cancel.signal.aborted) throw new Error("任务已停止")
+  const tab = await chrome.tabs.get(tabId)
+  if (!tab.url || new URL(tab.url).origin !== origin)
+    throw new Error("网页已跳转到其他站点，请在新页面发起操作")
+  return scopeFor(tab)
+}
+
+async function executeTool(run, { id, runId, method, args, toolCallId }) {
+  if (
+    method !== "close_tab" &&
+    (await binding(run.page.tabId))?.id !== run.page.id
+  ) {
+    const next = await runPage(run, run.page.tabId, run.page.origin)
+    if (!next.page) throw new Error(next.issue)
+    run.page = next.page
+  }
   const pages = Object.values(await chrome.storage.session.get(null)).filter(
     (page) =>
-      page?.hostname === run.page.hostname &&
-      page.windowId === run.page.windowId
+      page?.origin === run.page.origin && page.windowId === run.page.windowId
   )
   const targetId =
-    args.tabId ||
+    (args.tabId === run.bindingId ? run.page.id : args.tabId) ||
     (pages.some((item) => item.id === run.targetId)
       ? run.targetId
       : run.page.id)
-  const page = pages.find((item) => item.id === targetId)
+  let page = pages.find((item) => item.id === targetId)
   if (!page) throw new Error("当前站点没有这个已授权的标签页")
+  if (["read_page", "inspect_page"].includes(method)) {
+    const next = await runPage(run, page.tabId, page.origin)
+    if (!next.page) throw new Error(next.issue)
+    if (page.tabId === run.page.tabId) run.page = next.page
+    if (run.targetId === page.id) run.targetId = next.page.id
+    page = next.page
+  }
+  const verify = (...params) => {
+    send(run.panel, {
+      type: "event",
+      runId,
+      event: { type: "tool-verification", id: toolCallId, name: method }
+    })
+    return verifyPage(run, ...params)
+  }
   const requireGrant = async () => {
     if (
       run.cancel.signal.aborted ||
@@ -306,18 +337,34 @@ async function executeTool(run, id, method, args) {
     info = tabMethods.includes(method)
       ? { label: url || page.title || page.hostname }
       : await invokePage(page, method, { ...args, confirmed: false })
-    const approved = await askApproval(run, id, page, method, info, args)
+    const approved = await askApproval(run, {
+      id,
+      runId,
+      toolCallId,
+      method,
+      page,
+      info,
+      args
+    })
     if (!approved) throw new Error("用户取消了本次网页操作")
   }
   await requireGrant()
   if (method === "open_tab") {
-    await chrome.tabs.create({ url, active: false, windowId: page.windowId })
-    return { opened: true, needsAuthorization: true, url }
+    const tab = await chrome.tabs.create({
+      url,
+      active: false,
+      windowId: page.windowId
+    })
+    const verification = await verify(
+      { ...page, tabId: tab.id, origin: new URL(url).origin },
+      null
+    )
+    return { opened: true, url, verification }
   }
   if (method === "close_tab") {
     await chrome.tabs.remove(page.tabId)
     if (run.targetId === page.id) run.targetId = null
-    return { closed: true, tabId: page.id }
+    return { closed: true, tabId: page.id, verification: { status: "closed" } }
   }
   if (method === "navigate_page") {
     if (args.mode === "url") await chrome.tabs.update(page.tabId, { url })
@@ -325,7 +372,10 @@ async function executeTool(run, id, method, args) {
     else if (args.mode === "forward") await chrome.tabs.goForward(page.tabId)
     else if (args.mode === "reload") await chrome.tabs.reload(page.tabId)
     else throw new Error("不支持此导航方式")
-    return { navigationStarted: true, needsAuthorization: true }
+    return {
+      navigationStarted: true,
+      verification: await verify(page, null, {}, true)
+    }
   }
   if (method === "capture_page") {
     const [active] = await chrome.tabs.query({
@@ -373,11 +423,109 @@ async function executeTool(run, id, method, args) {
   if (info?.ref)
     finalArgs[method === "drag_element" ? "from" : "target"] = { ref: info.ref }
   if (info?.toRef) finalArgs.to = { ref: info.toRef }
-  const data = await invokePage(page, method, finalArgs)
-  return { ...data, tabId: page.id }
+  if (!needsConfirmation) {
+    const data = await invokePage(page, method, finalArgs)
+    return { ...data, tabId: page.id }
+  }
+  const observation = {
+    target: finalArgs.target,
+    action: method,
+    text: args.text,
+    clear: args.clear,
+    values: args.values
+  }
+  const before = await invokePage(page, "observe_page", observation)
+  const opened = new Set(
+    (await chrome.tabs.query({ windowId: page.windowId })).map((tab) => tab.id)
+  )
+  let data
+  let actionError
+  try {
+    data = await invokePage(page, method, finalArgs)
+  } catch (error) {
+    // 页面切换可能先于脚本返回，检查实际结果后报告。
+    actionError = error.message
+  }
+  const verification = await verify(page, before, observation, false, opened)
+  return { ...data, tabId: run.targetId || page.id, actionError, verification }
 }
 
-async function askApproval(run, id, page, method, info, args) {
+async function verifyPage(
+  run,
+  original,
+  before,
+  observation = {},
+  navigation = false,
+  opened
+) {
+  let verified
+  let issue
+  const start = Date.now()
+  const limit = start + 7500
+  for (let now = start; now < limit; now = Date.now()) {
+    if (run.cancel.signal.aborted) return { status: "stopped" }
+    try {
+      const child =
+        opened &&
+        (await chrome.tabs.query({ windowId: original.windowId })).find(
+          (tab) => tab.openerTabId === original.tabId && !opened.has(tab.id)
+        )
+      const next = await runPage(
+        run,
+        child?.id ?? original.tabId,
+        original.origin
+      )
+      if (next.page) {
+        const newest = next.page
+        const after = await invokePage(newest, "observe_page", observation)
+        const changes = []
+        if (newest.tabId !== original.tabId) changes.push("打开新标签页")
+        if (newest.location !== original.location) changes.push("网址已变化")
+        if (newest.documentId !== original.documentId)
+          changes.push("文档已更新")
+        if (before && after.title !== before.title) changes.push("标题已变化")
+        if (
+          before &&
+          JSON.stringify(after.elements) !== JSON.stringify(before.elements)
+        )
+          changes.push("可见元素已变化")
+        if (before && after.text !== before.text) changes.push("可见文本已变化")
+        if (newest.origin === run.page.origin) {
+          if (newest.tabId === run.page.tabId) run.page = newest
+          run.targetId = newest.id
+        }
+        // 给跳转和异步渲染留出时间，再提交实际读取到的页面证据。
+        const status =
+          after.matches === true
+            ? "matched"
+            : changes.length
+              ? "changed"
+              : "unchanged"
+        verified = { status, changes, page: after }
+        if (
+          status === "matched" ||
+          (changes.length && now - start >= 700) ||
+          (!before && !navigation) ||
+          (before && now - start >= 3000)
+        )
+          return verified
+      } else {
+        verified = null
+        issue = next.issue
+      }
+    } catch (error) {
+      verified = null
+      issue = error.message
+    }
+    await new Promise((resolve) => setTimeout(resolve, 220))
+  }
+  return verified || { status: "unverified", issue }
+}
+
+async function askApproval(
+  run,
+  { id, runId, toolCallId, page, method, info, args }
+) {
   let abort
   try {
     return await new Promise((resolve) => {
@@ -392,6 +540,8 @@ async function askApproval(run, id, page, method, info, args) {
       send(run.panel, {
         type: "approval",
         id,
+        runId,
+        toolCallId,
         method,
         info,
         url: page.url,
@@ -401,7 +551,7 @@ async function askApproval(run, id, page, method, info, args) {
   } finally {
     run.cancel.signal.removeEventListener("abort", abort)
     approvals.delete(id)
-    send(run.panel, { type: "approval-end", id })
+    send(run.panel, { type: "approval-end", id, runId })
   }
 }
 
@@ -502,7 +652,7 @@ async function handlePanel(panel, { id, method, params = {} }) {
     throw new Error("请先在当前网页点击扩展图标授权")
   if (method === "revoke") {
     await chrome.storage.session.set({ [pauseKey(page.tabId)]: true })
-    await revoke(page.tabId)
+    await revoke(page.tabId, true)
     return respond({})
   }
   if (method === "pick") {

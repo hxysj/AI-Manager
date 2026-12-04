@@ -429,10 +429,14 @@ impl BrowserGuide {
         let id = event["runId"].as_str().unwrap_or_default();
         let run = self.active.lock().await.get(id).cloned();
         if let Some(run) = run.filter(|run| !run.cancel.is_cancelled()) {
-            // 工具内容只留在运行和会话中，侧栏只接收进度与文字。
             let data = match event["type"].as_str() {
                 Some("text-delta") => json!({"type":"text-delta","text":event["text"]}),
-                Some("tool-start" | "tool-end" | "tool-error") => json!({"type":event["type"],"name":event["name"]}),
+                Some("tool-start" | "tool-end" | "tool-error") => json!({
+                    "type":event["type"],"id":event["id"],"name":event["name"],
+                    "input":event["input"],
+                    "output":trace_output(&event["output"]),
+                    "error":event["error"]
+                }),
                 _ => return,
             };
             let _ = run.connection.output.send(json!({"type":"event","runId":run.id,"event":data})).await;
@@ -468,7 +472,8 @@ impl BrowserGuide {
         run.connection.pending.lock().await.insert(id.clone(), tx);
         let response = async {
             run.connection.output.send(json!({
-                "type":"tool","runId":run.id,"id":id,"method":method,"bindingId":run.binding,"args":message["args"]
+                "type":"tool","runId":run.id,"id":id,"toolCallId":message["toolCallId"],
+                "method":method,"bindingId":run.binding,"args":message["args"]
             })).await.map_err(|_| error("Chrome 连接已断开"))?;
             rx.await.map_err(|_| error("Chrome 连接已断开"))
         };
@@ -485,6 +490,16 @@ impl BrowserGuide {
     }
 }
 
+fn trace_output(value: &Value) -> Value {
+    let mut value = value.clone();
+    if let Some(fields) = value.as_object_mut() {
+        if fields.contains_key("mediaType") && fields.remove("data").is_some() {
+            fields.insert("截图".into(), json!("已返回图像"));
+        }
+    }
+    value
+}
+
 async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Value, ManagerError> {
     let length = input.read_u32_le().await? as usize;
     if length == 0 || length > FRAME_LIMIT {
@@ -497,17 +512,16 @@ async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> Result<Value, Manag
 
 async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) -> Result<(), ManagerError> {
     let mut bytes = serde_json::to_vec(value)?;
-    if bytes.len() > FRAME_LIMIT && bytes.len() <= 12 * 1024 * 1024
-        && value["type"] == "response" && value["id"].is_string()
-    {
-        // 历史含图片时分片发给扩展，避免超过原生消息帧上限。
-        let response = std::str::from_utf8(&bytes).map_err(|_| error("历史消息编码无效"))?;
+    let route = if value["type"] == "event" { &value["runId"] } else { &value["id"] };
+    if bytes.len() > FRAME_LIMIT && bytes.len() <= 12 * 1024 * 1024 && route.is_string() {
+        // 会话和执行事件共用分片协议，保留长输出。
+        let response = std::str::from_utf8(&bytes).map_err(|_| error("消息编码无效"))?;
         let mut start = 0;
         while start < response.len() {
             let mut end = (start + 32 * 1024).min(response.len());
             while !response.is_char_boundary(end) { end -= 1; }
             let packet = serde_json::to_vec(&json!({
-                "type":"response-part","id":value["id"],
+                "type":"response-part","id":route,
                 "text":&response[start..end],"last":end == response.len()
             }))?;
             write_packet(output, &packet).await?;
@@ -516,9 +530,17 @@ async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) -> R
         return Ok(());
     }
     if bytes.len() > FRAME_LIMIT {
-        bytes = serde_json::to_vec(&json!({
-            "type":"response","id":value["id"],"error":"响应内容过长，请缩小读取范围"
-        }))?;
+        let overflow = if value["type"] == "event" {
+            json!({
+                "type":"event","runId":route,"event":{
+                    "type":"tool-error","id":value["event"]["id"],"name":value["event"]["name"],
+                    "error":"输出超过可显示范围，请缩小读取范围"
+                }
+            })
+        } else {
+            json!({"type":"response","id":route,"error":"响应内容过长，请缩小读取范围"})
+        };
+        bytes = serde_json::to_vec(&overflow)?;
     }
     write_packet(output, &bytes).await
 }

@@ -111,6 +111,7 @@ function connect() {
       }
       if (event.type === "text-delta") {
         run.text += event.text
+        run.output.hidden = false
         const turn = run
         if (!renderFrame)
           renderFrame = requestAnimationFrame(() => {
@@ -120,13 +121,12 @@ function connect() {
             scrollToBottom()
           })
       }
-      if (event.name) ui.progress.textContent = toolLabels[event.name] || ""
+      if (event.type.startsWith("tool-")) updateToolStep(run, event)
     } else if (message.type === "approval") {
-      showApproval(message)
+      if (run?.id === message.runId) showApproval(run, message)
     } else if (message.type === "approval-end") {
       approvals.get(message.id)?.remove()
       approvals.delete(message.id)
-      ui.approval.hidden = !approvals.size
     }
   })
   channel.onDisconnect.addListener(() => {
@@ -138,9 +138,8 @@ function connect() {
     for (const entry of pending.values())
       entry.reject(new Error("与扩展后台的连接已断开"))
     pending.clear()
+    for (const item of approvals.values()) item.remove()
     approvals.clear()
-    ui.approval.replaceChildren()
-    ui.approval.hidden = true
     updateControls()
     setTimeout(connect, 1200)
   })
@@ -249,7 +248,6 @@ function updateControls() {
   ui["reasoning-label"].textContent =
     ui.reasoning.selectedOptions[0]?.textContent || "自动"
   ui.attach.disabled = !current || Boolean(run) || addingImages
-  ui.revoke.hidden = !current
   ui["new-thread"].disabled = !current || !connected || Boolean(run)
   ui["empty-chat"].hidden = ui.messages.childElementCount > 0
 }
@@ -260,6 +258,7 @@ async function refreshScope(force = false) {
   if (revision !== scopeRevision) return
   const page = result.page
   activeTab = result.tabId
+  if (result.loading || (run && page?.hostname !== run.hostname)) return
   if (!force && page && page.id === current?.id) return
   const previous = current
   current = page
@@ -270,12 +269,10 @@ async function refreshScope(force = false) {
     renderElements()
     renderAttachments()
   }
-  ui.hostname.textContent = page?.hostname ?? result.issue ?? "当前页不可读取"
   ui["history-domain"].textContent = page?.hostname ?? "当前页不可读取"
-  ui.hostname.title = page?.url || result.issue || ""
-  ui["page-title"].textContent =
-    page?.title || (page ? page.url : result.issue || "请切换到普通网站")
-  ui["page-title"].title = ui.hostname.title
+  ui.pick.title = page ? "选择元素" : result.issue || "请切换到普通网站"
+  if (!page && result.issue) notify(result.issue)
+  else if (page && !previous) notify()
   updateControls()
   if (previous?.hostname !== page?.hostname || force) {
     if (
@@ -312,7 +309,13 @@ async function loadThreads(loadHistory) {
   if (loadHistory) await openThread(threadId)
 }
 
-function addMessage(role, text, parent = ui.messages, images = []) {
+function addMessage(
+  role,
+  text,
+  parent = ui.messages,
+  images = [],
+  streaming = false
+) {
   const note = document.createElement("article")
   note.className = "message"
   note.dataset.role = role
@@ -321,10 +324,22 @@ function addMessage(role, text, parent = ui.messages, images = []) {
     role === "assistant" ? "message-content markdown" : "message-content"
   note.append(content)
   if (role === "assistant") {
+    const heading = document.createElement("div")
+    heading.className = "message-author"
+    const avatar = document.createElement("img")
+    avatar.src = "simo-avatar.png"
+    avatar.alt = ""
+    avatar.width = 24
+    avatar.height = 24
+    heading.append(avatar, "SIMO")
+    note.prepend(heading)
     const actions = document.createElement("div")
     actions.className = "message-actions"
     actions.append(copyButton("复制回复", () => content.markdownText))
     note.append(actions)
+    actions.hidden = streaming || !text?.trim()
+    if (streaming) note.dataset.streaming = "true"
+    content.hidden = !text?.trim()
     renderReply(content, text)
   } else {
     content.textContent = text
@@ -414,6 +429,144 @@ function renderReply(content, text) {
   content.replaceChildren(template.content)
 }
 
+// 执行记录与本轮回复放在一起，工具调用 ID 用于定位确认和结果。
+function startTrace(output) {
+  const trace = document.createElement("details")
+  trace.className = "run-trace"
+  const title = document.createElement("summary")
+  title.className = "trace-title"
+  title.textContent = "正在思考"
+  title.dataset.pending = "true"
+  const steps = document.createElement("ol")
+  steps.className = "trace-steps"
+  trace.open = true
+  trace.append(title, steps)
+  output.before(trace)
+  return { title, steps, tools: new Map() }
+}
+
+function traceSection(step, label, value) {
+  if (value == null || value === "") return
+  const details = document.createElement("details")
+  details.className = "trace-data"
+  const title = document.createElement("summary")
+  title.textContent = label
+  const body = document.createElement("pre")
+  body.textContent =
+    typeof value === "string" ? value : JSON.stringify(value, null, 2)
+  details.append(title, body)
+  step.append(details)
+}
+
+function traceStep(trace, id, name) {
+  let step = trace.tools.get(id)
+  if (step) return step
+  const row = document.createElement("li")
+  row.className = "trace-step"
+  row.dataset.state = "pending"
+  const header = document.createElement("div")
+  header.className = "trace-step-heading"
+  const title = document.createElement("span")
+  title.textContent = toolLabels[name] || name
+  const state = document.createElement("small")
+  state.textContent = "执行中"
+  header.append(title, state)
+  row.append(header)
+  trace.steps.append(row)
+  step = { row, state }
+  trace.tools.set(id, step)
+  return step
+}
+
+function updateToolStep(turn, event) {
+  if (event.type === "tool-start" && turn.text.trim()) {
+    const note = document.createElement("li")
+    note.className = "trace-note"
+    note.textContent = turn.text
+    turn.trace.steps.append(note)
+    turn.text = ""
+    turn.output.hidden = true
+  }
+  const step = traceStep(turn.trace, event.id, event.name)
+  if (event.type === "tool-verification") {
+    step.state.textContent = "正在复查"
+    turn.trace.title.textContent = "正在复查页面"
+    return
+  }
+  if (event.type === "tool-start") {
+    traceSection(step.row, "输入", event.input)
+    turn.trace.title.textContent = "正在执行"
+    return
+  }
+  const failed = event.type === "tool-error"
+  step.row.dataset.state = failed ? "error" : "done"
+  step.state.textContent = failed ? "执行失败" : "已返回"
+  const verification = event.output?.verification
+  if (verification) {
+    const statuses = {
+      matched: "已复查 · 与目标一致",
+      changed: "已复查 · 发现页面变化",
+      unchanged: "已复查 · 暂无可见变化",
+      closed: "已确认关闭",
+      unverified: "结果待确认",
+      stopped: "复查已停止"
+    }
+    step.state.textContent =
+      statuses[verification.status] || step.state.textContent
+    const note = document.createElement("div")
+    note.className = "trace-note"
+    note.textContent = [
+      verification.page?.title,
+      verification.changes?.join("、"),
+      verification.issue
+    ]
+      .filter(Boolean)
+      .join(" · ")
+    if (note.textContent) step.row.append(note)
+  }
+  if (!step.resultShown || failed) {
+    traceSection(
+      step.row,
+      failed ? "错误" : "输出",
+      failed ? event.error : event.output
+    )
+    step.resultShown = true
+  }
+  turn.trace.title.textContent = [...turn.trace.tools.values()].some(
+    (item) => item.row.dataset.state === "pending"
+  )
+    ? "正在执行"
+    : "正在整理结果"
+}
+
+function finishReply(turn, status, finalText = "") {
+  const hasFinal = Boolean(finalText.trim())
+  turn.output.hidden = !hasFinal
+  if (hasFinal) renderReply(turn.output, finalText)
+  const message = turn.output.closest(".message")
+  delete message.dataset.streaming
+  message.querySelector(".message-actions").hidden =
+    !hasFinal || status !== "done"
+  turn.trace.title.textContent =
+    status === "done"
+      ? turn.trace.steps.childElementCount
+        ? "执行过程"
+        : "已完成"
+      : status === "stopped"
+        ? "已停止"
+        : "本轮未完成"
+  turn.trace.title.dataset.pending = "false"
+  for (const step of turn.trace.tools.values()) {
+    if (step.row.dataset.state !== "pending") continue
+    step.row.dataset.state = "error"
+    step.state.textContent = "未完成"
+  }
+  if (hasFinal && status === "done") {
+    turn.trace.title.parentElement.open = false
+    turn.trace.title.parentElement.hidden = !turn.trace.steps.childElementCount
+  }
+}
+
 async function openThread(id, older = false) {
   const revision = ++historyRevision
   threadId = id
@@ -433,7 +586,8 @@ async function openThread(id, older = false) {
   const history = document.createDocumentFragment()
   for (const message of data.messages ?? []) {
     if (!["user", "assistant"].includes(message.role)) continue
-    const images = (message.content?.parts || []).flatMap((part) => {
+    const parts = message.content?.parts || []
+    const images = parts.flatMap((part) => {
       if (
         part.type !== "file" ||
         typeof part.data !== "string" ||
@@ -455,15 +609,63 @@ async function openThread(id, older = false) {
       (typeof message.content === "string" ? message.content : "") ||
       message.error ||
       ""
-    if ((typeof text === "string" && text) || images.length)
-      addMessage(
+    const calls = parts.flatMap((part) =>
+      part.toolInvocation ? [part.toolInvocation] : []
+    )
+    const finalText =
+      calls.length && message.role === "assistant"
+        ? parts
+            .slice(parts.findLastIndex((part) => part.toolInvocation) + 1)
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("")
+        : text
+    if ((typeof text === "string" && text) || images.length || calls.length) {
+      const output = addMessage(
         message.role,
-        (typeof text === "string" ? text : "").split(
+        (typeof finalText === "string" ? finalText : "").split(
           "\n\n[本轮用户点选的元素引用]"
         )[0],
         history,
         images
       )
+      if (message.role === "assistant" && calls.length) {
+        const trace = startTrace(output)
+        trace.title.textContent = "执行过程"
+        trace.title.dataset.pending = "false"
+        trace.title.parentElement.open = false
+        for (const part of parts.slice(
+          0,
+          parts.findLastIndex((part) => part.toolInvocation) + 1
+        )) {
+          if (part.type === "text" && part.text) {
+            const note = document.createElement("li")
+            note.className = "trace-note"
+            note.textContent = part.text
+            trace.steps.append(note)
+          }
+          const call = part.toolInvocation
+          if (!call) continue
+          const step = traceStep(trace, call.toolCallId, call.toolName)
+          const result = call.result
+          const failed = call.state === "error" || Boolean(result?.error)
+          step.row.dataset.state = failed ? "error" : "done"
+          step.state.textContent = failed
+            ? "执行失败"
+            : result == null
+              ? "未返回"
+              : "已返回"
+          traceSection(step.row, "输入", call.args)
+          traceSection(
+            step.row,
+            "输出",
+            result?.mediaType && result?.data
+              ? { url: result.url, mediaType: result.mediaType }
+              : result
+          )
+        }
+      }
+    }
   }
   ui.messages.prepend(history)
   ui.older.hidden = !data.hasMore
@@ -617,6 +819,11 @@ function renderHistory() {
       select.append(date)
     }
     select.onclick = () => {
+      if (run) {
+        notify("当前回复还在进行，请等待完成或先停止")
+        showHistory(false)
+        return
+      }
       showHistory(false)
       void openThread(item.id).catch((error) => notify(error.message))
     }
@@ -649,8 +856,12 @@ function renderHistory() {
   list.append(more)
 }
 
-function showApproval(message) {
+function showApproval(turn, message) {
+  const id = message.toolCallId || message.id
+  const step = traceStep(turn.trace, id, message.method)
+  step.state.textContent = "等待确认"
   const item = document.createElement("div")
+  item.className = "trace-approval"
   const description = document.createElement("p")
   description.textContent = `${toolLabels[message.method]} · ${message.info.label || message.info.tag}\n${message.url}${message.text ? `\n填写：${message.text}` : ""}`
   item.append(description)
@@ -662,6 +873,7 @@ function showApproval(message) {
     button.type = "button"
     button.textContent = label
     button.onclick = () => {
+      step.state.textContent = approved ? "执行并检查结果" : "正在取消"
       for (const control of item.querySelectorAll("button"))
         control.disabled = true
       void request("approve", { id: message.id, approved }).catch((error) =>
@@ -671,8 +883,9 @@ function showApproval(message) {
     item.append(button)
   }
   approvals.set(message.id, item)
-  ui.approval.append(item)
-  ui.approval.hidden = false
+  step.row.append(item)
+  turn.trace.title.parentElement.open = true
+  scrollToBottom()
 }
 
 ui.pick.onclick = async () => {
@@ -697,8 +910,6 @@ ui.pick.onclick = async () => {
     updateControls()
   }
 }
-ui.revoke.onclick = () =>
-  void request("revoke").catch((error) => notify(error.message))
 ui.provider.onchange = updateModels
 ui.model.onchange = () => {
   updateModelChoice()
@@ -715,11 +926,6 @@ ui.prompt.onpaste = (event) => {
     file.type.startsWith("image/")
   )
   if (files.length) void attachImages(files)
-}
-ui["site-toggle"].onclick = () => {
-  const details = ui["site-details"]
-  details.hidden = !details.hidden
-  ui["site-toggle"].setAttribute("aria-expanded", String(!details.hidden))
 }
 ui["history-toggle"].onclick = () => showHistory(ui["history-layer"].hidden)
 ui["history-backdrop"].onclick = ui["history-close"].onclick = () =>
@@ -1082,7 +1288,8 @@ ui.compose.onsubmit = async (event) => {
   stored.modelChoice = { provider: targetId, model, effort }
   void chrome.storage.local.set({ modelChoice: stored.modelChoice })
   addMessage("user", message, ui.messages, images)
-  turn.output = addMessage("assistant", "正在思考…")
+  turn.output = addMessage("assistant", "", ui.messages, [], true)
+  turn.trace = startTrace(turn.output)
   ui.prompt.value = ""
   closeSkillMention()
   renderSkillTags()
@@ -1104,9 +1311,10 @@ ui.compose.onsubmit = async (event) => {
       },
       id
     )
-    renderReply(
-      turn.output,
-      result.cancelled ? turn.text || "已停止" : result.text || turn.text
+    finishReply(
+      turn,
+      result.cancelled ? "stopped" : "done",
+      result.cancelled ? "" : result.text || ""
     )
     if (turn.revision === historyRevision) {
       selected = []
@@ -1115,7 +1323,7 @@ ui.compose.onsubmit = async (event) => {
       renderAttachments()
     }
   } catch (error) {
-    renderReply(turn.output, turn.text || "本轮未完成")
+    finishReply(turn, "error")
     notify(error.message)
     if (turn.revision === historyRevision && !ui.prompt.value)
       ui.prompt.value = message
@@ -1129,6 +1337,7 @@ ui.compose.onsubmit = async (event) => {
       turn.revision === historyRevision
     )
       void loadThreads(false).catch((error) => notify(error.message))
+    void refreshScope().catch((error) => notify(error.message))
   }
 }
 chrome.tabs.onActivated.addListener((info) => {

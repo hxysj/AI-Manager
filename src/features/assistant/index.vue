@@ -548,11 +548,20 @@
                 :title="`退出工作区 ${associatedWorkspace.name}`"
                 @click="exitWorkspace"
               >
-                <FolderOpen :size="14" />{{ associatedWorkspace.name
-                }}<X :size="13" />
+                <FolderOpen :size="14" aria-hidden="true" />
+                <span class="assistant-workspace-context-name">{{
+                  associatedWorkspace.name
+                }}</span>
+                <X
+                  class="assistant-workspace-context-close"
+                  :size="13"
+                  aria-hidden="true"
+                />
               </button>
               <span v-else>通用对话</span>
-              <span>输入 @ 可快速调用 Skill</span>
+              <span class="assistant-context-skill"
+                >输入 @ 可快速调用 Skill</span
+              >
             </div>
             <div
               class="assistant-composer"
@@ -2492,6 +2501,12 @@ onBeforeUnmount(() => {
     }
 
     > .assistant-workspace:not(.assistant-preview) {
+      // 消息和输入舱共用留白，给宽窗口更多正文空间，超宽时限制行长。
+      --assistant-content-inset: max(
+        20px,
+        min(7%, calc((100% - 760px) / 2)),
+        calc((100% - 1120px) / 2)
+      );
       display: flex;
       min-width: 0;
       min-height: 0;
@@ -2502,7 +2517,7 @@ onBeforeUnmount(() => {
         flex: 1;
         min-height: 0;
         overflow-y: auto;
-        padding: 22px 20px 48px;
+        padding: 22px var(--assistant-content-inset) 48px;
         scrollbar-gutter: stable;
         .assistant-earlier {
           display: flex;
@@ -2561,7 +2576,6 @@ onBeforeUnmount(() => {
           display: flex;
           align-items: flex-start;
           width: 100%;
-          max-width: 760px;
           margin: 0 auto 22px;
           gap: 10px;
           .assistant-message-avatar {
@@ -2746,22 +2760,48 @@ onBeforeUnmount(() => {
       }
       .assistant-composer-wrap {
         flex: none;
-        width: min(100%, 800px);
-        margin: 0 auto;
-        padding: 4px 20px 9px;
+        padding: 4px var(--assistant-content-inset) 9px;
         .assistant-context-bar {
           display: flex;
           min-height: 24px;
           align-items: center;
           justify-content: space-between;
           gap: 10px;
-          padding-inline: 4px;
+          margin-bottom: 6px;
+          padding-inline: 11px;
           color: var(--color-text-muted);
           font-size: var(--font-size-xs);
           .assistant-workspace-context {
-            margin: 0;
-            cursor: pointer;
+            display: inline-flex;
+            min-width: 0;
+            min-height: 24px;
+            align-items: center;
+            gap: 6px;
+            padding: 0 4px;
+            margin-inline-start: -4px;
+            border: 0;
+            border-radius: 5px;
+            background: transparent;
+            color: inherit;
             font: inherit;
+            cursor: pointer;
+            &:hover {
+              background: var(--color-panel-soft);
+              color: var(--color-text);
+            }
+            .assistant-workspace-context-name {
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+            .assistant-workspace-context-close {
+              flex: none;
+              color: var(--color-text-soft);
+            }
+          }
+          .assistant-context-skill {
+            flex: 0 0 auto;
           }
         }
         .assistant-hint {
@@ -2769,31 +2809,6 @@ onBeforeUnmount(() => {
           color: var(--color-text-muted);
           font-size: var(--font-size-xs);
           line-height: 1.6;
-        }
-        .assistant-workspace-context {
-          display: inline-flex;
-          max-width: 100%;
-          align-items: center;
-          gap: 6px;
-          margin: 0 0 6px;
-          padding: 3px 8px;
-          border: 1px solid var(--color-line);
-          border-radius: 6px;
-          background: var(--color-primary-soft);
-          color: var(--color-primary);
-          font-size: var(--font-size-xs);
-
-          .assistant-workspace-context-label {
-            flex: none;
-            color: var(--color-text-muted);
-          }
-
-          .assistant-workspace-context-name {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-          }
         }
         .assistant-composer {
           border-radius: 20px;
