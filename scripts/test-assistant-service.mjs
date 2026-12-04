@@ -359,6 +359,13 @@ async function startChild(profile = "desktop") {
                 result: {
                   action: message.args.action,
                   message: "原生动作已执行",
+                  ...(["inspect_page", "read_page"].includes(message.name)
+                    ? {
+                        tabId: "fixture-tab",
+                        html: "<main>测试网页</main>",
+                        text: "测试网页"
+                      }
+                    : {}),
                   ...(message.name === "read_app_ui" ||
                   message.name === "interact_app_ui"
                     ? {
@@ -409,7 +416,8 @@ async function startChild(profile = "desktop") {
     await exited
   }
   const initialized = await rpc("initialize", {
-    storageDir: profile === "browser" ? join(root, "browser-storage") : storageDir,
+    storageDir:
+      profile === "browser" ? join(root, "browser-storage") : storageDir,
     profile
   })
   assert.equal(initialized.ready, true)
@@ -1343,6 +1351,19 @@ try {
   const browserResult = await rpc("run", browserTurn)
   assert.equal(browserResult.text, "网页长任务全部完成。")
   assert.equal(tools.length - beforeBrowserTools, 16)
+  assert.ok(
+    requests
+      .at(-1)
+      .payload.tools.some(({ name }) => name === "execute_page_script")
+  )
+  assert.ok(
+    events.some(
+      (event) =>
+        event.runId === browserTurn.runId &&
+        event.type === "tool-end" &&
+        event.output?.observation === "unchanged"
+    )
+  )
   plans.push({ text: "新来源已完成回答。" })
   const switchedBrowserTurn = {
     ...browserTurn,
@@ -1371,6 +1392,43 @@ try {
     ).content.metadata.modelSwitch.to.providerName,
     "备用 Provider"
   )
+  const beforeLimit = tools.length
+  plans.push(
+    ...Array.from({ length: 20 }, () => ({
+      type: "tool",
+      name: "read_page",
+      args: {}
+    }))
+  )
+  const limited = await rpc("run", {
+    ...browserTurn,
+    runId: randomUUID(),
+    message: "一直读取页面直到步数用完"
+  })
+  assert.match(limited.text, /达到 20 个浏览器助手步骤/)
+  assert.equal(tools.length - beforeLimit, 20)
+  const beforeBrowserFailure = tools.length
+  plans.push(
+    {
+      type: "tool",
+      name: "click_element",
+      args: { target: { selector: "#save" } }
+    },
+    {
+      type: "http-error",
+      status: 502,
+      message: "上游返回 HTTP 502（Bad Gateway）"
+    }
+  )
+  await assert.rejects(
+    rpc("run", {
+      ...browserTurn,
+      runId: randomUUID(),
+      message: "点击后验证保存结果"
+    }),
+    /模型续答失败（本轮已有 1 次工具调用完成）：.*HTTP 502/
+  )
+  assert.equal(tools.length - beforeBrowserFailure, 1)
   await rpc("delete-thread", { ...browserScope, threadId: browserThread.id })
   console.log(
     "Mastra 后台验证通过：NOVA/SIMO 长工具任务、模型切换历史、三协议工具循环与文件选区问答、安装目录隔离、流式回复、自动/手动压缩、摘要失败保留、重启恢复、跨会话公共记忆、停用注入和编辑冲突、取消与错误"

@@ -1,5 +1,14 @@
 import { pageCommand } from "./page.js"
 import { pageTool } from "./page-tools.js"
+import {
+  browserDebugger,
+  closeAllDebuggers,
+  closeDebugger,
+  closeDebuggerAfterNavigation,
+  executePageScript,
+  inspectNetwork
+} from "./debugger.js"
+import { pageInput } from "./input.js"
 
 const host = "com.monkeythief.browser_guide"
 const panels = new Set()
@@ -7,6 +16,15 @@ const requests = new Map()
 const approvals = new Map()
 const picks = new Map()
 const bindingTasks = new Map()
+const encoder = new TextEncoder()
+const maxToolReplyBytes = 256 * 1024
+const inputMethods = [
+  "click_element",
+  "fill_element",
+  "hover_element",
+  "press_key",
+  "drag_element"
+]
 let native
 let ready = false
 let retryTimer
@@ -24,20 +42,24 @@ async function binding(tabId) {
 }
 
 async function invokePage(page, method, args) {
+  const command = ["bind", "pick", "cancel_pick"].includes(method)
   const [frame] = await chrome.scripting.executeScript({
     target: { tabId: page.tabId, documentIds: [page.documentId] },
-    func: ["bind", "pick", "cancel_pick"].includes(method)
-      ? pageCommand
-      : pageTool,
+    func: command ? pageCommand : pageTool,
     args: [method, args ?? {}]
   })
   if (!frame || frame.documentId !== page.documentId || frame.error)
     throw new Error("网页已变化，请重新点击扩展图标")
-  return frame.result
+  if (command) return frame.result
+  if (frame.result?.ok === false) throw new Error(frame.result.error)
+  if (frame.result?.ok !== true || !Object.hasOwn(frame.result, "value"))
+    throw new Error("网页工具未返回执行结果，请检查目标元素或刷新页面")
+  return frame.result.value
 }
 
 async function revoke(tabId, paused = false) {
   const current = await binding(tabId)
+  if (paused) await closeDebugger(tabId)
   if (!current) return
   await chrome.storage.session.remove(storeKey(tabId))
   for (const pending of approvals.values()) {
@@ -116,9 +138,11 @@ chrome.action.onClicked.addListener((tab) => {
 })
 chrome.tabs.onRemoved.addListener((tabId) => {
   void chrome.storage.session.remove(pauseKey(tabId))
+  void closeDebugger(tabId)
   void revoke(tabId)
 })
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url) void closeDebuggerAfterNavigation(tabId, change.url)
   if (change.status === "loading") {
     void revoke(tabId)
   } else if (change.status === "complete" || change.url) {
@@ -189,6 +213,7 @@ function connect() {
         })
     }
     requests.clear()
+    void closeAllDebuggers()
     broadcast({ type: "connection", connected: false })
     scheduleReconnect()
   })
@@ -230,8 +255,18 @@ async function performTool(message, port) {
   try {
     if (!run?.page || run.bindingId !== bindingId || run.cancel.signal.aborted)
       throw new Error("网页授权已失效，请重新授权")
-    const data = await executeTool(run, { id, runId, method, args, toolCallId })
-    if (native === port) port.postMessage({ type: "tool-result", id, data })
+    // 同一轮串行执行浏览器指令，防止并行模型调用交错操作焦点或网络基线。
+    const result = (run.execution || Promise.resolve()).then(() =>
+      executeTool(run, { id, runId, method, args, toolCallId })
+    )
+    run.execution = result.catch(() => {})
+    const data = await result
+    const reply = { type: "tool-result", id, data }
+    if (encoder.encode(JSON.stringify(reply)).length > maxToolReplyBytes)
+      throw new Error(
+        "网页工具结果过大，请缩小 HTML 分页、网络记录或脚本返回范围"
+      )
+    if (native === port && !run.cancel.signal.aborted) port.postMessage(reply)
   } catch (error) {
     if (native === port)
       port.postMessage({ type: "tool-result", id, error: error.message })
@@ -247,6 +282,7 @@ async function runPage(run, tabId, origin) {
 }
 
 async function executeTool(run, { id, runId, method, args, toolCallId }) {
+  run.cancel.signal.throwIfAborted()
   if (
     method !== "close_tab" &&
     (await binding(run.page.tabId))?.id !== run.page.id
@@ -279,7 +315,7 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       runId,
       event: { type: "tool-verification", id: toolCallId, name: method }
     })
-    return verifyPage(run, ...params)
+    return verifyPage(run, snapshot, ...params)
   }
   const requireGrant = async () => {
     if (
@@ -287,6 +323,33 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       run.cancel.signal.aborted
     )
       throw new Error("网页授权已撤销或任务已停止")
+  }
+  const requireDocument = async () => {
+    await requireGrant()
+    await invokePage(page, "document_check")
+  }
+  const debuggerForPage = async () => {
+    await requireDocument()
+    run.debugTabs ??= new Set()
+    run.debugTabs.add(page.tabId)
+    return browserDebugger(page)
+  }
+  const snapshot = async (target) => {
+    const { elements, ...data } = await invokePage(target, "inspect_page")
+    const selected = []
+    let size = encoder.encode(JSON.stringify(data)).length
+    for (const element of elements) {
+      size += encoder.encode(JSON.stringify(element)).length + 1
+      if (size > 170 * 1024) break
+      selected.push(element)
+    }
+    return {
+      ...data,
+      tabId: target.id,
+      elements: selected,
+      elementsTruncated:
+        data.elementsTruncated || selected.length < elements.length
+    }
   }
   if (method === "list_tabs")
     return {
@@ -302,17 +365,26 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     }
   if (method === "switch_tab") {
     run.targetId = page.id
-    return { targetTabId: page.id, url: page.url }
+    return { ...(await snapshot(page)), targetTabId: page.id }
   }
   if (method === "wait_for_page") {
     const end = Date.now() + (args.timeoutMs || 15000)
     while (Date.now() < end) {
       await requireGrant()
       if (await invokePage(page, method, args))
-        return { ready: true, url: page.url }
+        return { ...(await snapshot(page)), ready: true }
       await new Promise((resolve) => setTimeout(resolve, 250))
     }
     return { ready: false, url: page.url }
+  }
+  if (method === "inspect_page") {
+    await requireGrant()
+    return snapshot(page)
+  }
+  if (method === "inspect_network") {
+    const session = await debuggerForPage()
+    await requireGrant()
+    return inspectNetwork(page, session, args)
   }
   const tabMethods = ["open_tab", "close_tab", "navigate_page", "capture_page"]
   const requiresApproval =
@@ -322,7 +394,8 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       "fill_element",
       "select_option",
       "press_key",
-      "drag_element"
+      "drag_element",
+      "execute_page_script"
     ].includes(method)
   let url
   let info
@@ -340,9 +413,12 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     url = destination.href
   }
   if (requiresApproval) {
-    info = tabMethods.includes(method)
-      ? { label: url || page.title || page.hostname }
-      : await invokePage(page, method, { ...args, confirmed: false })
+    info =
+      method === "execute_page_script"
+        ? { label: "执行页面 JavaScript" }
+        : tabMethods.includes(method)
+          ? { label: url || page.title || page.hostname }
+          : await invokePage(page, method, { ...args, confirmed: false })
     // 以扩展保存的权限为准，侧栏缓存和工具参数不能决定是否确认。
     const { autoExecute } = await chrome.storage.local.get("autoExecute")
     if (autoExecute !== true) {
@@ -359,22 +435,54 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     }
   }
   await requireGrant()
+  if (method === "execute_page_script") {
+    const session = await debuggerForPage()
+    const result = await executePageScript(
+      session,
+      args.script,
+      requireDocument
+    )
+    try {
+      const next = await runPage(run, page.tabId, page.origin)
+      if (!next.page) throw new Error(next.issue)
+      if (next.page.tabId === run.page.tabId) run.page = next.page
+      run.targetId = next.page.id
+      return { action: method, result, page: await snapshot(next.page) }
+    } catch (error) {
+      return {
+        action: method,
+        result,
+        verification: { status: "unverified", issue: error.message }
+      }
+    }
+  }
   if (method === "open_tab") {
+    const origin = new URL(url).origin
     const tab = await chrome.tabs.create({
       url,
       active: false,
       windowId: page.windowId
     })
-    const verification = await verify(
-      { ...page, tabId: tab.id, origin: new URL(url).origin },
-      null
-    )
+    if (origin !== page.origin)
+      return {
+        opened: true,
+        url,
+        verification: {
+          status: "unverified",
+          issue: "请在新站点发起授权后读取页面"
+        }
+      }
+    const verification = await verify({ ...page, tabId: tab.id }, null)
     return { opened: true, url, verification }
   }
   if (method === "close_tab") {
     await chrome.tabs.remove(page.tabId)
     if (run.targetId === page.id) run.targetId = null
-    return { closed: true, tabId: page.id, verification: { status: "closed" } }
+    return {
+      closed: true,
+      tabId: page.id,
+      verification: { status: "closed" }
+    }
   }
   if (method === "navigate_page") {
     if (args.mode === "url") await chrome.tabs.update(page.tabId, { url })
@@ -431,9 +539,12 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   }
   const finalArgs = { ...args, confirmed: requiresApproval }
   if (info?.ref)
-    finalArgs[method === "drag_element" ? "from" : "target"] = { ref: info.ref }
+    finalArgs[method === "drag_element" ? "from" : "target"] = {
+      ref: info.ref
+    }
   if (info?.toRef) finalArgs.to = { ref: info.toRef }
-  if (!requiresApproval) {
+  const useBrowserInput = inputMethods.includes(method)
+  if (!requiresApproval && !useBrowserInput) {
     const data = await invokePage(page, method, finalArgs)
     return { ...data, tabId: page.id }
   }
@@ -452,17 +563,38 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   let data
   let actionError
   try {
-    data = await invokePage(page, method, finalArgs)
+    if (useBrowserInput) {
+      const session = await debuggerForPage()
+      const invoke = (name, params) => invokePage(page, name, params)
+      data = await pageInput(
+        session,
+        invoke,
+        method,
+        finalArgs,
+        run.cancel.signal,
+        requireGrant
+      )
+    } else {
+      data = await invokePage(page, method, finalArgs)
+    }
   } catch (error) {
     // 页面切换可能先于脚本返回，检查实际结果后报告。
     actionError = error.message
   }
   const verification = await verify(page, before, observation, false, opened)
-  return { ...data, tabId: run.targetId || page.id, actionError, verification }
+  if (actionError && ["unchanged", "unverified"].includes(verification.status))
+    throw new Error(actionError)
+  return {
+    ...data,
+    tabId: run.targetId || page.id,
+    actionError,
+    verification
+  }
 }
 
 async function verifyPage(
   run,
+  snapshot,
   original,
   before,
   observation = {},
@@ -518,8 +650,11 @@ async function verifyPage(
           (changes.length && now - start >= 700) ||
           (!before && !navigation) ||
           (before && now - start >= 3000)
-        )
+        ) {
+          // 页面在验证后继续跳转时，仍保留本次已经取得的证据。
+          verified.page = await snapshot(newest).catch(() => after)
           return verified
+        }
       } else {
         verified = null
         issue = next.issue
@@ -556,7 +691,12 @@ async function askApproval(
         method,
         info,
         url: page.url,
-        text: args.text ?? args.key ?? args.values?.join("、") ?? info.to
+        text:
+          args.script ??
+          args.text ??
+          args.key ??
+          args.values?.join("、") ??
+          info.to
       })
     })
   } finally {
@@ -608,8 +748,10 @@ chrome.runtime.onConnect.addListener((panel) => {
     for (const [id, run] of requests) {
       if (run.panel !== panel || run.method !== "send") continue
       run.cancel.abort()
+      for (const tabId of run.debugTabs || []) void closeDebugger(tabId)
       if (native) requestNative("cancel", { runId: id })
     }
+    if (!panels.size) void closeAllDebuggers()
     const pick = picks.get(panel)
     if (pick) void invokePage(pick, "cancel_pick").catch(() => {})
     picks.delete(panel)
@@ -634,6 +776,7 @@ async function handlePanel(panel, { id, method, params = {} }) {
     const run = requests.get(params.runId)
     if (run?.panel === panel && run.method === "send") {
       run.cancel.abort()
+      for (const tabId of run.debugTabs || []) void closeDebugger(tabId)
       if (native) requestNative("cancel", { runId: params.runId })
     }
     return respond({})

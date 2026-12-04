@@ -481,6 +481,7 @@ async function runTurn(params, compress = false) {
       tools
     })
     let streamError
+    let browserStepLimit = false
     modelRequested = true
     if (modelSwitch) emit({ type: "model-switch", modelSwitch })
     const output = await agent.stream(
@@ -507,8 +508,11 @@ async function runTurn(params, compress = false) {
       {
         memory: { thread: params.threadId, resource: resourceId },
         abortSignal: controller.signal,
-        // 不按工具轮数截断任务；模型完成、用户停止或等待澄清时结束。
-        stopWhen: () => Boolean(choice),
+        // SIMO 沿用 AI-Browser 的模型步骤预算，同一步可包含多次工具调用。
+        stopWhen: ({ steps }) => {
+          browserStepLimit = browserGuide && steps.length >= 20
+          return Boolean(choice) || browserStepLimit
+        },
         modelSettings: {
           maxRetries: 0,
           maxOutputTokens: contextPolicy(params.settings).outputReserve
@@ -558,6 +562,10 @@ async function runTurn(params, compress = false) {
       throw new Error(errorDetail(streamError || output.error))
     if (choice) return { text: choice.question }
     const text = browserGuide ? browserText : await output.text
+    if (browserStepLimit && !text?.trim())
+      return {
+        text: `本轮已达到 20 个浏览器助手步骤，完成了 ${completedToolCount} 次工具调用。未能完成最终验证，请查看本轮工具记录。`
+      }
     // 空白响应不能报告为成功，避免用户反复补充同一个已明确的要求。
     if (!text?.trim())
       throw new Error(

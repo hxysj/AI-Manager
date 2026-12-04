@@ -478,7 +478,8 @@ impl BrowserGuide {
         if !matches!(method, "list_tabs" | "switch_tab" | "read_page" | "inspect_page" | "wait_for_page" | "scroll_page")
             && !(run.operate.load(Ordering::Relaxed) && matches!(method,
                 "open_tab" | "close_tab" | "navigate_page" | "click_element" | "fill_element" |
-                "hover_element" | "select_option" | "press_key" | "drag_element" | "capture_page" | "inspect_network"
+                "hover_element" | "select_option" | "press_key" | "drag_element" | "capture_page" |
+                "inspect_network" | "execute_page_script"
             ))
         {
             return Err(error("请先为当前任务加载网页操作技能"));

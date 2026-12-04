@@ -24,7 +24,8 @@ const toolLabels = {
   press_key: "发送按键",
   drag_element: "拖拽元素",
   capture_page: "截取网页",
-  inspect_network: "查看资源加载记录",
+  inspect_network: "查看网页网络请求",
+  execute_page_script: "执行页面 JavaScript",
   read_page: "读取网页内容",
   inspect_page: "检查页面元素",
   scroll_page: "滚动页面",
@@ -1026,6 +1027,7 @@ function showApproval(turn, message) {
   item.className = "trace-approval"
   const context = document.createElement("dl")
   const valueLabels = {
+    execute_page_script: "脚本",
     fill_element: "填写",
     press_key: "按键",
     select_option: "选项",

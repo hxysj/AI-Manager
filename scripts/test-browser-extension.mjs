@@ -1,0 +1,414 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import {
+  cp,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile
+} from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+
+const profile = await mkdtemp(join(tmpdir(), "simo-browser-"))
+const pending = new Map()
+const executable =
+  process.env.CHROME_PATH ||
+  "C:/Program Files/Google/Chrome/Application/chrome.exe"
+let browser
+let serial = 0
+let sentRequests = 0
+const server = createServer((req, res) => {
+  if (req.url?.startsWith("/submit?")) {
+    sentRequests++
+    res.writeHead(201, {
+      "content-type": "application/json",
+      "set-cookie": "session=private-cookie",
+      "x-trace-id": "test-trace"
+    })
+    res.end(
+      JSON.stringify({
+        status: "saved",
+        token: "private-token",
+        count: sentRequests
+      })
+    )
+    return
+  }
+  if (req.url === "/frame") {
+    res.setHeader("content-type", "text/html")
+    res.end('<button id="nested">Frame button</button>')
+    return
+  }
+  res.setHeader("content-type", "text/html; charset=utf-8")
+  res.end(`<!doctype html><title>SIMO fixture</title>
+    <main id="container">
+      <section id="facts" data-testid="page-facts">${"中文🌐".repeat(410)}</section>
+      <input type="password" value="private-password">
+      <textarea>private-value</textarea>
+      <a href="/details?token=private-query">Details</a>
+      <input id="input" value="old">
+      <button id="save">Save</button>
+      <div id="shadow"></div>
+      <iframe src="/frame"></iframe>
+      <p id="status">Pending</p>
+    </main>
+    <script>
+      document.querySelector("#shadow").attachShadow({ mode: "open" }).innerHTML =
+        '<button id="shadow-button">Shadow button</button>';
+      document.querySelector("#input").addEventListener("input", (e) =>
+        document.querySelector("#input").dataset.trusted = String(e.isTrusted));
+      document.querySelector("#save").addEventListener("click", async (e) => {
+        const result = await fetch("/submit?token=private-query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer private-authorization" },
+          body: JSON.stringify({ name: document.querySelector("#input").value, password: "private-body" })
+        });
+        document.querySelector("#status").textContent = String(e.isTrusted) + ':' + result.status;
+      });
+    </script>`)
+})
+
+async function waitFor(fn) {
+  for (let attempt = 0; attempt < 160; attempt++) {
+    const result = await fn()
+    if (result) return result
+    if (browser?.exitCode != null)
+      throw new Error(`Chrome 已退出（${browser.exitCode}）`)
+    await delay(50)
+  }
+  throw new Error("等待 Chrome 测试条件超时")
+}
+
+try {
+  const unpacked = join(profile, "extension")
+  await cp(resolve("browser-extension"), unpacked, { recursive: true })
+  const worker = join(unpacked, "worker.js")
+  // 只替换原生宿主，Chrome 加载实际扩展及其网页和调试工具。
+  await writeFile(
+    worker,
+    'import "./test-native.js"\n' + (await readFile(worker, "utf8"))
+  )
+  await writeFile(
+    join(unpacked, "panel.html"),
+    "<!doctype html><title>SIMO test panel</title>"
+  )
+  await writeFile(
+    join(unpacked, "test-native.js"),
+    `
+    let receive, active;
+    const pending = new Map();
+    chrome.runtime.connectNative = () => ({
+      onMessage: { addListener(fn) { receive = fn } },
+      onDisconnect: { addListener() {} },
+      postMessage(message) {
+        if (message.type === "tool-result") {
+          const resolve = pending.get(message.id);
+          pending.delete(message.id);
+          resolve(message);
+        } else if (message.method === "send") {
+          active = message;
+        } else {
+          queueMicrotask(() => receive({ type: "response", id: message.id, data: {} }));
+        }
+      }
+    });
+    globalThis.fixtureReady = () => active?.id;
+    globalThis.fixtureTool = (method, args) => new Promise(resolve => {
+      const id = crypto.randomUUID();
+      pending.set(id, resolve);
+      receive({ type: "tool", id, runId: active.id, bindingId: active.params.bindingId, method, args });
+    });
+    globalThis.fixtureFinish = () => receive({ type: "response", id: active.id, data: {} });
+    globalThis.fixtureEmptyInjection = () => {
+      const executeScript = chrome.scripting.executeScript;
+      chrome.scripting.executeScript = async (...args) => {
+        chrome.scripting.executeScript = executeScript;
+        const frames = await executeScript(...args);
+        return frames.map(({ documentId }) => ({ documentId }));
+      };
+    };
+  `
+  )
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  browser = spawn(
+    executable,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--disable-background-networking",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--enable-unsafe-extension-debugging",
+      "--remote-debugging-pipe",
+      `--user-data-dir=${profile}`,
+      `${origin}/`
+    ],
+    {
+      stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+      windowsHide: true
+    }
+  )
+  browser.once("exit", () => {
+    for (const { reject } of pending.values())
+      reject(new Error("Chrome 已退出"))
+    pending.clear()
+  })
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const id = ++serial
+      pending.set(id, { resolve, reject })
+      browser.stdio[3].write(
+        JSON.stringify({ id, method, params, sessionId }) + "\0"
+      )
+    })
+  let buffer = ""
+  browser.stdio[4].setEncoding("utf8").on("data", (chunk) => {
+    buffer += chunk
+    let end
+    while ((end = buffer.indexOf("\0")) !== -1) {
+      const { id, error, result } = JSON.parse(buffer.slice(0, end))
+      buffer = buffer.slice(end + 1)
+      const waiter = pending.get(id)
+      if (!waiter) continue
+      pending.delete(id)
+      if (error) waiter.reject(new Error(error.message))
+      else waiter.resolve(result)
+    }
+  })
+  const { id: extensionId } = await send("Extensions.loadUnpacked", {
+    path: unpacked
+  })
+  const panelUrl = `chrome-extension://${extensionId}/panel.html`
+  const pageTarget = await waitFor(async () => {
+    const { targetInfos } = await send("Target.getTargets")
+    return targetInfos.find(
+      ({ type, url }) => type === "page" && url === `${origin}/`
+    )
+  })
+  const { targetId: panelTargetId } = await send("Target.createTarget", {
+    url: panelUrl,
+    background: true
+  })
+  await send("Target.activateTarget", { targetId: pageTarget.targetId })
+  const attach = async (targetId) =>
+    (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId
+  const [pageSession, panelSession] = await Promise.all([
+    attach(pageTarget.targetId),
+    attach(panelTargetId)
+  ])
+  const evaluate = async (sessionId, expression) => {
+    const { result, exceptionDetails } = await send(
+      "Runtime.evaluate",
+      {
+        expression,
+        returnByValue: true,
+        awaitPromise: true
+      },
+      sessionId
+    )
+    if (exceptionDetails)
+      throw new Error(
+        exceptionDetails.exception?.description || exceptionDetails.text
+      )
+    return result.value
+  }
+  const inPage = (expression) => evaluate(pageSession, expression)
+  await waitFor(() => inPage("document.readyState === 'complete'"))
+  await waitFor(() =>
+    evaluate(
+      panelSession,
+      `location.href === ${JSON.stringify(panelUrl)} && typeof chrome.runtime?.connect === "function"`
+    )
+  )
+  await waitFor(() =>
+    evaluate(
+      panelSession,
+      `chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab.url === ${JSON.stringify(`${origin}/`)} && tab.status === "complete")`
+    )
+  )
+  const binding = await evaluate(
+    panelSession,
+    `
+    (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      await chrome.storage.local.set({ autoExecute: true });
+      const port = globalThis.fixturePort = chrome.runtime.connect({ name: "browser-guide" });
+      const response = await new Promise(resolve => {
+        const id = crypto.randomUUID();
+        port.onMessage.addListener(message => { if (message.id === id) resolve(message); });
+        port.postMessage({ id, method: "scope", params: { windowId: tab.windowId } });
+      });
+      if (!response.data?.page) throw Error(JSON.stringify(response));
+      const { page } = response.data;
+      globalThis.fixtureSend = () => {
+        const id = crypto.randomUUID();
+        port.postMessage({ id, method: "send", params: { windowId: tab.windowId, bindingId: page.id } });
+        return id;
+      };
+      fixtureSend();
+      return page;
+    })()
+  `
+  )
+  const workerTarget = await waitFor(async () => {
+    const { targetInfos } = await send("Target.getTargets")
+    return targetInfos.find(
+      ({ type, url }) =>
+        type === "service_worker" &&
+        url === `chrome-extension://${extensionId}/worker.js`
+    )
+  })
+  const workerSession = await attach(workerTarget.targetId)
+  const inWorker = (expression) => evaluate(workerSession, expression)
+  await waitFor(() => inWorker("fixtureReady()"))
+  const tool = async (method, args = {}) => {
+    const reply = await inWorker(
+      `fixtureTool(${JSON.stringify(method)}, ${JSON.stringify(args)})`
+    )
+    if (reply.error) throw new Error(reply.error)
+    return reply.data
+  }
+
+  const first = await tool("read_page", {
+    selector: "#facts",
+    maxLength: 1000
+  })
+  const next = await tool("read_page", {
+    selector: "#facts",
+    offset: first.nextOffset
+  })
+  assert.ok(
+    first.html.startsWith('<section id="facts" data-testid="page-facts">')
+  )
+  assert.equal(
+    first.html + next.html,
+    await inPage('document.querySelector("#facts").outerHTML')
+  )
+  assert.equal(next.nextOffset, null)
+  assert.equal(first.tabId, binding.id)
+  const listing = await tool("inspect_page")
+  assert.match(listing.html, /<html/)
+  assert.doesNotMatch(listing.html, /private-/)
+  assert.ok(
+    listing.elements.some((node) => node.name === "Shadow button" && node.ref)
+  )
+  const frame = listing.elements.find((node) => node.name === "Frame button")
+  assert.equal(frame.frameUrl, `${origin}/frame`)
+  assert.ok(listing.frames.some((item) => item.accessible))
+  await assert.rejects(tool("read_page", { selector: "[" }), /querySelectorAll/)
+  await assert.rejects(tool("read_page", { selector: ".missing" }), /匹配到 0/)
+  await inWorker("fixtureEmptyInjection(); true")
+  await assert.rejects(tool("read_page"), /网页工具未返回执行结果/)
+
+  const baseline = await tool("inspect_network", { clear: true })
+  const filled = await tool("fill_element", {
+    target: { selector: "#input" },
+    text: "新的值",
+    clear: true
+  })
+  assert.equal(filled.verification.status, "matched")
+  assert.equal(await inPage('document.querySelector("#input").value'), "新的值")
+  assert.equal(
+    await inPage('document.querySelector("#input").dataset.trusted'),
+    "true"
+  )
+  const clicked = await tool("click_element", {
+    target: { selector: "#save" }
+  })
+  assert.match(clicked.verification.page.html, /true:201/)
+  const request = await waitFor(async () =>
+    (
+      await tool("inspect_network", {
+        since: baseline.nextSince
+      })
+    ).requests.find((item) => item.response?.bodyState === "available")
+  )
+  assert.equal(request.method, "POST")
+  assert.equal(request.response.status, 201)
+  assert.equal(request.response.headers["x-trace-id"], "test-trace")
+  assert.equal(JSON.parse(request.requestBody).name, "新的值")
+  assert.equal(JSON.parse(request.response.body).status, "saved")
+  assert.doesNotMatch(JSON.stringify(request), /private-/)
+  assert.equal(
+    (await tool("inspect_network", { includeBodies: false })).requests.find(
+      (item) => item.sequence === request.sequence
+    ).response.body,
+    undefined
+  )
+  assert.equal(
+    (await tool("inspect_network", { since: request.sequence })).requests
+      .length,
+    0
+  )
+  assert.equal(sentRequests, 1)
+  const waited = await tool("wait_for_page", {
+    state: "visible",
+    selector: "#status"
+  })
+  assert.equal(waited.ready, true)
+  assert.match(waited.html, /true:201/)
+  const script = await tool("execute_page_script", {
+    script:
+      "const title = await Promise.resolve(document.title); return { title }"
+  })
+  assert.deepEqual(script.result, { title: "SIMO fixture" })
+  await assert.rejects(
+    tool("execute_page_script", {
+      script:
+        'window.fixtureFailures = (window.fixtureFailures ?? 0) + 1; throw Error("fixture")'
+    }),
+    /fixture/
+  )
+  assert.equal(await inPage("window.fixtureFailures"), 1)
+  const otherSite = new URL(origin)
+  otherSite.hostname = "localhost"
+  const opened = await tool("open_tab", { url: otherSite.href })
+  assert.equal(opened.opened, true)
+  assert.equal(opened.verification.page, undefined)
+  assert.match(opened.verification.issue, /授权/)
+  await inWorker("fixtureFinish(); true")
+  const secondRun = await evaluate(panelSession, "fixtureSend()")
+  await waitFor(() =>
+    inWorker(`fixtureReady() === ${JSON.stringify(secondRun)}`)
+  )
+  assert.ok(
+    (await tool("inspect_network")).requests.some(
+      (item) =>
+        item.requestId === request.requestId && item.response.status === 201
+    )
+  )
+  await send("Target.detachFromTarget", { sessionId: pageSession })
+  await inWorker("fixtureFinish(); true")
+  await evaluate(panelSession, "fixturePort.disconnect(); true")
+  await waitFor(() =>
+    inWorker(
+      `chrome.debugger.getTargets().then(targets => !targets.find(target => target.tabId === ${binding.tabId})?.attached)`
+    )
+  )
+  console.log(
+    "Chrome 扩展验证通过：实际 Worker 的 DOM 分页、iframe 与 Shadow DOM、注入错误、可信输入及验证快照、脱敏网络响应、异步脚本和单次执行"
+  )
+  await send("Browser.close")
+} finally {
+  if (browser && browser.exitCode === null && browser.kill())
+    await once(browser, "exit")
+  server.closeAllConnections()
+  await new Promise((resolve) => server.close(resolve))
+  const resolved = await realpath(profile)
+  assert.equal(
+    dirname(resolved).toLowerCase(),
+    (await realpath(tmpdir())).toLowerCase()
+  )
+  await rm(resolved, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 200
+  })
+}

@@ -7,6 +7,7 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvBleyLP3CUlU1du2pLfBpyR4mCBSXPEfKzhZHtZbkeyDgns86/fbj7ZrfM0GOBkRaViwBmuB3Va9f2bb+Y+bwkHpqExDTOe47aoKH7cEZ15kygR9U4RePQJlRhom0GSWQZ+wE1aFhJoKImZSfc+uvcUFV+DdXp93h3Yq1VoBkS3nRiCelEK2WW/niT6f/hKCbLzmgwTp8800EcR2Y0F7R/253AhifucOpNhFC0NqgL4buAhV+3EV286YseYtLCgdcjASZRoor9C/tOdLrl5BA8vR1NBnNIOIuxoE13y6jywYoJhcyi47Ksep/l4/5FPoJdZd/KPn0qd1zFUpYXRREQIDAQAB",
   "permissions": [
     "activeTab",
+    "debugger",
     "scripting",
     "sidePanel",
     "storage",
