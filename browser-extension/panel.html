@@ -39,6 +39,13 @@
       <symbol id="chevron" viewBox="0 0 24 24">
         <path d="m6 9 6 6 6-6" />
       </symbol>
+      <symbol id="shield" viewBox="0 0 24 24">
+        <path d="M12 3 5 6v5c0 4.5 2.6 7.6 7 10 4.4-2.4 7-5.5 7-10V6l-7-3Z" />
+        <path d="M12 8v4m0 3h.01" />
+      </symbol>
+      <symbol id="bolt" viewBox="0 0 24 24">
+        <path d="m13 2-8 12h6l-1 8 9-12h-6l1-8Z" />
+      </symbol>
       <symbol id="up" viewBox="0 0 24 24">
         <path d="M12 19V5m-6 6 6-6 6 6" />
       </symbol>
@@ -165,20 +172,79 @@
         </div>
       </div>
       <div class="compose-actions">
-        <button
-          id="attach"
-          class="icon-button"
-          type="button"
-          title="添加图片附件"
-          aria-label="添加图片附件"
-        >
-          <svg class="icon" aria-hidden="true"><use href="#paperclip" /></svg>
-        </button>
-        <input id="files" type="file" accept="image/*" multiple hidden />
-        <button id="pick" class="quiet-button picker" type="button" disabled>
-          <svg class="icon" aria-hidden="true"><use href="#scan" /></svg>
-          <span id="pick-label">选择元素</span>
-        </button>
+        <div class="compose-tools">
+          <button
+            id="attach"
+            class="icon-button"
+            type="button"
+            title="添加图片附件"
+            aria-label="添加图片附件"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#paperclip" /></svg>
+          </button>
+          <input id="files" type="file" accept="image/*" multiple hidden />
+          <button id="pick" class="quiet-button picker" type="button" disabled>
+            <svg class="icon" aria-hidden="true"><use href="#scan" /></svg>
+            <span id="pick-label">选择元素</span>
+          </button>
+          <div class="execution-control">
+            <button
+              id="execution-toggle"
+              class="pill"
+              type="button"
+              title="网页操作权限"
+              aria-controls="execution-menu"
+              aria-expanded="false"
+            >
+              <svg class="icon" aria-hidden="true">
+                <use id="execution-icon" href="#shield" />
+              </svg>
+              <span id="execution-label">逐步确认</span>
+              <svg class="icon chevron" aria-hidden="true">
+                <use href="#chevron" />
+              </svg>
+            </button>
+            <div
+              id="execution-menu"
+              class="execution-menu"
+              role="group"
+              aria-labelledby="execution-heading"
+              hidden
+            >
+              <div id="execution-heading" class="execution-heading">
+                网页操作权限
+              </div>
+              <button
+                id="execution-manual"
+                class="model-option execution-choice"
+                type="button"
+                aria-pressed="true"
+              >
+                <svg class="icon" aria-hidden="true">
+                  <use href="#shield" />
+                </svg>
+                <span>
+                  <span class="execution-title">逐步确认</span>
+                  <small>点击、填写等操作需要确认后执行</small>
+                </span>
+                <span class="execution-check" aria-hidden="true">✓</span>
+              </button>
+              <button
+                id="execution-auto"
+                class="model-option execution-choice"
+                type="button"
+                aria-pressed="false"
+              >
+                <svg class="icon" aria-hidden="true"><use href="#bolt" /></svg>
+                <span>
+                  <span class="execution-title">自动执行</span>
+                  <small>在已授权网页上直接执行操作</small>
+                </span>
+                <span class="execution-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+          </div>
+        </div>
         <span id="progress" class="progress ellipsis" role="status"></span>
         <div class="compose-settings">
           <label class="pill mode-pill">

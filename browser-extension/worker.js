@@ -210,11 +210,19 @@ function requestNative(
   params = {},
   panel,
   id = crypto.randomUUID(),
-  page
+  page,
+  autoExecute = false
 ) {
   if (!native) throw new Error("请先在 AI-Manager 的工具页连接 Chrome")
   const cancel = method === "send" ? new AbortController() : undefined
-  requests.set(id, { method, panel, page, bindingId: page?.id, cancel })
+  requests.set(id, {
+    method,
+    panel,
+    page,
+    bindingId: page?.id,
+    cancel,
+    autoExecute
+  })
   native.postMessage({ type: "request", id, method, params })
 }
 
@@ -277,8 +285,8 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   }
   const requireGrant = async () => {
     if (
-      run.cancel.signal.aborted ||
-      (await binding(page.tabId))?.id !== page.id
+      (await binding(page.tabId))?.id !== page.id ||
+      run.cancel.signal.aborted
     )
       throw new Error("网页授权已撤销或任务已停止")
   }
@@ -309,7 +317,7 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     return { ready: false, url: page.url }
   }
   const tabMethods = ["open_tab", "close_tab", "navigate_page", "capture_page"]
-  const needsConfirmation =
+  const requiresApproval =
     tabMethods.includes(method) ||
     [
       "click_element",
@@ -333,20 +341,23 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       throw new Error("只允许打开普通 HTTP 或 HTTPS 页面")
     url = destination.href
   }
-  if (needsConfirmation) {
+  if (requiresApproval) {
     info = tabMethods.includes(method)
       ? { label: url || page.title || page.hostname }
       : await invokePage(page, method, { ...args, confirmed: false })
-    const approved = await askApproval(run, {
-      id,
-      runId,
-      toolCallId,
-      method,
-      page,
-      info,
-      args
-    })
-    if (!approved) throw new Error("用户取消了本次网页操作")
+    // 自动执行沿用同一套目标校验和结果复查，只跳过侧栏确认。
+    if (!run.autoExecute) {
+      const approved = await askApproval(run, {
+        id,
+        runId,
+        toolCallId,
+        method,
+        page,
+        info,
+        args
+      })
+      if (!approved) throw new Error("用户取消了本次网页操作")
+    }
   }
   await requireGrant()
   if (method === "open_tab") {
@@ -419,11 +430,11 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       data: btoa(binary)
     }
   }
-  const finalArgs = { ...args, confirmed: needsConfirmation }
+  const finalArgs = { ...args, confirmed: requiresApproval }
   if (info?.ref)
     finalArgs[method === "drag_element" ? "from" : "target"] = { ref: info.ref }
   if (info?.toRef) finalArgs.to = { ref: info.toRef }
-  if (!needsConfirmation) {
+  if (!requiresApproval) {
     const data = await invokePage(page, method, finalArgs)
     return { ...data, tabId: page.id }
   }
@@ -438,6 +449,7 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   const opened = new Set(
     (await chrome.tabs.query({ windowId: page.windowId })).map((tab) => tab.id)
   )
+  await requireGrant()
   let data
   let actionError
   try {
@@ -670,12 +682,14 @@ async function handlePanel(panel, { id, method, params = {} }) {
   }
   if (!["threads", "messages", "send", "delete-thread"].includes(method))
     throw new Error("未知侧栏操作")
-  // 域名和文档绑定只从扩展授权记录取值。
+  // 执行模式仅由侧栏设置，域名和文档绑定只从扩展授权记录取值。
+  const { autoExecute, ...payload } = params
   requestNative(
     method,
-    { ...params, origin: page.origin, bindingId: page.id },
+    { ...payload, origin: page.origin, bindingId: page.id },
     panel,
     id,
-    page
+    page,
+    method === "send" && autoExecute === true
   )
 }

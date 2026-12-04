@@ -503,11 +503,19 @@ button:disabled {
   box-decoration-break: clone;
 }
 .compose-actions,
+.compose-tools,
 .compose-settings {
   display: flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
+}
+.compose-actions {
+  flex-wrap: wrap;
+}
+.compose-tools {
+  position: relative;
+  flex: 0 0 auto;
 }
 .compose-settings {
   margin-left: auto;
@@ -573,22 +581,53 @@ button:disabled {
   position: relative;
   min-width: 0;
 }
+.execution-control {
+  position: relative;
+  --execution-accent: light-dark(#895014, #ffd398);
+}
+#execution-toggle {
+  white-space: nowrap;
+}
+#execution-toggle[data-auto="true"] {
+  background: var(--notice);
+  color: var(--execution-accent);
+}
+#execution-toggle[data-auto="true"] .icon:first-child {
+  color: inherit;
+}
+#execution-toggle[aria-expanded="true"] {
+  border-color: var(--border);
+}
 #model-toggle {
   width: 100%;
 }
-.model-menu {
+.model-menu,
+.execution-menu {
   position: absolute;
   z-index: 2;
   bottom: calc(100% + 10px);
-  right: 0;
-  display: flex;
-  width: min(510px, calc(100vw - 64px));
-  height: min(310px, 50vh);
   padding: 5px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
   box-shadow: 0 8px 30px #0b234426;
+}
+.model-menu {
+  right: 0;
+  display: flex;
+  width: min(510px, calc(100vw - 64px));
+  height: min(310px, 50vh);
+}
+.execution-menu {
+  left: 0;
+  display: grid;
+  width: min(274px, calc(100vw - 48px));
+  gap: 2px;
+}
+.execution-heading {
+  padding: 2px 8px 3px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .model-provider-label {
   display: none;
@@ -648,6 +687,31 @@ button:disabled {
 .model-option[aria-pressed="true"] {
   background: var(--soft);
   color: var(--blue);
+}
+.execution-choice.model-option {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) 13px;
+  gap: 8px;
+  padding: 6px 8px;
+}
+.execution-choice .icon {
+  width: 15px;
+  height: 15px;
+}
+.execution-choice small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+#execution-auto[aria-pressed="true"] {
+  background: var(--notice);
+  color: var(--execution-accent);
+}
+.execution-check {
+  visibility: hidden;
+}
+.execution-choice[aria-pressed="true"] .execution-check {
+  visibility: visible;
 }
 .source-chevron {
   transform: rotate(-90deg);
@@ -771,7 +835,7 @@ button:disabled {
   width: 11px;
   height: 11px;
 }
-.compose-actions > #attach {
+.compose-tools > #attach {
   flex: 0 0 28px;
 }
 .element-chip {
@@ -792,6 +856,7 @@ button:disabled {
   font-size: 13px;
 }
 .run-trace {
+  --approval-text: light-dark(#895014, #ffd398);
   margin-bottom: 7px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -826,7 +891,7 @@ button:disabled {
   gap: 7px;
 }
 .trace-title[data-pending="true"]::before,
-.trace-step[data-state="pending"] .trace-step-heading small::before {
+.trace-step[data-state="pending"] > .trace-step-heading small::before {
   display: inline-block;
   flex: none;
   width: 11px;
@@ -836,6 +901,18 @@ button:disabled {
   border-radius: 50%;
   content: "";
   animation: trace-spin 0.8s linear infinite;
+}
+.run-trace:has(.trace-approval) .trace-title,
+.trace-step:has(.trace-approval) > .trace-step-heading small {
+  color: var(--approval-text);
+}
+.run-trace:has(.trace-approval) .trace-title::before,
+.trace-step:has(.trace-approval) > .trace-step-heading small::before {
+  width: 6px;
+  height: 6px;
+  border: 0;
+  background: currentColor;
+  animation: none;
 }
 .trace-count {
   padding: 0 5px;
@@ -875,12 +952,12 @@ button:disabled {
   display: grid;
   gap: 0;
   margin: 0;
-  padding: 14px 10px 0;
+  padding: 10px 9px 0;
   border-top: 1px solid var(--border);
   list-style: none;
 }
 .trace-steps:empty::before {
-  padding-bottom: 14px;
+  padding-bottom: 10px;
   color: var(--muted);
   content: "正在准备执行任务…";
 }
@@ -918,7 +995,7 @@ button:disabled {
 .trace-entry-content {
   flex: 1;
   min-width: 0;
-  padding-bottom: 14px;
+  padding-bottom: 9px;
 }
 .trace-note-label {
   display: block;
@@ -983,21 +1060,29 @@ button:disabled {
 .trace-step[data-state="error"] small {
   color: light-dark(#b42318, #ffaba1);
 }
-.trace-data {
-  margin-bottom: 10px;
-}
 .trace-step-body {
-  padding: 9px 10px 0;
+  display: grid;
+  gap: 8px;
+  padding: 8px 9px;
   border-top: 1px solid var(--border);
 }
+.trace-step-body:empty {
+  display: none;
+}
 .trace-data-label {
-  margin-bottom: 5px;
   color: var(--muted);
   font-size: 12px;
 }
+.trace-data summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.trace-data summary:hover {
+  color: var(--blue);
+}
 .trace-data pre {
   max-height: 300px;
-  margin: 4px 0;
+  margin: 4px 0 0;
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1019,25 +1104,55 @@ button:disabled {
   }
 }
 .trace-approval {
-  margin-top: 5px;
-  padding: 6px 0 2px;
-  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: 6px;
+  border-inline-start: 2px solid var(--approval-text);
+  background: var(--notice);
+  font-size: 13px;
 }
-.trace-approval p {
-  margin: 0 0 6px;
+.trace-approval dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 9px;
+  margin: 0;
+}
+.trace-approval dt {
+  color: var(--approval-text);
+}
+.trace-approval dd {
+  max-height: 5em;
+  margin: 0;
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.trace-approval button {
-  margin-right: 6px;
-  padding: 3px 9px;
+.trace-approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  scroll-margin-block: 8px;
+}
+.trace-approval-actions button {
+  min-height: 30px;
+  padding: 3px 11px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
 }
-.trace-approval button:first-of-type {
-  border-color: var(--blue);
+.trace-approval-actions button:hover:not(:disabled) {
   color: var(--blue);
+}
+.trace-approval-actions button:last-child {
+  border-color: transparent;
+  background: var(--send);
+  color: #fff;
+}
+.trace-approval-actions button:last-child:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--send) 88%, #000);
+  color: #fff;
 }
 
 @media (max-width: 360px) {
@@ -1046,6 +1161,7 @@ button:disabled {
     padding-inline: 8px;
   }
   .compose-actions,
+  .compose-tools,
   .compose-settings {
     gap: 4px;
   }
@@ -1054,5 +1170,10 @@ button:disabled {
   }
   .progress {
     max-width: 42px;
+  }
+}
+@media (max-width: 459px) {
+  .execution-control {
+    position: static;
   }
 }

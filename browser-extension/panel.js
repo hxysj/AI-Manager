@@ -58,7 +58,11 @@ let refreshingModels = false
 let modelCatalogTask
 let routingMode = ""
 const previousThreads = new Map()
-const stored = await chrome.storage.local.get(["modelChoice", "modelChoices"])
+const stored = await chrome.storage.local.get([
+  "modelChoice",
+  "modelChoices",
+  "autoExecute"
+])
 
 function notify(text = "") {
   ui.notice.textContent = text
@@ -140,6 +144,8 @@ function connect() {
     } else if (message.type === "approval-end") {
       approvals.get(message.id)?.remove()
       approvals.delete(message.id)
+      if (run?.id === message.runId && !approvals.size)
+        run.trace.title.textContent = "正在执行"
     }
   })
   channel.onDisconnect.addListener(() => {
@@ -245,6 +251,7 @@ function updateControls() {
     (!ui.prompt.value.trim() && !draftImages.length)
   ui.submit.hidden = Boolean(run)
   ui.stop.hidden = !run
+  ui["execution-toggle"].disabled = Boolean(run)
   ui.pick.disabled = !current || Boolean(run)
   ui["pick-label"].textContent = picking ? "取消选择" : "选择元素"
   ui.pick.setAttribute("aria-pressed", String(picking || selected.length > 0))
@@ -318,7 +325,7 @@ async function loadThreads(loadHistory) {
     threadId = threads[0]?.id || ""
   renderHistory()
   updateControls()
-  if (loadHistory) await openThread(threadId)
+  if (loadHistory && !run) await openThread(threadId)
 }
 
 function addMessage(
@@ -538,11 +545,11 @@ function renderTraceText(turn) {
   renderReply(turn.pendingNote.body, turn.text)
 }
 
-function traceSection(step, label, value) {
+function traceSection(step, label, value, collapsible = false) {
   if (value == null || value === "") return
-  const details = document.createElement("div")
+  const details = document.createElement(collapsible ? "details" : "div")
   details.className = "trace-data"
-  const title = document.createElement("div")
+  const title = document.createElement(collapsible ? "summary" : "div")
   title.className = "trace-data-label"
   title.textContent = label
   const body = document.createElement("pre")
@@ -601,11 +608,11 @@ function updateToolStep(turn, event) {
   const step = traceStep(turn.trace, event.id, event.name)
   if (event.type === "tool-verification") {
     step.state.textContent = "正在复查"
-    turn.trace.title.textContent = "正在复查页面"
+    if (!approvals.size) turn.trace.title.textContent = "正在复查页面"
     return
   }
   if (event.type === "tool-start") {
-    traceSection(step.body, "调用参数", event.input)
+    traceSection(step.body, "调用参数", event.input, true)
     const input = event.input || {}
     const detail =
       input.query || input.url || input.ref || input.elementId || input.id
@@ -613,7 +620,7 @@ function updateToolStep(turn, event) {
       step.detail.textContent = detail
       step.detail.title = detail
     }
-    turn.trace.title.textContent = "正在执行"
+    if (!approvals.size) turn.trace.title.textContent = "正在执行"
     return
   }
   const failed = event.type === "tool-error"
@@ -650,11 +657,12 @@ function updateToolStep(turn, event) {
     )
     step.resultShown = true
   }
-  turn.trace.title.textContent = [...turn.trace.tools.values()].some(
-    (item) => item.row.dataset.state === "pending"
-  )
-    ? "正在执行"
-    : "正在整理结果"
+  if (!approvals.size)
+    turn.trace.title.textContent = [...turn.trace.tools.values()].some(
+      (item) => item.row.dataset.state === "pending"
+    )
+      ? "正在执行"
+      : "正在整理结果"
 }
 
 function finishReply(turn, status, finalText = "") {
@@ -791,7 +799,7 @@ async function openThread(id, older = false) {
             : result == null
               ? "未返回"
               : "已返回"
-          traceSection(step.body, "调用参数", call.args)
+          traceSection(step.body, "调用参数", call.args, true)
           traceSection(
             step.body,
             failed ? "错误信息" : "获取结果",
@@ -809,7 +817,7 @@ async function openThread(id, older = false) {
 }
 
 function scrollToBottom() {
-  ui.chat.scrollTop = ui.chat.scrollHeight
+  if (!approvals.size) ui.chat.scrollTop = ui.chat.scrollHeight
 }
 
 function renderElements() {
@@ -998,32 +1006,61 @@ function showApproval(turn, message) {
   step.state.textContent = "等待确认"
   const item = document.createElement("div")
   item.className = "trace-approval"
-  const description = document.createElement("p")
-  description.textContent = `${toolLabels[message.method]} · ${message.info.label || message.info.tag}\n${message.url}${message.text ? `\n填写：${message.text}` : ""}`
-  item.append(description)
+  const context = document.createElement("dl")
+  const valueLabels = {
+    fill_element: "填写",
+    press_key: "按键",
+    select_option: "选项",
+    drag_element: "拖到"
+  }
+  for (const [label, value] of [
+    ["目标", message.info.label || message.info.tag],
+    ["页面", message.url],
+    [valueLabels[message.method], message.text]
+  ]) {
+    if (!label || !value) continue
+    const term = document.createElement("dt")
+    term.textContent = label
+    const description = document.createElement("dd")
+    description.textContent = value
+    context.append(term, description)
+  }
+  const actions = document.createElement("div")
+  actions.className = "trace-approval-actions"
   for (const [label, approved] of [
-    ["执行", true],
-    ["取消", false]
+    ["取消", false],
+    ["执行", true]
   ]) {
     const button = document.createElement("button")
     button.type = "button"
     button.textContent = label
-    button.onclick = () => {
+    button.onclick = async () => {
       step.state.textContent = approved ? "执行并检查结果" : "正在取消"
-      for (const control of item.querySelectorAll("button"))
-        control.disabled = true
-      void request("approve", { id: message.id, approved }).catch((error) =>
+      for (const control of actions.children) control.disabled = true
+      try {
+        await request("approve", { id: message.id, approved })
+      } catch (error) {
+        if (item.isConnected) {
+          step.state.textContent = "等待确认"
+          for (const control of actions.children) control.disabled = false
+        }
         notify(error.message)
-      )
+      }
     }
-    item.append(button)
+    actions.append(button)
   }
+  item.append(context, actions)
   approvals.set(message.id, item)
-  step.body.append(item)
+  step.body.prepend(item)
   step.row.open = true
   turn.trace.title.textContent = "等待执行确认"
   turn.trace.element.open = true
-  scrollToBottom()
+  // 定位到确认按钮，长执行记录和后续的流式文字不会把按钮挤出视野。
+  if (!ui["history-layer"].hidden) showHistory(false)
+  showModels(false)
+  showExecutionMenu(false)
+  closeSkillMention()
+  actions.scrollIntoView({ block: "nearest" })
 }
 
 ui.pick.onclick = async () => {
@@ -1085,6 +1122,47 @@ function showModels(open) {
     ui["model-search"].value = ""
     renderModelMenu()
     void refreshModelCatalog().catch((error) => notify(error.message))
+  }
+}
+
+// 从已保存的执行模式更新入口和菜单的选中状态。
+function renderExecutionMode() {
+  const auto = stored.autoExecute === true
+  const selected = ui[auto ? "execution-auto" : "execution-manual"]
+  ui["execution-toggle"].dataset.auto = String(auto)
+  ui["execution-label"].textContent =
+    selected.querySelector(".execution-title").textContent
+  ui["execution-icon"].setAttribute("href", auto ? "#bolt" : "#shield")
+  ui["execution-manual"].setAttribute("aria-pressed", String(!auto))
+  ui["execution-auto"].setAttribute("aria-pressed", String(auto))
+}
+
+function showExecutionMenu(open) {
+  ui["execution-menu"].hidden = !open
+  ui["execution-toggle"].setAttribute("aria-expanded", String(open))
+  if (open) {
+    showModels(false)
+    closeSkillMention()
+    ui["execution-menu"].querySelector('[aria-pressed="true"]').focus()
+  }
+}
+
+renderExecutionMode()
+ui["execution-toggle"].onclick = () =>
+  showExecutionMenu(ui["execution-menu"].hidden)
+for (const [id, autoExecute] of [
+  ["execution-manual", false],
+  ["execution-auto", true]
+]) {
+  ui[id].onclick = () => {
+    if (run) return
+    stored.autoExecute = autoExecute
+    renderExecutionMode()
+    ui["execution-toggle"].focus()
+    showExecutionMenu(false)
+    void chrome.storage.local
+      .set({ autoExecute })
+      .catch((error) => notify(error.message))
   }
 }
 
@@ -1209,6 +1287,7 @@ window.addEventListener("focus", () => {
 })
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".model-control")) showModels(false)
+  if (!event.target.closest(".execution-control")) showExecutionMenu(false)
 })
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return
@@ -1216,6 +1295,10 @@ document.addEventListener("keydown", (event) => {
   if (!ui["model-menu"].hidden) {
     showModels(false)
     ui["model-toggle"].focus()
+  }
+  if (!ui["execution-menu"].hidden) {
+    ui["execution-toggle"].focus()
+    showExecutionMenu(false)
   }
 })
 function closeSkillMention() {
@@ -1565,6 +1648,7 @@ ui.compose.onsubmit = async (event) => {
     question: null
   }
   run = turn
+  showExecutionMenu(false)
   notify()
   stored.modelChoice = { provider: targetId, model, effort }
   stored.modelChoices ??= {}
@@ -1593,6 +1677,7 @@ ui.compose.onsubmit = async (event) => {
         targetId,
         model,
         reasoningEffort: effort,
+        autoExecute: stored.autoExecute === true,
         images,
         skillIds,
         elements: attachments
