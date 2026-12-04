@@ -277,6 +277,16 @@ button:disabled {
   color: var(--blue);
   font-size: 13px;
 }
+.message-error {
+  margin-top: 9px;
+  padding: 8px 11px;
+  border: 1px solid light-dark(#fecaca, #79423d);
+  border-radius: 8px;
+  background: light-dark(#fef2f2, #3f292b);
+  color: light-dark(#b42318, #ffaba1);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
 .model-switch {
   width: fit-content;
   max-width: 100%;
@@ -873,6 +883,10 @@ button:disabled {
   padding-bottom: 14px;
   color: var(--muted);
   content: "正在准备执行任务…";
+}
+.run-trace[data-status="error"] .trace-steps:empty::before,
+.run-trace[data-status="stopped"] .trace-steps:empty::before {
+  content: "本轮未产生执行记录";
 }
 .trace-entry {
   display: flex;

@@ -133,7 +133,7 @@ function connect() {
           })
       }
       if (event.type === "model-switch")
-        showModelSwitch(run.output.closest(".message"), event.modelSwitch)
+        showModelSwitch(run.question, event.modelSwitch)
       if (event.type.startsWith("tool-")) updateToolStep(run, event)
     } else if (message.type === "approval") {
       if (run?.id === message.runId) showApproval(run, message)
@@ -214,7 +214,8 @@ function updateModelChoice() {
         ui.reasoning.add(
           new Option(reasoningEffortLabels[level] || level, level)
         )
-      const remembered = stored.modelChoice
+      const remembered =
+        stored.modelChoices?.[routingMode] || stored.modelChoice
       if (
         remembered?.provider === targetId &&
         remembered.model === model &&
@@ -383,6 +384,14 @@ function showModelSwitch(message, change) {
   record.setAttribute("role", "status")
   record.textContent = assistantModelSwitch(change, catalog)
   message.before(record)
+}
+
+function messageFailure(output, text) {
+  const error = document.createElement("div")
+  error.className = "message-error"
+  error.setAttribute("role", "alert")
+  error.textContent = text
+  output.after(error)
 }
 
 function iconButton(icon, title) {
@@ -725,8 +734,9 @@ async function openThread(id, older = false) {
     const calls = parts.flatMap((part) =>
       part.toolInvocation ? [part.toolInvocation] : []
     )
-    const finalText =
-      calls.length && message.role === "assistant"
+    const finalText = message.error
+      ? ""
+      : calls.length && message.role === "assistant"
         ? parts
             .slice(parts.findLastIndex((part) => part.toolInvocation) + 1)
             .filter((part) => part.type === "text")
@@ -747,18 +757,26 @@ async function openThread(id, older = false) {
           output.closest(".message"),
           message.content.metadata.modelSwitch
         )
-      if (message.role === "assistant" && calls.length) {
+      if (message.role === "assistant" && message.error)
+        messageFailure(output, message.error)
+      if (message.role === "assistant" && (calls.length || message.error)) {
         const trace = startTrace(output)
-        trace.title.textContent = "执行过程"
+        trace.title.textContent = message.error
+          ? "本轮未完成 · 已保留过程"
+          : "执行过程"
         trace.title.dataset.pending = "false"
+        trace.element.dataset.status = message.error ? "error" : "done"
         trace.element.open = false
         output
           .closest(".message")
           .querySelector(".message-answer-label").hidden = !finalText.trim()
-        for (const part of parts.slice(
-          0,
-          parts.findLastIndex((part) => part.toolInvocation) + 1
-        )) {
+        const processParts = message.error
+          ? parts
+          : parts.slice(
+              0,
+              parts.findLastIndex((part) => part.toolInvocation) + 1
+            )
+        for (const part of processParts) {
           if (part.type === "text" && part.text) {
             traceNote(trace, part.text)
           }
@@ -1543,7 +1561,8 @@ ui.compose.onsubmit = async (event) => {
     threadId,
     revision: historyRevision,
     text: "",
-    output: null
+    output: null,
+    question: null
   }
   run = turn
   notify()
@@ -1554,7 +1573,9 @@ ui.compose.onsubmit = async (event) => {
     modelChoice: stored.modelChoice,
     modelChoices: stored.modelChoices
   })
-  addMessage("user", message, ui.messages, images)
+  turn.question = addMessage("user", message, ui.messages, images).closest(
+    ".message"
+  )
   turn.output = addMessage("assistant", "", ui.messages, [], true)
   turn.trace = startTrace(turn.output)
   ui.prompt.value = ""
@@ -1591,6 +1612,7 @@ ui.compose.onsubmit = async (event) => {
     }
   } catch (error) {
     finishReply(turn, "error")
+    messageFailure(turn.output, error.message)
     notify(error.message)
     if (turn.revision === historyRevision && !ui.prompt.value)
       ui.prompt.value = message

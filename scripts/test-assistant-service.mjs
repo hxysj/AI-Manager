@@ -333,7 +333,7 @@ const baseURL = `http://127.0.0.1:${server.address().port}/v1`
 const runtimePath = join(root, "installed", "assistant")
 const storageDir = join(root, "storage")
 
-async function startChild() {
+async function startChild(profile = "desktop") {
   const pending = new Map()
   let stderr = ""
   child = spawn(process.execPath, [join(runtimePath, "agent.mjs")], {
@@ -408,7 +408,10 @@ async function startChild() {
     child.stdin.end()
     await exited
   }
-  const initialized = await rpc("initialize", { storageDir })
+  const initialized = await rpc("initialize", {
+    storageDir: profile === "browser" ? join(root, "browser-storage") : storageDir,
+    profile
+  })
   assert.equal(initialized.ready, true)
 }
 function turn(threadId, message) {
@@ -1318,8 +1321,59 @@ try {
     await rpc("messages", { threadId: thread.id }),
     beforeSelection
   )
+  // SIMO 使用独立历史，同样支持长工具任务并持久化实际发送时的模型切换。
+  await stopChild()
+  await startChild("browser")
+  const browserScope = { hostname: "example.test", profileId: "Default" }
+  const browserThread = await rpc("create-thread", browserScope)
+  const beforeBrowserTools = tools.length
+  plans.push(
+    ...Array.from({ length: 16 }, () => ({
+      type: "tool",
+      name: "inspect_page",
+      args: {}
+    })),
+    { text: "网页长任务全部完成。" }
+  )
+  const browserTurn = {
+    ...turn(browserThread.id, "检查网页并完成长任务"),
+    ...browserScope,
+    surface: "browser"
+  }
+  const browserResult = await rpc("run", browserTurn)
+  assert.equal(browserResult.text, "网页长任务全部完成。")
+  assert.equal(tools.length - beforeBrowserTools, 16)
+  plans.push({ text: "新来源已完成回答。" })
+  const switchedBrowserTurn = {
+    ...browserTurn,
+    runId: randomUUID(),
+    message: "换来源继续",
+    targetId: "backup-provider",
+    providerName: "备用 Provider"
+  }
+  await rpc("run", switchedBrowserTurn)
+  assert.ok(
+    events.some(
+      (event) =>
+        event.runId === switchedBrowserTurn.runId &&
+        event.type === "model-switch" &&
+        event.modelSwitch.from.targetId === "test-provider" &&
+        event.modelSwitch.to.targetId === "backup-provider"
+    )
+  )
+  const browserHistory = await rpc("messages", {
+    ...browserScope,
+    threadId: browserThread.id
+  })
+  assert.equal(
+    browserHistory.messages.find(
+      (message) => message.id === switchedBrowserTurn.runId
+    ).content.metadata.modelSwitch.to.providerName,
+    "备用 Provider"
+  )
+  await rpc("delete-thread", { ...browserScope, threadId: browserThread.id })
   console.log(
-    "Mastra 后台验证通过：三协议工具循环与文件选区问答、安装目录隔离、流式回复、自动/手动压缩、摘要失败保留、重启恢复、跨会话公共记忆、停用注入和编辑冲突、取消与错误"
+    "Mastra 后台验证通过：NOVA/SIMO 长工具任务、模型切换历史、三协议工具循环与文件选区问答、安装目录隔离、流式回复、自动/手动压缩、摘要失败保留、重启恢复、跨会话公共记忆、停用注入和编辑冲突、取消与错误"
   )
 } finally {
   clearTimeout(watchdog)
