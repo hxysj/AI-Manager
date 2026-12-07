@@ -37,7 +37,7 @@
                 : 'cyber-pulse-dot--gray'
             "
           ></span>
-          <span>{{
+          <span class="cyber-action-label">{{
             state.service.running
               ? state.native.hidden
                 ? "隐身状态"
@@ -54,7 +54,9 @@
           @click="openConnectDialog"
         >
           <Link :size="13" />
-          <span>{{ state.service.running ? "连接设备" : "上线" }}</span>
+          <span class="cyber-action-label">{{
+            state.service.running ? "连接设备" : "上线"
+          }}</span>
         </button>
 
         <!-- 访客访问 -->
@@ -65,7 +67,7 @@
           @click="showAccessDialog"
         >
           <QrCode :size="13" />
-          <span>访客扫码</span>
+          <span class="cyber-action-label">访客扫码</span>
         </button>
 
         <!-- 删除所有连接设备和所有聊天消息 -->
@@ -77,7 +79,7 @@
           @click="openClearAllModal"
         >
           <Trash2 :size="13" />
-          <span>删除所有设备与消息</span>
+          <span class="cyber-action-label">删除所有设备与消息</span>
         </button>
 
         <!-- 设置改为居中弹框，避免下拉菜单被顶部区域裁剪。 -->
@@ -2241,6 +2243,16 @@ function isTextPreviewFile(name, mimeType) {
       display: flex;
       align-items: center;
       gap: 8px;
+
+      .cyber-status-chip,
+      .cyber-header-btn {
+        line-height: 16px;
+
+        .cyber-action-label {
+          // 校正字体在窗口缩放时略偏上的显示位置。
+          transform: translateY(1px);
+        }
+      }
 
       .cyber-status-chip {
         display: inline-flex;

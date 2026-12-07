@@ -1372,14 +1372,14 @@ onBeforeUnmount(() => {
 .quick-notes {
   display: flex;
   flex: 1;
-  gap: 20px;
+  gap: 16px;
   min-height: 0;
   height: 100%;
   overflow: hidden;
   color: var(--color-text);
   font-size: 13px;
-  background: var(--color-panel-soft);
-  padding: 0 10px 12px 0;
+  background: var(--color-panel);
+  padding: 8px 12px 16px;
   .notes-button,
   .notes-icon,
   .notes-text {
@@ -1526,14 +1526,10 @@ onBeforeUnmount(() => {
     flex: 0 0 202px;
     min-height: 0;
     gap: 14px;
-    padding: 20px 13px 10px;
-    border-radius: 0 20px 20px 0;
+    padding: 12px;
+    border: 1px solid var(--color-line);
+    border-radius: 12px;
     overflow: auto;
-    background: linear-gradient(
-      135deg,
-      var(--color-panel-soft),
-      var(--color-primary-soft)
-    );
     .notes-nav-section {
       padding-bottom: 14px;
       border-bottom: 1px solid var(--color-line);
@@ -1568,7 +1564,7 @@ onBeforeUnmount(() => {
         font-size: 13px;
         cursor: pointer;
         &:hover {
-          background: var(--color-panel);
+          background: var(--color-panel-soft);
         }
         &.notes-nav-active {
           color: var(--color-primary);
@@ -1594,49 +1590,50 @@ onBeforeUnmount(() => {
     flex: 1;
     min-width: 0;
     min-height: 0;
-    gap: 18px;
-    padding: 23px 25px;
+    gap: 16px;
+    padding: 16px 18px;
     border: 1px solid var(--color-line);
-    border-radius: 20px;
-    background: linear-gradient(
-      125deg,
-      var(--color-panel),
-      var(--color-panel-soft)
-    );
+    border-radius: 12px;
     overflow: auto;
     &.notes-main-detail {
       padding: 0;
       border: 0;
       border-radius: 0;
       overflow: hidden;
-      background: transparent;
     }
     .notes-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex: none;
-      gap: 15px;
-      padding: 0 0 2px;
+      gap: 12px;
 
       .notes-heading {
         display: flex;
         flex-wrap: wrap;
-        align-items: baseline;
-        gap: 6px 12px;
+        align-items: center;
+        gap: 4px 8px;
+        line-height: 20px;
         .notes-title {
           margin: 0;
           font-size: var(--font-size-lg);
-          line-height: 1.2;
         }
         .notes-caption {
+          line-height: inherit;
           white-space: nowrap;
         }
       }
 
       .notes-header-actions {
         display: flex;
-        gap: 10px;
+        align-items: center;
+        gap: 8px;
+        .notes-button {
+          min-height: 36px;
+          padding: 0 11px;
+          border-radius: 8px;
+          line-height: 20px;
+        }
       }
     }
     .notes-error {

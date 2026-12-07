@@ -1,12 +1,5 @@
 <template>
   <section class="batch-results-panel">
-    <Transition name="workbench-fade">
-      <div v-if="loading" class="workbench-loading-overlay">
-        <LoaderCircle :size="32" class="spinning" />
-        <span class="overlay-text">正在加载生成结果...</span>
-      </div>
-    </Transition>
-
     <header class="batch-results-header">
       <div class="batch-results-header-left">
         <h3 class="batch-results-title">生成结果</h3>
@@ -180,10 +173,14 @@
                     >
                       <ZoomIn :size="14" />查看大图
                     </el-dropdown-item>
-                    <el-dropdown-item @click="emit('copy-prompt', task.request?.prompt)">
+                    <el-dropdown-item
+                      @click="emit('copy-prompt', task.request?.prompt)"
+                    >
                       <Copy :size="14" />复制提示词
                     </el-dropdown-item>
-                    <el-dropdown-item @click="emit('show-detail', task, 'parameters')">
+                    <el-dropdown-item
+                      @click="emit('show-detail', task, 'parameters')"
+                    >
                       <SlidersHorizontal :size="14" />查看参数
                     </el-dropdown-item>
                   </el-dropdown-menu>
@@ -271,10 +268,14 @@
                   >
                     <ZoomIn :size="14" />查看大图
                   </el-dropdown-item>
-                  <el-dropdown-item @click="emit('copy-prompt', task.request?.prompt)">
+                  <el-dropdown-item
+                    @click="emit('copy-prompt', task.request?.prompt)"
+                  >
                     <Copy :size="14" />复制提示词
                   </el-dropdown-item>
-                  <el-dropdown-item @click="emit('show-detail', task, 'parameters')">
+                  <el-dropdown-item
+                    @click="emit('show-detail', task, 'parameters')"
+                  >
                     <SlidersHorizontal :size="14" />查看参数
                   </el-dropdown-item>
                 </el-dropdown-menu>
@@ -365,7 +366,12 @@ import {
   X,
   ZoomIn
 } from "lucide-vue-next"
-import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElImage } from "element-plus"
+import {
+  ElDropdown,
+  ElDropdownItem,
+  ElDropdownMenu,
+  ElImage
+} from "element-plus"
 import "element-plus/es/components/dropdown/style/css"
 import "element-plus/es/components/image/style/css"
 import { toolboxApi } from "@/api"
@@ -374,7 +380,6 @@ import { createMessage } from "@/utils/message"
 const props = defineProps({
   tasks: { type: Array, default: () => [] },
   roundState: { type: Object, default: () => ({}) },
-  loading: Boolean,
   exporting: Boolean,
   statusLabels: { type: Object, default: () => ({}) }
 })
@@ -531,41 +536,6 @@ function getVisiblePages(current, total) {
   border-radius: 12px;
   background: var(--color-panel);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
-}
-
-.workbench-loading-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  text-align: center;
-  background: color-mix(in srgb, var(--color-panel, #fff) 82%, transparent);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  color: var(--color-primary, #2563eb);
-  border-radius: inherit;
-  pointer-events: all;
-  user-select: none;
-
-  .overlay-text {
-    color: var(--color-text-muted);
-    font-size: 13px;
-    font-weight: 500;
-  }
-}
-
-.workbench-fade-enter-active,
-.workbench-fade-leave-active {
-  transition: opacity 0.2s ease;
-}
-
-.workbench-fade-enter-from,
-.workbench-fade-leave-to {
-  opacity: 0;
 }
 
 .batch-results-panel {

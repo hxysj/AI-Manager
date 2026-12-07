@@ -559,9 +559,6 @@
                 />
               </button>
               <span v-else>通用对话</span>
-              <span class="assistant-context-skill"
-                >输入 @ 可快速调用 Skill</span
-              >
             </div>
             <div
               class="assistant-composer"

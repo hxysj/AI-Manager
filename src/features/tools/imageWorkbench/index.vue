@@ -1,10 +1,5 @@
 <template>
   <section class="image-workbench">
-    <div
-      v-if="refreshing || loadingTasks"
-      class="workbench-top-loader"
-      title="正在加载任务..."
-    />
     <div v-if="exportProgress.active" class="export-progress-card">
       <div class="export-progress-head">
         <span>正在导出图片合集</span>
@@ -321,15 +316,17 @@
     <div
       ref="workbenchLayout"
       class="workbench-layout"
-      :class="{ 'is-resizing': resizing }"
+      :class="{
+        'is-resizing': resizing,
+        'is-loading': refreshing || loadingTasks
+      }"
+      :style="{ '--workbench-left-ratio': leftWidth / 100 }"
+      :aria-busy="refreshing || loadingTasks"
     >
       <form
         v-if="!batchViewVisible"
         id="image-create-panel"
         class="create-panel"
-        :style="{
-          flexBasis: `calc(${leftWidth}% - ${(18 * leftWidth) / 100}px)`
-        }"
         @submit.prevent="submitTask"
         @dragover.prevent
         @drop.prevent="dropImages"
@@ -786,7 +783,6 @@
         v-else
         :tasks="tasks"
         :expected-total="batchExpectedTotal"
-        :loading="loadingTasks"
         :paused="batchPaused"
         :concurrency="batchConcurrency"
         :stopping="batchQueueStopping"
@@ -797,9 +793,7 @@
         v-model:status-filter="batchQueueStatusFilter"
         v-model:page="batchQueuePage"
         v-model:page-size="batchQueuePageSize"
-        :style="{
-          flexBasis: `calc(${leftWidth}% - ${(18 * leftWidth) / 100}px)`
-        }"
+        :style="{ flexBasis: 'var(--workbench-left-width)' }"
         @toggle-pause="toggleBatchPause"
         @resume-selected="resumeSelectedBatchTasks"
         @cancel-selected="cancelSelectedBatchTasks"
@@ -834,14 +828,6 @@
         id="image-tasks-panel"
         class="tasks-panel"
       >
-        <!-- 遮罩层 (Loading Overlay) -->
-        <Transition name="workbench-fade">
-          <div v-if="loadingTasks" class="workbench-loading-overlay">
-            <LoaderCircle :size="32" class="spinning" />
-            <span class="overlay-text">正在读取任务...</span>
-          </div>
-        </Transition>
-
         <header class="tasks-head">
           <div class="tasks-head-left">
             <div class="tasks-head-icon-box">
@@ -1421,7 +1407,6 @@
         v-else
         :tasks="tasks"
         :round-state="roundState"
-        :loading="loadingTasks"
         :exporting="exporting"
         :status-labels="statusLabels"
         v-model:search="batchResultSearch"
@@ -3547,23 +3532,6 @@ defineExpose({
 
   position: relative;
 
-  .workbench-top-loader {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 2.5px;
-    z-index: 50;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      var(--color-primary, #2563eb) 50%,
-      transparent 100%
-    );
-    background-size: 200% 100%;
-    animation: top-loader-slide 1.5s ease-in-out infinite;
-  }
-
   .export-progress-card {
     display: flex;
     align-items: center;
@@ -3604,61 +3572,6 @@ defineExpose({
       color: var(--color-text-muted);
       text-align: right;
     }
-  }
-
-  @keyframes top-loader-slide {
-    0% {
-      background-position: 200% 0;
-    }
-    100% {
-      background-position: -200% 0;
-    }
-  }
-
-  /* 面板遮罩层 (Panel Loading Overlay) */
-  .workbench-loading-overlay {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    height: 100%;
-    z-index: 60;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: 12px;
-    background: color-mix(
-      in srgb,
-      var(--color-panel, #ffffff) 82%,
-      transparent
-    );
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    color: var(--color-primary, #2563eb);
-    border-radius: inherit;
-    pointer-events: all;
-    user-select: none;
-
-    .overlay-text {
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--color-text-muted);
-      text-align: center;
-    }
-  }
-
-  .workbench-fade-enter-active,
-  .workbench-fade-leave-active {
-    transition: opacity 0.2s ease;
-  }
-
-  .workbench-fade-enter-from,
-  .workbench-fade-leave-to {
-    opacity: 0;
   }
 
   .conversation-toolbar {
@@ -4029,6 +3942,11 @@ defineExpose({
   }
 
   .workbench-layout {
+    --workbench-divider-width: 18px;
+    --workbench-left-width: calc(
+      (100% - var(--workbench-divider-width)) * var(--workbench-left-ratio)
+    );
+    position: relative;
     display: flex;
     flex: 1;
     min-width: 0;
@@ -4040,9 +3958,46 @@ defineExpose({
       user-select: none;
     }
 
+    &.is-loading {
+      &::before,
+      &::after {
+        position: absolute;
+        z-index: 1;
+        inset: 0;
+        box-sizing: border-box;
+        padding: 2px;
+        border-radius: 12px;
+        background: radial-gradient(
+            circle closest-side,
+            var(--color-primary-solid) 12%,
+            transparent
+          )
+          no-repeat;
+        background-size: 160px 160px;
+        mask:
+          linear-gradient(#000 0 0) content-box,
+          linear-gradient(#000 0 0);
+        mask-composite: exclude;
+        animation: workbench-border-loading 2s linear infinite;
+        pointer-events: none;
+        content: "";
+      }
+
+      &::before {
+        right: auto;
+        width: var(--workbench-left-width);
+      }
+
+      &::after {
+        left: calc(
+          var(--workbench-left-width) + var(--workbench-divider-width)
+        );
+      }
+    }
+
     .panel-divider {
       position: relative;
-      flex: 0 0 18px;
+      flex: 0 0 var(--workbench-divider-width);
       align-self: stretch;
       outline: none;
       cursor: col-resize;
@@ -4067,7 +4022,7 @@ defineExpose({
 
     /* 左侧创建面板（4个步骤） */
     .create-panel {
-      flex: 0 0 auto;
+      flex: 0 0 var(--workbench-left-width);
       display: flex;
       flex-direction: column;
       min-width: 0;
@@ -6021,6 +5976,23 @@ defineExpose({
     animation: image-workbench-spin 1.5s linear infinite;
   }
 }
+
+@keyframes workbench-border-loading {
+  0%,
+  100% {
+    background-position: left -80px top -80px;
+  }
+  25% {
+    background-position: right -80px top -80px;
+  }
+  50% {
+    background-position: right -80px bottom -80px;
+  }
+  75% {
+    background-position: left -80px bottom -80px;
+  }
+}
+
 @keyframes image-workbench-spin {
   to {
     transform: rotate(360deg);

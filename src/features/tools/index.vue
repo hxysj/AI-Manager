@@ -41,7 +41,6 @@
       v-else
       class="tools-view-detail-page"
       :class="{
-        'tools-view-notes': activeTool === 'quick-notes',
         'tools-view-mcp': activeTool === 'web-mcp',
         'tools-view-simo': activeTool === 'browser-guide'
       }"
@@ -218,40 +217,44 @@
             {{ browserStatus.enabled ? "停止服务" : "启动服务" }}
           </button>
         </div>
-        <div v-if="activeTool === 'quick-notes'" class="tools-notes-actions">
+        <template v-if="activeTool === 'quick-notes'">
           <button
-            class="tools-notes-icon"
+            class="tools-view-theme"
             type="button"
+            title="搜索便签"
             aria-label="搜索便签"
             @click="notesRef?.focusSearch()"
           >
-            <Search :size="18" />
+            <Search :size="17" aria-hidden="true" />
           </button>
           <button
-            class="tools-notes-icon"
+            class="tools-view-theme"
             type="button"
+            title="便签筛选"
             aria-label="便签筛选"
             @click="notesRef?.toggleFilters()"
           >
-            <ListFilter :size="18" />
+            <ListFilter :size="17" aria-hidden="true" />
           </button>
           <button
-            class="tools-notes-icon"
+            class="tools-view-theme"
             type="button"
+            title="刷新便签"
             aria-label="刷新便签"
             @click="notesRef?.refresh()"
           >
-            <RefreshCw :size="18" />
+            <RefreshCw :size="17" aria-hidden="true" />
           </button>
           <button
-            class="tools-notes-icon"
+            class="tools-view-theme"
             type="button"
+            title="管理便签目录"
             aria-label="管理便签目录"
             @click="notesRef?.openOrganizer()"
           >
-            <MoreHorizontal :size="18" />
+            <MoreHorizontal :size="17" aria-hidden="true" />
           </button>
-        </div>
+        </template>
         <button
           v-if="activeTool === 'web-mcp'"
           class="tools-view-theme tools-view-mcp-manual"
@@ -1283,39 +1286,6 @@ onMounted(() => {
       padding: 0;
       gap: 0;
       font-size: 0;
-    }
-  }
-}
-
-.tools-view-detail-page.tools-view-notes {
-  overflow: clip;
-  .tools-view-detail-head {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    border-bottom: 0;
-    background: var(--color-panel);
-    .tools-notes-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-left: auto;
-      .tools-notes-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 34px;
-        height: 34px;
-        border: 1px solid var(--color-line);
-        border-radius: 10px;
-        color: var(--color-text-muted);
-        background: var(--color-panel);
-        cursor: pointer;
-        &:hover {
-          color: var(--color-primary);
-          border-color: var(--color-primary);
-        }
-      }
     }
   }
 }

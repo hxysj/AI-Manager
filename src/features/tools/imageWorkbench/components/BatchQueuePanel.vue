@@ -1,12 +1,5 @@
 <template>
   <section class="batch-queue-panel">
-    <Transition name="workbench-fade">
-      <div v-if="loading" class="workbench-loading-overlay">
-        <LoaderCircle :size="32" class="spinning" />
-        <span class="overlay-text">正在加载任务队列...</span>
-      </div>
-    </Transition>
-
     <header class="batch-queue-header">
       <div class="batch-queue-title-row">
         <div class="batch-queue-title-group">
@@ -77,7 +70,8 @@
                   :disabled="!cancellableSelected.length || stopping"
                   @click="$emit('cancel-selected', [...cancellableSelected])"
                 >
-                  <Pause :size="14" />取消任务 {{ cancellableSelected.length }} 项
+                  <Pause :size="14" />取消任务
+                  {{ cancellableSelected.length }} 项
                 </el-dropdown-item>
                 <el-dropdown-item
                   divided
@@ -329,7 +323,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Image as ImageIcon,
-  LoaderCircle,
   Minus,
   MoreHorizontal,
   Pause,
@@ -344,7 +337,6 @@ import {
 const props = defineProps({
   tasks: { type: Array, default: () => [] },
   expectedTotal: { type: Number, default: 0 },
-  loading: Boolean,
   paused: Boolean,
   concurrency: { type: Number, default: 2 },
   stopping: Boolean,
@@ -719,8 +711,6 @@ watch(
       border-color: var(--color-line-strong);
     }
   }
-
-
 }
 .batch-concurrency-control {
   display: inline-flex;
@@ -1052,28 +1042,6 @@ watch(
   place-items: center;
   color: var(--color-text-soft);
   font-size: 12px;
-}
-
-.workbench-loading-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--color-panel, #fff) 82%, transparent);
-  backdrop-filter: blur(4px);
-  color: var(--color-primary, #2563eb);
-  pointer-events: all;
-  user-select: none;
-}
-.overlay-text {
-  color: var(--color-text-muted);
-  font-size: 13px;
-  font-weight: 500;
 }
 
 :root[data-theme="dark"] .batch-queue-panel,
