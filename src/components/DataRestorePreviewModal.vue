@@ -2,7 +2,6 @@
   <BaseModal
     class="restore-dialog"
     title="选择要恢复的内容"
-    :description="description"
     role="dialog"
     aria-modal="true"
     aria-label="选择要恢复的内容"
@@ -33,62 +32,72 @@
           <input
             v-model="searchText"
             type="search"
-            placeholder="搜索项目"
+            placeholder="搜索模块或项目"
             aria-label="搜索恢复项目"
           />
         </label>
       </div>
 
       <div v-if="items.length" class="restore-workspace">
-        <aside class="restore-entries" aria-label="恢复项目">
+        <aside class="restore-entries" aria-label="恢复模块">
           <label class="restore-select-all">
             <input
               type="checkbox"
               :checked="allVisibleSelected"
               :indeterminate="visibleSelectedCount > 0 && !allVisibleSelected"
               :disabled="loading || !selectableItems.length"
-              @change="selectVisible($event.target.checked)"
+              @change="selectItems(selectableItems, $event.target.checked)"
             />
             <span
-              >全选
+              >全选当前结果
               <span class="restore-entry-count"
                 >（{{ selectableItems.length }} 项）</span
               ></span
             >
           </label>
-          <div class="restore-list">
+          <div class="restore-groups">
             <div
-              v-for="item in visibleItems"
-              :key="item.key"
-              class="restore-entry"
-              :class="{ 'restore-entry-active': activeItem?.key === item.key }"
+              v-for="group in visibleGroups"
+              :key="group.key"
+              class="restore-group"
+              :class="{
+                'restore-group-active': selectedGroup?.key === group.key
+              }"
+              :style="{ '--restore-depth': group.depth }"
             >
               <input
-                v-model="selectedKeys"
                 type="checkbox"
-                :value="item.key"
-                :aria-label="`${item.status === 'local-only' ? '本地保留' : '恢复'} ${item.type} ${item.name}`"
-                :disabled="loading || item.status === 'local-only'"
+                :checked="group.checked"
+                :indeterminate="group.indeterminate"
+                :aria-label="`恢复 ${group.trail.join(' / ')}`"
+                :disabled="loading || !group.selectable.length"
+                @change="selectItems(group.selectable, $event.target.checked)"
               />
               <button
-                class="restore-entry-button"
+                class="restore-group-button"
                 type="button"
                 :aria-current="
-                  activeItem?.key === item.key ? 'true' : undefined
+                  selectedGroup?.key === group.key ? 'true' : undefined
                 "
-                :title="item.name"
-                @click="activeKey = item.key"
+                :aria-expanded="
+                  group.children.size ? group.expanded : undefined
+                "
+                :title="group.trail.join(' / ')"
+                @click="openGroup(group)"
               >
-                <span class="restore-entry-name">{{ item.name }}</span>
-                <span class="restore-entry-meta">
-                  <span class="restore-entry-type">{{ item.type }}</span>
-                  <span
-                    v-if="item.status === 'added'"
-                    class="restore-entry-added"
-                    >{{ cloud ? "仅云端" : "仅备份" }}</span
-                  >
-                  <span v-else-if="item.status === 'local-only'">仅本地</span>
-                </span>
+                <component
+                  :is="
+                    group.children.size
+                      ? group.expanded
+                        ? ChevronDown
+                        : ChevronRight
+                      : Folder
+                  "
+                  :size="15"
+                  aria-hidden="true"
+                />
+                <span class="restore-group-name">{{ group.label }}</span>
+                <span class="restore-group-count">{{ group.count }}</span>
               </button>
             </div>
           </div>
@@ -98,9 +107,14 @@
           <header class="restore-detail-header">
             <div class="restore-detail-title">
               <h3 data-emphasis class="restore-name">{{ activeItem.name }}</h3>
-              <p class="restore-path" :title="activeItem.path">
-                {{ activeItem.path }}
-              </p>
+              <button
+                type="button"
+                class="restore-path"
+                @click="activeKey = ''"
+              >
+                <ArrowLeft :size="14" aria-hidden="true" />
+                {{ selectedGroup.trail.join(" / ") }}
+              </button>
             </div>
             <label
               v-if="
@@ -200,6 +214,83 @@
             </div>
           </div>
         </section>
+        <section
+          v-else-if="selectedGroup"
+          class="restore-detail restore-overview"
+          aria-label="分组概览"
+        >
+          <header class="restore-detail-header">
+            <div class="restore-detail-title">
+              <h3 data-emphasis class="restore-name">
+                {{ selectedGroup.label }}
+              </h3>
+              <p v-if="selectedGroup.trail.length > 1" class="restore-path">
+                {{ selectedGroup.trail.slice(0, -1).join(" / ") }}
+              </p>
+            </div>
+          </header>
+          <div class="restore-group-summary" aria-label="分组差异统计">
+            <div
+              v-for="filter in filters.slice(1)"
+              :key="filter.id"
+              class="restore-group-stat"
+            >
+              <span class="restore-stat-label">{{ filter.label }}</span>
+              <span class="restore-stat-value" data-emphasis>{{
+                selectedGroup.counts[filter.id]
+              }}</span>
+            </div>
+          </div>
+          <div v-if="selectedGroup.direct.length" class="restore-group-detail">
+            <button
+              class="restore-items-toggle"
+              type="button"
+              :aria-expanded="showGroupItems"
+              aria-controls="restore-group-items"
+              @click="showGroupItems = !showGroupItems"
+            >
+              <component
+                :is="showGroupItems ? ChevronDown : ChevronRight"
+                :size="15"
+                aria-hidden="true"
+              />
+              {{ showGroupItems ? "收起本级条目" : "查看本级条目" }}
+              <span>{{ selectedGroup.direct.length }} 项</span>
+            </button>
+            <div
+              v-if="showGroupItems"
+              id="restore-group-items"
+              class="restore-group-items"
+            >
+              <div
+                v-for="item in selectedGroup.direct"
+                :key="item.key"
+                class="restore-item"
+              >
+                <input
+                  v-model="selectedKeys"
+                  type="checkbox"
+                  :value="item.key"
+                  :aria-label="`恢复 ${item.name}`"
+                  :disabled="loading || item.status === 'local-only'"
+                />
+                <button
+                  class="restore-item-button"
+                  type="button"
+                  @click="activeKey = item.key"
+                >
+                  <span class="restore-item-name" :title="item.name">{{
+                    item.name
+                  }}</span>
+                  <span class="restore-item-status">{{
+                    statusLabels[item.status]
+                  }}</span>
+                  <ChevronRight :size="14" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
         <div v-else class="restore-empty">
           {{
             activeFilter === "local-only" && !searchText
@@ -248,13 +339,22 @@
 
 <script setup>
 import { computed, ref, watch } from "vue"
-import { Archive, Cloud, Info, Laptop, Search } from "lucide-vue-next"
+import {
+  Archive,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Cloud,
+  Folder,
+  Info,
+  Laptop,
+  Search
+} from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
 import { formatDateTime } from "@/utils/formatters.js"
 
 const props = defineProps({
   preview: { type: Object, required: true },
-  description: { type: String, default: "" },
   backupLabel: { type: String, default: "本地备份" },
   cloud: { type: Boolean, default: false },
   loading: { type: Boolean, default: false }
@@ -263,6 +363,9 @@ const emit = defineEmits(["close", "submit"])
 
 const activeFilter = ref("all")
 const searchText = ref("")
+const activeGroupKey = ref("")
+const expandedGroups = ref(new Map())
+const showGroupItems = ref(false)
 const activeKey = ref("")
 const selectedKeys = ref(new Set())
 const showSame = ref(false)
@@ -273,6 +376,11 @@ const localOnly = computed(() => props.preview.localOnly || [])
 const restorableItems = computed(() => [...conflicts.value, ...additions.value])
 const items = computed(() => [...restorableItems.value, ...localOnly.value])
 const backupSide = computed(() => (props.cloud ? "云端" : "备份"))
+const statusLabels = computed(() => ({
+  conflict: "有差异",
+  added: `仅${backupSide.value}`,
+  "local-only": "仅本地"
+}))
 const filters = computed(() => [
   { id: "all", label: "全部", count: items.value.length },
   { id: "conflict", label: "有差异", count: conflicts.value.length },
@@ -283,22 +391,128 @@ const filters = computed(() => [
   },
   { id: "local-only", label: "仅本地", count: localOnly.value.length }
 ])
-const visibleItems = computed(() => {
-  const query = searchText.value.trim().toLowerCase()
-  return items.value.filter(
-    (item) =>
+const databaseGroups = {
+  providers: ["服务商", "服务商配置"],
+  service_provider_configs: ["服务商", "服务商配置"],
+  service_provider_models: ["服务商", "模型"],
+  service_provider_agent_bindings: ["服务商", "Agent 授权"],
+  service_agent_model_routes: ["服务商", "模型别名"],
+  skills: ["技能", "技能索引"],
+  skill_groups: ["技能", "分组"],
+  skill_repositories: ["技能", "仓库"],
+  rules: ["提示词与规则", "规则"],
+  app_metadata: ["应用设置", "应用配置"],
+  usage_pricing_items: ["用量与计费", "模型费用"],
+  usage_requests: ["用量与计费", "使用记录"],
+  quick_notes: ["速记便签", "便签"],
+  quick_note_folders: ["速记便签", "分组"],
+  quick_note_revisions: ["速记便签", "修订记录"],
+  quick_note_captures: ["速记便签", "采集记录"],
+  quick_note_reminders: ["速记便签", "提醒"],
+  quick_note_calendar_rules: ["日历", "日历规则"],
+  quick_note_calendar_rule_revisions: ["日历", "修订记录"]
+}
+const storageGroups = {
+  "providers.json": databaseGroups.providers,
+  "runtime-models.json": databaseGroups.service_provider_models,
+  "runtime-profiles.json": ["服务商", "运行配置"],
+  "runtime-provider-state.json": ["服务商", "运行配置"],
+  "runtime-provider-keys.json": ["服务商", "凭据"],
+  "codex-accounts.json": ["服务商", "Codex 官方账号"],
+  "codex-active-account-id.json": ["服务商", "Codex 官方账号"],
+  "skills.json": databaseGroups.skills,
+  "skill-groups.json": databaseGroups.skill_groups,
+  "skill-repositories.json": databaseGroups.skill_repositories,
+  "installs.json": ["技能", "安装记录"],
+  "rules.json": databaseGroups.rules,
+  "prompt-runtime-state.json": ["提示词与规则", "运行配置"]
+}
+const folderGroups = {
+  skills: "技能",
+  prompts: "提示词与规则",
+  profiles: "提示词与规则",
+  "pets-disabled": "Codex 宠物",
+  "codex-pets": "Codex 宠物"
+}
+const groupedItems = computed(() =>
+  items.value.map((item) => ({ item, trail: restoreGroupTrail(item) }))
+)
+const query = computed(() => searchText.value.trim().toLowerCase())
+const matchingItems = computed(() =>
+  groupedItems.value.filter(
+    ({ item, trail }) =>
       (activeFilter.value === "all" || activeFilter.value === item.status) &&
-      (!query ||
-        `${item.name} ${item.type} ${item.path}`.toLowerCase().includes(query))
+      (!query.value ||
+        `${trail.join(" ")} ${item.name} ${item.path}`
+          .toLowerCase()
+          .includes(query.value))
   )
+)
+const groupTree = computed(() => {
+  const roots = new Map()
+  // 聚合同一路径前缀的记录，勾选仍使用各条记录原有的恢复键。
+  for (const { item, trail } of matchingItems.value) {
+    let siblings = roots
+    trail.forEach((label, depth) => {
+      let group = siblings.get(label)
+      if (!group) {
+        const path = trail.slice(0, depth + 1)
+        group = {
+          key: JSON.stringify(path),
+          label,
+          trail: path,
+          depth,
+          children: new Map(),
+          selectable: [],
+          direct: [],
+          counts: { conflict: 0, added: 0, "local-only": 0 },
+          count: 0
+        }
+        siblings.set(label, group)
+      }
+      group.count++
+      group.counts[item.status]++
+      if (item.status !== "local-only") group.selectable.push(item)
+      if (depth === trail.length - 1) group.direct.push(item)
+      siblings = group.children
+    })
+  }
+  return roots
 })
-const activeItem = computed(
+const visibleGroups = computed(() => {
+  const rows = []
+  function append(siblings) {
+    for (const group of siblings.values()) {
+      const selected = group.selectable.filter((item) =>
+        selectedKeys.value.has(item.key)
+      ).length
+      const expanded =
+        expandedGroups.value.get(group.key) ?? Boolean(query.value)
+      const checked = selected > 0 && selected === group.selectable.length
+      rows.push({
+        ...group,
+        expanded,
+        checked,
+        indeterminate: selected > 0 && !checked
+      })
+      if (expanded) append(group.children)
+    }
+  }
+  append(groupTree.value)
+  return rows
+})
+const selectedGroup = computed(
   () =>
-    visibleItems.value.find((item) => item.key === activeKey.value) ||
-    visibleItems.value[0]
+    visibleGroups.value.find((group) => group.key === activeGroupKey.value) ||
+    visibleGroups.value[0]
+)
+const activeItem = computed(() =>
+  selectedGroup.value?.direct.find((item) => item.key === activeKey.value)
 )
 const selectableItems = computed(() =>
-  visibleItems.value.filter((item) => item.status !== "local-only")
+  matchingItems.value
+    .map(({ item }) => item)
+    .filter((item) => item.status !== "local-only")
 )
 const visibleSelectedCount = computed(
   () =>
@@ -391,11 +605,56 @@ watch(
   () => {
     activeFilter.value = "all"
     searchText.value = ""
+    expandedGroups.value.clear()
+    activeGroupKey.value = ""
+    showGroupItems.value = false
     activeKey.value = ""
     selectedKeys.value = new Set()
     showSame.value = false
   }
 )
+
+watch([activeFilter, searchText], () => {
+  activeKey.value = ""
+  showGroupItems.value = false
+  expandedGroups.value.clear()
+})
+
+function restoreGroupTrail(item) {
+  const path = item.path.replaceAll("\\", "/")
+  const parts = path.split("/").filter(Boolean)
+  const [root, entry, table] = parts
+  // 数据库路径是存储结构。使用业务模块和类型名称展示分组。
+  if (root === "storage") {
+    if (entry === "ai-manager.db" && Object.hasOwn(databaseGroups, table)) {
+      return databaseGroups[table]
+    }
+    if (Object.hasOwn(storageGroups, entry)) return storageGroups[entry]
+    return ["应用数据", item.type || "其他"]
+  }
+  if (Object.hasOwn(folderGroups, root)) {
+    return [folderGroups[root], ...parts.slice(1, -1)]
+  }
+  if (root === "app-settings.json") return ["应用设置", "云同步"]
+  if (root === "web-mcp") return ["网页端 MCP"]
+  if (root === "providers" || root === "service-providers") {
+    return ["服务商", "凭据", item.type]
+  }
+  const parents = (item.groupPath || "").split("/").filter(Boolean)
+  return parents.length && parents[0] !== "根目录"
+    ? ["其他文件", ...parents]
+    : ["其他文件"]
+}
+
+function openGroup(group) {
+  activeGroupKey.value = group.key
+  activeKey.value = ""
+  showGroupItems.value = false
+  showSame.value = false
+  if (group.children.size) {
+    expandedGroups.value.set(group.key, !group.expanded)
+  }
+}
 
 function readCompareObject(content) {
   if (!content?.trimStart().startsWith("{")) return null
@@ -415,8 +674,8 @@ function formatCompareValue(field, value) {
   return value
 }
 
-function selectVisible(checked) {
-  for (const item of selectableItems.value) {
+function selectItems(entries, checked) {
+  for (const item of entries) {
     if (checked) selectedKeys.value.add(item.key)
     else selectedKeys.value.delete(item.key)
   }
@@ -451,7 +710,8 @@ function submit() {
     border-radius: 14px;
 
     .base-modal__header {
-      padding: 24px var(--restore-gutter) 18px;
+      align-items: center;
+      padding: 10px var(--restore-gutter) 8px;
     }
 
     .base-modal__content {
@@ -560,7 +820,7 @@ function submit() {
 
       .restore-entries {
         display: flex;
-        width: 28%;
+        width: 30%;
         min-width: 0;
         flex: none;
         flex-direction: column;
@@ -585,67 +845,62 @@ function submit() {
           }
         }
 
-        .restore-list {
+        .restore-groups {
           flex: 1;
           overflow: auto;
-          padding: 4px 7px 8px 0;
+          padding: 6px 7px 8px;
 
-          .restore-entry {
+          .restore-group {
             display: flex;
             min-width: 0;
+            min-height: 39px;
             align-items: center;
-            gap: 10px;
-            padding-left: 11px;
+            gap: 7px;
+            padding-left: calc(4px + min(var(--restore-depth), 5) * 12px);
             border-left: 3px solid transparent;
             border-radius: 6px 9px 9px 6px;
 
             &:hover,
-            &.restore-entry-active {
+            &.restore-group-active {
               background: var(--color-primary-soft);
             }
 
-            &.restore-entry-active {
+            &.restore-group-active {
               border-left-color: var(--color-primary);
             }
 
-            .restore-entry-button {
+            .restore-group-button {
               display: flex;
               min-width: 0;
               flex: 1;
-              flex-direction: column;
-              gap: 3px;
-              padding: 10px 7px 10px 0;
+              align-items: center;
+              gap: 7px;
+              padding: 8px 6px 8px 0;
               border: 0;
               background: transparent;
               color: var(--color-text);
               cursor: pointer;
               text-align: left;
 
-              .restore-entry-name {
+              > :deep(svg) {
+                flex: none;
+                color: var(--color-primary);
+              }
+
+              .restore-group-name {
+                flex: 1;
+                min-width: 0;
                 overflow: hidden;
-                font-size: var(--font-size-base);
+                font-size: var(--font-size-sm);
                 text-overflow: ellipsis;
                 white-space: nowrap;
               }
 
-              .restore-entry-meta {
-                display: flex;
-                align-items: center;
-                gap: 8px;
+              .restore-group-count {
+                flex: none;
                 color: var(--color-text-muted);
                 font-size: var(--font-size-xs);
-
-                .restore-entry-type {
-                  min-width: 0;
-                  overflow: hidden;
-                  text-overflow: ellipsis;
-                  white-space: nowrap;
-                }
-
-                .restore-entry-added {
-                  flex: none;
-                  color: var(--color-success);
-                }
+                font-variant-numeric: tabular-nums;
               }
             }
           }
@@ -684,6 +939,18 @@ function submit() {
               font-size: var(--font-size-sm);
               text-overflow: ellipsis;
               white-space: nowrap;
+            }
+
+            button.restore-path {
+              display: inline-flex;
+              max-width: 100%;
+              align-items: center;
+              gap: 5px;
+              padding: 0;
+              border: 0;
+              background: transparent;
+              color: var(--color-primary);
+              cursor: pointer;
             }
           }
 
@@ -810,6 +1077,118 @@ function submit() {
               min-width: 0;
               color: var(--color-text);
               overflow-wrap: anywhere;
+            }
+          }
+        }
+      }
+
+      .restore-overview {
+        gap: 10px;
+
+        .restore-group-summary {
+          display: flex;
+          flex: none;
+          gap: 8px;
+
+          .restore-group-stat {
+            display: flex;
+            min-width: 0;
+            flex: 1;
+            flex-direction: column;
+            gap: 4px;
+            padding: 11px 12px;
+            border: 1px solid var(--color-line);
+            border-radius: 8px;
+            background: var(--color-panel-soft);
+
+            .restore-stat-label {
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+            }
+
+            .restore-stat-value {
+              color: var(--color-text);
+              font-size: var(--font-size-lg);
+              font-variant-numeric: tabular-nums;
+            }
+          }
+        }
+
+        .restore-group-detail {
+          display: flex;
+          min-height: 0;
+          flex-direction: column;
+          gap: 6px;
+          padding-bottom: 8px;
+
+          .restore-items-toggle {
+            display: flex;
+            min-height: 36px;
+            flex: none;
+            align-items: center;
+            gap: 6px;
+            padding: 0 10px;
+            border: 1px solid var(--color-line);
+            border-radius: 7px;
+            background: var(--color-panel);
+            color: var(--color-text);
+            cursor: pointer;
+            text-align: left;
+
+            :deep(svg) {
+              color: var(--color-primary);
+            }
+
+            span {
+              margin-left: auto;
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+            }
+          }
+
+          .restore-group-items {
+            overflow: auto;
+            padding-inline: 4px;
+
+            .restore-item {
+              display: flex;
+              min-width: 0;
+              align-items: center;
+              gap: 8px;
+              padding-inline: 6px;
+              border-bottom: 1px solid var(--color-line);
+
+              &:hover {
+                background: var(--color-primary-soft);
+              }
+
+              .restore-item-button {
+                display: flex;
+                min-width: 0;
+                flex: 1;
+                align-items: center;
+                gap: 8px;
+                padding: 8px 0;
+                border: 0;
+                background: transparent;
+                color: var(--color-text);
+                cursor: pointer;
+                text-align: left;
+
+                .restore-item-name {
+                  min-width: 0;
+                  flex: 1;
+                  overflow: hidden;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+
+                .restore-item-status {
+                  flex: none;
+                  color: var(--color-text-muted);
+                  font-size: var(--font-size-xs);
+                }
+              }
             }
           }
         }

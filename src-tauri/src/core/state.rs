@@ -177,7 +177,8 @@ impl AppState {
                         emit("downloading", received, total);
                     }
                 }).await?;
-                emit("comparing", 0, None);
+                let downloaded = content.len() as u64;
+                emit("comparing", downloaded, Some(downloaded));
                 let mut manager = self.manager.lock().await;
                 let manager = &mut *manager;
                 data::preview_cloud_backup_restore(

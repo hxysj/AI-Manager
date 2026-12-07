@@ -331,7 +331,6 @@
     <DataRestorePreviewModal
       v-if="restorePreview"
       :preview="restorePreview"
-      :description="restorePreviewDescription"
       :backup-label="restoreBackupLabel"
       :cloud="restoreSource?.type === 'cloud'"
       :loading="pending"
@@ -339,55 +338,12 @@
       @submit="confirmRestore"
     />
 
-    <BaseModal
+    <CloudRestoreProgressModal
       v-if="cloudRestoreProgress"
-      class="cloud-restore-progress"
-      title="预览云端备份"
+      :progress="cloudRestoreProgress"
+      :format-size="formatBackupEntrySize"
       @close="cancelCloudRestorePreview"
-    >
-      <p class="cloud-restore-stage" role="status">
-        {{
-          cloudRestoreProgress.canceling
-            ? "正在取消预览…"
-            : cloudRestoreProgress.stage === "comparing"
-              ? "正在校验备份并比对本地数据…"
-              : cloudRestoreProgress.stage === "downloading"
-                ? "正在下载备份…"
-                : "正在读取云端备份信息…"
-        }}
-      </p>
-      <template v-if="cloudRestoreProgress.stage === 'downloading'">
-        <progress
-          class="cloud-restore-meter"
-          aria-label="备份下载进度"
-          :max="cloudRestoreProgress.total || 1"
-          :value="
-            cloudRestoreProgress.total
-              ? cloudRestoreProgress.received
-              : undefined
-          "
-        />
-        <p class="cloud-restore-size">
-          {{ formatBackupEntrySize(cloudRestoreProgress.received) }}
-          <template v-if="cloudRestoreProgress.total">
-            / {{ formatBackupEntrySize(cloudRestoreProgress.total) }}
-          </template>
-        </p>
-      </template>
-      <div class="cloud-restore-actions">
-        <button
-          class="cloud-restore-cancel"
-          type="button"
-          :disabled="
-            cloudRestoreProgress.stage === 'starting' ||
-            cloudRestoreProgress.canceling
-          "
-          @click="cancelCloudRestorePreview"
-        >
-          取消
-        </button>
-      </div>
-    </BaseModal>
+    />
 
     <BaseModal
       v-if="cloudBackupView"
@@ -574,6 +530,7 @@ import DataRestorePreviewModal from "@/components/DataRestorePreviewModal.vue"
 import GlobalLoading from "@/components/GlobalLoading.vue"
 import QuickSwitchPanel from "@/components/QuickSwitchPanel.vue"
 import SelectionTranslator from "@/components/SelectionTranslator.vue"
+import CloudRestoreProgressModal from "@/features/settings/components/CloudRestoreProgressModal.vue"
 import {
   accountApi,
   appApi,
@@ -919,14 +876,6 @@ const restoreBackupLabel = computed(() => {
   return restoreSource.value.cloudSync?.provider === "koofr"
     ? "Koofr 云备份"
     : "坚果云备份"
-})
-
-const restorePreviewDescription = computed(() => {
-  const source = restoreSource.value
-  const fileName = source?.fileName || source?.filePath?.split(/[\\/]/).pop()
-  return fileName
-    ? `${restoreBackupLabel.value} · ${fileName}`
-    : restoreBackupLabel.value
 })
 
 const cloudBackupDescription = computed(() => {
@@ -1559,6 +1508,8 @@ async function pullCloudBackup(payload) {
   const previewId = crypto.randomUUID()
   cloudRestoreProgress.value = {
     previewId,
+    provider: payload.provider === "koofr" ? "Koofr" : "坚果云",
+    fileName: payload.fileName,
     stage: "starting",
     canceling: false
   }
@@ -1608,9 +1559,6 @@ function openRestorePreview(result, type) {
   restoreSource.value = {
     type,
     restoreId: result.restoreId,
-    filePath: result.filePath || "",
-    fileName: result.fileName || "",
-    backupId: result.backupId || "",
     cloudSync: result.cloudSync || null
   }
 }
@@ -2680,46 +2628,6 @@ onBeforeUnmount(() => {
   &:disabled {
     cursor: not-allowed;
     opacity: 0.52;
-  }
-}
-
-.cloud-restore-progress {
-  :deep(.base-modal__panel) {
-    width: min(440px, 100%);
-  }
-
-  .cloud-restore-stage,
-  .cloud-restore-size {
-    margin: 8px 0;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-base);
-  }
-
-  .cloud-restore-meter {
-    width: 100%;
-    height: 8px;
-    accent-color: var(--color-primary-solid);
-  }
-
-  .cloud-restore-actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 16px;
-
-    .cloud-restore-cancel {
-      min-height: 34px;
-      padding: 0 14px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
-      color: var(--color-text);
-      cursor: pointer;
-
-      &:disabled {
-        opacity: 0.5;
-        cursor: default;
-      }
-    }
   }
 }
 
