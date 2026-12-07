@@ -43,103 +43,26 @@
       :class="{
         'tools-view-notes': activeTool === 'quick-notes',
         'tools-view-mcp': activeTool === 'web-mcp',
-        'tools-view-simo': activeTool === 'browser-guide',
-        'tools-view-input-share': activeTool === 'input-share'
+        'tools-view-simo': activeTool === 'browser-guide'
       }"
     >
       <header class="tools-view-detail-head">
-        <button
-          v-if="!standalone"
-          class="tools-view-back"
-          type="button"
-          :title="activeTool === 'browser-guide' ? '返回工具中心' : undefined"
-          :aria-label="
-            activeTool === 'browser-guide' ? '返回工具中心' : undefined
-          "
-          @click="closeTool"
-        >
-          <ArrowLeft :size="15" />
-          <span v-if="activeTool !== 'browser-guide'">工具列表</span>
-        </button>
-        <div
-          v-if="
-            activeTool === 'port-monitor' ||
-            activeTool === 'quick-notes' ||
-            (activeTool === 'input-share' && !standalone) ||
-            (activeTool === 'web-mcp' && !standalone)
-          "
-          class="tools-view-header-divider"
-        />
-        <div v-if="activeTool === 'git'" class="tools-view-git-badge">
-          <GitBranchIcon :size="20" class="tools-view-git-badge-icon" />
-        </div>
-        <div
-          v-else-if="
-            activeTool === 'image-workbench' ||
-            activeTool === 'image-link-extractor' ||
-            activeTool === 'coordinate-overlay'
-          "
-          class="tools-view-image-badge"
-        >
-          <ScanLine
-            v-if="activeTool === 'coordinate-overlay'"
-            :size="20"
-            class="tools-view-image-badge-icon"
-          />
-          <ImageIcon v-else :size="20" class="tools-view-image-badge-icon" />
-        </div>
-        <div
-          v-else-if="activeTool === 'multi-protocol-gateway'"
-          class="tools-view-gateway-badge"
-        >
-          <Layers :size="20" class="tools-view-gateway-badge-icon" />
-        </div>
-        <nav
-          v-if="activeTool === 'browser-guide'"
-          class="tools-view-simo-title"
-          aria-label="工具导航"
-        >
-          <button
-            v-if="!standalone"
-            class="simo-breadcrumb"
-            type="button"
-            @click="closeTool"
-          >
-            工具中心
-          </button>
+        <nav class="tools-view-detail-nav" aria-label="工具导航">
+          <template v-if="!standalone">
+            <button class="tools-view-back" type="button" @click="closeTool">
+              <ArrowLeft :size="15" aria-hidden="true" />
+              <span>工具列表</span>
+            </button>
+            <span class="tools-view-header-divider" aria-hidden="true" />
+          </template>
           <span
-            v-if="!standalone"
-            class="simo-breadcrumb-divider"
-            aria-hidden="true"
-            >/</span
+            data-emphasis
+            class="tools-view-detail-name"
+            aria-current="page"
           >
-          <img
-            class="simo-header-avatar"
-            :src="activeToolMeta.iconUrl"
-            alt=""
-            width="24"
-            height="24"
-          />
-          <span class="simo-header-name">SIMO</span>
-          <span
-            class="simo-header-status"
-            :class="{ active: browserStatus.enabled }"
-            :title="browserStatus.description"
-            role="status"
-          >
-            <span class="simo-status-dot" />{{ browserStatus.label }}
+            {{ activeToolMeta?.label || "工具" }}
           </span>
         </nav>
-        <div v-else class="tools-view-detail-title">
-          <span data-emphasis class="tools-view-detail-name">{{
-            activeToolMeta?.label || "工具"
-          }}</span>
-          <span
-            v-if="activeTool !== 'quick-notes'"
-            class="tools-view-detail-summary"
-            >{{ activeToolMeta?.summary || "" }}</span
-          >
-        </div>
         <div v-if="activeTool === 'git'" class="tools-view-git-status">
           <template v-for="(item, index) in gitToolStatus" :key="item.label">
             <div class="tools-view-git-status-item">
@@ -448,14 +371,11 @@ import {
   BookOpen,
   Database,
   GitBranchIcon,
-  Image as ImageIcon,
-  Layers,
   LoaderCircle,
   Moon,
   PanelsTopLeft,
   Play,
   RefreshCw,
-  ScanLine,
   Search,
   ListFilter,
   MoreHorizontal,
@@ -569,9 +489,7 @@ const browserStatus = ref({
   enabled: false,
   loaded: false,
   working: "",
-  refreshing: false,
-  label: "正在检查",
-  description: ""
+  refreshing: false
 })
 
 const isGatewayActive = computed(() => {
@@ -829,18 +747,6 @@ onMounted(() => {
     }
   }
 
-  .tools-view-image-badge {
-    background: #3b82f6;
-  }
-
-  .tools-view-gateway-badge {
-    background: rgba(167, 139, 250, 0.16);
-
-    .tools-view-gateway-badge-icon {
-      color: #a78bfa;
-    }
-  }
-
   .tools-view-gateway-status-pill {
     background: var(--color-panel);
     border-color: var(--color-line);
@@ -949,15 +855,17 @@ onMounted(() => {
 }
 
 .tools-view-detail-page {
-  gap: 10px;
-
   .tools-view-detail-head {
+    box-sizing: border-box;
     display: flex;
     flex: none;
+    height: 44px;
+    padding-bottom: 12px;
+    padding-inline: 12px;
+    margin-bottom: 12px;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 8px;
     border-bottom: 1px solid var(--color-line);
 
     .tools-view-open-main {
@@ -985,12 +893,47 @@ onMounted(() => {
       }
     }
 
-    .tools-view-header-divider {
-      width: 1px;
-      height: 22px;
-      background: var(--color-line);
-      margin: 0 4px 0 2px;
-      flex-shrink: 0;
+    .tools-view-detail-nav {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      align-items: center;
+      gap: 12px;
+      font-size: var(--font-size-base);
+      line-height: 20px;
+
+      .tools-view-back {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        gap: 6px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--color-text);
+        font: inherit;
+        white-space: nowrap;
+        cursor: pointer;
+
+        &:hover {
+          color: var(--color-primary);
+        }
+      }
+
+      .tools-view-header-divider {
+        width: 1px;
+        height: 18px;
+        flex: none;
+        background: var(--color-line);
+      }
+
+      .tools-view-detail-name {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--color-text);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
     }
 
     .tools-view-icon-btn {
@@ -1123,47 +1066,6 @@ onMounted(() => {
     }
   }
 
-  .tools-view-back {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 7px;
-    background: var(--color-panel);
-    color: var(--color-primary);
-    cursor: pointer;
-    font-size: var(--font-size-base);
-  }
-
-  .tools-view-back:hover {
-    border-color: var(--color-line-strong);
-    background: var(--color-panel-soft);
-  }
-
-  .tools-view-detail-title {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .tools-view-detail-name {
-    color: var(--color-text);
-    font-size: var(--font-size-lg);
-  }
-
-  .tools-view-detail-summary {
-    overflow: hidden;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-base);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .tools-view-theme {
     display: grid;
     width: 34px;
@@ -1187,59 +1089,6 @@ onMounted(() => {
 
   .tools-view-theme :deep(svg) {
     display: block;
-  }
-
-  .tools-view-git-badge {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    flex: 0 0 36px;
-    background: #2563eb;
-    border-radius: 9px;
-    transform: rotate(45deg);
-    margin: 0 8px 0 4px;
-
-    .tools-view-git-badge-icon {
-      transform: rotate(-45deg);
-      color: #ffffff;
-      stroke-width: 2.2;
-    }
-  }
-
-  .tools-view-image-badge {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 38px;
-    height: 38px;
-    flex: 0 0 38px;
-    background: #2563eb;
-    border-radius: 10px;
-    margin: 0 6px 0 2px;
-
-    .tools-view-image-badge-icon {
-      color: #ffffff;
-      stroke-width: 2.1;
-    }
-  }
-
-  .tools-view-gateway-badge {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 38px;
-    height: 38px;
-    flex: 0 0 38px;
-    background: rgba(124, 58, 237, 0.1);
-    border-radius: 10px;
-    margin: 0 6px 0 2px;
-
-    .tools-view-gateway-badge-icon {
-      color: #7c3aed;
-      stroke-width: 2.1;
-    }
   }
 
   .tools-view-gateway-actions {
@@ -1282,7 +1131,7 @@ onMounted(() => {
     display: flex;
     align-items: center;
     flex: none;
-    padding: 5px 8px;
+    padding: 2px 8px;
     border: 1px solid var(--color-line);
     border-radius: 9px;
     background: var(--color-panel);
@@ -1294,7 +1143,7 @@ onMounted(() => {
       align-items: center;
       justify-content: center;
       padding: 0 14px;
-      gap: 3px;
+      gap: 2px;
 
       .tools-view-git-status-item-head {
         display: flex;
@@ -1310,6 +1159,7 @@ onMounted(() => {
         overflow: hidden;
         color: var(--color-text-muted);
         font-size: 12px;
+        line-height: 1.2;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
@@ -1318,7 +1168,7 @@ onMounted(() => {
         color: #2563eb;
         font-size: 16px;
         font-weight: 700;
-        line-height: 1.2;
+        line-height: 1;
       }
     }
 
@@ -1342,26 +1192,8 @@ onMounted(() => {
 }
 
 .tools-view-detail-page.tools-view-mcp {
-  gap: 8px;
-
   .tools-view-detail-head {
-    padding: 0 2px;
     border-bottom: 0;
-
-    .tools-view-back {
-      flex: none;
-      border-color: transparent;
-      background: transparent;
-      color: var(--color-text);
-
-      &:hover {
-        background: var(--color-panel-soft);
-      }
-    }
-
-    .tools-view-detail-title {
-      line-height: 1.3;
-    }
 
     .tools-view-mcp-manual {
       display: inline-flex;
@@ -1378,86 +1210,9 @@ onMounted(() => {
 }
 
 .tools-view-detail-page.tools-view-simo {
-  gap: 0;
-
   .tools-view-detail-head {
-    min-height: 58px;
     gap: 10px;
-    padding: 10px 22px;
     background: var(--color-panel);
-
-    .tools-view-back {
-      width: 32px;
-      height: 32px;
-      flex: 0 0 32px;
-      padding: 0;
-      color: var(--color-text-muted);
-    }
-
-    .tools-view-simo-title {
-      display: flex;
-      min-width: 0;
-      flex: 1;
-      align-items: center;
-      gap: 9px;
-
-      .simo-breadcrumb {
-        flex: none;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: var(--color-text-soft);
-        font: inherit;
-        font-size: 13px;
-        cursor: pointer;
-
-        &:hover {
-          color: var(--color-text);
-        }
-      }
-
-      .simo-breadcrumb-divider {
-        color: var(--color-line-strong);
-        font-size: 14px;
-      }
-
-      .simo-header-avatar {
-        flex: none;
-        object-fit: contain;
-      }
-
-      .simo-header-name {
-        color: var(--color-text);
-        font-size: 15px;
-      }
-
-      .simo-header-status {
-        display: inline-flex;
-        flex: none;
-        align-items: center;
-        gap: 6px;
-        padding: 2px 8px;
-        border: 1px solid var(--color-line);
-        border-radius: 20px;
-        background: var(--color-panel-soft);
-        color: var(--color-text-muted);
-        font-size: 12px;
-        line-height: 1.6;
-
-        .simo-status-dot {
-          width: 5px;
-          height: 5px;
-          border-radius: 50%;
-          background: currentColor;
-        }
-
-        &.active {
-          border-color: var(--color-success-line);
-          background: var(--color-success-soft);
-          color: var(--color-success);
-        }
-      }
-    }
 
     .tools-view-simo-actions {
       display: flex;
@@ -1521,16 +1276,6 @@ onMounted(() => {
 @media (max-width: 650px) {
   .tools-view-detail-page.tools-view-simo .tools-view-detail-head {
     gap: 7px;
-    padding-inline: 14px;
-
-    .tools-view-simo-title {
-      gap: 6px;
-
-      .simo-breadcrumb,
-      .simo-breadcrumb-divider {
-        display: none;
-      }
-    }
 
     .tools-view-open-main {
       width: 32px;
@@ -1542,42 +1287,14 @@ onMounted(() => {
   }
 }
 
-.tools-view-detail-page.tools-view-input-share {
-  .tools-view-detail-head {
-    padding-block: 5px 12px;
-
-    .tools-view-detail-title {
-      gap: 3px;
-
-      .tools-view-detail-name {
-        font-size: 17px;
-        line-height: 1.14;
-      }
-
-      .tools-view-detail-summary {
-        font-size: 12px;
-      }
-    }
-  }
-}
-
 .tools-view-detail-page.tools-view-notes {
-  gap: 16px;
   overflow: clip;
   .tools-view-detail-head {
     position: sticky;
     top: 0;
     z-index: 2;
-    min-height: 44px;
-    padding: 4px 12px 8px;
     border-bottom: 0;
     background: var(--color-panel);
-    .tools-view-detail-name {
-      font-size: var(--font-size-base);
-    }
-    .tools-view-detail-summary {
-      font-size: 13px;
-    }
     .tools-notes-actions {
       display: flex;
       align-items: center;
@@ -1587,8 +1304,8 @@ onMounted(() => {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 37px;
-        height: 37px;
+        width: 34px;
+        height: 34px;
         border: 1px solid var(--color-line);
         border-radius: 10px;
         color: var(--color-text-muted);

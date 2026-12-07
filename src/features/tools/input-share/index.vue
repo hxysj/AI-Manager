@@ -36,7 +36,6 @@
                 slot.local ? 'local' : slot.online ? 'online' : 'offline'
               "
               :data-active="slot.id === controllingId"
-              :data-selected="slot.id === currentPeerId"
               :data-dragging="drag?.index === index && drag.moved"
               type="button"
               :aria-label="`${slot.name}，${cardBadge(slot)}，位置 ${index + 1}`"
@@ -45,7 +44,6 @@
                   ? slot.name
                   : `${slot.name} · 拖拽或按 Alt + 方向键移动`
               "
-              @click="selectPeer(slot.id)"
               @contextmenu="openDeviceMenu($event, slot.id)"
               @pointerdown="beginDrag($event, index)"
               @pointermove="moveDrag"
@@ -134,39 +132,43 @@
             <p>在两台电脑上打开「配对设备」，输入对方的配对地址。</p>
           </div>
           <div v-else class="connection-items">
-            <div class="connection-row peer-row">
-              <span class="row-label"
-                ><Monitor :size="16" aria-hidden="true" />配对设备</span
+            <ul class="paired-device-list" aria-label="配对设备">
+              <li
+                v-for="peer in pairedPeers"
+                :key="peer.id"
+                class="paired-device-row"
+                tabindex="0"
+                @contextmenu="openDeviceMenu($event, peer.id)"
+                @keydown.context-menu="openDeviceMenu($event, peer.id)"
+                @keydown.shift.f10="openDeviceMenu($event, peer.id)"
               >
-              <el-select
-                :model-value="currentPeerId"
-                :disabled="Boolean(busy || savingLayout)"
-                aria-label="配对设备"
-                @change="selectPeer"
-              >
-                <el-option
-                  v-for="peer in pairedPeers"
-                  :key="peer.id"
-                  :label="peer.name"
-                  :value="peer.id"
-                  @contextmenu="openDeviceMenu($event, peer.id)"
-                />
-              </el-select>
-              <span
-                v-if="selectedPeer"
-                class="peer-status"
-                :data-online="selectedPeer.online"
-                ><i />{{ selectedPeer.online ? "在线" : "离线" }}</span
-              >
-            </div>
+                <Monitor :size="16" aria-hidden="true" />
+                <span class="paired-device-name">{{ peer.name }}</span>
+                <span class="paired-device-status" :data-online="peer.online">
+                  {{ peer.online ? "在线" : "离线" }}
+                </span>
+                <el-button
+                  v-if="!status.sharedLayout && !layout.slots.includes(peer.id)"
+                  size="small"
+                  :disabled="
+                    Boolean(busy || savingLayout || !layout.slots.includes(''))
+                  "
+                  :title="
+                    layout.slots.includes('')
+                      ? undefined
+                      : '请先右键移出一台设备'
+                  "
+                  @click="addDeviceToLayout(peer.id)"
+                  >放入布局</el-button
+                >
+              </li>
+            </ul>
             <div class="connection-actions">
               <el-button
                 v-if="
                   status.peerId ||
                   status.hosting ||
-                  status.automatic?.role === 'source' ||
-                  status.automatic?.peerId === currentPeerId ||
-                  receiverAuthorized
+                  status.automatic?.role === 'source'
                 "
                 plain
                 type="danger"
@@ -174,18 +176,16 @@
                 @click="dispatch('stop')"
                 >结束共享</el-button
               >
-              <template v-if="!status.peerId && !status.hosting">
-                <el-button
-                  :disabled="!canConnect"
-                  :loading="busy === 'allow'"
-                  @click="dispatch('allow')"
-                  >{{
-                    receiverAuthorized ? "更新接收权限" : "允许控制"
-                  }}</el-button
-                >
+              <template
+                v-if="
+                  !status.peerId &&
+                  !status.hosting &&
+                  (status.automatic?.role !== 'source' || status.paused)
+                "
+              >
                 <el-button
                   type="primary"
-                  :disabled="!canConnect || !hostEdges.length"
+                  :disabled="Boolean(busy || savingLayout || !hostEdges.length)"
                   :loading="busy === 'start'"
                   @click="dispatch('start')"
                 >
@@ -228,20 +228,25 @@
     </template>
     <div
       v-if="deviceMenu"
+      ref="deviceMenuPanel"
       class="device-menu"
       role="menu"
       :style="{ left: `${deviceMenu.x}px`, top: `${deviceMenu.y}px` }"
       @pointerdown.stop
-      @keydown.esc.stop="closeDeviceMenu"
+      @keydown.esc.stop="closeDeviceMenu(true)"
+      @keydown.up.down.prevent="focusMenuItem"
     >
       <button
-        ref="unpairItem"
-        class="unpair-menu-item"
+        v-for="item in deviceMenuItems"
+        :key="item.action"
+        class="device-menu-item"
+        :data-danger="item.action === 'unpair'"
         type="button"
         role="menuitem"
-        @click="unpairDevice"
+        :disabled="Boolean(busy || savingLayout)"
+        @click="runDeviceMenuAction(item.action)"
       >
-        解除配对
+        {{ item.label }}
       </button>
     </div>
     <dialog
@@ -363,10 +368,9 @@ import {
   Monitor,
   Move
 } from "lucide-vue-next"
-import { ElButton, ElCheckbox, ElOption, ElSelect } from "element-plus"
+import { ElButton, ElCheckbox } from "element-plus"
 import "element-plus/es/components/button/style/css"
 import "element-plus/es/components/checkbox/style/css"
-import "element-plus/es/components/select/style/css"
 import { inputShareApi } from "@/api/modules/input-share"
 
 const edgeLabels = {
@@ -377,7 +381,6 @@ const edgeLabels = {
 }
 const status = ref(null)
 const layout = ref(null)
-const peerId = ref("")
 const busy = ref("")
 const savingLayout = ref(false)
 const failure = ref("")
@@ -389,23 +392,39 @@ const pairingTitle = ref(null)
 const pairingFailure = ref("")
 const layoutNotice = ref("")
 const deviceMenu = ref(null)
-const unpairItem = ref(null)
+const deviceMenuPanel = ref(null)
 const drag = ref(null)
 const dropSlot = ref(-1)
 let timer
 let refreshing = false
 let pairingRevision = 0
 let closed = false
-let ignoreClick = false
 
-const currentPeerId = computed(() => peerId.value)
-// 当前设备的接收授权与控制端连接分别保存。
 const receiverAuthorized = computed(() =>
-  status.value?.receiverPeerIds?.includes(currentPeerId.value)
+  pairedPeers.value.some((peer) =>
+    status.value?.receiverPeerIds?.includes(peer.id)
+  )
 )
 const pairedPeers = computed(
   () => status.value?.peers?.filter((peer) => peer.paired) || []
 )
+const deviceMenuItems = computed(() => {
+  const id = deviceMenu.value?.id
+  if (!id) return []
+  const items = []
+  if (!status.value.sharedLayout && layout.value.slots.includes(id))
+    items.push({ action: "remove-layout", label: "移出布局" })
+  if (status.value.receiverPeerIds?.includes(id))
+    items.push({ action: "revoke-receiver", label: "撤销接收权限" })
+  else if (
+    !status.value.peerId &&
+    !status.value.hosting &&
+    status.value.automatic?.role !== "source"
+  )
+    items.push({ action: "allow", label: "允许控制" })
+  items.push({ action: "unpair", label: "解除配对" })
+  return items
+})
 const pendingPeers = computed(
   () => status.value?.peers?.filter((peer) => peer.pairingCode) || []
 )
@@ -424,9 +443,6 @@ watch(
     else pairingTitle.value.focus()
   },
   { flush: "post" }
-)
-const selectedPeer = computed(() =>
-  pairedPeers.value.find((peer) => peer.id === currentPeerId.value)
 )
 const displayLayout = computed(() => status.value?.sharedLayout || layout.value)
 const slots = computed(() => {
@@ -479,13 +495,8 @@ const hostEdges = computed(() => {
   }
   return [...edges]
 })
-const canConnect = computed(() =>
-  Boolean(selectedPeer.value && !busy.value && !savingLayout.value)
-)
 const stateText = computed(() => {
   const state = status.value
-  const automatic =
-    state.automatic?.peerId === currentPeerId.value ? state.automatic : null
   if (ready.value)
     return state.hosting
       ? `已连接 ${state.connectedPeerIds.length} 台设备`
@@ -526,7 +537,9 @@ function initialLayout(state) {
     edge === "top" || edge === "left" ? 0 : edge === "bottom" ? 2 : 1
   const slots = ["", "", "", ""]
   slots[local] = "local"
-  slots[target] = peerId.value
+  slots[target] =
+    pairedPeers.value.find((peer) => peer.id === state.automatic?.peerId)?.id ||
+    ""
   for (const peer of pairedPeers.value) {
     if (slots.includes(peer.id)) continue
     const free = slots.indexOf("")
@@ -546,19 +559,11 @@ async function refresh() {
   try {
     const { data } = await inputShareApi({ action: "status" })
     if (closed) return
-    const first = !status.value
     // 已处理的请求不能被更早发出的状态查询重新显示。
     if (readPairingRevision !== pairingRevision)
       data.pairingRequests = status.value.pairingRequests
     status.value = data
     if (!data.supported) return
-    if (first && data.automatic) peerId.value = data.automatic.peerId
-    if (!pairedPeers.value.some((peer) => peer.id === peerId.value)) {
-      peerId.value =
-        pairedPeers.value.find((peer) => peer.online)?.id ||
-        pairedPeers.value[0]?.id ||
-        ""
-    }
     if (
       !layout.value ||
       (readLayout &&
@@ -600,27 +605,12 @@ function changeRows(twoRows) {
   void saveLayout({ ...layout.value, twoRows })
 }
 
-async function selectPeer(id) {
-  if (
-    ignoreClick ||
-    id === "local" ||
-    !pairedPeers.value.some((peer) => peer.id === id) ||
-    savingLayout.value
-  )
-    return
-  if (status.value.sharedLayout) {
-    peerId.value = id
-    return
-  }
-  const { slots } = layout.value
-  if (!slots.includes(id)) {
-    const open = slots.indexOf("")
-    const index = open >= 0 ? open : slots.indexOf(peerId.value)
-    const next = [...slots]
-    next[index >= 0 ? index : slots.findIndex((slot) => slot !== "local")] = id
-    if (!(await saveLayout({ ...layout.value, slots: next }))) return
-  }
-  peerId.value = id
+function addDeviceToLayout(id) {
+  const next = [...layout.value.slots]
+  const index = next.indexOf("")
+  if (index < 0 || next.includes(id)) return
+  next[index] = id
+  void saveLayout({ ...layout.value, slots: next })
 }
 
 async function swapSlots(from, to, restoreFocus = false) {
@@ -649,7 +639,6 @@ function beginDrag(event, index) {
     savingLayout.value
   )
     return
-  ignoreClick = false
   drag.value = { index, x: event.clientX, y: event.clientY, moved: false }
   event.currentTarget.setPointerCapture(event.pointerId)
 }
@@ -672,11 +661,7 @@ function endDrag(event) {
   if (!drag.value) return
   moveDrag(event)
   if (drag.value.moved) {
-    ignoreClick = true
     void swapSlots(drag.value.index, dropSlot.value)
-    setTimeout(() => {
-      ignoreClick = false
-    }, 0)
   }
   cancelDrag()
 }
@@ -710,26 +695,51 @@ function moveWithKeys(event, index) {
 async function openDeviceMenu(event, id) {
   if (!pairedPeers.value.some((peer) => peer.id === id)) return
   event.preventDefault()
-  const anchor = event.currentTarget.getBoundingClientRect()
-  const x = event.clientX || anchor.left
-  const y = event.clientY || anchor.bottom
+  const anchor = event.currentTarget
+  const bounds = anchor.getBoundingClientRect()
+  const x = event.clientX || bounds.left
+  const y = event.clientY || bounds.bottom
   deviceMenu.value = {
     id,
+    anchor,
     x: Math.max(4, Math.min(x, window.innerWidth - 142)),
-    y: Math.max(4, Math.min(y, window.innerHeight - 42))
+    y
   }
   await nextTick()
-  unpairItem.value?.focus()
+  const panel = deviceMenuPanel.value
+  if (!panel || deviceMenu.value?.anchor !== anchor) return
+  deviceMenu.value.y = Math.max(
+    4,
+    Math.min(y, window.innerHeight - panel.offsetHeight - 4)
+  )
+  panel.querySelector("button:not(:disabled)")?.focus()
 }
 
-function closeDeviceMenu() {
+function closeDeviceMenu(restoreFocus = false) {
+  if (restoreFocus === true) deviceMenu.value?.anchor.focus()
   deviceMenu.value = null
 }
 
-function unpairDevice() {
+function focusMenuItem(event) {
+  const items = [
+    ...deviceMenuPanel.value.querySelectorAll("button:not(:disabled)")
+  ]
+  if (!items.length) return
+  const direction = event.key === "ArrowUp" ? -1 : 1
+  const index = items.indexOf(document.activeElement)
+  items[(index + direction + items.length) % items.length].focus()
+}
+
+function runDeviceMenuAction(action) {
   const id = deviceMenu.value?.id
-  deviceMenu.value = null
-  if (id && !savingLayout.value) void dispatch("unpair", { peerId: id })
+  closeDeviceMenu(true)
+  if (!id || savingLayout.value) return
+  if (action === "remove-layout") {
+    const slots = layout.value.slots.map((slot) => (slot === id ? "" : slot))
+    void saveLayout({ ...layout.value, slots })
+  } else {
+    void dispatch(action, { peerId: id })
+  }
 }
 
 function pairDevice() {
@@ -755,8 +765,6 @@ async function dispatch(action, details = {}) {
       return
     await inputShareApi({
       action,
-      peerId: currentPeerId.value,
-      edge: hostEdges.value[0] || "right",
       ...details
     })
     if (action === "pair") pairAddress.value = ""
@@ -819,17 +827,21 @@ onBeforeUnmount(() => {
     background: var(--color-panel);
     box-shadow: var(--shadow-panel);
 
-    .unpair-menu-item {
+    .device-menu-item {
       display: block;
       width: 100%;
       padding: 6px 10px;
       border: 0;
       border-radius: 5px;
       background: transparent;
-      color: var(--el-color-danger);
+      color: var(--color-text);
       font: inherit;
       text-align: start;
       cursor: pointer;
+
+      &[data-danger="true"] {
+        color: var(--el-color-danger);
+      }
 
       &:hover,
       &:focus-visible {
@@ -1057,8 +1069,7 @@ onBeforeUnmount(() => {
             --monitor-deep: #25662b;
           }
 
-          &[data-active="true"],
-          &[data-selected="true"] {
+          &[data-active="true"] {
             box-shadow:
               inset 0 0 0 1px var(--device-color),
               0 4px 14px
@@ -1261,45 +1272,39 @@ onBeforeUnmount(() => {
         padding-inline-start: 14px;
         border-inline-start: 1px solid var(--color-line);
 
-        .connection-row {
+        .paired-device-list {
           display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 8px;
-          min-height: 42px;
-          padding: 4px 10px;
-          border-radius: 8px;
-          background: var(--color-panel-soft);
+          flex-direction: column;
+          gap: 4px;
+          margin: 0;
+          padding: 0;
+          list-style: none;
 
-          .row-label {
-            display: inline-flex;
-            flex: 0 0 79px;
+          .paired-device-row {
+            display: flex;
             align-items: center;
-            gap: 5px;
-            color: var(--color-text-muted);
-            font-size: 12px;
-          }
+            gap: 8px;
+            min-height: 38px;
+            padding: 4px 10px;
+            border-radius: 8px;
+            background: var(--color-panel-soft);
 
-          :deep(.el-select) {
-            flex: 1 1 120px;
-          }
-          .peer-status {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            padding: 2px 9px;
-            border-radius: 12px;
-            color: var(--color-text-muted);
-
-            &[data-online="true"] {
-              background: var(--matrix-green-soft);
-              color: var(--matrix-green);
+            .paired-device-name {
+              flex: 1;
+              min-width: 0;
+              overflow-wrap: anywhere;
             }
-            i {
-              width: 6px;
-              height: 6px;
-              border-radius: 50%;
-              background: currentColor;
+
+            .paired-device-status {
+              flex: none;
+              padding: 2px 8px;
+              border-radius: 12px;
+              color: var(--color-text-muted);
+
+              &[data-online="true"] {
+                background: var(--matrix-green-soft);
+                color: var(--matrix-green);
+              }
             }
           }
         }

@@ -14,10 +14,7 @@
     </div>
 
     <div class="guide-workspace">
-      <section
-        v-if="status.available || !loaded"
-        class="guide-card chrome-profiles"
-      >
+      <section class="guide-card chrome-profiles">
         <header class="card-heading">
           <div class="heading-title">
             <Chrome :size="17" class="chrome-icon" aria-hidden="true" />
@@ -25,10 +22,6 @@
           </div>
           <span class="count-badge">{{ profiles.length }} 个配置</span>
         </header>
-        <p v-if="loaded && !status.enabled" class="service-stopped">
-          <Info :size="14" aria-hidden="true" />
-          连接配置时会自动启动服务
-        </p>
         <ul v-if="profiles.length" class="profile-list">
           <li
             v-for="(profile, index) in profiles"
@@ -42,30 +35,11 @@
             >
               {{ Array.from(profile.name || profile.id)[0]?.toUpperCase() }}
             </span>
-            <div class="profile-main">
-              <span class="profile-name" :title="profile.name">{{
-                profile.name
-              }}</span>
-              <span
-                class="profile-status"
-                :class="{
-                  connected: profile.connected,
-                  pending: working === profile.id
-                }"
-              >
-                <span v-if="profile.connected" class="profile-dot" />
-                {{ profileStatus(profile) }}
-              </span>
-            </div>
-            <span
-              v-if="profile.connected"
-              class="profile-connected"
-              title="此配置已连接"
-            >
-              <Check :size="17" aria-hidden="true" />
-            </span>
+            <span class="profile-name" :title="profile.name">{{
+              profile.name
+            }}</span>
             <el-button
-              v-else
+              v-if="!profile.connected"
               size="small"
               class="profile-action"
               :loading="working === profile.id"
@@ -95,6 +69,9 @@
             </el-button>
           </li>
         </ul>
+        <p v-else-if="loaded && !status.available" class="profiles-empty">
+          当前系统不支持 Chrome 桌面连接。
+        </p>
         <p v-else class="profiles-empty">
           {{ loaded ? "没有找到 Chrome 配置。" : "正在读取 Chrome 配置…" }}
         </p>
@@ -363,12 +340,10 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import {
   AlertCircle,
-  Check,
   ChevronDown,
   Chrome,
   Download,
   Globe,
-  Info,
   Layers,
   Link2,
   LoaderCircle,
@@ -384,7 +359,7 @@ import MarkdownContent from "@/components/MarkdownContent.vue"
 import { request } from "@/api/request"
 
 const emit = defineEmits(["status-change"])
-const status = ref({ available: false, connected: false, enabled: false })
+const status = ref({ available: false, enabled: false })
 const profiles = ref([])
 const loaded = ref(false)
 const working = ref("")
@@ -407,31 +382,15 @@ let messageRevision = 0
 let timer
 let checking = false
 
-const serviceStatus = computed(() => {
-  if (!loaded.value) return "正在检查服务"
-  if (!status.value.available) return "当前系统不支持 Chrome 桌面连接"
-  if (!status.value.enabled) return "服务已停止"
-  const count = profiles.value.filter((profile) => profile.connected).length
-  return count ? `运行中 · ${count} 个配置已连接` : "运行中 · 等待配置连接"
-})
-
-// 页头复用工具容器，状态和操作仍由 SIMO 页面统一管理。
 watch(
-  [status, profiles, loaded, working, refreshing],
+  [status, loaded, working, refreshing],
   () => {
     emit("status-change", {
-      ...status.value,
+      available: status.value.available,
+      enabled: status.value.enabled,
       loaded: loaded.value,
       working: working.value,
-      refreshing: refreshing.value,
-      label: !loaded.value
-        ? "正在检查"
-        : !status.value.available
-          ? "不可用"
-          : status.value.enabled
-            ? "运行中"
-            : "已停止",
-      description: serviceStatus.value
+      refreshing: refreshing.value
     })
   },
   { immediate: true }
@@ -477,14 +436,6 @@ function formatDate(value) {
 
 function profileName(id) {
   return profiles.value.find((profile) => profile.id === id)?.name || id
-}
-
-function profileStatus(profile) {
-  if (working.value === profile.id)
-    return profile.installed === false ? "正在安装扩展…" : "正在连接…"
-  if (profile.connected) return "已连接"
-  if (profile.installed === true) return "已安装 · 未连接"
-  return profile.installed === false ? "未安装" : "安装状态待确认"
 }
 
 async function refresh() {
@@ -658,8 +609,8 @@ defineExpose({ refreshAll, toggleService })
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 22px 24px;
-  background: var(--color-panel-soft);
+  padding: 8px 12px 16px;
+  background: var(--color-panel);
   color: var(--color-text);
   font-size: 14px;
   container-type: inline-size;
@@ -754,17 +705,6 @@ defineExpose({ refreshAll, toggleService })
           color: var(--color-primary);
         }
       }
-      .service-stopped {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        margin: 0;
-        padding: 10px 16px;
-        border-bottom: 1px solid var(--color-warning-line);
-        background: var(--color-warning-soft);
-        color: var(--color-warning);
-        font-size: 12px;
-      }
       .profile-list {
         max-height: 230px;
         overflow: auto;
@@ -803,50 +743,12 @@ defineExpose({ refreshAll, toggleService })
             background: var(--color-success-soft);
             color: var(--color-success);
           }
-          .profile-main {
-            display: flex;
+          .profile-name {
             flex: 1;
             min-width: 0;
-            flex-direction: column;
-            align-items: flex-start;
-            gap: 5px;
-            .profile-name {
-              max-width: 100%;
-              overflow: hidden;
-              text-overflow: ellipsis;
-              white-space: nowrap;
-            }
-            .profile-status {
-              display: inline-flex;
-              align-items: center;
-              flex-wrap: wrap;
-              gap: 4px;
-              color: var(--color-text-muted);
-              font-size: 12px;
-              line-height: 1.4;
-              &.connected {
-                color: var(--color-success);
-              }
-              &.pending {
-                color: var(--color-primary);
-              }
-              .profile-dot {
-                width: 5px;
-                height: 5px;
-                border-radius: 50%;
-                background: currentColor;
-              }
-            }
-          }
-          .profile-connected {
-            display: grid;
-            flex: none;
-            width: 26px;
-            height: 26px;
-            place-items: center;
-            border-radius: 50%;
-            background: var(--color-success-soft);
-            color: var(--color-success);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
           }
           .profile-action {
             flex: none;
@@ -967,11 +869,6 @@ defineExpose({ refreshAll, toggleService })
           gap: 4px;
           padding: 10px 8px;
           border-right: 1px solid var(--color-line);
-          background: color-mix(
-            in srgb,
-            var(--color-panel-soft) 55%,
-            var(--color-panel)
-          );
           .site-row {
             display: flex;
             align-items: center;
@@ -1328,11 +1225,6 @@ defineExpose({ refreshAll, toggleService })
         }
       }
     }
-  }
-}
-@media (max-width: 700px) {
-  .browser-guide {
-    padding: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

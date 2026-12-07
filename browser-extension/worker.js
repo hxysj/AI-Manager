@@ -709,9 +709,11 @@ async function askApproval(
 chrome.runtime.onInstalled.addListener(connect)
 chrome.runtime.onStartup.addListener(connect)
 chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
+  // replaceState 更新后，Chrome 提供的发送者地址可能仍含配对片段。
+  const senderPage = sender.url?.split("#", 1)[0] || ""
   if (
     message?.type !== "pair-profile" ||
-    !/^http:\/\/127\.0\.0\.1:\d+\/browser-guide\/?$/.test(sender.url || "")
+    !/^http:\/\/127\.0\.0\.1:\d+\/browser-guide\/?$/.test(senderPage)
   )
     return
   connect()

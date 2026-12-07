@@ -112,6 +112,8 @@ try {
           resolve(message);
         } else if (message.method === "send") {
           active = message;
+        } else if (message.method === "pair-profile") {
+          queueMicrotask(() => receive({ type: "response", id: message.id, data: { profileKey: "fixture-profile-key" } }));
         } else {
           queueMicrotask(() => receive({ type: "response", id: message.id, data: {} }));
         }
@@ -267,6 +269,45 @@ try {
   const workerSession = await attach(workerTarget.targetId)
   const inWorker = (expression) => evaluate(workerSession, expression)
   await waitFor(() => inWorker("fixtureReady()"))
+  const pairingUrl = `${origin}/browser-guide#test-ticket`
+  const { targetId: pairingTarget } = await send("Target.createTarget", {
+    url: pairingUrl,
+    background: true
+  })
+  const pairingSession = await attach(pairingTarget)
+  await waitFor(() =>
+    evaluate(
+      pairingSession,
+      `location.href === ${JSON.stringify(pairingUrl)} && typeof chrome.runtime?.sendMessage === "function"`
+    )
+  )
+  const paired = await evaluate(
+    pairingSession,
+    `new Promise(resolve => {
+      const ticket = location.hash.slice(1);
+      history.replaceState(null, "", location.pathname);
+      chrome.runtime.sendMessage(${JSON.stringify(extensionId)}, { type: "pair-profile", ticket }, response => {
+        resolve({ response, error: chrome.runtime.lastError?.message });
+      });
+    })`
+  )
+  assert.deepEqual(paired, { response: { connected: true } })
+  assert.equal(
+    await inWorker(
+      'chrome.storage.local.get("profileKey").then(({ profileKey }) => profileKey)'
+    ),
+    "fixture-profile-key"
+  )
+  const rejected = await inPage(
+    `new Promise(resolve => {
+      chrome.runtime.sendMessage(${JSON.stringify(extensionId)}, { type: "pair-profile", ticket: "test-ticket" }, response => {
+        resolve({ response, error: chrome.runtime.lastError?.message });
+      });
+    })`
+  )
+  assert.equal(rejected.response, undefined)
+  assert.ok(rejected.error)
+  await send("Target.closeTarget", { targetId: pairingTarget })
   const tool = async (method, args = {}) => {
     const reply = await inWorker(
       `fixtureTool(${JSON.stringify(method)}, ${JSON.stringify(args)})`
@@ -392,7 +433,7 @@ try {
     )
   )
   console.log(
-    "Chrome 扩展验证通过：实际 Worker 的 DOM 分页、iframe 与 Shadow DOM、注入错误、可信输入及验证快照、脱敏网络响应、异步脚本和单次执行"
+    "Chrome 扩展验证通过：本地配对、DOM 分页、iframe 与 Shadow DOM、注入错误、可信输入及验证快照、脱敏网络响应、异步脚本和单次执行"
   )
   await send("Browser.close")
 } finally {

@@ -133,14 +133,6 @@ button:disabled {
   height: 12px;
   color: var(--subtle);
 }
-.connection {
-  color: var(--muted);
-  font-size: 12px;
-}
-.connection[data-connected="true"] {
-  display: none;
-}
-
 .history-layer {
   position: fixed;
   z-index: 5;

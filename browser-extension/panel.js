@@ -11,6 +11,8 @@ const ui = Object.fromEntries(
 const windowId = (await chrome.windows.getCurrent()).id
 const pending = new Map()
 const approvals = new Map()
+const desktopUnavailable =
+  "无法连接 AI-Manager，请确认桌面应用和 SIMO 服务已启动。"
 const toolLabels = {
   load_browser_skill: "加载网页技能",
   list_tabs: "读取标签页",
@@ -101,10 +103,8 @@ function connect() {
     } else if (message.type === "connection") {
       const reconnecting = !connected || !catalog
       connected = message.connected
-      ui.connection.dataset.connected = String(connected)
-      ui.connection.textContent = connected
-        ? "已连接 AI-Manager"
-        : "等待 AI-Manager 连接"
+      if (!connected && ui.notice.hidden) notify(desktopUnavailable)
+      if (connected && ui.notice.textContent === desktopUnavailable) notify()
       if (message.catalog) {
         catalog = message.catalog
         updateProviders()
@@ -167,8 +167,6 @@ function connect() {
     void chrome.runtime.lastError
     channel = null
     connected = false
-    ui.connection.dataset.connected = "false"
-    ui.connection.textContent = "正在重新连接"
     for (const entry of pending.values())
       entry.reject(new Error("与扩展后台的连接已断开"))
     pending.clear()
@@ -307,7 +305,8 @@ async function refreshScope(force = false) {
   ui["history-domain"].textContent = page?.hostname ?? "当前页不可读取"
   ui.pick.title = page ? "选择元素" : result.issue || "请切换到普通网站"
   if (!page && result.issue) notify(result.issue)
-  else if (page && !previous) notify()
+  else if (page && !previous && ui.notice.textContent !== desktopUnavailable)
+    notify()
   updateControls()
   if (previous?.hostname !== page?.hostname || force) {
     if (

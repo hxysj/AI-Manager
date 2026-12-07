@@ -504,7 +504,7 @@ pub(super) async fn action(
     let peer_id = super::string_value(payload.get("peerId"));
     let _storage = if matches!(
         method.as_str(),
-        "stop" | "allow" | "start" | "save-layout" | "unpair"
+        "stop" | "allow" | "start" | "save-layout" | "unpair" | "revoke-receiver"
     ) {
         Some(registry.storage.lock().await)
     } else {
@@ -628,6 +628,30 @@ pub(super) async fn action(
             reconcile_source(&mut runtime, registry);
             Ok(json!(true))
         }
+        "revoke-receiver" => {
+            runtime
+                .native
+                .authenticate(&peer_id)
+                .ok_or_else(|| error("这台设备已经解除配对"))?;
+            let mut config = runtime.native.config.clone();
+            config.input_receivers.remove(&peer_id);
+            if config.input_preference.as_ref().is_some_and(|pref| {
+                pref.role == InputRole::Receiver && pref.peer_id == peer_id
+            }) {
+                config.input_preference = None;
+            }
+            super::write_json(&registry.config_file(paths), &json!(config)).await?;
+            runtime.native.config = config;
+            let sessions = &mut runtime.native.input_share;
+            if sessions
+                .inbound
+                .as_ref()
+                .is_some_and(|session| session.peer_id == peer_id)
+            {
+                sessions.inbound = None;
+            }
+            Ok(json!(true))
+        }
         "stop" => {
             let mut config = runtime.native.config.clone();
             let sessions = &runtime.native.input_share;
@@ -671,23 +695,24 @@ pub(super) async fn action(
             if sessions.outbound.is_some() || sessions.inbound.is_some() {
                 return Err(error("请先结束当前键鼠连接"));
             }
-            let mut peer_id = peer_id;
-            let mut edge: Edge = serde_json::from_value(payload["edge"].clone())?;
-            if method == "start" {
-                if let Some(layout) = &runtime.native.config.input_layout {
-                    let members = layout.members();
-                    peer_id = layout
-                        .slots
-                        .iter()
-                        .find(|id| {
-                            members.contains(id.as_str())
-                                && id.as_str() != "local"
-                                && runtime.native.authenticate(id).is_some()
-                        })
-                        .cloned()
-                        .ok_or_else(|| error("请先在设备布局中摆放已配对设备"))?;
-                    edge = layout.edge_to(&peer_id).unwrap_or(edge);
-                }
+            let (peer_id, edge) = if let Some(layout) = runtime
+                .native
+                .config
+                .input_layout
+                .as_ref()
+                .filter(|_| method == "start")
+            {
+                layout
+                    .slots
+                    .iter()
+                    .filter_map(|id| layout.edge_to(id).map(|edge| (id, edge)))
+                    .find(|(id, _)| runtime.native.authenticate(id).is_some())
+                    .map(|(id, edge)| (id.clone(), edge))
+                    .ok_or_else(|| error("请先在设备布局中摆放已配对设备"))?
+            } else if method == "allow" && payload.get("edge").is_none() {
+                (peer_id, Edge::Right)
+            } else {
+                (peer_id, serde_json::from_value(payload["edge"].clone())?)
             };
             runtime
                 .native

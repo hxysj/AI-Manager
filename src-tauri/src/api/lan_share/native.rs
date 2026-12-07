@@ -2542,12 +2542,24 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
-            // 面板无需提交开关，离线时也能保存控制端自动连接。
+            // 分组连接只读取布局，离线时也能保存自动连接。
             registry.inner.lock().await.native.nearby.remove(&peer.id);
             input_share::action(
                 &registry,
                 &paths,
-                json!({"action":"start","peerId":peer.id,"edge":"right"}),
+                json!({"action":"save-layout","layout":{
+                    "twoRows":false,"slots":["local",peer.id,existing_peer.id,""]
+                }}),
+            )
+            .await
+            .unwrap();
+            input_share::action(&registry, &paths, json!({"action":"start"}))
+                .await
+                .unwrap();
+            input_share::action(
+                &registry,
+                &paths,
+                json!({"action":"revoke-receiver","peerId":existing_peer.id}),
             )
             .await
             .unwrap();
@@ -2559,7 +2571,8 @@ mod tests {
             assert_eq!(status["paused"], false);
             let mut runtime = registry.inner.lock().await;
             assert_eq!(runtime.native.authenticate(&peer.id).unwrap().peer.port, next_port);
-            assert_eq!(runtime.native.config.input_receivers.get(&existing_peer.id), Some(&true));
+            assert!(!runtime.native.config.input_receivers.contains_key(&existing_peer.id));
+            assert!(runtime.native.authenticate(&existing_peer.id).is_some());
             assert!(!runtime.native.config.input_receivers.contains_key(&peer.id));
             assert!(runtime.native.config.input_preference.is_some());
             runtime.native.stop();
