@@ -546,7 +546,7 @@ fn get_stats_data(paths: &AppPaths, input: Value) -> Result<Value, ManagerError>
             .collect::<Vec<_>>()
     };
 
-    Ok(json!({
+    let mut data = json!({
       "summary": finalize_summary(summary),
       "providerStats": create_group_stats(
         &logs,
@@ -586,7 +586,134 @@ fn get_stats_data(paths: &AppPaths, input: Value) -> Result<Value, ManagerError>
         "requestSources": unique_strings(option_logs.iter().map(|item| non_empty_text(item.get("requestSource"), "session")).collect())
       },
       "pricingConfig": pricing_config
-    }))
+    });
+    if input["includeDashboard"] == true {
+        let all_logs = read_usage_logs(paths)?;
+        data["dashboard"] = create_usage_dashboard(
+            &logs,
+            all_logs.as_slice(),
+            &filters,
+            &pricing_config,
+            &pricing_index,
+            Local::now().date_naive(),
+        );
+    }
+    Ok(data)
+}
+
+fn create_usage_dashboard(
+    logs: &[Value],
+    all_logs: &[Value],
+    filters: &Value,
+    pricing_config: &Value,
+    pricing_index: &HashMap<String, Value>,
+    today: chrono::NaiveDate,
+) -> Value {
+    let mut hours = [(0u64, 0u64); 24];
+    let mut savings = 0.0;
+    let mut known_savings = 0;
+    let mut unknown_savings = 0;
+
+    for log in logs {
+        let timestamp = number_value(log.get("createdAt"), 0);
+        if timestamp > 0 {
+            let hour = &mut hours[local_datetime(timestamp).hour() as usize];
+            hour.0 += 1;
+            hour.1 += to_actual_tokens(log);
+        }
+        match usage_cache_savings(log, pricing_config, pricing_index) {
+            Some(amount) => {
+                savings += amount;
+                known_savings += 1;
+            }
+            None => unknown_savings += 1,
+        }
+    }
+
+    // 热力图固定显示近 91 天，仍应用应用、服务商、模型及来源筛选。
+    let start = today - chrono::Days::new(90);
+    let mut day_filters = filters.clone();
+    day_filters["startAt"] = json!(0);
+    day_filters["endAt"] = json!(0);
+    let mut days = [(0u64, 0u64); 91];
+    for log in all_logs {
+        let timestamp = number_value(log.get("createdAt"), 0);
+        if timestamp == 0 {
+            continue;
+        }
+        let date = local_datetime(timestamp).date_naive();
+        if date < start || date > today || !in_range(log, &day_filters) {
+            continue;
+        }
+        let day = &mut days[(date - start).num_days() as usize];
+        day.0 += 1;
+        day.1 += to_actual_tokens(log);
+    }
+
+    json!({
+        "hours": hours.iter().map(|(requests, tokens)| json!({
+            "requests": requests, "tokens": tokens
+        })).collect::<Vec<_>>(),
+        "days": days.iter().enumerate().map(|(offset, (requests, tokens))| json!({
+            "date": (start + chrono::Days::new(offset as u64)).to_string(),
+            "requests": requests, "tokens": tokens
+        })).collect::<Vec<_>>(),
+        "cacheSavingsUsd": if known_savings == 0 && unknown_savings > 0 {
+            None
+        } else {
+            Some(round_to(savings, 8))
+        },
+        "cacheSavingsUnknownCount": unknown_savings
+    })
+}
+
+fn usage_cache_savings(
+    log: &Value,
+    pricing_config: &Value,
+    pricing_index: &HashMap<String, Value>,
+) -> Option<f64> {
+    let cached = log["cacheReadTokens"].as_u64()?;
+    if cached == 0 {
+        return Some(0.0);
+    }
+
+    let exchange_rate = price_number(pricing_config.get("exchangeRate"), DEFAULT_EXCHANGE_RATE);
+    let service_price = &log["servicePricing"];
+    let snapshot = &service_price["usagePricingSnapshot"];
+    if let (Some(input), Some(read)) = (
+        service_price["inputPriceMicros"].as_f64(),
+        service_price["cachedInputPriceMicros"].as_f64(),
+    ) {
+        let amount = ((input - read) * cached as f64).max(0.0) / 1_000_000_000_000.0;
+        return Some(price_to_usd(
+            amount,
+            &string_value(log.get("currency")),
+            price_number(snapshot.get("exchangeRate"), exchange_rate),
+        ));
+    }
+    let (price, rate) = if snapshot["model"].is_object() {
+        (snapshot["model"].clone(), price_number(snapshot.get("exchangeRate"), exchange_rate))
+    } else if log["pricingSnapshot"].is_object() {
+        let price = log["pricingSnapshot"].clone();
+        let rate = price_number(price.get("exchangeRate"), exchange_rate);
+        (price, rate)
+    } else if log["estimatedCostMicros"].is_number()
+        || number_value(log.get("costLockedAt"), 0) > 0
+        || ["inputPriceMicros", "cachedInputPriceMicros", "outputPriceMicros"]
+            .iter()
+            .any(|key| service_price[*key].is_number())
+    {
+        return None;
+    } else {
+        (find_model_pricing(log, pricing_index)?, exchange_rate)
+    };
+    let input = price["inputCostPerMillion"].as_f64()?;
+    let read = price["cacheReadCostPerMillion"].as_f64()?;
+    Some(price_to_usd(
+        ((input - read) * cached as f64).max(0.0) / 1_000_000.0,
+        &string_value(price.get("currency")),
+        rate,
+    ))
 }
 
 fn get_provider_stats_data(

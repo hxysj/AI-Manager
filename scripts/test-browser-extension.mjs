@@ -93,9 +93,18 @@ try {
     worker,
     'import "./test-native.js"\n' + (await readFile(worker, "utf8"))
   )
+  const panelFile = join(unpacked, "panel.html")
+  const panelHtml = await readFile(panelFile, "utf8")
+  await writeFile(panelFile, "<!doctype html><title>SIMO test panel</title>")
+  // 侧栏测试使用固定模型和文本渲染，不依赖本地生成的扩展资源。
   await writeFile(
-    join(unpacked, "panel.html"),
-    "<!doctype html><title>SIMO test panel</title>"
+    join(unpacked, "markdown.js"),
+    `export const assistantModelGroups = () => [
+      { value: "fixture", label: "Test Provider", children: [{ value: "fixture-model" }] }
+    ];
+    export const assistantModelSwitch = () => null;
+    export const reasoningEffortLabels = {};
+    export const renderMarkdown = text => text;`
   )
   await writeFile(
     join(unpacked, "test-native.js"),
@@ -125,7 +134,7 @@ try {
       pending.set(id, resolve);
       receive({ type: "tool", id, runId: active.id, bindingId: active.params.bindingId, method, args });
     });
-    globalThis.fixtureFinish = () => receive({ type: "response", id: active.id, data: {} });
+    globalThis.fixtureFinish = (data = {}) => receive({ type: "response", id: active.id, data });
     globalThis.fixtureEmptyInjection = () => {
       const executeScript = chrome.scripting.executeScript;
       chrome.scripting.executeScript = async (...args) => {
@@ -432,8 +441,61 @@ try {
       `chrome.debugger.getTargets().then(targets => !targets.find(target => target.tabId === ${binding.tabId})?.attached)`
     )
   )
+  await writeFile(panelFile, panelHtml)
+  await send("Page.reload", { ignoreCache: true }, panelSession)
+  const inPanel = (expression) => evaluate(panelSession, expression)
+  await send("Target.activateTarget", { targetId: pageTarget.targetId })
+  await waitFor(() =>
+    inPanel(`document.querySelector("#history-domain")?.textContent === "127.0.0.1"
+      && document.querySelector("#model").value === "fixture-model"`)
+  )
+  await inPanel(`(() => {
+    const prompt = document.querySelector("#prompt");
+    prompt.value = "正在原站点运行的测试任务";
+    prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector("#compose").requestSubmit();
+  })()`)
+  await waitFor(() =>
+    inWorker(
+      `typeof fixtureReady() === "string" && fixtureReady() !== ${JSON.stringify(secondRun)}`
+    )
+  )
+  const { targetId: otherTab } = await send("Target.createTarget", {
+    url: otherSite.href
+  })
+  await send("Target.activateTarget", { targetId: otherTab })
+  await waitFor(() =>
+    inPanel(`document.querySelector("#history-domain").textContent === "localhost"
+      && !document.querySelector("#background-run").hidden`)
+  )
+  assert.equal(
+    await inPanel(`document.querySelector("#messages").textContent.trim()`),
+    ""
+  )
+  assert.equal(await inPanel(`document.querySelector("#stop").hidden`), false)
+  await inWorker(`fixtureFinish({ text: "原任务的最终结果" }); true`)
+  await waitFor(() =>
+    inPanel(`document.querySelector("#background-run").textContent.includes("原任务的最终结果")
+      && document.querySelector("#history-domain").textContent === "localhost"`)
+  )
+  const otherSession = await attach(otherTab)
+  await send("Page.navigate", { url: `${origin}/details` }, otherSession)
+  await waitFor(() =>
+    inPanel(`document.querySelector("#history-domain").textContent === "127.0.0.1"
+      && document.querySelector("#background-run").hidden`)
+  )
+  const activeDocument = `chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
+    const key = "page-" + tab.id;
+    return (await chrome.storage.session.get(key))[key]?.documentId;
+  })`
+  const previousDocument = await waitFor(() => inPanel(activeDocument))
+  await send("Page.reload", { ignoreCache: true }, otherSession)
+  await waitFor(async () => {
+    const documentId = await inPanel(activeDocument)
+    return documentId && documentId !== previousDocument
+  })
   console.log(
-    "Chrome 扩展验证通过：本地配对、DOM 分页、iframe 与 Shadow DOM、注入错误、可信输入及验证快照、脱敏网络响应、异步脚本和单次执行"
+    "Chrome 扩展验证通过：本地配对、网页工具、侧栏跟随标签与导航、跨站切换后保留原任务结果"
   )
   await send("Browser.close")
 } finally {

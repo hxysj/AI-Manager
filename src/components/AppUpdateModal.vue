@@ -1,11 +1,40 @@
 <template>
-  <div v-if="dialog.open" class="app-update-modal">
-    <div class="app-update-overlay"></div>
-    <section class="app-update-panel" role="dialog" aria-modal="true">
-      <header class="app-update-header">
-        <div class="app-update-title">
-          <span class="app-update-eyebrow">应用更新</span>
-          <h2 class="app-update-heading">{{ updateTitle }}</h2>
+  <BaseModal
+    v-if="dialog.open"
+    class="app-update-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="app-update-title"
+    :aria-describedby="updateMessage ? 'app-update-message' : undefined"
+  >
+    <template #header>
+      <div class="app-update-banner">
+        <div
+          class="app-update-mark"
+          :class="{
+            'is-success': isSuccessful,
+            'is-error': dialog.phase === 'error'
+          }"
+          aria-hidden="true"
+        >
+          <component :is="updateIcon" :size="24" />
+        </div>
+        <div class="app-update-summary" aria-live="polite">
+          <div class="app-update-title-row">
+            <h2 id="app-update-title" class="app-update-heading">
+              {{ updateTitle }}
+            </h2>
+            <span v-if="dialog.version" class="app-update-version">
+              v{{ dialog.version }}
+            </span>
+          </div>
+          <p
+            v-if="updateMessage"
+            id="app-update-message"
+            class="app-update-message"
+          >
+            {{ updateMessage }}
+          </p>
         </div>
         <button
           class="app-update-icon-button"
@@ -16,104 +45,99 @@
         >
           <X :size="17" />
         </button>
-      </header>
-
-      <div class="app-update-body">
-        <div class="app-update-mark">
-          <Info :size="22" />
-        </div>
-        <div class="app-update-copy">
-          <span class="app-update-message">{{ updateMessage }}</span>
-        </div>
       </div>
+    </template>
 
-      <div v-if="dialog.phase === 'downloading'" class="app-update-progress">
-        <div class="app-update-progress-head">
-          <span class="app-update-transfer">{{ updateTransferText }}</span>
-          <span data-emphasis class="app-update-percent">{{
-            updateProgressText
-          }}</span>
-        </div>
-        <div class="app-update-progress-track">
-          <div
-            class="app-update-progress-bar"
-            :style="{ width: updateProgressWidth }"
-          ></div>
-        </div>
+    <div v-if="dialog.phase === 'downloading'" class="app-update-progress">
+      <div class="app-update-progress-head" aria-hidden="true">
+        <span>{{ updateTransferText }}</span>
+        <span v-if="dialog.total" class="app-update-percent">
+          {{ updatePercent.toFixed(1) }}%
+        </span>
       </div>
-
-      <pre
-        v-if="dialog.releaseNotes && dialog.phase !== 'downloading'"
-        class="app-update-notes"
-        >{{ dialog.releaseNotes }}</pre
+      <div
+        class="app-update-progress-track"
+        role="progressbar"
+        aria-label="更新下载进度"
+        :aria-valuenow="dialog.total ? updatePercent : undefined"
       >
+        <div
+          class="app-update-progress-bar"
+          :class="{ 'is-indeterminate': !dialog.total }"
+          :style="dialog.total ? { width: `${updatePercent}%` } : undefined"
+        ></div>
+      </div>
+    </div>
 
-      <footer class="app-update-footer">
-        <button
-          v-if="dialog.phase === 'available'"
-          class="app-update-button"
-          type="button"
-          @click="emit('close')"
-        >
-          稍后
-        </button>
-        <button
-          v-if="dialog.phase === 'available'"
-          class="app-update-button app-update-primary-button"
-          type="button"
-          @click="emit('download')"
-        >
-          <RefreshCw :size="15" />
-          立即下载
-        </button>
-        <button
-          v-else-if="dialog.phase === 'downloaded'"
-          class="app-update-button"
-          type="button"
-          @click="emit('close')"
-        >
-          稍后
-        </button>
-        <button
-          v-if="dialog.phase === 'downloaded'"
-          class="app-update-button app-update-primary-button"
-          type="button"
-          @click="emit('install')"
-        >
-          立即重启更新
-        </button>
-        <button
-          v-else-if="dialog.phase === 'installer-opened'"
-          class="app-update-button app-update-primary-button"
-          type="button"
-          disabled
-        >
-          正在重启
-        </button>
-        <button
-          v-else-if="dialog.phase === 'downloading'"
-          class="app-update-button"
-          type="button"
-          disabled
-        >
-          下载中...
-        </button>
-        <button
-          v-else-if="!settledPhases.includes(dialog.phase)"
-          class="app-update-button app-update-primary-button"
-          type="button"
-          @click="emit('close')"
-        >
-          确定
-        </button>
-      </footer>
+    <section v-if="releaseNotes && !isRunning" class="app-update-changelog">
+      <h3 id="app-update-notes-title" class="app-update-notes-title">
+        更新说明
+      </h3>
+      <div
+        class="app-update-notes"
+        role="region"
+        aria-labelledby="app-update-notes-title"
+        tabindex="0"
+      >
+        <MarkdownContent
+          class="app-update-notes-content"
+          :text="releaseNotes"
+        />
+      </div>
     </section>
-  </div>
+
+    <footer v-if="!isRunning" class="app-update-footer">
+      <button
+        v-if="canDefer"
+        class="app-update-button"
+        type="button"
+        @click="emit('close')"
+      >
+        稍后
+      </button>
+      <button
+        v-if="dialog.phase === 'available'"
+        class="app-update-button app-update-primary-button"
+        type="button"
+        @click="emit('download')"
+      >
+        <Download :size="17" aria-hidden="true" />
+        立即下载
+      </button>
+      <button
+        v-else-if="dialog.phase === 'downloaded'"
+        class="app-update-button app-update-primary-button"
+        type="button"
+        @click="emit('install')"
+      >
+        <RotateCw :size="17" aria-hidden="true" />
+        立即重启更新
+      </button>
+      <button
+        v-else
+        class="app-update-button app-update-primary-button"
+        type="button"
+        @click="emit('close')"
+      >
+        确定
+      </button>
+    </footer>
+  </BaseModal>
 </template>
 
 <script setup>
 import { computed } from "vue"
-import { Info, RefreshCw, X } from "lucide-vue-next"
+import {
+  CircleAlert,
+  CircleCheck,
+  CloudDownload,
+  Download,
+  Info,
+  RotateCw,
+  X
+} from "lucide-vue-next"
+import BaseModal from "@/components/BaseModal.vue"
+import MarkdownContent from "@/components/MarkdownContent.vue"
 
 const props = defineProps({
   dialog: {
@@ -130,14 +154,23 @@ const runningPhases = [
   "installing",
   "installer-opened"
 ]
-const settledPhases = [
-  "available",
-  "downloaded",
-  "downloading",
-  "installer-opened"
-]
-
 const isRunning = computed(() => runningPhases.includes(props.dialog.phase))
+const canDefer = computed(() =>
+  ["available", "downloaded"].includes(props.dialog.phase)
+)
+const isSuccessful = computed(() =>
+  ["downloaded", "not-available"].includes(props.dialog.phase)
+)
+
+// 用状态图标区分下载、完成和异常。
+const updateIcon = computed(() => {
+  if (isSuccessful.value) return CircleCheck
+  if (props.dialog.phase === "error") return CircleAlert
+  if (["available", "downloading"].includes(props.dialog.phase))
+    return CloudDownload
+  if (isRunning.value) return RotateCw
+  return Info
+})
 
 const updateTitle = computed(() => {
   const titleMap = {
@@ -150,36 +183,54 @@ const updateTitle = computed(() => {
     "not-available": "当前已是最新版本",
     unconfigured: "缺少更新配置",
     "dev-disabled": "开发模式无法完整检查更新",
-    error: "检查更新失败"
+    error: "更新失败"
   }
 
   return titleMap[props.dialog.phase] || "检查更新"
 })
 
 const updateMessage = computed(() => {
-  return props.dialog.message || "正在准备更新状态。"
+  const { phase, message, version } = props.dialog
+  if (phase === "available") return "下载完成后，可选择何时重启应用。"
+  if (
+    phase === "downloaded" &&
+    (!message || message === `新版本 ${version} 已下载完成。`)
+  ) {
+    return "重启应用后即可使用新版本。"
+  }
+  // 保留准备下载、安装和错误详情，省去与标题或版本标签重复的消息。
+  if (
+    message === `${updateTitle.value}。` ||
+    (phase === "downloading" &&
+      message?.replace(/。$/, "") === `正在下载新版本 ${version}`)
+  ) {
+    return ""
+  }
+  return message
 })
 
-const updateProgressWidth = computed(() => {
-  const percent = Math.min(100, Math.max(0, Number(props.dialog.percent || 0)))
-
-  return `${percent}%`
+const releaseNotes = computed(() => {
+  const notes = (props.dialog.releaseNotes || "").trim()
+  // 发布说明首行包含版本号时，省去与弹窗标题重复的发布标题。
+  const [heading] = notes.split(/\r?\n/, 1)
+  return heading === `## ${props.dialog.version} 变更说明`
+    ? notes.slice(heading.length).trimStart()
+    : notes
 })
 
-const updateProgressText = computed(() => {
-  const percent = Math.min(100, Math.max(0, Number(props.dialog.percent || 0)))
-
-  return `${percent.toFixed(1)}%`
-})
+const updatePercent = computed(() =>
+  Math.min(100, Math.max(0, Number(props.dialog.percent || 0)))
+)
 
 const updateTransferText = computed(() => {
-  if (!props.dialog.total) {
-    return "正在获取下载进度"
+  const { transferred, total } = props.dialog
+  if (!total) {
+    return transferred
+      ? `已下载 ${formatUpdateBytes(transferred)}`
+      : "正在获取下载进度"
   }
 
-  return `${formatUpdateBytes(props.dialog.transferred)} / ${formatUpdateBytes(
-    props.dialog.total
-  )}`
+  return `${formatUpdateBytes(transferred)} / ${formatUpdateBytes(total)}`
 })
 
 function formatUpdateBytes(value) {
@@ -199,137 +250,197 @@ function formatUpdateBytes(value) {
 
 <style scoped lang="less">
 .app-update-modal {
-  position: fixed;
-  inset: 0;
+  --update-edge: clamp(10px, 4vw, 24px);
+  --update-inset: clamp(14px, 4vw, 24px);
   z-index: 82;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
+  padding: var(--update-edge);
 
-  .app-update-overlay {
-    position: absolute;
-    inset: 0;
-    background: rgba(15, 23, 42, 0.28);
-    backdrop-filter: blur(2px);
+  :deep(.base-modal__backdrop) {
+    background: rgba(15, 23, 42, 0.34);
+    backdrop-filter: blur(3px);
   }
 
-  .app-update-panel {
-    position: relative;
-    width: 560px;
-    max-height: calc(100vh - 48px);
-    overflow: auto;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.2);
+  :deep(.base-modal__panel) {
+    width: min(100%, 600px);
+    max-height: calc(100vh - 2 * var(--update-edge));
+    border-radius: 14px;
+    box-shadow: 0 20px 56px rgba(15, 23, 42, 0.24);
   }
 
-  .app-update-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 14px;
-    padding: 18px 18px 12px;
-    border-bottom: 1px solid var(--color-line);
+  :deep(.base-modal__header) {
+    flex-shrink: 0;
+    padding: 0;
+  }
 
-    .app-update-title {
-      display: flex;
-      min-width: 0;
-      flex-direction: column;
-      gap: 5px;
+  :deep(.base-modal__content) {
+    padding: 0;
+  }
 
-      .app-update-eyebrow {
-        color: var(--color-text-soft);
-        font-size: var(--font-size-xs);
-        letter-spacing: 0.12em;
-        line-height: 1;
-        text-transform: uppercase;
+  .app-update-banner {
+    display: grid;
+    width: 100%;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: clamp(8px, 2.5vw, 14px);
+    padding: 20px var(--update-inset);
+    background: linear-gradient(
+      145deg,
+      var(--color-primary-soft),
+      var(--color-panel) 85%
+    );
+
+    .app-update-mark {
+      display: grid;
+      width: clamp(38px, 10vw, 48px);
+      aspect-ratio: 1;
+      place-items: center;
+      border: 1px solid var(--color-info-line);
+      border-radius: 12px;
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+
+      &.is-success {
+        border-color: var(--color-success-line);
+        background: var(--color-success-soft);
+        color: var(--color-success);
       }
 
-      .app-update-heading {
-        margin: 0;
-        color: var(--color-text);
-        font-size: var(--font-size-lg);
-        line-height: 1.25;
+      &.is-error {
+        border-color: var(--color-danger-line);
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+      }
+    }
+
+    .app-update-summary {
+      align-self: center;
+      overflow-wrap: anywhere;
+
+      .app-update-title-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 10px;
+
+        .app-update-heading {
+          margin: 0;
+          color: var(--color-text);
+          font-size: clamp(var(--font-size-lg), 4.5vw, var(--font-size-xl));
+          line-height: 1.3;
+        }
+
+        .app-update-version {
+          max-width: 100%;
+          padding: 2px 8px;
+          border: 1px solid var(--color-info-line);
+          border-radius: 6px;
+          background: var(--color-panel);
+          color: var(--color-primary);
+          font-size: var(--font-size-sm);
+          font-variant-numeric: tabular-nums;
+          line-height: 1.3;
+        }
+      }
+
+      .app-update-message {
+        max-height: min(8em, 24vh);
+        margin: 5px 0 0;
+        overflow: auto;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        line-height: 1.5;
       }
     }
 
     .app-update-icon-button {
-      display: flex;
-      width: 30px;
-      height: 30px;
-      align-items: center;
-      justify-content: center;
-      border: 1px solid var(--color-line);
-      border-radius: 7px;
-      background: var(--color-panel);
+      display: grid;
+      width: 34px;
+      height: 34px;
+      place-items: center;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
       color: var(--color-text-muted);
       cursor: pointer;
 
-      &:hover {
-        border-color: var(--color-line-strong);
-        background: var(--color-panel-soft);
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
+      }
+
+      &:hover:not(:disabled) {
+        border-color: var(--color-line);
+        background: var(--color-panel);
         color: var(--color-text);
       }
 
       &:disabled {
         cursor: default;
-        opacity: 0.55;
+        opacity: 0.5;
       }
     }
   }
 
-  .app-update-body {
+  .app-update-changelog {
     display: flex;
-    gap: 14px;
-    padding: 18px;
+    min-height: 0;
+    flex-direction: column;
+    border-top: 1px solid var(--color-line);
 
-    .app-update-mark {
-      display: flex;
-      width: 44px;
-      height: 44px;
-      flex: 0 0 auto;
-      align-items: center;
-      justify-content: center;
-      border: 1px solid var(--color-info-line);
-      border-radius: 8px;
-      background: var(--color-primary-soft);
-      color: var(--color-primary);
+    .app-update-notes-title {
+      margin: 0;
+      padding: 12px var(--update-inset) 4px;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
     }
 
-    .app-update-copy {
-      display: flex;
-      min-width: 0;
-      flex-direction: column;
-      gap: 8px;
-      padding-top: 2px;
+    .app-update-notes {
+      min-height: 0;
+      max-height: 400px;
+      padding: 8px var(--update-inset) 16px;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
 
-      .app-update-message {
-        color: var(--color-text-muted);
-        font-size: var(--font-size-base);
-        line-height: 1.6;
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: -2px;
+      }
+
+      .app-update-notes-content {
+        color: var(--color-text);
+        font-size: var(--font-size-sm);
+        line-height: 1.65;
+
+        :deep(h3) {
+          margin-bottom: 0.3em;
+          color: var(--color-text);
+        }
+
+        :deep(li) {
+          color: var(--color-text-muted);
+        }
+
+        :deep(li::marker) {
+          color: var(--color-primary);
+        }
       }
     }
   }
 
   .app-update-progress {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin: 0 18px 16px;
-    padding: 12px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
+    display: grid;
+    gap: 10px;
+    padding: 14px var(--update-inset) 20px;
+    border-top: 1px solid var(--color-line);
 
     .app-update-progress-head {
       display: flex;
-      align-items: center;
       justify-content: space-between;
       gap: 12px;
       color: var(--color-text-muted);
       font-size: var(--font-size-sm);
+      font-variant-numeric: tabular-nums;
 
       .app-update-percent {
         color: var(--color-primary);
@@ -340,72 +451,80 @@ function formatUpdateBytes(value) {
       height: 8px;
       overflow: hidden;
       border-radius: 999px;
-      background: var(--color-panel-soft);
+      background: var(--color-primary-soft);
 
       .app-update-progress-bar {
         height: 100%;
         border-radius: inherit;
         background: var(--color-primary-solid);
+
+        &.is-indeterminate {
+          width: 36%;
+          animation: app-update-indeterminate 1.45s ease-in-out infinite;
+
+          @media (prefers-reduced-motion: reduce) {
+            animation: none;
+          }
+        }
       }
     }
-  }
-
-  .app-update-notes {
-    max-height: 160px;
-    margin: 0 18px 16px;
-    overflow: auto;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-    color: var(--color-text);
-    font-family: "JetBrains Mono", "Consolas", monospace;
-    font-size: var(--font-size-sm);
-    line-height: 1.55;
-    padding: 12px;
-    white-space: pre-wrap;
   }
 
   .app-update-footer {
     display: flex;
+    flex-shrink: 0;
+    flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 10px;
-    padding: 0 18px 18px;
+    gap: 8px;
+    padding: 12px var(--update-inset);
+    border-top: 1px solid var(--color-line);
+    background: var(--color-panel-soft);
 
     .app-update-button {
       display: inline-flex;
+      min-width: 84px;
+      min-height: 38px;
       align-items: center;
       justify-content: center;
       gap: 7px;
-      min-width: 88px;
-      height: 34px;
-      border: 1px solid var(--color-line);
-      border-radius: 7px;
+      padding: 7px 14px;
+      border: 1px solid var(--color-line-strong);
+      border-radius: 8px;
       background: var(--color-panel);
-      color: var(--color-primary);
-      font-size: var(--font-size-base);
+      color: var(--color-text);
       cursor: pointer;
+      font: inherit;
+      font-size: var(--font-size-sm);
+
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
+      }
 
       &:hover {
         border-color: var(--color-primary);
-        background: var(--color-panel-soft);
+        color: var(--color-primary);
       }
 
-      &:disabled {
-        cursor: default;
-        opacity: 0.68;
-      }
-    }
-
-    .app-update-primary-button {
-      border-color: var(--color-primary);
-      background: var(--color-primary-solid);
-      color: #ffffff;
-
-      &:hover {
-        border-color: var(--color-primary);
+      &.app-update-primary-button {
+        border-color: var(--color-primary-solid);
         background: var(--color-primary-solid);
+        color: #fff;
+
+        &:hover {
+          filter: brightness(1.1);
+        }
       }
     }
+  }
+}
+
+@keyframes app-update-indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(280%);
   }
 }
 </style>

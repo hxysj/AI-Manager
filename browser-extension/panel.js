@@ -44,6 +44,7 @@ let threads = []
 let threadPage = 0
 let moreThreads = false
 let run
+let backgroundTurn
 let picking = false
 let selected = []
 let draftImages = []
@@ -51,6 +52,8 @@ let addingImages = false
 let reasoningRevision = 0
 let messagePage = 0
 let scopeRevision = 0
+let scopePending = false
+let historyHostname
 let historyRevision = 0
 let renderFrame = 0
 let followMessages = true
@@ -256,6 +259,7 @@ function updateControls() {
   ui.submit.disabled =
     !connected ||
     !current ||
+    scopePending ||
     !ui.model.value ||
     Boolean(run) ||
     refreshingModels ||
@@ -266,7 +270,7 @@ function updateControls() {
   ui.submit.hidden = Boolean(run)
   ui.stop.hidden = !run
   ui["execution-toggle"].disabled = Boolean(run) || savingExecutionMode
-  ui.pick.disabled = !current || Boolean(run)
+  ui.pick.disabled = !current || scopePending || Boolean(run)
   ui["pick-label"].textContent = picking ? "取消选择" : "选择元素"
   ui.pick.setAttribute("aria-pressed", String(picking || selected.length > 0))
   ui["model-toggle"].disabled = ui.provider.disabled
@@ -280,19 +284,24 @@ function updateControls() {
   ui.reasoning.disabled = !connected || ui.reasoning.length < 2 || Boolean(run)
   ui["reasoning-label"].textContent =
     ui.reasoning.selectedOptions[0]?.textContent || "自动"
-  ui.attach.disabled = !current || Boolean(run) || addingImages
-  ui["new-thread"].disabled = !current || !connected || Boolean(run)
-  ui["empty-chat"].hidden = ui.messages.childElementCount > 0
+  ui.attach.disabled = !current || scopePending || Boolean(run) || addingImages
+  ui["new-thread"].disabled =
+    !current || scopePending || !connected || Boolean(run)
+  ui["empty-chat"].hidden =
+    ui.messages.childElementCount > 0 || !ui["background-run"].hidden
 }
 
 async function refreshScope(force = false) {
   const revision = ++scopeRevision
-  const result = await request("scope")
+  scopePending = true
+  updateControls()
+  const result = await request("scope").catch((error) => ({
+    issue: error.message
+  }))
   if (revision !== scopeRevision) return
+  scopePending = false
   const page = result.page
   activeTab = result.tabId
-  if (result.loading || (run && page?.hostname !== run.hostname)) return
-  if (!force && page && page.id === current?.id) return
   const previous = current
   current = page
   if (previous?.id !== page?.id) {
@@ -302,19 +311,27 @@ async function refreshScope(force = false) {
     renderElements()
     renderAttachments()
   }
-  ui["history-domain"].textContent = page?.hostname ?? "当前页不可读取"
+  ui["history-domain"].textContent =
+    page?.hostname ?? (result.loading ? "正在读取当前网页" : "当前页不可读取")
   ui.pick.title = page ? "选择元素" : result.issue || "请切换到普通网站"
   if (!page && result.issue) notify(result.issue)
   else if (page && !previous && ui.notice.textContent !== desktopUnavailable)
     notify()
   updateControls()
-  if (previous?.hostname !== page?.hostname || force) {
-    if (
-      run &&
-      run.hostname === page?.hostname &&
-      run.revision === historyRevision
-    )
+  if (result.loading) return
+  if (historyHostname !== page?.hostname || force) {
+    if (run?.hostname === page?.hostname && run?.revision === historyRevision)
       return
+    // 切换站点时保留正在运行的消息和确认按钮，侧栏可独立读取新站点历史。
+    if (run && run.revision === historyRevision) {
+      backgroundTurn = run
+      ui["background-domain"].textContent = `${run.hostname} 的任务正在运行`
+      ui["background-run"].append(run.question, run.output.closest(".message"))
+      ui["background-run"].hidden = false
+    } else if (!run && backgroundTurn?.hostname === page?.hostname) {
+      clearBackgroundRun()
+    }
+    historyHostname = page?.hostname
     threadId = page ? previousThreads.get(page.hostname) || "" : ""
     historyRevision++
     ui.messages.replaceChildren()
@@ -328,11 +345,28 @@ async function refreshScope(force = false) {
   }
 }
 
+function clearBackgroundRun() {
+  if (!backgroundTurn) return
+  backgroundTurn.question.remove()
+  backgroundTurn.output.closest(".message").remove()
+  ui["background-run"].hidden = true
+  backgroundTurn = undefined
+}
+
 async function loadThreads(loadHistory) {
   const page = current
+  const revision = historyRevision
   if (!page || !connected) return
-  const data = await request("threads")
-  if (current?.hostname !== page.hostname) return
+  const data = await request("threads").catch((error) => {
+    if (revision === historyRevision && current?.hostname === page.hostname)
+      throw error
+  })
+  if (
+    !data ||
+    revision !== historyRevision ||
+    current?.hostname !== page.hostname
+  )
+    return
   threads = data.threads || []
   threadPage = 0
   moreThreads = data.hasMore
@@ -340,7 +374,7 @@ async function loadThreads(loadHistory) {
     threadId = threads[0]?.id || ""
   renderHistory()
   updateControls()
-  if (loadHistory && !run) await openThread(threadId)
+  if (loadHistory && run?.hostname !== page.hostname) await openThread(threadId)
 }
 
 function addMessage(
@@ -1634,6 +1668,7 @@ ui.compose.onsubmit = async (event) => {
   event.preventDefault()
   const message = ui.prompt.value.trim()
   if (ui.submit.disabled) return
+  const bindingId = current.id
   const previousTarget = ui.provider.value
   const previousModel = ui.model.value
   try {
@@ -1643,6 +1678,10 @@ ui.compose.onsubmit = async (event) => {
     return
   }
   if (ui.submit.disabled) return
+  if (current.id !== bindingId) {
+    notify("当前网页已切换，请确认后重新发送")
+    return
+  }
   if (
     ui.provider.value !== previousTarget ||
     ui.model.value !== previousModel
@@ -1678,6 +1717,7 @@ ui.compose.onsubmit = async (event) => {
     output: null,
     question: null
   }
+  clearBackgroundRun()
   run = turn
   showExecutionMenu(false)
   notify()
@@ -1728,7 +1768,7 @@ ui.compose.onsubmit = async (event) => {
   } catch (error) {
     finishReply(turn, "error")
     messageFailure(turn.output, error.message)
-    notify(error.message)
+    if (turn.revision === historyRevision) notify(error.message)
     if (turn.revision === historyRevision && !ui.prompt.value)
       ui.prompt.value = message
     renderSkillTags()
@@ -1737,7 +1777,13 @@ ui.compose.onsubmit = async (event) => {
     ui.progress.textContent = ""
     updateControls()
     scrollToBottom()
-    if (
+    if (backgroundTurn === turn) {
+      ui["background-domain"].textContent = `${turn.hostname} 的执行记录`
+      if (current?.hostname === turn.hostname) {
+        clearBackgroundRun()
+        void loadThreads(true).catch((error) => notify(error.message))
+      }
+    } else if (
       current?.hostname === turn.hostname &&
       turn.revision === historyRevision
     )
@@ -1746,7 +1792,8 @@ ui.compose.onsubmit = async (event) => {
   }
 }
 chrome.tabs.onActivated.addListener((info) => {
-  if (info.windowId === windowId)
-    void refreshScope().catch((error) => notify(error.message))
+  if (info.windowId !== windowId) return
+  activeTab = info.tabId
+  void refreshScope().catch((error) => notify(error.message))
 })
 connect()

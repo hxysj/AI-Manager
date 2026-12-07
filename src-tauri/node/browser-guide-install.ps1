@@ -9,6 +9,13 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 try {
+    # 目录选择器使用普通盘符路径或 UNC 路径。
+    if ($Directory.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        $Directory = '\\' + $Directory.Substring(8)
+    } elseif ($Directory -match '^\\\\\?\\[A-Za-z]:\\') {
+        $Directory = $Directory.Substring(4)
+    }
+
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
     Add-Type -TypeDefinition @'
 using System;

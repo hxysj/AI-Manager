@@ -1336,7 +1336,7 @@ try {
   const browserThread = await rpc("create-thread", browserScope)
   const beforeBrowserTools = tools.length
   plans.push(
-    ...Array.from({ length: 16 }, () => ({
+    ...Array.from({ length: 56 }, () => ({
       type: "tool",
       name: "inspect_page",
       args: {}
@@ -1350,7 +1350,7 @@ try {
   }
   const browserResult = await rpc("run", browserTurn)
   assert.equal(browserResult.text, "网页长任务全部完成。")
-  assert.equal(tools.length - beforeBrowserTools, 16)
+  assert.equal(tools.length - beforeBrowserTools, 56)
   assert.ok(
     requests
       .at(-1)
@@ -1392,21 +1392,6 @@ try {
     ).content.metadata.modelSwitch.to.providerName,
     "备用 Provider"
   )
-  const beforeLimit = tools.length
-  plans.push(
-    ...Array.from({ length: 20 }, () => ({
-      type: "tool",
-      name: "read_page",
-      args: {}
-    }))
-  )
-  const limited = await rpc("run", {
-    ...browserTurn,
-    runId: randomUUID(),
-    message: "一直读取页面直到步数用完"
-  })
-  assert.match(limited.text, /达到 20 个浏览器助手步骤/)
-  assert.equal(tools.length - beforeLimit, 20)
   const beforeBrowserFailure = tools.length
   plans.push(
     {

@@ -144,7 +144,18 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url) void closeDebuggerAfterNavigation(tabId, change.url)
   if (change.status === "loading") {
-    void revoke(tabId)
+    // 同地址刷新也会换文档，串行撤销旧绑定后才允许绑定新页面。
+    const pending = bindingTasks.get(tabId)
+    const result = Promise.resolve(pending?.result)
+      .catch(() => {})
+      .then(() => revoke(tabId))
+      .finally(() => {
+        if (bindingTasks.get(tabId)?.result === result)
+          bindingTasks.delete(tabId)
+      })
+    bindingTasks.set(tabId, { result })
+    void result.catch(console.warn)
+    broadcast({ type: "scope", tabId })
   } else if (change.status === "complete" || change.url) {
     broadcast({ type: "scope", tabId })
   }

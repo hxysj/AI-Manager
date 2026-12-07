@@ -58,140 +58,85 @@
       </div>
     </header>
 
-    <section class="usage-view__filters">
-      <label class="usage-view__field">
-        <span>时间范围</span>
-        <el-date-picker
-          ref="dateTimeRangePickerRef"
-          v-model="dateTimeRange"
-          type="datetimerange"
-          :shortcuts="dateTimeShortcuts"
-          :default-time="defaultDateTimeRange"
-          :show-confirm="false"
-          clearable
-          end-placeholder="结束时间"
-          range-separator="至"
-          start-placeholder="开始时间"
-          @calendar-change="handleDateTimeRangeCalendarChange"
-        />
-      </label>
-      <label class="usage-view__field">
-        <span>应用</span>
-        <select v-model="appType" @change="resetScopedFilters">
-          <option value="all">全部</option>
-          <option v-for="item in appOptions" :key="item" :value="item">
-            {{ formatAppName(item) }}
-          </option>
-        </select>
-      </label>
-      <label class="usage-view__field">
-        <span>Provider</span>
-        <select v-model="providerId">
-          <option value="all">全部</option>
-          <option
-            v-for="item in providerOptions"
-            :key="item.providerId"
-            :value="item.providerId"
-          >
-            {{ item.providerName }}
-          </option>
-        </select>
-      </label>
-      <label class="usage-view__field">
-        <span>请求来源</span>
-        <select v-model="requestSource">
-          <option value="all">全部</option>
-          <option
-            v-for="item in requestSourceOptions"
-            :key="item"
-            :value="item"
-          >
-            {{ formatRequestSourceOption(item) }}
-          </option>
-        </select>
-      </label>
-      <label class="usage-view__field">
-        <span>模型</span>
-        <select v-model="model">
-          <option value="all">全部</option>
-          <option v-for="item in modelOptions" :key="item" :value="item">
-            {{ item }}
-          </option>
-        </select>
-      </label>
-    </section>
-
-    <section class="usage-view__metrics">
-      <article
-        class="usage-view__metric"
-        :title="summaryCoverage('actualTokens')"
-      >
-        <span class="usage-metric-label">真实消耗 Tokens</span>
-        <span
-          class="usage-metric-value"
-          data-emphasis
-          :title="formatTokenCount(summary.actualTokens)"
-        >
-          <TokenCount :value="summary.actualTokens" />
-        </span>
-        <small class="usage-metric-note"
-          >新增输入 <TokenCount :value="summary.inputTokens"
-        /></small>
-      </article>
-      <article
-        class="usage-view__metric"
-        :title="summaryCoverage('outputTokens')"
-      >
-        <span class="usage-metric-label">输出 Tokens</span>
-        <span
-          class="usage-metric-value"
-          data-emphasis
-          :title="formatTokenCount(summary.outputTokens)"
-        >
-          <TokenCount :value="summary.outputTokens" />
-        </span>
-        <small class="usage-metric-note"
-          >请求 {{ formatNumber(summary.requestCount) }} 次</small
-        >
-      </article>
-      <article
-        class="usage-view__metric"
-        :title="summaryCoverage('cacheReadTokens')"
-      >
-        <span class="usage-metric-label">缓存读取</span>
-        <span
-          class="usage-metric-value"
-          data-emphasis
-          :title="formatTokenCount(summary.cacheReadTokens)"
-        >
-          <TokenCount :value="summary.cacheReadTokens" />
-        </span>
-        <small
-          class="usage-metric-note"
-          :title="summaryCoverage('cacheHitRate')"
-        >
-          {{
-            summary.unknownFields?.cacheHitRate && summary.cacheHitRate !== null
-              ? "已知命中率"
-              : "命中率"
-          }}
-          {{ formatPercent(summary.cacheHitRate) }}
-        </small>
-      </article>
-      <article
-        class="usage-view__metric"
-        :title="summaryCoverage('totalCostUsd')"
-      >
-        <span class="usage-metric-label">费用估算</span>
-        <span class="usage-metric-value" data-emphasis>{{
-          formatCost(summary.totalCostUsd)
-        }}</span>
-        <small class="usage-metric-note"
-          >{{ displayCurrencyLabel }} · 汇率
-          {{ formatExchangeRate(exchangeRate) }}</small
-        >
-      </article>
-    </section>
+    <UsageOverview
+      v-if="!isReportExportWindow"
+      :summary="summary"
+      :dashboard="stats.dashboard"
+      :providers="providerStats"
+      :models="modelStats"
+      :period="overviewPeriod"
+      :active-filter-count="activeOverviewFilterCount"
+      :format-app-name="formatAppName"
+      :format-cost="formatCost"
+      :summary-coverage="summaryCoverage"
+      @period-change="dateTimeRange = createPresetDateTimeRange($event)"
+      @open-pricing="openPricingDialog"
+    >
+      <template #filters>
+        <section class="usage-view__filters" aria-label="用量筛选">
+          <label class="usage-view__field usage-filter-range">
+            <span>时间范围</span>
+            <el-date-picker
+              ref="dateTimeRangePickerRef"
+              v-model="dateTimeRange"
+              type="datetimerange"
+              :shortcuts="dateTimeShortcuts"
+              :default-time="defaultDateTimeRange"
+              :show-confirm="false"
+              clearable
+              end-placeholder="结束时间"
+              range-separator="至"
+              start-placeholder="开始时间"
+              @calendar-change="handleDateTimeRangeCalendarChange"
+            />
+          </label>
+          <label class="usage-view__field">
+            <span>应用</span>
+            <select v-model="appType" @change="resetScopedFilters">
+              <option value="all">全部</option>
+              <option v-for="item in appOptions" :key="item" :value="item">
+                {{ formatAppName(item) }}
+              </option>
+            </select>
+          </label>
+          <label class="usage-view__field">
+            <span>Provider</span>
+            <select v-model="providerId">
+              <option value="all">全部</option>
+              <option
+                v-for="item in providerOptions"
+                :key="item.providerId"
+                :value="item.providerId"
+              >
+                {{ item.providerName }}
+              </option>
+            </select>
+          </label>
+          <label class="usage-view__field">
+            <span>请求来源</span>
+            <select v-model="requestSource">
+              <option value="all">全部</option>
+              <option
+                v-for="item in requestSourceOptions"
+                :key="item"
+                :value="item"
+              >
+                {{ formatRequestSourceOption(item) }}
+              </option>
+            </select>
+          </label>
+          <label class="usage-view__field">
+            <span>模型</span>
+            <select v-model="model">
+              <option value="all">全部</option>
+              <option v-for="item in modelOptions" :key="item" :value="item">
+                {{ item }}
+              </option>
+            </select>
+          </label>
+        </section>
+      </template>
+    </UsageOverview>
 
     <section class="usage-view__chart-grid">
       <section class="usage-view__trend">
@@ -263,75 +208,6 @@
             {{ usagePieEmptyText }}
           </div>
         </div>
-      </section>
-    </section>
-
-    <section class="usage-view__grid">
-      <section class="usage-view__panel">
-        <div class="usage-view__section-header">
-          <div>
-            <h2>Provider 统计</h2>
-            <span>{{ providerStats.length }} 个来源</span>
-          </div>
-          <Network :size="18" />
-        </div>
-        <div v-if="providerStats.length" class="usage-view__stat-list">
-          <article
-            v-for="item in providerStats"
-            :key="item.providerId"
-            class="usage-view__stat-card"
-          >
-            <div>
-              <span data-emphasis>{{ item.providerName }}</span>
-              <span>{{ item.providerType || "未识别类型" }}</span>
-            </div>
-            <div>
-              <span data-emphasis
-                ><TokenCount :value="item.actualTokens"
-              /></span>
-              <span
-                >{{ formatNumber(item.requestCount) }} 次 ·
-                {{ formatCost(item.totalCostUsd) }}</span
-              >
-            </div>
-          </article>
-        </div>
-        <div v-else class="usage-view__empty">暂无 Provider 统计。</div>
-      </section>
-
-      <section class="usage-view__panel">
-        <div class="usage-view__section-header">
-          <div>
-            <h2>模型统计</h2>
-            <span>{{ modelStats.length }} 个模型</span>
-          </div>
-          <Layers :size="18" />
-        </div>
-        <div v-if="modelStats.length" class="usage-view__stat-list">
-          <article
-            v-for="item in modelStats"
-            :key="`${item.appType}-${item.model}`"
-            class="usage-view__stat-card"
-          >
-            <div>
-              <span data-emphasis>{{ item.model }}</span>
-              <span
-                >{{ formatAppName(item.appType) }} ·
-                {{ item.providerName }}</span
-              >
-            </div>
-            <div>
-              <span data-emphasis
-                ><TokenCount :value="item.actualTokens"
-              /></span>
-              <span
-                >缓存 <TokenCount :value="item.cacheReadTokens" /> ·
-                {{ formatCost(item.totalCostUsd) }}</span
-              >
-            </div>
-          </article>
-        </div>
-        <div v-else class="usage-view__empty">暂无模型统计。</div>
       </section>
     </section>
 
@@ -786,8 +662,6 @@ import {
   ChevronRight,
   Database,
   Download,
-  Layers,
-  Network,
   Pencil,
   Plus,
   RefreshCw,
@@ -802,6 +676,7 @@ import TokenCount from "@/components/TokenCount.vue"
 import { formatTokenCount, formatTokenCountParts } from "@/utils/formatters"
 import { createMessage } from "@/utils/message"
 import { getFontSize } from "@/utils/typography"
+import UsageOverview from "./UsageOverview.vue"
 
 echarts.use([
   BarChart,
@@ -833,7 +708,7 @@ const reportExporting = ref(false)
 const pricingSaving = ref(false)
 const pageLoading = computed(() => pending.value && !isReportExportWindow)
 const stats = ref(props.usage || {})
-const rangeType = ref(usageSearchParams.get("rangeType") || "today")
+const rangeType = ref(usageSearchParams.get("rangeType") || "week")
 const dateTimeRangePickerRef = ref(null)
 const dateTimeRange = ref(createInitialDateTimeRange())
 const appType = ref(usageSearchParams.get("appType") || "all")
@@ -943,6 +818,24 @@ const displayCurrencyLabel = computed(() =>
 const providerStats = computed(() => stats.value.providerStats || [])
 const modelStats = computed(() => stats.value.modelStats || [])
 const trendStats = computed(() => stats.value.trends || [])
+// 周期已显示在标题旁，筛选按钮只统计其他已选维度。
+const activeOverviewFilterCount = computed(
+  () =>
+    [appType.value, providerId.value, requestSource.value, model.value].filter(
+      (value) => value !== "all"
+    ).length
+)
+// 周期下拉和日期筛选共用一个范围，自定义日期在下拉中单独显示。
+const overviewPeriod = computed(() => {
+  const [start, end] = dateTimeRange.value || []
+  if (!start || !end) return "all"
+  return (
+    ["today", "week", "30d"].find((period) => {
+      const [first, last] = createPresetDateTimeRange(period)
+      return +start === +first && Math.abs(end - last) < 1000
+    }) || "custom"
+  )
+})
 const tokenTrendTabs = [
   { id: "model", label: "模型" },
   { id: "provider", label: "Provider" }
@@ -1268,15 +1161,10 @@ function createPresetDateTimeRange(type) {
   // 预设范围持续包含当天后续同步的日志。
   end.setHours(23, 59, 59, 999)
 
-  if (type === "today") {
-    start.setHours(0, 0, 0, 0)
-  } else {
-    if (type === "week" || type === "7d") {
-      start.setDate(start.getDate() - 7)
-    } else {
-      start.setMonth(start.getMonth() - 1)
-    }
-  }
+  if (type === "week" || type === "7d") start.setDate(start.getDate() - 6)
+  else if (type === "30d") start.setDate(start.getDate() - 29)
+  else if (type !== "today") start.setMonth(start.getMonth() - 1)
+  start.setHours(0, 0, 0, 0)
 
   return [start, end]
 }
@@ -1315,6 +1203,7 @@ function createFilterPayload(options = {}) {
     logPage: options.logPage || logPage.value,
     logPageSize: options.logPageSize || logPageSize.value,
     includeAllLogs: options.includeAllLogs === true,
+    includeDashboard: !isReportExportWindow && !options.includeAllLogs,
     startAt: start ? start.getTime() : 0,
     endAt: end ? end.getTime() : 0
   }
@@ -2769,7 +2658,7 @@ function resizeCharts() {
   providerPie?.resize()
 }
 
-// 保留现有统计卡片，通过提示说明缺失用量，避免把已知小计误认为完整总量。
+// 统计提示区分完整总量与仅包含已知请求的小计。
 function summaryCoverage(field) {
   const count = summary.value.unknownFields?.[field] || 0
   if (field === "cacheHitRate" && count) {
@@ -2992,16 +2881,6 @@ function formatSessionLabel(item) {
   display: none;
 }
 
-:global(body.usage-report-exporting .usage-view__grid .usage-view__panel) {
-  overflow: visible;
-}
-
-:global(body.usage-report-exporting .usage-view__stat-list) {
-  max-height: none;
-  overflow: visible;
-  padding-right: 0;
-}
-
 .usage-view {
   .usage-desktop-note {
     max-width: 45rem;
@@ -3151,15 +3030,21 @@ function formatSessionLabel(item) {
 
   &__filters {
     display: grid;
-    grid-template-columns: minmax(390px, 1.65fr) repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: flex-end;
-    flex: none;
-    gap: 10px;
-    padding: 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-    box-shadow: 0 10px 28px rgba(34, 56, 83, 0.05);
+    gap: 8px;
+    padding: 10px 0 12px;
+    border-bottom: 1px solid var(--color-line);
+
+    .usage-filter-range {
+      grid-column: 1 / -1;
+    }
+
+    .usage-view__field select {
+      height: 30px;
+      padding: 0 5px;
+      font-size: var(--font-size-xs);
+    }
   }
 
   &__field {
@@ -3211,45 +3096,11 @@ function formatSessionLabel(item) {
     font-size: var(--font-size-sm);
   }
 
-  &__metrics {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    flex: none;
-    gap: 12px;
-  }
-
-  &__metric,
   &__panel,
   &__trend {
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
-  }
-
-  &__metric {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 7px;
-    padding: 14px;
-
-    .usage-metric-label,
-    .usage-metric-note {
-      overflow: hidden;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-sm);
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .usage-metric-value {
-      overflow: hidden;
-      font-size: var(--font-size-xl);
-      font-variant-numeric: tabular-nums;
-      line-height: 1.1;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
   }
 
   &__trend {
@@ -3357,14 +3208,6 @@ function formatSessionLabel(item) {
     color: #ffffff;
   }
 
-  &__grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    min-height: 0;
-    flex: none;
-    gap: 12px;
-  }
-
   &__panel {
     display: flex;
     min-height: 0;
@@ -3372,54 +3215,6 @@ function formatSessionLabel(item) {
     gap: 12px;
     overflow: hidden;
     padding: 14px;
-  }
-
-  &__stat-list {
-    display: flex;
-    min-height: 0;
-    max-height: 320px;
-    flex-direction: column;
-    gap: 8px;
-    overflow: auto;
-    padding-right: 4px;
-  }
-
-  &__stat-card {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 150px;
-    gap: 12px;
-    padding: 10px 12px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-  }
-
-  &__stat-card div {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__stat-card div:last-child {
-    align-items: flex-end;
-  }
-
-  &__stat-card [data-emphasis],
-  &__stat-card span:not([data-emphasis]) {
-    overflow: hidden;
-    max-width: 100%;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  &__stat-card [data-emphasis] {
-    font-size: var(--font-size-base);
-  }
-
-  &__stat-card span:not([data-emphasis]) {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
   }
 
   &__logs {

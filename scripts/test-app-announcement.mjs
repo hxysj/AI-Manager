@@ -122,7 +122,9 @@ function loadComponent(filename) {
           ? loadComponent("src/components/BaseModal.vue")
           : name.endsWith("/AppUpdateModal.vue")
             ? loadComponent("src/components/AppUpdateModal.vue")
-            : placeholder
+            : name.endsWith("/MarkdownContent.vue")
+              ? loadComponent("src/components/MarkdownContent.vue")
+              : placeholder
       }
     return require(name)
   }
@@ -357,11 +359,15 @@ updateStatus({
   phase: "available",
   version: "9.0.0",
   manual: false,
-  releaseNotes: "新版本说明"
+  releaseNotes: "## 9.0.0 变更说明\n\n### 界面优化\n\n- 更新布局"
 })
 await tick()
 assert.equal(findUpdate("app-update-modal").length, 1)
-assert.equal(findUpdate("app-update-notes")[0].text, "新版本说明")
+assert.equal(findUpdate("app-update-version")[0].text.trim(), "v9.0.0")
+assert.equal(
+  findUpdate("app-update-notes-content")[0].props.innerHTML.trim(),
+  "<h3>界面优化</h3>\n<ul>\n<li>更新布局</li>\n</ul>"
+)
 assert.equal(find("app-announcement-modal").length, 0)
 assert.equal(read, false)
 assert.equal(calls.includes("checkForUpdates"), false)
@@ -382,10 +388,39 @@ await tick()
 assert.equal(calls.includes("downloadUpdate"), true)
 assert.equal(mountedState.updateDialog.phase, "downloaded")
 assert.equal(
-  findUpdate("app-update-primary-button")[0].text.trim(),
+  findUpdate("app-update-primary-button")[0]
+    .children.filter((node) => node.type === "#text")
+    .map((node) => node.text)
+    .join("")
+    .trim(),
   "立即重启更新"
 )
 await mountedState.closeUpdateDialog()
+
+// 未获取文件大小时不显示 0%，获取后再显示进度和已下载大小。
+updateStatus({ phase: "downloading", manual: true, transferred: 1024 })
+await tick()
+assert.equal(
+  findUpdate("app-update-progress-track")[0].props["aria-valuenow"],
+  undefined
+)
+assert.equal(findUpdate("is-indeterminate").length, 1)
+assert.equal(findUpdate("app-update-icon-button")[0].props.disabled, true)
+assert.equal(findUpdate("app-update-footer").length, 0)
+updateStatus({
+  phase: "downloading",
+  manual: true,
+  transferred: 1024,
+  total: 2048,
+  percent: 50
+})
+await tick()
+assert.equal(
+  findUpdate("app-update-progress-track")[0].props["aria-valuenow"],
+  50
+)
+assert.equal(findUpdate("app-update-percent")[0].text.trim(), "50.0%")
+assert.equal(findUpdate("is-indeterminate").length, 0)
 
 // 手动检查仍能重新查看已暂缓的版本，并明确显示当前已是最新版本的结果。
 updateResponse = { phase: "available", version: "9.0.0", manual: true }
