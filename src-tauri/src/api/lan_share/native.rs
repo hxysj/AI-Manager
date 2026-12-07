@@ -2,7 +2,7 @@ use super::*;
 use futures_util::FutureExt;
 use http_body_util::Limited;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, time::Duration};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const DISCOVERY_PROTOCOL: &str = "monkey-thief-device-drop-v2";
@@ -61,9 +61,6 @@ pub(super) struct Config {
     pub(super) transfer_configured: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_preference: Option<InputPreference>,
-    // 沿用旧版映射格式，接收授权只检查设备 ID。
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    input_receivers: BTreeMap<String, bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_layout: Option<InputLayout>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,7 +117,6 @@ impl Default for Config {
             transfer: transfer::Settings::default(),
             transfer_configured: true,
             input_preference: None,
-            input_receivers: BTreeMap::new(),
             input_layout: None,
             input_port: None,
         }
@@ -255,7 +251,6 @@ impl NativeRuntime {
             }
         }
         config.peers.retain(|trusted| trusted.peer.id != device_id);
-        config.input_receivers.remove(device_id);
         if config.input_preference.as_ref().is_some_and(|item| item.peer_id == device_id) {
             config.input_preference = None;
         }
@@ -805,11 +800,7 @@ async fn remember(
     }
     let mut runtime = registry.inner.lock().await;
     let mut config = runtime.native.config.clone();
-    // 发起方和接收方都在配对成功后保存接收授权。
     if registry.input_only && trusted.secure {
-        config
-            .input_receivers
-            .insert(trusted.peer.id.clone(), true);
         if let Some(layout) = &mut config.input_layout {
             if !layout.slots.contains(&trusted.peer.id) {
                 if let Some(slot) = layout.slots.iter_mut().find(|slot| slot.is_empty()) {
@@ -2356,7 +2347,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn input_share_requires_paired_consent_and_preserves_frame_order() {
+    fn input_share_accepts_paired_devices_and_preserves_frame_order() {
         tauri::async_runtime::block_on(async {
             let registry = LanShareServerRegistry::for_input_share();
             let paths = crate::core::paths::resolve_app_paths(&std::env::temp_dir().join(create_id()));
@@ -2402,8 +2393,11 @@ mod tests {
                     decoded_test_response(response, auth, &packet).await
                 }
             };
-            assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
-            // 本机已有配对和控制端偏好时，也要为新配对的对端保存独立接收权限。
+            assert!(input_share::remote(
+                &registry, &paths, &existing_peer, "input-open", open(), Bytes::new(),
+            ).await.is_err());
+            assert_eq!(invoke("input-open", open()).await.0, StatusCode::OK);
+            assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
             remember(
                 &registry,
                 &paths,
@@ -2441,7 +2435,7 @@ mod tests {
                 let mut saved: Value = serde_json::from_slice(&bytes).unwrap();
                 // 旧版关闭剪贴板的设置仍可读取，新连接按统一规则协商。
                 saved["input_preference"]["clipboard"] = json!(false);
-                saved["input_receivers"][&peer.id] = json!(false);
+                saved["input_receivers"] = json!({(peer.id.clone()): false});
                 runtime.native.config = serde_json::from_value(saved).unwrap();
                 let preference = runtime.native.config.input_preference.as_ref().unwrap();
                 assert_eq!(preference.peer_id, existing_peer.id);
@@ -2532,7 +2526,6 @@ mod tests {
             let status = input_share::action(&registry, &paths, json!({"action":"status"})).await.unwrap();
             assert_eq!(status["edge"], "bottom");
             assert_eq!(status["sharedLayout"], topology);
-            assert_eq!(status["receiverPeerIds"], json!([existing_peer.id, peer.id]));
             // 验证图片帧通过加密入口。非活动连接不接触系统剪贴板。
             let mut png = Vec::new();
             image::ImageEncoder::write_image(
@@ -2595,6 +2588,9 @@ mod tests {
                 secret: auth.secret.clone(),
                 pairing_id: String::new(),
             };
+            let closing_registry = registry.clone();
+            let closing_paths = paths.clone();
+            let closing_peer = peer.clone();
             let leave_host = tauri::async_runtime::spawn(async move {
                 let (stream, _) = leave_listener.accept().await.unwrap();
                 hyper::server::conn::http1::Builder::new()
@@ -2603,6 +2599,9 @@ mod tests {
                         hyper_util::rt::TokioIo::new(stream),
                         hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
                             let auth = leave_auth.clone();
+                            let registry = closing_registry.clone();
+                            let paths = closing_paths.clone();
+                            let peer = closing_peer.clone();
                             async move {
                                 let ciphertext = request.into_body().collect().await.unwrap().to_bytes();
                                 let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&ciphertext[..12]);
@@ -2611,6 +2610,12 @@ mod tests {
                                 ).unwrap();
                                 assert_eq!(metadata["operation"], "input-close");
                                 assert_eq!(metadata["payload"]["id"], json!(legacy_id));
+                                // 主设备确认前，接收端仍确认在途帧，但不再处理其内容。
+                                let response = input_share::remote(
+                                    &registry, &paths, &peer, "input-frame",
+                                    json!({"id":legacy_id}), Bytes::new(),
+                                ).await.unwrap();
+                                assert_eq!(response, json!({}));
                                 let response = transport::encrypt(
                                     &auth.secret,
                                     &format!("{}|response|{nonce}", auth.aad()),
@@ -2630,7 +2635,22 @@ mod tests {
                 .await
                 .unwrap();
             leave_host.await.unwrap();
-            assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                invoke(
+                    "input-frame",
+                    json!({"id":legacy_id,"sequence":1,"events":[]}),
+                ).await.0,
+                StatusCode::BAD_REQUEST
+            );
+            let reopened_id = uuid::Uuid::new_v4();
+            assert_eq!(
+                invoke("input-open", json!({"id":reopened_id,"edge":"right"})).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(
+                invoke("input-close", json!({"id":reopened_id})).await.0,
+                StatusCode::OK
+            );
             // 分组连接只读取布局，离线时也能保存自动连接。
             registry.inner.lock().await.native.nearby.remove(&peer.id);
             input_share::action(
@@ -2648,7 +2668,7 @@ mod tests {
             input_share::action(
                 &registry,
                 &paths,
-                json!({"action":"revoke-receiver","peerId":existing_peer.id}),
+                json!({"action":"unpair","peerId":existing_peer.id}),
             )
             .await
             .unwrap();
@@ -2663,9 +2683,8 @@ mod tests {
             ).unwrap();
             assert!(saved.input_preference.is_some_and(|pref| pref.role == InputRole::Source));
             let mut runtime = registry.inner.lock().await;
-            assert!(!runtime.native.config.input_receivers.contains_key(&existing_peer.id));
-            assert!(runtime.native.authenticate(&existing_peer.id).is_some());
-            assert!(!runtime.native.config.input_receivers.contains_key(&peer.id));
+            assert!(runtime.native.authenticate(&existing_peer.id).is_none());
+            assert!(runtime.native.authenticate(&peer.id).is_some());
             assert!(runtime.native.config.input_preference.is_some());
             runtime.native.stop();
             runtime.handle.take().unwrap().abort();

@@ -383,11 +383,6 @@ let refreshing = false
 let pairingRevision = 0
 let closed = false
 
-const receiverAuthorized = computed(() =>
-  pairedPeers.value.some((peer) =>
-    status.value?.receiverPeerIds?.includes(peer.id)
-  )
-)
 const pairedPeers = computed(
   () => status.value?.peers?.filter((peer) => peer.paired) || []
 )
@@ -397,14 +392,12 @@ const deviceMenuItems = computed(() => {
   const items = []
   if (!status.value.sharedLayout && layout.value.slots.includes(id))
     items.push({ action: "remove-layout", label: "移出布局" })
-  if (status.value.receiverPeerIds?.includes(id))
-    items.push({ action: "revoke-receiver", label: "撤销接收权限" })
-  else if (
-    !status.value.peerId &&
-    !status.value.hosting &&
-    status.value.automatic?.role !== "source"
+  // 主设备可以重新连接仍在布局中的成员，无需重启整个共享。
+  if (
+    status.value.departedPeerIds?.includes(id) &&
+    layout.value.slots.includes(id)
   )
-    items.push({ action: "allow", label: "允许控制" })
+    items.push({ action: "reconnect", label: "重新连接" })
   items.push({ action: "unpair", label: "解除配对" })
   return items
 })
@@ -494,7 +487,6 @@ const stateText = computed(() => {
     return "自动连接已暂停"
   if (state.mode === "connecting" || state.automatic?.role === "source")
     return "正在连接对端"
-  if (receiverAuthorized.value) return "已授权 · 等待对端连接"
   return "等待连接"
 })
 const stateDetail = computed(() => {

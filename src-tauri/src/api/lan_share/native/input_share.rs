@@ -414,6 +414,12 @@ mod layout_tests {
                 assert!(runtime.native.config.input_preference.is_some());
                 assert!(!capture.cancel.is_cancelled());
             }
+            let status = action(&registry, &paths, json!({"action":"status"})).await.unwrap();
+            assert_eq!(status["departedPeerIds"], json!([first.id]));
+            action(&registry, &paths, json!({"action":"reconnect","peerId":first.id})).await.unwrap();
+            let status = action(&registry, &paths, json!({"action":"status"})).await.unwrap();
+            assert_eq!(status["departedPeerIds"], json!([]));
+            assert_eq!(status["connectedPeerIds"], json!([second.id]));
             remote(&registry, &paths, &second, "input-close", json!({"id":second_id}), Bytes::new()).await.unwrap();
             let mut runtime = registry.inner.lock().await;
             assert!(runtime.native.input_share.outbound.is_none());
@@ -676,6 +682,7 @@ struct Inbound {
     sequence: u64,
     touched: Instant,
     active: bool,
+    closing: bool,
     held: HeldInput,
     topology: Option<Topology>,
 }
@@ -705,6 +712,7 @@ impl Sessions {
                 "mode": if session.capture.active() { "controlling" } else if session.capture.started() && session.links.values().any(|(_, ready)| *ready) { "ready" } else { "connecting" },
                 "peerId": session.capture.target(),
                 "connectedPeerIds": session.links.iter().filter_map(|(peer, (_, ready))| ready.then_some(peer)).collect::<Vec<_>>(),
+                "departedPeerIds": session.departed,
                 "hosting": true,
                 "edge": session.capture.edge(),
                 "error": self.error
@@ -734,10 +742,7 @@ pub(super) async fn action(
 ) -> Result<Value, ManagerError> {
     let method = super::string_value(payload.get("action"));
     let peer_id = super::string_value(payload.get("peerId"));
-    let _storage = if matches!(
-        method.as_str(),
-        "stop" | "allow" | "start" | "save-layout" | "unpair" | "revoke-receiver"
-    ) {
+    let _storage = if matches!(method.as_str(), "stop" | "start" | "save-layout" | "unpair") {
         Some(registry.storage.lock().await)
     } else {
         None
@@ -750,18 +755,8 @@ pub(super) async fn action(
             let address = (!runtime.lan_ip.is_empty())
                 .then(|| format!("{}:{}", runtime.lan_ip, runtime.port));
             let native = runtime.native.snapshot();
-            let preference = runtime.native.config.input_preference.clone();
             let layout = runtime.native.config.input_layout.clone();
-            let mut receivers: Vec<_> =
-                runtime.native.config.input_receivers.keys().cloned().collect();
             let sessions = &runtime.native.input_share;
-            if let Some(pref) = preference.as_ref().filter(|pref| {
-                pref.role == InputRole::Receiver
-                    && !sessions.paused
-                    && !receivers.contains(&pref.peer_id)
-            }) {
-                receivers.push(pref.peer_id.clone());
-            }
             let mut snapshot = sessions.snapshot();
             snapshot["supported"] = json!(true);
             snapshot["running"] = json!(online);
@@ -770,8 +765,8 @@ pub(super) async fn action(
             snapshot["address"] = json!(address);
             snapshot["pairingRequests"] = native["pairingRequests"].clone();
             snapshot["pairingError"] = native["error"].clone();
-            snapshot["automatic"] = json!(preference);
-            snapshot["receiverPeerIds"] = json!(receivers);
+            snapshot["automatic"] = json!(runtime.native.config.input_preference.as_ref()
+                .filter(|pref| pref.role == InputRole::Source));
             snapshot["layout"] = json!(layout);
             snapshot["paused"] = json!(sessions.paused);
             snapshot["peers"] = json!(native["peers"]
@@ -801,7 +796,6 @@ pub(super) async fn action(
                 }
                 config.revoked_peers.push(removed);
             }
-            config.input_receivers.remove(&peer_id);
             if let Some(layout) = &mut config.input_layout {
                 for slot in &mut layout.slots {
                     if *slot == peer_id {
@@ -860,37 +854,25 @@ pub(super) async fn action(
             reconcile_source(&mut runtime, registry);
             Ok(json!(true))
         }
-        "revoke-receiver" => {
-            runtime
-                .native
-                .authenticate(&peer_id)
-                .ok_or_else(|| error("这台设备已经解除配对"))?;
-            let mut config = runtime.native.config.clone();
-            config.input_receivers.remove(&peer_id);
-            if config.input_preference.as_ref().is_some_and(|pref| {
-                pref.role == InputRole::Receiver && pref.peer_id == peer_id
-            }) {
-                config.input_preference = None;
-            }
-            super::write_json(&registry.config_file(paths), &json!(config)).await?;
-            runtime.native.config = config;
-            let sessions = &mut runtime.native.input_share;
-            if sessions
-                .inbound
-                .as_ref()
-                .is_some_and(|session| session.peer_id == peer_id)
-            {
-                sessions.inbound = None;
+        "reconnect" => {
+            if let Some(source) = runtime.native.input_share.outbound.as_mut() {
+                if source.departed.remove(&peer_id) {
+                    reconcile_source(&mut runtime, registry);
+                }
             }
             Ok(json!(true))
         }
         "stop" => {
             let mut config = runtime.native.config.clone();
             let sessions = &runtime.native.input_share;
+            if sessions.inbound.as_ref().is_some_and(|session| session.closing) {
+                return Ok(json!(true));
+            }
             let leaving = sessions.inbound.as_ref().map(|session| {
-                let trusted = runtime.native.authenticate(&session.peer_id)
-                    .ok_or_else(|| error("主设备的配对已失效"))?;
-                Link::new(&config.id, trusted).map(|link| (link, session.id))
+                let link = runtime.native.authenticate(&session.peer_id)
+                    .ok_or_else(|| error("主设备的配对已失效"))
+                    .and_then(|trusted| Link::new(&config.id, trusted));
+                (session.id, link)
             });
             let target = sessions
                 .inbound
@@ -903,7 +885,6 @@ pub(super) async fn action(
                         .input_preference
                         .as_ref()
                         .is_some_and(|pref| pref.role == InputRole::Source);
-            let removed = !hosting && config.input_receivers.remove(target).is_some();
             let clear_preference = config.input_preference.as_ref().is_some_and(|pref| {
                 if hosting {
                     pref.role == InputRole::Source
@@ -913,25 +894,40 @@ pub(super) async fn action(
             });
             if clear_preference {
                 config.input_preference = None;
-            }
-            if clear_preference || removed {
                 super::write_json(&registry.config_file(paths), &json!(config)).await?;
                 runtime.native.config = config;
             }
-            runtime.native.input_share.stop();
-            runtime.native.input_share.paused = true;
-            runtime.native.input_share.error.clear();
+            let sessions = &mut runtime.native.input_share;
+            if let Some(inbound) = sessions.inbound.as_mut() {
+                // 等主设备确认退出，避免在途帧先报错并触发自动重连。
+                inbound.closing = true;
+                inbound.active = false;
+                inbound.held = HeldInput::default();
+                inbound.touched = Instant::now();
+            } else {
+                sessions.stop();
+            }
+            sessions.paused = true;
+            sessions.error.clear();
             drop(runtime);
             drop(_storage);
-            if let Some(leaving) = leaving {
-                let (link, id) = leaving?;
-                link.call("input-close", json!({"id":id})).await.map_err(|cause| {
-                    error(&format!("本机已退出共享，主设备未确认退出：{cause}"))
-                })?;
+            if let Some((id, link)) = leaving {
+                let result = match link {
+                    Ok(link) => link.call("input-close", json!({"id":id})).await.map_err(|cause| {
+                        error(&format!("本机已退出共享，主设备未确认退出：{cause}"))
+                    }),
+                    Err(cause) => Err(cause),
+                };
+                let mut runtime = registry.inner.lock().await;
+                let sessions = &mut runtime.native.input_share;
+                if sessions.inbound.as_ref().is_some_and(|session| session.id == id) {
+                    sessions.inbound = None;
+                }
+                result?;
             }
             Ok(json!(true))
         }
-        "allow" | "start" => {
+        "start" => {
             if runtime.handle.is_none() {
                 return Err(error("请先启动设备快传服务"));
             }
@@ -939,13 +935,7 @@ pub(super) async fn action(
             if sessions.outbound.is_some() || sessions.inbound.is_some() {
                 return Err(error("请先结束当前键鼠连接"));
             }
-            let (peer_id, edge) = if let Some(layout) = runtime
-                .native
-                .config
-                .input_layout
-                .as_ref()
-                .filter(|_| method == "start")
-            {
+            let (peer_id, edge) = if let Some(layout) = runtime.native.config.input_layout.as_ref() {
                 layout
                     .slots
                     .iter()
@@ -953,8 +943,6 @@ pub(super) async fn action(
                     .find(|(id, _)| runtime.native.authenticate(id).is_some())
                     .map(|(id, edge)| (id.clone(), edge))
                     .ok_or_else(|| error("请先在设备布局中摆放已配对设备"))?
-            } else if method == "allow" && payload.get("edge").is_none() {
-                (peer_id, Edge::Right)
             } else {
                 (peer_id, serde_json::from_value(payload["edge"].clone())?)
             };
@@ -962,51 +950,18 @@ pub(super) async fn action(
                 .native
                 .authenticate(&peer_id)
                 .ok_or_else(|| error("请先在键鼠共享中配对这台设备"))?;
-            let preference = InputPreference {
-                peer_id,
-                role: if method == "start" {
-                    InputRole::Source
-                } else {
-                    InputRole::Receiver
-                },
-                edge,
-            };
             let mut config = runtime.native.config.clone();
-            // 切换为控制端时，保留旧版已明确保存的接收授权。
-            if let Some(previous) = config
-                .input_preference
-                .take()
-                .filter(|pref| pref.role == InputRole::Receiver)
-            {
-                config
-                    .input_receivers
-                    .insert(previous.peer_id, true);
-            }
-            if method == "allow" {
-                config
-                    .input_receivers
-                    .insert(preference.peer_id.clone(), true);
-            }
-            config.input_preference = Some(preference.clone());
+            config.input_preference = Some(InputPreference {
+                peer_id,
+                role: InputRole::Source,
+                edge,
+            });
             super::write_json(&registry.config_file(paths), &json!(config)).await?;
             runtime.native.config = config;
             let sessions = &mut runtime.native.input_share;
             sessions.paused = false;
             sessions.error.clear();
-            if method == "start" {
-                reconcile_source(&mut runtime, registry);
-            } else {
-                let rejoin = runtime.native.online(&preference.peer_id).then(|| {
-                    runtime.native.authenticate(&preference.peer_id)
-                        .and_then(|peer| Link::new(&runtime.native.config.id, peer).ok())
-                }).flatten();
-                drop(runtime);
-                drop(_storage);
-                if let Some(link) = rejoin {
-                    // 主设备仍在共享时，重新授权可让已退出的设备重新加入。
-                    let _ = link.call("input-rejoin", json!({})).await;
-                }
-            }
+            reconcile_source(&mut runtime, registry);
             Ok(json!(true))
         }
         _ => Err(error("未知键鼠共享操作")),
@@ -1168,11 +1123,12 @@ pub(super) async fn remote(
         None
     };
     let mut runtime = registry.inner.lock().await;
-    // 在落地输入前再次校验，配对撤销可能发生在请求解密之后。
+    // 键鼠共享以有效配对为准。请求解密后，配对仍可能被撤销。
     if runtime.handle.is_none() || runtime.native.authenticate(&peer.id).is_none() {
         return Err(error("设备配对已失效"));
     }
     if operation == "input-rejoin" {
+        // 兼容旧版成员主动重新加入正在运行的共享。
         if let Some(source) = runtime.native.input_share.outbound.as_mut() {
             if source.departed.remove(&peer.id) {
                 reconcile_source(&mut runtime, registry);
@@ -1203,26 +1159,12 @@ pub(super) async fn remote(
             return Ok(json!({}));
         }
     }
-    let authorized = runtime.native.config.input_receivers.contains_key(&peer.id)
-        || runtime
-            .native
-            .config
-            .input_preference
-            .as_ref()
-            .is_some_and(|pref| {
-                pref.role == InputRole::Receiver
-                    && pref.peer_id == peer.id
-                    && !runtime.native.input_share.paused
-            });
     let local_id = runtime.native.config.id.clone();
     let sessions = &mut runtime.native.input_share;
     if operation == "input-open" {
         let edge: Edge = serde_json::from_value(payload["edge"].clone())?;
         if sessions.inbound.is_some() || sessions.outbound.is_some() {
             return Err(error("目标设备正在共享键鼠"));
-        }
-        if !authorized {
-            return Err(error("请在目标设备选择本机，再点击「允许控制」"));
         }
         // 当前客户端总是请求同步，握手字段允许旧版对端保留原选择。
         let clipboard = (payload["clipboard"] == true).then(ClipboardSync::new).flatten();
@@ -1240,6 +1182,7 @@ pub(super) async fn remote(
             sequence: 0,
             touched: Instant::now(),
             active: false,
+            closing: false,
             held: HeldInput::default(),
             topology: None,
         });
@@ -1264,6 +1207,9 @@ pub(super) async fn remote(
             Ok(json!({}))
         }
         "input-frame" => {
+            if inbound.closing {
+                return Ok(json!({}));
+            }
             let frame: Frame = serde_json::from_value(payload)?;
             if inbound.sequence.checked_add(1) != Some(frame.sequence)
                 || frame
