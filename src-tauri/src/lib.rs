@@ -162,7 +162,10 @@ async fn dispatch_command(
     ) {
         return state.dispatch(app, channel, payload).await;
     }
-    if channel.starts_with("app-log:") || channel.starts_with("network-quality:") || channel.starts_with("quick-notes:") {
+    if channel.starts_with("app-log:") || channel.starts_with("network-quality:")
+        || channel.starts_with("quick-notes:")
+        || matches!(channel, "data:cloud-preview" | "data:cloud-preview-cancel")
+    {
         return state.dispatch(app.clone(), channel, payload).await;
     }
 

@@ -10,10 +10,13 @@ use crate::core::paths::{
 use crate::core::provider_store;
 use crate::core::settings::{load_app_settings, AppSettings};
 use crate::core::storage_state::{create_initial_state, refresh_runtime_provider_state};
+use futures_util::future::{select, Either};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, RwLock};
+use tokio_util::sync::CancellationToken;
 
 pub struct ManagerState {
     user_data_path: PathBuf,
@@ -44,6 +47,7 @@ pub struct AppState {
     assistant_sync: Mutex<()>,
     quick_notes: crate::api::quick_notes::QuickNotesService,
     web_mcp: crate::api::web_mcp::WebMcp,
+    cloud_preview: Mutex<Option<(String, CancellationToken)>>,
 }
 
 impl AppState {
@@ -110,6 +114,7 @@ impl AppState {
             assistant_sync: Mutex::new(()),
             quick_notes: Default::default(),
             web_mcp: Default::default(),
+            cloud_preview: Mutex::new(None),
         }
     }
 
@@ -122,11 +127,70 @@ impl AppState {
         // 恢复链路独立进入备份处理，避免通用分发的异步状态叠加到 IPC 调用栈。
         match channel {
             "data:preview-restore" | "data:restore" | "data:local-backup-preview"
-            | "data:local-backup-restore" | "data:cloud-preview" | "data:cloud-pull" => {
+            | "data:local-backup-restore" | "data:cloud-pull" => {
                 Box::pin(self.dispatch_restore(app, channel, payload))
             }
+            "data:cloud-preview" => Box::pin(self.preview_cloud_backup(app, payload.unwrap_or(Value::Null))),
+            "data:cloud-preview-cancel" => Box::pin(async move {
+                let pending = self.cloud_preview.lock().await;
+                if let Some((id, token)) = pending.as_ref() {
+                    if payload.as_ref().and_then(|value| value["previewId"].as_str()) == Some(id.as_str()) {
+                        token.cancel();
+                    }
+                }
+                Ok(Value::Null)
+            }),
             _ => Box::pin(self.dispatch_general(app, channel, payload)),
         }
+    }
+
+    async fn preview_cloud_backup(&self, app: AppHandle, payload: Value) -> Result<Value, ManagerError> {
+        let preview_id = payload["previewId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let cancel = CancellationToken::new();
+        {
+            let mut pending = self.cloud_preview.lock().await;
+            if pending.is_some() {
+                return Err(ManagerError::System("已有云端备份预览正在进行".into()));
+            }
+            *pending = Some((preview_id.clone(), cancel.clone()));
+        }
+
+        let emit = |stage: &str, received: u64, total: Option<u64>| {
+            let _ = app.emit("data:cloud-preview-progress", json!({
+                "previewId": preview_id, "stage": stage, "received": received, "total": total
+            }));
+        };
+        emit("reading", 0, None);
+        let result = match select(
+            Box::pin(cancel.cancelled()),
+            Box::pin(async {
+                // 下载和重试期间释放应用状态锁，取得备份后再与最新本地数据比对。
+                let mut last_progress = None::<Instant>;
+                let (config, content) = data::read_cloud_restore_backup(payload, |received, total| {
+                    if received == 0 || total == Some(received)
+                        || last_progress.is_none_or(|time| time.elapsed() >= Duration::from_millis(150))
+                    {
+                        last_progress = Some(Instant::now());
+                        emit("downloading", received, total);
+                    }
+                }).await?;
+                emit("comparing", 0, None);
+                let mut manager = self.manager.lock().await;
+                let manager = &mut *manager;
+                data::preview_cloud_backup_restore(
+                    &manager.paths, &manager.app_settings, &mut manager.data_backup_cache,
+                    config, content,
+                ).await
+            }),
+        ).await {
+            Either::Left(_) => Ok(json!({"canceled": true})),
+            Either::Right((result, _)) => result,
+        };
+        *self.cloud_preview.lock().await = None;
+        result
     }
 
     async fn dispatch_restore(
@@ -157,9 +221,6 @@ impl AppState {
             "data:local-backup-restore" => data::restore_local_backup(
                 &manager.user_data_path, &manager.paths, &mut manager.app_settings, &mut manager.state,
                 &mut manager.data_backup_cache, payload,
-            ).await,
-            "data:cloud-preview" => data::preview_cloud_backup_restore(
-                &manager.paths, &manager.app_settings, &mut manager.data_backup_cache, payload,
             ).await,
             "data:cloud-pull" => data::pull_cloud_backup(
                 &manager.paths, &mut manager.app_settings, &mut manager.state,
@@ -3160,11 +3221,35 @@ mod tests {
                         Some(json!({"backupId": backups["backups"][0]["id"]})),
                     ).await.unwrap();
                     let restored = crate::dispatch_command(
-                        app_handle, &state, "data:local-backup-restore",
+                        app_handle.clone(), &state, "data:local-backup-restore",
                         Some(json!({"restoreId": preview["restoreId"]})),
                     ).await.unwrap();
                     assert_eq!(restored["canceled"], false);
                     assert_eq!(tokio::fs::read_to_string(prompt).await.unwrap(), "备份验证");
+
+                    // 模拟云端接收连接后不返回响应，预览不应阻塞应用状态，也应能取消。
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let preview_payload = json!({
+                        "previewId": "cancel-test", "webdavUrl": format!("http://{}", listener.local_addr().unwrap()),
+                        "username": "test", "password": "test", "fileName": "test.aimbackup"
+                    });
+                    let preview_state = state.clone();
+                    let preview_app = app_handle.clone();
+                    let cloud_preview = tokio::spawn(async move {
+                        crate::dispatch_command(preview_app, &preview_state, "data:cloud-preview",
+                            Some(preview_payload)).await
+                    });
+                    let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                        .await.expect("预览应发起 WebDAV 连接").unwrap();
+                    tokio::time::timeout(Duration::from_secs(1), state.state_snapshot())
+                        .await.expect("等待云端时仍可读取应用状态");
+                    crate::dispatch_command(app_handle, &state, "data:cloud-preview-cancel",
+                        Some(json!({"previewId": "cancel-test"}))).await.unwrap();
+                    let canceled = tokio::time::timeout(Duration::from_secs(1), cloud_preview)
+                        .await.expect("取消后预览应立即返回").unwrap().unwrap();
+                    assert_eq!(canceled["canceled"], true);
+                    assert!(state.cloud_preview.lock().await.is_none());
+                    drop(socket);
                 }).await.unwrap();
                 let resolved = root.canonicalize().unwrap();
                 assert_eq!(resolved.parent(), Some(std::env::temp_dir().canonicalize().unwrap().as_path()));

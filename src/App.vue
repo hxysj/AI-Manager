@@ -340,6 +340,56 @@
     />
 
     <BaseModal
+      v-if="cloudRestoreProgress"
+      class="cloud-restore-progress"
+      title="预览云端备份"
+      @close="cancelCloudRestorePreview"
+    >
+      <p class="cloud-restore-stage" role="status">
+        {{
+          cloudRestoreProgress.canceling
+            ? "正在取消预览…"
+            : cloudRestoreProgress.stage === "comparing"
+              ? "正在校验备份并比对本地数据…"
+              : cloudRestoreProgress.stage === "downloading"
+                ? "正在下载备份…"
+                : "正在读取云端备份信息…"
+        }}
+      </p>
+      <template v-if="cloudRestoreProgress.stage === 'downloading'">
+        <progress
+          class="cloud-restore-meter"
+          aria-label="备份下载进度"
+          :max="cloudRestoreProgress.total || 1"
+          :value="
+            cloudRestoreProgress.total
+              ? cloudRestoreProgress.received
+              : undefined
+          "
+        />
+        <p class="cloud-restore-size">
+          {{ formatBackupEntrySize(cloudRestoreProgress.received) }}
+          <template v-if="cloudRestoreProgress.total">
+            / {{ formatBackupEntrySize(cloudRestoreProgress.total) }}
+          </template>
+        </p>
+      </template>
+      <div class="cloud-restore-actions">
+        <button
+          class="cloud-restore-cancel"
+          type="button"
+          :disabled="
+            cloudRestoreProgress.stage === 'starting' ||
+            cloudRestoreProgress.canceling
+          "
+          @click="cancelCloudRestorePreview"
+        >
+          取消
+        </button>
+      </div>
+    </BaseModal>
+
+    <BaseModal
       v-if="cloudBackupView"
       title="云端备份内容"
       :description="cloudBackupDescription"
@@ -812,6 +862,7 @@ const localBackups = ref([])
 const localBackupDirectory = ref("")
 const restorePreview = ref(null)
 const restoreSource = ref(null)
+const cloudRestoreProgress = ref(null)
 const cloudBackupView = ref(null)
 const selectedCloudBackupPath = ref("")
 const { loading: pending, withGlobalLoading } = useGlobalLoading()
@@ -1504,20 +1555,47 @@ async function inspectCloudBackup(payload) {
 }
 
 async function pullCloudBackup(payload) {
-  await withGlobalLoading(async () => {
-    try {
-      const result = await dataApi.previewCloudBackupRestore(payload)
-      openRestorePreview(
-        {
-          ...result,
-          cloudSync: payload
-        },
-        "cloud"
-      )
-    } catch (error) {
-      showErrorMessage(error)
+  if (cloudRestoreProgress.value) return
+  const previewId = crypto.randomUUID()
+  cloudRestoreProgress.value = {
+    previewId,
+    stage: "starting",
+    canceling: false
+  }
+  let unsubscribeProgress
+  try {
+    // 每次请求只接受自己的进度事件，取消或结束后释放监听。
+    unsubscribeProgress = await dataApi.onCloudPreviewProgress((progress) => {
+      if (cloudRestoreProgress.value?.previewId === progress.previewId) {
+        Object.assign(cloudRestoreProgress.value, progress)
+      }
+    })
+    const result = await dataApi.previewCloudBackupRestore({
+      ...payload,
+      previewId
+    })
+    if (!result.canceled) {
+      openRestorePreview({ ...result, cloudSync: payload }, "cloud")
     }
-  })
+  } catch (error) {
+    showErrorMessage(error)
+  } finally {
+    unsubscribeProgress?.()
+    cloudRestoreProgress.value = null
+  }
+}
+
+async function cancelCloudRestorePreview() {
+  const progress = cloudRestoreProgress.value
+  // 首个阶段事件表示后端已经登记了可取消的请求。
+  if (!progress || progress.stage === "starting" || progress.canceling) return
+  progress.canceling = true
+  try {
+    await dataApi.cancelCloudBackupPreview(progress.previewId)
+  } catch (error) {
+    progress.canceling = false
+    showErrorMessage(error)
+  }
 }
 
 function closeCloudBackupView() {
@@ -2602,6 +2680,46 @@ onBeforeUnmount(() => {
   &:disabled {
     cursor: not-allowed;
     opacity: 0.52;
+  }
+}
+
+.cloud-restore-progress {
+  :deep(.base-modal__panel) {
+    width: min(440px, 100%);
+  }
+
+  .cloud-restore-stage,
+  .cloud-restore-size {
+    margin: 8px 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-base);
+  }
+
+  .cloud-restore-meter {
+    width: 100%;
+    height: 8px;
+    accent-color: var(--color-primary-solid);
+  }
+
+  .cloud-restore-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 16px;
+
+    .cloud-restore-cancel {
+      min-height: 34px;
+      padding: 0 14px;
+      border: 1px solid var(--color-line);
+      border-radius: 8px;
+      background: var(--color-panel);
+      color: var(--color-text);
+      cursor: pointer;
+
+      &:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+    }
   }
 }
 

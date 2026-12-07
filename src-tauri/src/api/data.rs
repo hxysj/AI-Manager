@@ -394,14 +394,22 @@ pub async fn push_cloud_backup(
     Ok(result)
 }
 
-pub async fn preview_cloud_backup_restore(
+pub(crate) async fn read_cloud_restore_backup(
+    payload: Value,
+    progress: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<(CloudSyncSettings, String), ManagerError> {
+    let config = normalize_cloud_sync_settings(&payload);
+    let content = download_webdav_backup_with_progress(&config, progress).await?;
+    Ok((config, content))
+}
+
+pub(crate) async fn preview_cloud_backup_restore(
     paths: &AppPaths,
     app_settings: &AppSettings,
     cache: &mut DataBackupCache,
-    payload: Value,
+    cloud_sync: CloudSyncSettings,
+    content: String,
 ) -> Result<Value, ManagerError> {
-    let cloud_sync = normalize_cloud_sync_settings(&payload);
-    let content = download_webdav_backup(&cloud_sync).await?;
     let mut preview_settings = app_settings.clone();
     set_cloud_sync_settings(&mut preview_settings, cloud_sync.clone());
     let preview = preview_data_backup_restore_content(paths, &preview_settings, &content).await?;
@@ -2684,6 +2692,13 @@ async fn read_webdav_backup_metadata(
 }
 
 async fn download_webdav_backup(config: &CloudSyncSettings) -> Result<String, ManagerError> {
+    download_webdav_backup_with_progress(config, |_, _| {}).await
+}
+
+async fn download_webdav_backup_with_progress(
+    config: &CloudSyncSettings,
+    mut progress: impl FnMut(u64, Option<u64>) + Send,
+) -> Result<String, ManagerError> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
@@ -2721,6 +2736,7 @@ async fn download_webdav_backup(config: &CloudSyncSettings) -> Result<String, Ma
             .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
     drop(response);
     let mut content = Vec::new();
+    progress(0, size);
     if let (true, Some(total), Some(etag)) = (supports_ranges, size.filter(|size| *size > 0), etag)
     {
         let mut part_size = 4 * 1024 * 1024;
@@ -2732,7 +2748,7 @@ async fn download_webdav_backup(config: &CloudSyncSettings) -> Result<String, Ma
                 total,
                 etag: etag.clone(),
             };
-            let bytes = download_webdav_part(&client, config, Some(&range)).await?;
+            let bytes = download_webdav_part(&client, config, Some(&range), &mut progress).await?;
             let received = bytes.len() as u64;
             // 连接中断后从实际收到的位置续传，并缩小后续请求的范围。
             if received < range.end - range.start + 1 {
@@ -2741,7 +2757,7 @@ async fn download_webdav_backup(config: &CloudSyncSettings) -> Result<String, Ma
             content.extend_from_slice(&bytes);
         }
     } else {
-        content = download_webdav_part(&client, config, None).await?;
+        content = download_webdav_part(&client, config, None, &mut progress).await?;
     }
     String::from_utf8(content).map_err(|_| {
         ManagerError::System(format!(
@@ -2768,6 +2784,7 @@ async fn download_webdav_part(
     client: &reqwest::Client,
     config: &CloudSyncSettings,
     range: Option<&WebdavDownloadRange>,
+    progress: &mut (impl FnMut(u64, Option<u64>) + Send),
 ) -> Result<Vec<u8>, ManagerError> {
     let provider = cloud_sync_provider_name(config);
     let mut failure = String::new();
@@ -2842,6 +2859,8 @@ async fn download_webdav_part(
         } else {
             webdav_content_length(response.headers())
         };
+        let (offset, total) = range.map_or((0, expected_size), |range| (range.start, Some(range.total)));
+        progress(offset, total);
         let mut content = Vec::new();
         let mut interrupted = false;
         loop {
@@ -2855,6 +2874,7 @@ async fn download_webdav_part(
                         )));
                     }
                     content.extend_from_slice(&bytes);
+                    progress(offset + content.len() as u64, total);
                 }
                 Ok(None) => break,
                 Err(cause) => {
@@ -4657,7 +4677,7 @@ mod tests {
                     etag: HeaderValue::from_static("\"version-1\""),
                 };
                 let cause =
-                    super::download_webdav_part(&reqwest::Client::new(), &config, Some(&range))
+                    super::download_webdav_part(&reqwest::Client::new(), &config, Some(&range), &mut |_, _| {})
                         .await
                         .unwrap_err()
                         .to_string();
@@ -4820,8 +4840,14 @@ mod tests {
             let local_preview = super::preview_local_backup_restore(
                 &root, &paths, &settings, &mut cache, json!({"backupId": "test.aimbackup"}),
             ).await.unwrap();
+            let mut download_progress = Vec::new();
+            let (config, content) = super::read_cloud_restore_backup(
+                serde_json::to_value(config).unwrap(),
+                |received, total| download_progress.push((received, total)),
+            ).await.unwrap();
+            assert_eq!(download_progress.last(), Some(&(backup.len() as u64, Some(backup.len() as u64))));
             let preview = super::preview_cloud_backup_restore(
-                &paths, &settings, &mut cache, serde_json::to_value(config).unwrap(),
+                &paths, &settings, &mut cache, config, content,
             ).await.unwrap();
             assert_eq!(local_preview["preview"]["added"], preview["preview"]["added"]);
             let provider_key = database::row_choice_key("service_provider_configs", provider_id);
@@ -4911,13 +4937,9 @@ mod tests {
             let paths = resolve_app_paths(&root);
             let settings = normalize_app_settings(root.join("settings.json"), None);
             let mut cache = super::DataBackupCache::new();
-            let result = super::preview_cloud_backup_restore(
-                &paths,
-                &settings,
-                &mut cache,
-                serde_json::to_value(config).unwrap(),
-            )
-            .await;
+            let result = super::read_cloud_restore_backup(
+                serde_json::to_value(config).unwrap(), |_, _| {},
+            ).await;
             assert!(result.is_err());
             assert!(cache.drafts.is_empty());
             assert_eq!(server.await.unwrap().len(), 5);
@@ -4931,14 +4953,12 @@ mod tests {
                 ),
             ])
             .await;
+            let (config, content) = super::read_cloud_restore_backup(
+                serde_json::to_value(config).unwrap(), |_, _| {},
+            ).await.unwrap();
             assert!(super::preview_cloud_backup_restore(
-                &paths,
-                &settings,
-                &mut cache,
-                serde_json::to_value(config).unwrap()
-            )
-            .await
-            .is_err());
+                &paths, &settings, &mut cache, config, content,
+            ).await.is_err());
             assert!(cache.drafts.is_empty());
             assert_eq!(
                 std::fs::read_to_string(&sentinel).unwrap(),
