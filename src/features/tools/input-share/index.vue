@@ -102,69 +102,6 @@
         </div>
       </section>
 
-      <section
-        v-if="
-          showPairing || status.pairingRequests?.length || pendingPeers.length
-        "
-        class="share-panel pairing-panel"
-        aria-labelledby="pairing-heading"
-      >
-        <header class="panel-heading">
-          <Link2 :size="22" class="panel-icon" aria-hidden="true" />
-          <h2 id="pairing-heading">设备配对</h2>
-        </header>
-        <div class="pair-address">
-          <span>本机配对地址</span>
-          <code>{{ status.address || "等待局域网地址" }}</code>
-        </div>
-        <form class="pair-form" @submit.prevent="pairDevice">
-          <label for="input-peer-address">对方地址</label>
-          <input
-            id="input-peer-address"
-            v-model.trim="pairAddress"
-            placeholder="输入对方页面显示的地址和端口"
-            spellcheck="false"
-          />
-          <el-button
-            type="primary"
-            native-type="submit"
-            :disabled="!pairAddress || Boolean(busy)"
-            :loading="busy === 'pair'"
-            >发起配对</el-button
-          >
-        </form>
-        <div
-          v-for="peer in pendingPeers"
-          :key="peer.id"
-          class="pair-request"
-          role="status"
-        >
-          <span>{{ peer.name }} · 等待对方确认</span>
-          <code>{{ peer.pairingCode }}</code>
-        </div>
-        <div
-          v-for="request in status.pairingRequests"
-          :key="request.id"
-          class="pair-request"
-        >
-          <span>{{ request.name }} 请求配对。请核对两台电脑显示的配对码。</span>
-          <code>{{ request.code }}</code>
-          <el-button
-            size="small"
-            :disabled="Boolean(busy)"
-            @click="respondPairing(request.id, false)"
-            >拒绝</el-button
-          >
-          <el-button
-            size="small"
-            type="primary"
-            :disabled="Boolean(busy)"
-            @click="respondPairing(request.id, true)"
-            >确认配对</el-button
-          >
-        </div>
-      </section>
-
       <div class="share-details">
         <section
           class="share-panel connection-panel"
@@ -176,7 +113,7 @@
             <el-button
               class="pair-toggle"
               size="small"
-              @click="showPairing = !showPairing"
+              @click="pairFormDialog.showModal()"
               >配对设备</el-button
             >
           </header>
@@ -190,7 +127,7 @@
             </div>
           </div>
           <div v-if="!pairedPeers.length" class="pairing-empty">
-            <p>在两台电脑上打开键鼠共享，输入对方的配对地址。</p>
+            <p>在两台电脑上打开「配对设备」，输入对方的配对地址。</p>
           </div>
           <div v-else class="connection-items">
             <div class="connection-row peer-row">
@@ -217,21 +154,6 @@
                 ><i />{{ selectedPeer.online ? "在线" : "离线" }}</span
               >
             </div>
-            <div class="connection-row permission-row">
-              <span class="row-label"
-                ><ShieldCheck :size="17" aria-hidden="true" />共享权限</span
-              >
-              <el-checkbox
-                v-model="clipboard"
-                :disabled="Boolean(busy || status.peerId)"
-                >同步剪贴板文本</el-checkbox
-              >
-              <el-checkbox
-                v-model="remember"
-                :disabled="Boolean(busy || status.peerId)"
-                >自动连接</el-checkbox
-              >
-            </div>
             <div class="connection-actions">
               <el-button
                 v-if="selectedPeer"
@@ -240,7 +162,11 @@
                 >解除配对</el-button
               >
               <el-button
-                v-if="status.peerId || status.automatic"
+                v-if="
+                  status.peerId ||
+                  status.automatic?.peerId === currentPeerId ||
+                  receiverAuthorized
+                "
                 plain
                 type="danger"
                 :loading="busy === 'stop'"
@@ -252,7 +178,9 @@
                   :disabled="!canConnect"
                   :loading="busy === 'allow'"
                   @click="dispatch('allow')"
-                  >允许控制</el-button
+                  >{{
+                    receiverAuthorized ? "更新接收权限" : "允许控制"
+                  }}</el-button
                 >
                 <el-button
                   type="primary"
@@ -261,7 +189,7 @@
                   @click="dispatch('start')"
                 >
                   {{
-                    status.paused && status.automatic
+                    status.paused && status.automatic?.peerId === currentPeerId
                       ? "恢复连接"
                       : "连接并共享"
                   }}
@@ -297,6 +225,105 @@
         </section>
       </div>
     </template>
+    <dialog
+      ref="pairFormDialog"
+      class="pairing-dialog"
+      aria-labelledby="pair-form-title"
+    >
+      <form class="pairing-dialog-content" @submit.prevent="pairDevice">
+        <h2 id="pair-form-title" class="pairing-dialog-title">设备配对</h2>
+        <div class="pairing-dialog-code">
+          <span>本机配对地址</span>
+          <code class="pairing-address">{{
+            status?.address || "等待局域网地址"
+          }}</code>
+        </div>
+        <label class="pair-form-field" for="input-peer-address">
+          对方地址
+          <input
+            id="input-peer-address"
+            v-model.trim="pairAddress"
+            placeholder="输入对方页面显示的地址和端口"
+            spellcheck="false"
+            autofocus
+          />
+        </label>
+        <p class="pairing-dialog-description">
+          配对成功后，两台设备互相允许键鼠控制，连接期间双向同步剪贴板文本。
+        </p>
+        <div
+          v-for="peer in pendingPeers"
+          :key="peer.id"
+          class="pairing-dialog-code"
+          role="status"
+        >
+          <span>{{ peer.name }} · 等待对方确认</span>
+          <code>{{ peer.pairingCode }}</code>
+        </div>
+        <p
+          v-if="pairFormFailure || status?.pairingError"
+          class="feedback"
+          role="alert"
+        >
+          {{ pairFormFailure || status.pairingError }}
+        </p>
+        <div class="pairing-dialog-actions">
+          <el-button @click="pairFormDialog.close()">关闭</el-button>
+          <el-button
+            type="primary"
+            native-type="submit"
+            :disabled="!pairAddress || Boolean(busy)"
+            :loading="busy === 'pair'"
+            >发起配对</el-button
+          >
+        </div>
+      </form>
+    </dialog>
+    <dialog
+      ref="pairingDialog"
+      class="pairing-dialog"
+      aria-labelledby="pairing-request-title"
+      aria-describedby="pairing-request-description"
+      @cancel.prevent
+    >
+      <div v-if="pairingRequest" class="pairing-dialog-content">
+        <h2
+          id="pairing-request-title"
+          ref="pairingTitle"
+          class="pairing-dialog-title"
+          tabindex="-1"
+          autofocus
+        >
+          设备配对请求
+        </h2>
+        <p id="pairing-request-description" class="pairing-dialog-description">
+          {{ pairingRequest.name }} 请求配对。请核对两台电脑上的配对码。
+        </p>
+        <div class="pairing-dialog-code">
+          <span>配对码</span>
+          <code>{{ pairingRequest.code }}</code>
+        </div>
+        <p class="pairing-dialog-description">
+          确认配对后，两台设备互相允许键鼠控制，连接期间双向同步剪贴板文本。
+        </p>
+        <p v-if="pairingFailure" class="feedback" role="alert">
+          {{ pairingFailure }}
+        </p>
+        <div class="pairing-dialog-actions">
+          <el-button
+            :disabled="Boolean(busy)"
+            @click="respondPairing(pairingRequest.id, false)"
+            >拒绝</el-button
+          >
+          <el-button
+            type="primary"
+            :disabled="Boolean(busy)"
+            @click="respondPairing(pairingRequest.id, true)"
+            >确认配对</el-button
+          >
+        </div>
+      </div>
+    </dialog>
     <p v-if="failure || status?.error" class="feedback" role="alert">
       {{ failure || status.error }}
     </p>
@@ -305,7 +332,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   ArrowLeftRight,
   ArrowUpDown,
@@ -315,8 +342,7 @@ import {
   Lightbulb,
   Link2,
   Monitor,
-  Move,
-  ShieldCheck
+  Move
 } from "lucide-vue-next"
 import { ElButton, ElCheckbox, ElOption, ElSelect } from "element-plus"
 import "element-plus/es/components/button/style/css"
@@ -333,27 +359,50 @@ const edgeLabels = {
 const status = ref(null)
 const layout = ref(null)
 const peerId = ref("")
-const clipboard = ref(false)
-const remember = ref(true)
 const busy = ref("")
 const savingLayout = ref(false)
 const failure = ref("")
 const pairAddress = ref("")
-const showPairing = ref(false)
+const pairFormDialog = ref(null)
+const pairFormFailure = ref("")
+const pairingDialog = ref(null)
+const pairingTitle = ref(null)
+const pairingFailure = ref("")
 const layoutNotice = ref("")
 const drag = ref(null)
 const dropSlot = ref(-1)
 let timer
 let refreshing = false
+let pairingRevision = 0
 let closed = false
 let ignoreClick = false
 
 const currentPeerId = computed(() => status.value?.peerId || peerId.value)
+// 当前设备的接收授权与控制端连接分别保存。
+const receiverAuthorized = computed(() =>
+  status.value?.receiverPeerIds?.includes(currentPeerId.value)
+)
 const pairedPeers = computed(
   () => status.value?.peers?.filter((peer) => peer.paired) || []
 )
 const pendingPeers = computed(
   () => status.value?.peers?.filter((peer) => peer.pairingCode) || []
+)
+// 轮询返回的顺序可能变化，保留用户正在核对的请求。
+const pairingRequest = computed((previous) => {
+  const requests = status.value?.pairingRequests
+  return requests?.find(({ id }) => id === previous?.id) || requests?.[0]
+})
+watch(
+  pairingRequest,
+  (request, previous) => {
+    if (request?.id === previous?.id) return
+    pairingFailure.value = ""
+    if (!request) pairingDialog.value.close()
+    else if (!pairingDialog.value.open) pairingDialog.value.showModal()
+    else pairingTitle.value.focus()
+  },
+  { flush: "post" }
 )
 const selectedPeer = computed(() =>
   pairedPeers.value.find((peer) => peer.id === currentPeerId.value)
@@ -383,29 +432,24 @@ const targetEdge = computed(() => {
   return null
 })
 const canConnect = computed(() =>
-  Boolean(
-    selectedPeer.value &&
-    (remember.value || selectedPeer.value.online) &&
-    !busy.value &&
-    !savingLayout.value
-  )
+  Boolean(selectedPeer.value && !busy.value && !savingLayout.value)
 )
 const stateText = computed(() => {
   const state = status.value
+  const automatic =
+    state.automatic?.peerId === currentPeerId.value ? state.automatic : null
   if (ready.value) return "已连接"
-  if (state.paused && state.automatic) return "自动连接已暂停"
-  if (state.mode === "allowed") return "等待对方连接"
-  if (state.mode === "connecting" || state.automatic?.role === "source")
+  if (state.paused && automatic) return "自动连接已暂停"
+  if (state.mode === "connecting" || automatic?.role === "source")
     return "正在连接对端"
-  if (state.automatic?.role === "receiver") return "已授权 · 等待对端连接"
+  if (receiverAuthorized.value) return "已授权 · 等待对端连接"
   return "等待连接"
 })
 const stateDetail = computed(() => {
-  const { mode, expiresIn, edge } = status.value
+  const { mode, edge } = status.value
   if (mode === "controlling") return "正在控制对端"
   if (mode === "receiving") return "对端正在控制本机"
   if (mode === "connected") return "等待对端切入"
-  if (mode === "allowed") return `剩余 ${expiresIn} 秒`
   if (mode === "ready")
     return edge ? `从本机${edgeLabels[edge]}切换` : "等待布局对齐"
   return ""
@@ -444,17 +488,17 @@ async function refresh() {
   refreshing = true
   const previousLayout = layout.value
   const readLayout = !savingLayout.value
+  const readPairingRevision = pairingRevision
   try {
     const { data } = await inputShareApi({ action: "status" })
     if (closed) return
     const first = !status.value
+    // 已处理的请求不能被更早发出的状态查询重新显示。
+    if (readPairingRevision !== pairingRevision)
+      data.pairingRequests = status.value.pairingRequests
     status.value = data
     if (!data.supported) return
-    if (first) showPairing.value = !pairedPeers.value.length
-    if (first && data.automatic) {
-      peerId.value = data.automatic.peerId
-      clipboard.value = data.automatic.clipboard
-    }
+    if (first && data.automatic) peerId.value = data.automatic.peerId
     if (!pairedPeers.value.some((peer) => peer.id === peerId.value)) {
       peerId.value =
         pairedPeers.value.find((peer) => peer.online)?.id ||
@@ -605,6 +649,8 @@ async function dispatch(action, details = {}) {
   if (busy.value) return
   busy.value = action
   failure.value = ""
+  if (action === "pair") pairFormFailure.value = ""
+  if (action === "respond-pairing") pairingFailure.value = ""
   try {
     if (
       action === "start" &&
@@ -614,15 +660,25 @@ async function dispatch(action, details = {}) {
       return
     await inputShareApi({
       action,
-      peerId: peerId.value,
+      peerId: currentPeerId.value,
       edge: targetEdge.value || "right",
-      clipboard: clipboard.value,
-      remember: remember.value,
       ...details
     })
     if (action === "pair") pairAddress.value = ""
+    if (action === "respond-pairing") {
+      pairingRevision++
+      status.value.pairingRequests = status.value.pairingRequests.filter(
+        ({ id }) => id !== details.requestId
+      )
+    }
   } catch (error) {
     failure.value = String(error?.message || error)
+    if (action === "pair") pairFormFailure.value = failure.value
+    if (
+      action === "respond-pairing" &&
+      pairingRequest.value?.id === details.requestId
+    )
+      pairingFailure.value = failure.value
   } finally {
     busy.value = ""
     await refresh()
@@ -722,37 +778,79 @@ onBeforeUnmount(() => {
     color: var(--matrix-blue);
   }
 
-  .pairing-panel {
-    display: grid;
-    gap: 10px;
+  .pairing-dialog {
+    width: min(410px, calc(100% - 32px));
+    box-sizing: border-box;
+    padding: 22px;
+    border: 1px solid var(--color-line);
+    border-radius: 12px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    box-shadow: var(--shadow-panel);
 
-    .pair-address,
-    .pair-request,
-    .pair-form {
+    &::backdrop {
+      background: rgb(15 23 42 / 28%);
+    }
+
+    .pairing-dialog-content {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
-    }
+      flex-direction: column;
+      gap: 12px;
 
-    .pair-address,
-    .pair-request {
-      padding: 7px 10px;
-      border-radius: 7px;
-      background: var(--color-panel-soft);
-    }
+      .pairing-dialog-title {
+        margin: 0;
+        font-size: var(--font-size-xl);
+      }
 
-    .pair-form {
-      input {
-        flex: 1 1 180px;
-        min-width: 0;
-        padding: 6px 9px;
-        border: 1px solid var(--color-line-strong);
+      .pairing-dialog-description {
+        margin: 0;
+        color: var(--color-text-muted);
+        overflow-wrap: anywhere;
+      }
+
+      .pairing-dialog-code {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
         border-radius: 7px;
-        background: var(--color-panel);
-        color: var(--color-text);
-        font: inherit;
+        background: var(--color-panel-soft);
+        font-size: 13px;
+
+        code {
+          color: var(--matrix-blue);
+          font-size: 20px;
+          letter-spacing: 0.15em;
+        }
+
+        .pairing-address {
+          font-size: 13px;
+          letter-spacing: normal;
+          overflow-wrap: anywhere;
+        }
+      }
+
+      .pair-form-field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+
+        input {
+          min-width: 0;
+          padding: 8px 10px;
+          border: 1px solid var(--color-line-strong);
+          border-radius: 7px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          font: inherit;
+        }
+      }
+
+      .pairing-dialog-actions {
+        display: flex;
+        justify-content: flex-end;
       }
     }
   }
@@ -1059,10 +1157,6 @@ onBeforeUnmount(() => {
           :deep(.el-select) {
             flex: 1 1 120px;
           }
-          :deep(.el-checkbox) {
-            margin: 0;
-          }
-
           .peer-status {
             display: inline-flex;
             align-items: center;

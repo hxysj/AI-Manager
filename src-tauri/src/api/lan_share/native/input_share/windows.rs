@@ -8,7 +8,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -27,6 +26,7 @@ use windows_sys::Win32::{
 
 const EDGE_INSET: i32 = 24;
 const CLIPBOARD_TEXT: u32 = 13;
+const SHARED_KEY_TAG: usize = 0x4149_4d4b;
 
 #[derive(Clone, Copy)]
 struct Desktop {
@@ -114,7 +114,6 @@ pub(super) struct Capture {
     user_stopped: AtomicBool,
     edge: Mutex<Option<Edge>>,
     away: Mutex<Option<(Edge, u16)>>,
-    last_return: Mutex<Option<Instant>>,
     events: Mutex<VecDeque<Input>>,
 }
 
@@ -145,7 +144,6 @@ impl Capture {
         let away = self.away.lock().unwrap().take();
         self.events.lock().unwrap().clear();
         if let Some((edge, offset)) = away {
-            *self.last_return.lock().unwrap() = Some(Instant::now());
             place_cursor(edge, target_offset.unwrap_or(offset));
         }
     }
@@ -188,10 +186,14 @@ thread_local! {
 
 impl Hooks {
     fn key(&mut self, input: &KBDLLHOOKSTRUCT) -> bool {
+        // 本端回放的事件不能再次转发，人工操作产生的普通重映射键仍可共享。
+        if input.flags & LLKHF_LOWER_IL_INJECTED != 0
+            || (input.flags & LLKHF_INJECTED != 0 && input.dwExtraInfo == SHARED_KEY_TAG)
+            || input.vkCode == u32::from(VK_PACKET)
+        {
+            return false;
+        }
         let down = input.flags & LLKHF_UP == 0;
-        let extended = input.flags & LLKHF_EXTENDED != 0;
-        let scan = input.scanCode as u16;
-        let held = (scan, extended);
         let control =
             self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x1d) || key_down(VK_CONTROL);
         let alt = self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x38)
@@ -202,21 +204,44 @@ impl Hooks {
             self.capture.cancel.cancel();
             return true;
         }
+        let scan_missing = input.scanCode == 0;
+        let scan = if scan_missing {
+            unsafe { MapVirtualKeyW(input.vkCode, MAPVK_VK_TO_VSC_EX) }
+        } else {
+            input.scanCode
+        };
+        // 保留 E0 扩展键，现有协议的扩展标记只能表示 E0。
+        let prefix = scan >> 8;
+        if !matches!(prefix, 0 | 0xe0) || scan & 0xff == 0 {
+            return false;
+        }
+        // Windows 映射方向键和导航键时可能省略 E0，不能把它们回放成数字小键盘。
+        let extended = input.flags & LLKHF_EXTENDED != 0
+            || prefix == 0xe0
+            || (scan_missing
+                && matches!(
+                    input.vkCode as u16,
+                    VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
+                        | VK_INSERT | VK_DELETE
+                ));
+        let scan = (scan & 0xff) as u16;
+        let held = (scan, extended);
         if !self.capture.active() {
             return !down && self.intercepted_keys.remove(&held);
+        }
+        if !self.capture.push(Input::Key {
+            scan,
+            extended,
+            down,
+        }) {
+            return false;
         }
         if down {
             self.intercepted_keys.insert(held);
         } else {
             self.intercepted_keys.remove(&held);
         }
-        scan != 0
-            && scan <= 255
-            && self.capture.push(Input::Key {
-                scan,
-                extended,
-                down,
-            })
+        true
     }
 
     fn mouse(&mut self, message: u32, input: &MSLLHOOKSTRUCT) -> bool {
@@ -237,14 +262,7 @@ impl Hooks {
                 return false;
             };
             let desktop = Desktop::read();
-            let cooling = self
-                .capture
-                .last_return
-                .lock()
-                .unwrap()
-                .is_some_and(|time| time.elapsed() < Duration::from_millis(250));
-            if !cooling
-                && desktop.crossing(edge, input.pt, dx, dy)
+            if desktop.crossing(edge, input.pt, dx, dy)
                 && ![
                     VK_CONTROL,
                     VK_MENU,
@@ -335,18 +353,16 @@ unsafe extern "system" fn mouse_hook(code: i32, message: WPARAM, value: LPARAM) 
 unsafe extern "system" fn keyboard_hook(code: i32, message: WPARAM, value: LPARAM) -> LRESULT {
     if code >= 0 {
         let input = unsafe { &*(value as *const KBDLLHOOKSTRUCT) };
-        if input.flags & LLKHF_INJECTED == 0
-            && HOOKS.with(|slot| {
-                slot.try_borrow_mut()
-                    .ok()
-                    .and_then(|mut slot| {
-                        slot.as_mut()
-                            .filter(|hooks| !hooks.capture.cancel.is_cancelled())
-                            .map(|hooks| hooks.key(input))
-                    })
-                    .unwrap_or(false)
-            })
-        {
+        if HOOKS.with(|slot| {
+            slot.try_borrow_mut()
+                .ok()
+                .and_then(|mut slot| {
+                    slot.as_mut()
+                        .filter(|hooks| !hooks.capture.cancel.is_cancelled())
+                        .map(|hooks| hooks.key(input))
+                })
+                .unwrap_or(false)
+        }) {
             return 1;
         }
     }
@@ -420,10 +436,12 @@ fn keyboard(scan: u16, extended: bool, down: bool) -> Result<(), ManagerError> {
             ki: KEYBDINPUT {
                 wScan: scan,
                 dwFlags: flags,
+                dwExtraInfo: SHARED_KEY_TAG,
                 ..Default::default()
             },
         },
     })
+    .map_err(|_| error("Windows 拒绝了目标窗口的键盘输入，请检查目标窗口权限"))
 }
 
 fn mouse(flags: u32, data: u32) -> Result<(), ManagerError> {
@@ -671,6 +689,44 @@ fn write_clipboard(text: &str) -> Result<u32, ManagerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_share_forwards_scanless_and_remapped_keys_without_replaying_its_own() {
+        let capture = Arc::new(Capture::default());
+        *capture.away.lock().unwrap() = Some((Edge::Right, 5_000));
+        let mut hooks = Hooks {
+            capture: capture.clone(),
+            intercepted_keys: HashSet::new(),
+            intercepted_buttons: HashSet::new(),
+        };
+        let mut key = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(VK_RIGHT),
+            flags: LLKHF_INJECTED,
+            ..Default::default()
+        };
+        assert!(hooks.key(&key));
+        key.flags |= LLKHF_UP;
+        assert!(hooks.key(&key));
+        key.dwExtraInfo = SHARED_KEY_TAG;
+        assert!(!hooks.key(&key));
+        key.dwExtraInfo = 0;
+        key.flags = LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED;
+        assert!(!hooks.key(&key));
+        key.vkCode = 0x41;
+        key.scanCode = 0x1e;
+        key.flags = 0;
+        assert!(hooks.key(&key));
+        let mut events = Vec::new();
+        capture.drain(&mut events, 128);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Input::Key { scan: 0x4d, extended: true, down: true },
+                Input::Key { scan: 0x4d, extended: true, down: false },
+                Input::Key { scan: 0x1e, extended: false, down: true }
+            ]
+        ));
+    }
 
     #[test]
     fn input_share_keeps_click_order_and_merges_high_rate_mouse_motion() {

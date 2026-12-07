@@ -2,7 +2,7 @@ use super::*;
 use futures_util::FutureExt;
 use http_body_util::Limited;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const DISCOVERY_PROTOCOL: &str = "monkey-thief-device-drop-v2";
@@ -61,6 +61,9 @@ pub(super) struct Config {
     pub(super) transfer_configured: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_preference: Option<InputPreference>,
+    // 沿用旧版映射格式，接收授权只检查设备 ID。
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    input_receivers: BTreeMap<String, bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     input_layout: Option<InputLayout>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,7 +92,6 @@ struct InputPreference {
     peer_id: String,
     role: InputRole,
     edge: InputEdge,
-    clipboard: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -118,6 +120,7 @@ impl Default for Config {
             transfer: transfer::Settings::default(),
             transfer_configured: true,
             input_preference: None,
+            input_receivers: BTreeMap::new(),
             input_layout: None,
             input_port: None,
         }
@@ -252,6 +255,7 @@ impl NativeRuntime {
             }
         }
         config.peers.retain(|trusted| trusted.peer.id != device_id);
+        config.input_receivers.remove(device_id);
         if config.input_preference.as_ref().is_some_and(|item| item.peer_id == device_id) {
             config.input_preference = None;
         }
@@ -801,6 +805,12 @@ async fn remember(
     }
     let mut runtime = registry.inner.lock().await;
     let mut config = runtime.native.config.clone();
+    // 发起方和接收方都在配对成功后保存接收授权。
+    if registry.input_only && trusted.secure {
+        config
+            .input_receivers
+            .insert(trusted.peer.id.clone(), true);
+    }
     config
         .peers
         .retain(|current| current.peer.id != trusted.peer.id);
@@ -2355,6 +2365,10 @@ mod tests {
                 secret: "paired-test-secret".into(),
                 pairing_id: String::new(),
             };
+            let existing_peer = Peer {
+                id: "native-input-existing".into(),
+                ..peer.clone()
+            };
             {
                 let mut runtime = registry.inner.lock().await;
                 runtime.handle = Some(tauri::async_runtime::spawn(futures_util::future::pending::<()>()));
@@ -2381,24 +2395,93 @@ mod tests {
                 }
             };
             assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
+            // 本机已有配对和控制端偏好时，也要为新配对的对端保存独立接收权限。
+            remember(
+                &registry,
+                &paths,
+                TrustedPeer {
+                    peer: existing_peer.clone(),
+                    secret: "existing-test-secret".into(),
+                    secure: true,
+                },
+            )
+            .await
+            .unwrap();
             {
                 let mut runtime = registry.inner.lock().await;
                 runtime.native.config.input_preference = Some(InputPreference {
-                    peer_id: peer.id.clone(),
-                    role: InputRole::Receiver,
-                    edge: InputEdge::Left,
-                    clipboard: false,
+                    peer_id: existing_peer.id.clone(),
+                    role: InputRole::Source,
+                    edge: InputEdge::Right,
                 });
-                // 按实际启动路径序列化和恢复设备配置。
-                let saved = serde_json::to_vec(&runtime.native.config).unwrap();
-                runtime.native.config = serde_json::from_slice(&saved).unwrap();
             }
+            remember(
+                &registry,
+                &paths,
+                TrustedPeer {
+                    peer: peer.clone(),
+                    secret: auth.secret.clone(),
+                    secure: true,
+                },
+            )
+            .await
+            .unwrap();
+            {
+                let mut runtime = registry.inner.lock().await;
+                // 按实际启动路径序列化和恢复设备配置。
+                let bytes = tokio::fs::read(registry.config_file(&paths)).await.unwrap();
+                let mut saved: Value = serde_json::from_slice(&bytes).unwrap();
+                // 旧版关闭剪贴板的设置仍可读取，新连接按统一规则协商。
+                saved["input_preference"]["clipboard"] = json!(false);
+                saved["input_receivers"][&peer.id] = json!(false);
+                runtime.native.config = serde_json::from_value(saved).unwrap();
+                let preference = runtime.native.config.input_preference.as_ref().unwrap();
+                assert_eq!(preference.peer_id, existing_peer.id);
+                assert!(preference.role == InputRole::Source);
+            }
+
+            // 发起方收到确认后走同一个保存入口，反向首次连接也能直接通过。
+            let initiator = LanShareServerRegistry::for_input_share();
+            let initiator_paths =
+                crate::core::paths::resolve_app_paths(&std::env::temp_dir().join(create_id()));
+            let receiver = Peer {
+                id: auth.receiver.clone(),
+                ..peer.clone()
+            };
+            {
+                let mut runtime = initiator.inner.lock().await;
+                runtime.handle = Some(tauri::async_runtime::spawn(futures_util::future::pending::<()>()));
+                runtime.native.config.id = auth.sender.clone();
+            }
+            remember(
+                &initiator,
+                &initiator_paths,
+                TrustedPeer {
+                    peer: receiver.clone(),
+                    secret: auth.secret.clone(),
+                    secure: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                input_share::remote(&initiator, &receiver, "input-open", open())
+                    .await
+                    .unwrap()["clipboard"],
+                true
+            );
+            {
+                let mut runtime = initiator.inner.lock().await;
+                runtime.native.stop();
+                runtime.handle.take().unwrap().abort();
+            }
+
             let (status, response) = invoke("input-open", open()).await;
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(response["data"]["clipboard"], false);
+            assert_eq!(response["data"]["clipboard"], true);
             let frame = |sequence, clipboard| json!({"id":id,"sequence":sequence,"events":[],"clipboard":clipboard});
             assert_eq!(invoke("input-frame", frame(2, Value::Null)).await.0, StatusCode::BAD_REQUEST);
-            assert_eq!(invoke("input-frame", frame(1, json!("未授权的文本"))).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(invoke("input-frame", frame(1, json!("含有\0的文本"))).await.0, StatusCode::BAD_REQUEST);
             assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::OK);
             assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::BAD_REQUEST);
             assert_eq!(
@@ -2407,15 +2490,46 @@ mod tests {
             );
             let status = input_share::action(&registry, &paths, json!({"action":"status"})).await.unwrap();
             assert_eq!(status["edge"], "bottom");
+            assert_eq!(status["receiverPeerIds"], json!([existing_peer.id, peer.id]));
             assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
+            let legacy_id = uuid::Uuid::new_v4();
+            let (status, response) =
+                invoke("input-open", json!({"id":legacy_id,"edge":"right","clipboard":false})).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(response["data"]["clipboard"], false);
             assert_eq!(
-                invoke("input-open", json!({"id":uuid::Uuid::new_v4(),"edge":"right"})).await.0,
-                StatusCode::OK
+                invoke(
+                    "input-frame",
+                    json!({"id":legacy_id,"sequence":1,"events":[],"clipboard":"未协商的文本"}),
+                ).await.0,
+                StatusCode::BAD_REQUEST
             );
             let next_port = *INPUT_ALTERNATE_PORTS.start();
             assert_eq!(invoke("ping", json!({"listenPort":next_port})).await.0, StatusCode::OK);
+            input_share::action(&registry, &paths, json!({"action":"stop"}))
+                .await
+                .unwrap();
+            assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
+            // 面板无需提交开关，离线时也能保存控制端自动连接。
+            registry.inner.lock().await.native.nearby.remove(&peer.id);
+            input_share::action(
+                &registry,
+                &paths,
+                json!({"action":"start","peerId":peer.id,"edge":"right"}),
+            )
+            .await
+            .unwrap();
+            let status = input_share::action(&registry, &paths, json!({"action":"status"}))
+                .await
+                .unwrap();
+            assert_eq!(status["automatic"]["peerId"], peer.id);
+            assert_eq!(status["automatic"]["role"], "source");
+            assert_eq!(status["paused"], false);
             let mut runtime = registry.inner.lock().await;
             assert_eq!(runtime.native.authenticate(&peer.id).unwrap().peer.port, next_port);
+            assert_eq!(runtime.native.config.input_receivers.get(&existing_peer.id), Some(&true));
+            assert!(!runtime.native.config.input_receivers.contains_key(&peer.id));
+            assert!(runtime.native.config.input_preference.is_some());
             runtime.native.stop();
             runtime.handle.take().unwrap().abort();
         });

@@ -10,15 +10,12 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
 use uuid::Uuid;
 
 mod windows;
 use windows::{Capture, ClipboardSync, HeldInput};
 
 const LEASE: Duration = Duration::from_secs(2);
-const INVITE: Duration = Duration::from_secs(120);
-const PANEL_LEASE: Duration = Duration::from_secs(8);
 const MAX_EVENTS: usize = 128;
 const MAX_CLIPBOARD: usize = 64 * 1024;
 const PORT: u16 = super::INPUT_PORT;
@@ -285,7 +282,6 @@ struct Inbound {
     id: Uuid,
     edge: Edge,
     clipboard: Option<ClipboardSync>,
-    remembered: bool,
     sequence: u64,
     touched: Instant,
     active: bool,
@@ -294,31 +290,21 @@ struct Inbound {
 
 #[derive(Default)]
 pub(super) struct Sessions {
-    allowed: Option<(String, bool, Instant)>,
     outbound: Option<Outbound>,
     inbound: Option<Inbound>,
-    panel_seen: Option<Instant>,
     paused: bool,
     error: String,
 }
 
 impl Sessions {
     pub(super) fn stop(&mut self) {
-        self.allowed = None;
         self.inbound = None;
         if let Some(session) = self.outbound.take() {
             session.capture.cancel.cancel();
         }
     }
 
-    fn snapshot(&mut self) -> Value {
-        if self
-            .allowed
-            .as_ref()
-            .is_some_and(|(_, _, time)| time.elapsed() >= INVITE)
-        {
-            self.allowed = None;
-        }
+    fn snapshot(&self) -> Value {
         if let Some(session) = &self.outbound {
             json!({
                 "mode": if session.capture.active() { "controlling" } else if session.capture.started() { "ready" } else { "connecting" },
@@ -333,21 +319,9 @@ impl Sessions {
                 "edge": session.edge.opposite(),
                 "error": self.error
             })
-        } else if let Some((peer, _, time)) = &self.allowed {
-            json!({
-                "mode": "allowed",
-                "peerId": peer,
-                "expiresIn": INVITE.saturating_sub(time.elapsed()).as_secs(),
-                "error": self.error
-            })
         } else {
             json!({"mode":"idle","error":self.error})
         }
-    }
-
-    fn panel_open(&self) -> bool {
-        self.panel_seen
-            .is_some_and(|time| time.elapsed() < PANEL_LEASE)
     }
 }
 
@@ -380,15 +354,25 @@ pub(super) async fn action(
             let native = runtime.native.snapshot();
             let preference = runtime.native.config.input_preference.clone();
             let layout = runtime.native.config.input_layout.clone();
-            let sessions = &mut runtime.native.input_share;
-            sessions.panel_seen = Some(Instant::now());
+            let mut receivers: Vec<_> =
+                runtime.native.config.input_receivers.keys().cloned().collect();
+            let sessions = &runtime.native.input_share;
+            if let Some(pref) = preference.as_ref().filter(|pref| {
+                pref.role == InputRole::Receiver
+                    && !sessions.paused
+                    && !receivers.contains(&pref.peer_id)
+            }) {
+                receivers.push(pref.peer_id.clone());
+            }
             let mut snapshot = sessions.snapshot();
             snapshot["supported"] = json!(true);
             snapshot["running"] = json!(online);
             snapshot["localName"] = json!(local);
             snapshot["address"] = json!(address);
             snapshot["pairingRequests"] = native["pairingRequests"].clone();
+            snapshot["pairingError"] = native["error"].clone();
             snapshot["automatic"] = json!(preference);
+            snapshot["receiverPeerIds"] = json!(receivers);
             snapshot["layout"] = json!(layout);
             snapshot["paused"] = json!(sessions.paused);
             snapshot["peers"] = json!(native["peers"]
@@ -425,6 +409,7 @@ pub(super) async fn action(
             {
                 config.input_preference = None;
             }
+            config.input_receivers.remove(&peer_id);
             if let Some(layout) = &mut config.input_layout {
                 for slot in &mut layout.slots {
                     if *slot == peer_id {
@@ -472,10 +457,35 @@ pub(super) async fn action(
             Ok(json!(true))
         }
         "stop" => {
+            let mut config = runtime.native.config.clone();
+            let sessions = &runtime.native.input_share;
+            let target = sessions
+                .inbound
+                .as_ref()
+                .map(|session| session.peer_id.as_str())
+                .or_else(|| {
+                    sessions
+                        .outbound
+                        .as_ref()
+                        .map(|session| session.link.peer.id.as_str())
+                })
+                .unwrap_or(&peer_id);
+            let removed = config.input_receivers.remove(target).is_some();
+            let clear_preference = config
+                .input_preference
+                .as_ref()
+                .is_some_and(|pref| pref.peer_id == target);
             runtime.native.input_share.stop();
             runtime.native.input_share.paused = true;
             runtime.native.input_share.error.clear();
-            save_preference(&mut runtime, registry, paths, None).await?;
+            if clear_preference {
+                config.input_preference = None;
+            }
+            if clear_preference || removed {
+                runtime.native.config = config;
+                super::write_json(&registry.config_file(paths), &json!(runtime.native.config))
+                    .await?;
+            }
             Ok(json!(true))
         }
         "allow" | "start" => {
@@ -486,10 +496,6 @@ pub(super) async fn action(
                 .native
                 .authenticate(&peer_id)
                 .ok_or_else(|| error("请先在键鼠共享中配对这台设备"))?;
-            let remember = payload["remember"] == true;
-            if !remember && !runtime.native.online(&peer_id) {
-                return Err(error("所选设备当前离线"));
-            }
             let sessions = &runtime.native.input_share;
             if sessions.outbound.is_some() || sessions.inbound.is_some() {
                 return Err(error("请先结束当前键鼠连接"));
@@ -512,34 +518,31 @@ pub(super) async fn action(
                     InputRole::Receiver
                 },
                 edge,
-                clipboard: payload["clipboard"] == true,
             };
-            save_preference(
-                &mut runtime,
-                registry,
-                paths,
-                remember.then(|| preference.clone()),
-            )
-            .await?;
+            let mut config = runtime.native.config.clone();
+            // 切换为控制端时，保留旧版已明确保存的接收授权。
+            if let Some(previous) = config
+                .input_preference
+                .take()
+                .filter(|pref| pref.role == InputRole::Receiver)
+            {
+                config
+                    .input_receivers
+                    .insert(previous.peer_id, true);
+            }
+            if method == "allow" {
+                config
+                    .input_receivers
+                    .insert(preference.peer_id.clone(), true);
+            }
+            config.input_preference = Some(preference.clone());
+            super::write_json(&registry.config_file(paths), &json!(config)).await?;
+            runtime.native.config = config;
             let sessions = &mut runtime.native.input_share;
             sessions.paused = false;
             sessions.error.clear();
-            sessions.allowed = None;
-            if method == "allow" {
-                if !remember {
-                    sessions.allowed =
-                        Some((preference.peer_id, preference.clipboard, Instant::now()));
-                }
-                return Ok(json!(true));
-            }
-            if remember && !runtime.native.online(&preference.peer_id) {
-                return Ok(json!(true));
-            }
-            let result = begin_source(&mut runtime, registry, preference, remember)?;
-            drop(runtime);
-            drop(_storage);
-            if !remember {
-                result.await.map_err(|_| error("键鼠连接启动失败"))??;
+            if method == "start" && runtime.native.online(&preference.peer_id) {
+                begin_source(&mut runtime, registry, preference)?;
             }
             Ok(json!(true))
         }
@@ -547,28 +550,11 @@ pub(super) async fn action(
     }
 }
 
-async fn save_preference(
-    runtime: &mut LanShareRuntime,
-    registry: &LanShareServerRegistry,
-    paths: &AppPaths,
-    preference: Option<InputPreference>,
-) -> Result<(), ManagerError> {
-    if preference.is_none() && runtime.native.config.input_preference.is_none() {
-        return Ok(());
-    }
-    let mut config = runtime.native.config.clone();
-    config.input_preference = preference;
-    super::write_json(&registry.config_file(paths), &json!(config)).await?;
-    runtime.native.config = config;
-    Ok(())
-}
-
 fn begin_source(
     runtime: &mut LanShareRuntime,
     registry: &LanShareServerRegistry,
     preference: InputPreference,
-    remembered: bool,
-) -> Result<oneshot::Receiver<Result<(), ManagerError>>, ManagerError> {
+) -> Result<(), ManagerError> {
     let mut trusted = runtime
         .native
         .authenticate(&preference.peer_id)
@@ -605,12 +591,11 @@ fn begin_source(
         link: link.clone(),
         capture: capture.clone(),
     });
-    let (ready, result) = oneshot::channel();
     let registry = registry.clone();
     tauri::async_runtime::spawn(async move {
-        run_source(registry, link, id, preference, remembered, capture, ready).await;
+        run_source(registry, link, id, preference, capture).await;
     });
-    Ok(result)
+    Ok(())
 }
 
 pub(super) async fn auto_connect(registry: &LanShareServerRegistry) {
@@ -628,7 +613,7 @@ pub(super) async fn auto_connect(registry: &LanShareServerRegistry) {
     {
         return;
     }
-    if let Err(error) = begin_source(&mut runtime, registry, preference, true) {
+    if let Err(error) = begin_source(&mut runtime, registry, preference) {
         runtime.native.input_share.error = error.to_string();
     }
 }
@@ -645,59 +630,45 @@ pub(super) async fn remote(
     if runtime.handle.is_none() || runtime.native.authenticate(&peer.id).is_none() {
         return Err(error("设备配对已失效"));
     }
-    let remembered = runtime
-        .native
-        .config
-        .input_preference
-        .as_ref()
-        .filter(|pref| {
+    let authorized = runtime.native.config.input_receivers.contains_key(&peer.id)
+        || runtime.native.config.input_preference.as_ref().is_some_and(|pref| {
             pref.role == InputRole::Receiver
                 && pref.peer_id == peer.id
                 && !runtime.native.input_share.paused
-        })
-        .map(|pref| pref.clipboard);
+        });
     let sessions = &mut runtime.native.input_share;
     if operation == "input-open" {
         let edge: Edge = serde_json::from_value(payload["edge"].clone())?;
         if sessions.inbound.is_some() || sessions.outbound.is_some() {
             return Err(error("目标设备正在共享键鼠"));
         }
-        let temporary = sessions
-            .allowed
-            .as_ref()
-            .filter(|(allowed, _, time)| {
-                allowed == &peer.id && sessions.panel_open() && time.elapsed() < INVITE
-            })
-            .map(|(_, clipboard, _)| *clipboard);
-        let clipboard = remembered
-            .or(temporary)
-            .ok_or_else(|| error("请在目标设备选择本机，再点击「允许控制」"))?
-            && payload["clipboard"] == true;
+        if !authorized {
+            return Err(error("请在目标设备选择本机，再点击「允许控制」"));
+        }
+        // 当前客户端总是请求同步，握手字段允许旧版对端保留原选择。
+        let clipboard = payload["clipboard"] == true;
         sessions.inbound = Some(Inbound {
             peer_id: peer.id.clone(),
             id,
             edge,
             clipboard: clipboard.then(ClipboardSync::new),
-            remembered: remembered.is_some(),
             sequence: 0,
             touched: Instant::now(),
             active: false,
             held: HeldInput::default(),
         });
-        sessions.allowed = None;
         sessions.error.clear();
         let registry = registry.clone();
         tauri::async_runtime::spawn(async move { watch_receiver(registry, id).await });
         return Ok(json!({"clipboard":clipboard}));
     }
 
-    let panel_open = sessions.panel_open();
     let inbound = sessions
         .inbound
         .as_mut()
         .filter(|session| session.id == id && session.peer_id == peer.id)
         .ok_or_else(|| error("目标设备已结束键鼠连接"))?;
-    if inbound.touched.elapsed() >= LEASE || !inbound.remembered && !panel_open {
+    if inbound.touched.elapsed() >= LEASE {
         sessions.inbound = None;
         return Err(error("键鼠连接已过期"));
     }
@@ -767,7 +738,6 @@ async fn watch_receiver(registry: LanShareServerRegistry, id: Uuid) {
             return;
         };
         if session.touched.elapsed() >= LEASE
-            || !session.remembered && !runtime.native.input_share.panel_open()
             || runtime.native.authenticate(&session.peer_id).is_none()
         {
             runtime.native.input_share.inbound = None;
@@ -782,22 +752,18 @@ async fn run_source(
     link: Link,
     id: Uuid,
     preference: InputPreference,
-    remembered: bool,
     capture: Arc<Capture>,
-    ready: oneshot::Sender<Result<(), ManagerError>>,
 ) {
     let mut opened = false;
-    let mut ready = Some(ready);
     let result = async {
         let handshake = futures_util::select! {
             _ = capture.cancel.cancelled().fuse() => return Ok(()),
             result = link.call("input-open", json!({
-                "id":id,"edge":preference.edge,"clipboard":preference.clipboard
+                "id":id,"edge":preference.edge,"clipboard":true
             })).fuse() => result?,
         };
         opened = true;
-        let mut clipboard =
-            (handshake["clipboard"] == true && preference.clipboard).then(ClipboardSync::new);
+        let mut clipboard = (handshake["clipboard"] == true).then(ClipboardSync::new);
         windows::start_capture(capture.clone()).await?;
         {
             let mut runtime = registry.inner.lock().await;
@@ -810,7 +776,6 @@ async fn run_source(
                 sessions.error.clear();
             }
         }
-        let _ = ready.take().unwrap().send(Ok(()));
         let mut timer = tokio::time::interval(Duration::from_millis(20));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut sent = Instant::now();
@@ -823,9 +788,6 @@ async fn run_source(
             }
             {
                 let runtime = registry.inner.lock().await;
-                if !remembered && !runtime.native.input_share.panel_open() {
-                    return Err(error("本机键鼠共享页面已关闭"));
-                }
                 if runtime.native.authenticate(&link.peer.id).is_none() {
                     return Err(error("设备配对已失效"));
                 }
@@ -886,16 +848,11 @@ async fn run_source(
             sessions.outbound = None;
             if capture.user_stopped() {
                 sessions.paused = true;
-                if remembered {
-                    sessions.error = "自动连接已暂停，可在键鼠共享中恢复".into();
-                }
+                sessions.error = "自动连接已暂停，可在键鼠共享中恢复".into();
             } else {
                 sessions.error = message;
             }
         }
-    }
-    if let Some(ready) = ready {
-        let _ = ready.send(result);
     }
     if opened {
         let _ = link.call("input-close", json!({"id":id})).await;
