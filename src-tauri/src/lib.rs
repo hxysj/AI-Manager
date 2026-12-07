@@ -71,7 +71,13 @@ async fn dispatch_api(
         || channel == "input-share:action"
         || matches!(
             channel.as_str(),
-            "traffic-monitor:snapshot" | "traffic-monitor:installed-apps" | "traffic-monitor:app-icons"
+            "traffic-monitor:snapshot"
+                | "traffic-monitor:installed-apps"
+                | "traffic-monitor:app-icons"
+                | "traffic-monitor:check-proxy"
+                | "traffic-monitor:get-profile"
+                | "traffic-monitor:save-profile"
+                | "traffic-monitor:preview-rule"
         )
     {
         return state

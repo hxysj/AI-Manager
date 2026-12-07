@@ -515,8 +515,8 @@ async function runTurn(params, compress = false) {
       {
         memory: { thread: params.threadId, resource: resourceId },
         abortSignal: controller.signal,
-        // 代理设置了 store=false，SIMO 必须在编码前知道这一点，才能随请求带上工具调用正文。
-        ...(browserGuide && (!params.api || params.api === "responses")
+        // Responses 代理关闭上游存储，编码续答时必须带上工具调用和结果。
+        ...(!params.api || params.api === "responses"
           ? { providerOptions: { openai: { store: false } } }
           : {}),
         // 显式条件让工具任务持续到模型结束，只在需要用户澄清时提前收尾。

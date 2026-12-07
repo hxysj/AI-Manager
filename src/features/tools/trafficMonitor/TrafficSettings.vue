@@ -4,6 +4,8 @@
     :title="isRules ? '分流规则' : '代理服务器'"
     :width="isRules ? '710px' : '500px'"
     :close-on-click-modal="false"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
     append-to-body
     @update:model-value="
       (value) => {
@@ -12,118 +14,154 @@
     "
   >
     <section class="traffic-settings">
-      <div class="settings-workspace">
-        <div class="settings-table-scroll">
-          <table class="settings-table">
-            <thead v-if="isRules">
-              <tr>
-                <th>规则名称</th>
-                <th>应用程序</th>
-                <th>目标主机</th>
-                <th>目标端口</th>
-                <th>动作</th>
-              </tr>
-            </thead>
-            <thead v-else>
-              <tr>
-                <th>地址</th>
-                <th>端口</th>
-                <th>类型</th>
-              </tr>
-            </thead>
-            <tbody v-if="isRules">
-              <tr
-                v-for="row in config.rules"
-                :key="row.id"
-                :class="{ selected: row.id === selectedId }"
-                @click="select(row)"
-                @dblclick="edit(row)"
-              >
-                <td>
-                  <label>
-                    <input
-                      v-model="row.enabled"
-                      type="checkbox"
-                      :aria-label="`启用 ${row.name}`"
-                    />
+      <p v-if="loadingProfile" role="status">正在读取配置…</p>
+      <div v-else-if="profileError" class="settings-actions">
+        <p role="alert">{{ profileError }}</p>
+        <button type="button" @click="loadProfile">重新读取</button>
+      </div>
+      <template v-else>
+        <div class="settings-workspace">
+          <div class="settings-table-scroll">
+            <table class="settings-table">
+              <thead v-if="isRules">
+                <tr>
+                  <th>规则名称</th>
+                  <th>应用程序</th>
+                  <th>目标主机</th>
+                  <th>目标端口</th>
+                  <th>动作</th>
+                </tr>
+              </thead>
+              <thead v-else>
+                <tr>
+                  <th>地址</th>
+                  <th>端口</th>
+                  <th>类型</th>
+                </tr>
+              </thead>
+              <tbody v-if="isRules">
+                <tr
+                  v-for="row in config.rules"
+                  :key="row.id"
+                  :class="{ selected: row.id === selectedId }"
+                  @click="select(row)"
+                  @dblclick="edit(row)"
+                >
+                  <td>
+                    <label>
+                      <input
+                        v-model="row.enabled"
+                        type="checkbox"
+                        :aria-label="`启用 ${row.name}`"
+                      />
+                      <button
+                        type="button"
+                        class="table-select"
+                        @click="select(row)"
+                      >
+                        {{ row.name }}
+                      </button>
+                    </label>
+                  </td>
+                  <td>{{ row.applications || "任意" }}</td>
+                  <td>{{ row.hosts || "任意" }}</td>
+                  <td>{{ row.ports || "任意" }}</td>
+                  <td>{{ actionName(row.action) }}</td>
+                </tr>
+                <tr class="default-rule">
+                  <td>默认</td>
+                  <td>任意</td>
+                  <td>任意</td>
+                  <td>任意</td>
+                  <td>
+                    <select
+                      v-model="config.defaultAction"
+                      aria-label="默认动作"
+                    >
+                      <option
+                        v-for="action in actions"
+                        :key="action.value"
+                        :value="action.value"
+                      >
+                        {{ action.label }}
+                      </option>
+                    </select>
+                  </td>
+                </tr>
+              </tbody>
+              <tbody v-else>
+                <tr
+                  v-for="row in config.proxies"
+                  :key="row.id"
+                  :class="{ selected: row.id === selectedId }"
+                  @click="select(row)"
+                  @dblclick="edit(row)"
+                >
+                  <td>
                     <button
                       type="button"
                       class="table-select"
                       @click="select(row)"
                     >
-                      {{ row.name }}
+                      {{ row.address }}
                     </button>
-                  </label>
-                </td>
-                <td>{{ row.applications || "任意" }}</td>
-                <td>{{ row.hosts || "任意" }}</td>
-                <td>{{ row.ports || "任意" }}</td>
-                <td>{{ actionName(row.action) }}</td>
-              </tr>
-              <tr class="default-rule">
-                <td>默认</td>
-                <td>任意</td>
-                <td>任意</td>
-                <td>任意</td>
-                <td>
-                  <select v-model="config.defaultAction" aria-label="默认动作">
-                    <option
-                      v-for="action in actions"
-                      :key="action.value"
-                      :value="action.value"
-                    >
-                      {{ action.label }}
-                    </option>
-                  </select>
-                </td>
-              </tr>
-            </tbody>
-            <tbody v-else>
-              <tr
-                v-for="row in config.proxies"
-                :key="row.id"
-                :class="{ selected: row.id === selectedId }"
-                @click="select(row)"
-                @dblclick="edit(row)"
-              >
-                <td>
-                  <button
-                    type="button"
-                    class="table-select"
-                    @click="select(row)"
-                  >
-                    {{ row.address }}
-                  </button>
-                </td>
-                <td>{{ row.port }}</td>
-                <td>SOCKS5</td>
-              </tr>
-              <tr v-if="!config.proxies.length">
-                <td colspan="3" class="empty-settings">暂无代理服务器</td>
-              </tr>
-            </tbody>
-          </table>
+                  </td>
+                  <td>{{ row.port }}</td>
+                  <td>{{ protocolLabel(row.protocol) }}</td>
+                </tr>
+                <tr v-if="!config.proxies.length">
+                  <td colspan="3" class="empty-settings">暂无代理服务器</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="isRules" class="settings-order" aria-label="规则顺序">
+            <button
+              type="button"
+              aria-label="上移规则"
+              :disabled="selectedIndex <= 0"
+              @click="move(-1)"
+            >
+              <ChevronUp :size="15" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="下移规则"
+              :disabled="selectedIndex < 0 || selectedIndex >= rows.length - 1"
+              @click="move(1)"
+            >
+              <ChevronDown :size="15" aria-hidden="true" />
+            </button>
+          </div>
+          <div v-else class="settings-actions proxy-actions">
+            <button type="button" @click="edit()">添加…</button>
+            <button type="button" :disabled="!selected" @click="edit(selected)">
+              编辑…
+            </button>
+            <button type="button" :disabled="!selected" @click="remove">
+              删除
+            </button>
+            <button
+              type="button"
+              :disabled="!selected || checking || Boolean(editor)"
+              @click="openVerification"
+            >
+              {{ checking ? "检测中…" : "检测代理…" }}
+            </button>
+          </div>
         </div>
-        <div v-if="isRules" class="settings-order" aria-label="规则顺序">
-          <button
-            type="button"
-            aria-label="上移规则"
-            :disabled="selectedIndex <= 0"
-            @click="move(-1)"
-          >
-            <ChevronUp :size="15" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-label="下移规则"
-            :disabled="selectedIndex < 0 || selectedIndex >= rows.length - 1"
-            @click="move(1)"
-          >
-            <ChevronDown :size="15" aria-hidden="true" />
-          </button>
-        </div>
-        <div v-else class="settings-actions proxy-actions">
+
+        <div v-if="isRules" class="settings-actions rule-actions">
           <button type="button" @click="edit()">添加…</button>
+          <button
+            type="button"
+            :disabled="!selected"
+            @click="
+              edit({ ...selected, id: '', name: `${selected.name} 副本` })
+            "
+          >
+            复制…
+          </button>
           <button type="button" :disabled="!selected" @click="edit(selected)">
             编辑…
           </button>
@@ -132,120 +170,173 @@
           </button>
           <button
             type="button"
-            :disabled="!selected || checking"
-            @click="checkProxy"
+            :disabled="Boolean(editor)"
+            @click="openVerification"
           >
-            {{ checking ? "检查中…" : "检查端口…" }}
+            预演规则…
           </button>
         </div>
-      </div>
 
-      <div v-if="isRules" class="settings-actions rule-actions">
-        <button type="button" @click="edit()">添加…</button>
-        <button
-          type="button"
-          :disabled="!selected"
-          @click="edit({ ...selected, id: '', name: `${selected.name} 副本` })"
+        <form
+          v-if="editor"
+          class="settings-editor"
+          @submit.prevent="commitEditor"
         >
-          复制…
-        </button>
-        <button type="button" :disabled="!selected" @click="edit(selected)">
-          编辑…
-        </button>
-        <button type="button" :disabled="!selected" @click="remove">
-          删除
-        </button>
-      </div>
-
-      <form
-        v-if="editor"
-        class="settings-editor"
-        @submit.prevent="commitEditor"
-      >
-        <div v-if="isRules" class="editor-fields">
-          <label
-            ><span>规则名称</span
-            ><input
-              v-model.trim="editor.name"
-              required
-              maxlength="80"
-              autofocus
-          /></label>
-          <label
-            ><span>应用程序</span
-            ><input
-              v-model.trim="editor.applications"
-              placeholder="程序名或完整路径"
-          /></label>
-          <label
-            ><span>目标主机</span
-            ><input v-model.trim="editor.hosts" placeholder="留空为任意"
-          /></label>
-          <label
-            ><span>目标端口</span
-            ><input v-model.trim="editor.ports" placeholder="留空为任意"
-          /></label>
-          <label>
-            <span>动作</span>
-            <select v-model="editor.action">
-              <option
-                v-for="action in actions"
-                :key="action.value"
-                :value="action.value"
-              >
-                {{ action.label }}
-              </option>
-            </select>
-          </label>
-        </div>
-        <div v-else class="editor-fields">
-          <label
-            ><span>地址</span
-            ><input
-              v-model.trim="editor.address"
-              required
-              maxlength="253"
-              placeholder="IP 地址或主机名"
-              autofocus
-          /></label>
-          <label
-            ><span>端口</span
-            ><input
-              v-model.number="editor.port"
-              type="number"
-              min="1"
-              max="65535"
-              required
-          /></label>
-        </div>
-        <div class="settings-actions editor-actions">
-          <button type="submit">确定</button>
-          <button type="button" @click="editor = null">取消编辑</button>
-        </div>
-      </form>
-      <p
-        v-if="feedback"
-        class="settings-feedback"
-        :class="{ 'is-error': failed }"
-        role="status"
-      >
-        {{ feedback }}
-      </p>
-      <p class="settings-note">
-        {{
-          isRules
-            ? "规则按从上到下的顺序匹配。当前保存的是草稿，应用分流需要 Windows 后台服务。"
-            : "检查端口只验证 TCP 连通。当前保存的是草稿，应用分流需要 Windows 后台服务。"
-        }}
-      </p>
+          <div v-if="isRules" class="editor-fields">
+            <label
+              ><span>规则名称</span
+              ><input
+                v-model.trim="editor.name"
+                required
+                maxlength="80"
+                autofocus
+            /></label>
+            <label
+              ><span>应用程序</span
+              ><input
+                v-model.trim="editor.applications"
+                placeholder="程序名、通配符或完整路径，使用分号分隔"
+            /></label>
+            <label
+              ><span>目标主机</span
+              ><input
+                v-model.trim="editor.hosts"
+                placeholder="域名、IP 或 CIDR，使用分号分隔"
+            /></label>
+            <label
+              ><span>目标端口</span
+              ><input
+                v-model.trim="editor.ports"
+                placeholder="例如 443; 8000-8010"
+            /></label>
+            <label>
+              <span>动作</span>
+              <select v-model="editor.action">
+                <option
+                  v-for="action in actions"
+                  :key="action.value"
+                  :value="action.value"
+                >
+                  {{ action.label }}
+                </option>
+              </select>
+            </label>
+          </div>
+          <div v-else class="editor-fields">
+            <label>
+              <span>协议</span>
+              <select v-model="editor.protocol">
+                <option value="socks5">SOCKS5</option>
+                <option value="http-connect">HTTP CONNECT</option>
+              </select>
+            </label>
+            <label
+              ><span>地址</span
+              ><input
+                v-model.trim="editor.address"
+                required
+                maxlength="253"
+                placeholder="IP 地址或主机名"
+                autofocus
+            /></label>
+            <label
+              ><span>端口</span
+              ><input
+                v-model.number="editor.port"
+                type="number"
+                min="1"
+                max="65535"
+                required
+            /></label>
+          </div>
+          <div class="settings-actions editor-actions">
+            <button type="submit">确定</button>
+            <button type="button" @click="editor = null">取消编辑</button>
+          </div>
+        </form>
+        <form
+          v-if="verification"
+          class="settings-editor"
+          @submit.prevent="verify"
+        >
+          <div class="editor-fields">
+            <label v-if="isRules">
+              <span>测试应用</span>
+              <input
+                v-model.trim="verification.application"
+                placeholder="程序名或完整路径"
+                required
+              />
+            </label>
+            <label>
+              <span>测试目标</span>
+              <input
+                v-model.trim="verification.targetHost"
+                placeholder="IP 地址或域名"
+                required
+              />
+            </label>
+            <label>
+              <span>目标端口</span>
+              <input
+                v-model.number="verification.targetPort"
+                type="number"
+                min="1"
+                max="65535"
+                required
+              />
+            </label>
+          </div>
+          <div class="settings-actions editor-actions">
+            <button type="submit" :disabled="checking">
+              {{
+                checking ? "正在检测…" : isRules ? "预演匹配" : "建立测试隧道"
+              }}
+            </button>
+            <button
+              type="button"
+              :disabled="checking"
+              @click="verification = null"
+            >
+              收起
+            </button>
+          </div>
+        </form>
+        <p
+          v-if="feedback"
+          class="settings-feedback"
+          :class="{ 'is-error': failed }"
+          role="status"
+        >
+          {{ feedback }}
+        </p>
+        <p class="settings-note">
+          {{
+            isRules
+              ? "规则按从上到下的顺序匹配。预演使用当前编辑内容。应用分流需要 Windows 后台服务。"
+              : "检测会通过选定代理建立到测试目标的隧道。当前支持无认证的 SOCKS5 和 HTTP CONNECT。"
+          }}
+        </p>
+      </template>
     </section>
     <template #footer>
       <div class="traffic-settings">
         <div class="settings-actions dialog-actions">
-          <button type="button" :disabled="Boolean(editor)" @click="save">
-            保存草稿
+          <button
+            type="button"
+            :disabled="
+              Boolean(editor) ||
+              loadingProfile ||
+              Boolean(profileError) ||
+              saving
+            "
+            @click="save"
+          >
+            {{ saving ? "保存中…" : "保存配置" }}
           </button>
-          <button type="button" @click="emit('close')">取消</button>
+          <button type="button" :disabled="saving" @click="emit('close')">
+            取消
+          </button>
         </div>
       </div>
     </template>
@@ -253,7 +344,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from "vue"
+import { computed, onMounted, ref } from "vue"
 import { ElDialog } from "element-plus"
 import { ChevronDown, ChevronUp } from "lucide-vue-next"
 import { trafficMonitorApi } from "@/api/modules/traffic-monitor"
@@ -266,9 +357,14 @@ const storageKey = "traffic-monitor:settings-draft"
 const config = ref({ rules: [], proxies: [], defaultAction: "direct" })
 const selectedId = ref("")
 const editor = ref(null)
+const verification = ref(null)
 const feedback = ref("")
 const failed = ref(false)
 const checking = ref(false)
+const loadingProfile = ref(true)
+const saving = ref(false)
+const profileError = ref("")
+const revision = ref(0)
 let checkId = 0
 
 const isRules = computed(() => props.mode === "rules")
@@ -284,16 +380,35 @@ const actions = computed(() => [
   { value: "block", label: "阻断" },
   ...config.value.proxies.map((proxy) => ({
     value: proxy.id,
-    label: `SOCKS5 ${proxy.address.includes(":") ? `[${proxy.address}]` : proxy.address}:${proxy.port}`
+    label: `${protocolLabel(proxy.protocol)} ${proxy.address.includes(":") ? `[${proxy.address}]` : proxy.address}:${proxy.port}`
   }))
 ])
 
-try {
-  const draft = localStorage.getItem(storageKey)
-  if (draft) config.value = JSON.parse(draft)
-} catch {
-  notify("无法读取已保存的配置草稿", true)
+function protocolLabel(protocol) {
+  return protocol === "http-connect" ? "HTTP CONNECT" : "SOCKS5"
 }
+
+async function loadProfile() {
+  loadingProfile.value = true
+  profileError.value = ""
+  try {
+    const stored = await trafficMonitorApi.getProfile()
+    revision.value = stored.revision
+    config.value = stored.config
+    if (stored.revision === 0) {
+      // 沿用旧版草稿，用户首次成功提交后才移除浏览器中的副本。
+      const draft = localStorage.getItem(storageKey)
+      if (draft) config.value = JSON.parse(draft)
+    }
+    for (const proxy of config.value.proxies) proxy.protocol ??= "socks5"
+  } catch (reason) {
+    profileError.value = String(reason?.message || reason)
+  } finally {
+    loadingProfile.value = false
+  }
+}
+
+onMounted(loadProfile)
 
 function notify(message, isError = false) {
   feedback.value = message
@@ -310,6 +425,7 @@ function actionName(value) {
 function select(row) {
   if (selectedId.value === row.id) return
   selectedId.value = row.id
+  verification.value = null
   checkId += 1
   checking.value = false
   notify("")
@@ -317,6 +433,9 @@ function select(row) {
 
 function edit(row) {
   if (row?.id) select(row)
+  verification.value = null
+  checkId += 1
+  checking.value = false
   notify("")
   editor.value = row
     ? { ...row }
@@ -330,7 +449,7 @@ function edit(row) {
           ports: "",
           action: "direct"
         }
-      : { id: "", address: "", port: "" }
+      : { id: "", address: "", port: "", protocol: "socks5" }
 }
 
 function commitEditor() {
@@ -379,6 +498,7 @@ function remove() {
     return notify("请先修改引用此代理的分流规则", true)
   }
   if (editor.value?.id === selectedId.value) editor.value = null
+  verification.value = null
   rows.value.splice(index, 1)
   checkId += 1
   checking.value = false
@@ -387,15 +507,63 @@ function remove() {
   notify("")
 }
 
-async function checkProxy() {
-  if (!selected.value || checking.value) return
-  const { address, port } = selected.value
+function openVerification() {
+  if (editor.value || checking.value) return
+  verification.value = { application: "", targetHost: "", targetPort: "" }
+  notify("")
+}
+
+async function verify() {
+  if (
+    !verification.value ||
+    checking.value ||
+    (!isRules.value && !selected.value)
+  )
+    return
+  const { application, targetHost, targetPort } = verification.value
+  const target = targetHost.replace(/^\[([^\]]+)\]$/, "$1")
   const requestId = ++checkId
   notify("")
   checking.value = true
   try {
-    await trafficMonitorApi.checkProxy({ address, port })
-    if (requestId === checkId) notify(`${address} 的 TCP ${port} 端口可达`)
+    if (isRules.value) {
+      const result = await trafficMonitorApi.previewRule({
+        config: config.value,
+        application,
+        targetHost: target,
+        targetPort
+      })
+      if (requestId !== checkId) return
+      if (result.status === "indeterminate") {
+        notify(`「${result.ruleName}」无法确定是否匹配。${result.reason}`, true)
+      } else {
+        notify(
+          `命中「${result.ruleName}」，预演动作是${actionName(result.action)}。`
+        )
+      }
+    } else {
+      const { address, port, protocol } = selected.value
+      const result = await trafficMonitorApi.checkProxy({
+        address,
+        port,
+        protocol,
+        targetHost: target,
+        targetPort
+      })
+      if (requestId !== checkId) return
+      if (result.phase === "established") {
+        notify(
+          `代理 TCP 连接成功，测试隧道已建立，握手耗时 ${result.handshakeMs} ms。`
+        )
+      } else {
+        notify(
+          result.tcpConnected
+            ? `代理 TCP 已连接。${result.message}`
+            : result.message,
+          true
+        )
+      }
+    }
   } catch (reason) {
     if (requestId === checkId) notify(String(reason?.message || reason), true)
   } finally {
@@ -403,13 +571,27 @@ async function checkProxy() {
   }
 }
 
-function save() {
+async function save() {
+  if (saving.value || loadingProfile.value || profileError.value) return
+  saving.value = true
   try {
-    // 只保存未生效的编辑内容，供下次打开工具时继续配置。
-    localStorage.setItem(storageKey, JSON.stringify(config.value))
+    const result = await trafficMonitorApi.saveProfile({
+      expectedRevision: revision.value,
+      config: config.value
+    })
+    if (revision.value === 0) {
+      try {
+        localStorage.removeItem(storageKey)
+      } catch {
+        // 新版配置已提交，下次打开会优先读取新版。
+      }
+    }
+    revision.value = result.revision
     emit("close")
-  } catch {
-    notify("无法保存配置草稿", true)
+  } catch (reason) {
+    notify(String(reason?.message || reason), true)
+  } finally {
+    saving.value = false
   }
 }
 </script>

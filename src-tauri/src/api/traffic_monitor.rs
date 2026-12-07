@@ -1,6 +1,11 @@
 use crate::core::error::ManagerError;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
+
+mod profile;
+mod proxy_check;
+
+pub use profile::{get_profile, preview_rule, save_profile};
+pub use proxy_check::check_proxy;
 
 #[cfg(target_os = "windows")]
 pub async fn snapshot() -> Result<Value, ManagerError> {
@@ -185,22 +190,4 @@ pub async fn installed_apps() -> Result<Value, ManagerError> {
 #[cfg(not(target_os = "windows"))]
 pub async fn app_icons(_payload: Value) -> Result<Value, ManagerError> {
     Err(ManagerError::System("应用图标读取目前支持 Windows".into()))
-}
-
-#[derive(Deserialize)]
-struct ProxyAddress {
-    address: String,
-    port: u16,
-}
-
-pub async fn check_proxy(payload: Value) -> Result<Value, ManagerError> {
-    let proxy: ProxyAddress = serde_json::from_value(payload)?;
-    let address = proxy.address.trim();
-    if address.is_empty() || proxy.port == 0 {
-        return Err(ManagerError::System("请输入有效的代理地址与端口".into()));
-    }
-    tokio::net::TcpStream::connect((address, proxy.port))
-        .await
-        .map_err(|error| ManagerError::System(format!("代理端口连接失败：{error}")))?;
-    Ok(json!(true))
 }

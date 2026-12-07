@@ -411,6 +411,15 @@ impl AppState {
         if channel == "traffic-monitor:check-proxy" {
             return crate::api::traffic_monitor::check_proxy(payload.unwrap_or_default()).await;
         }
+        if channel == "traffic-monitor:get-profile" {
+            return crate::api::traffic_monitor::get_profile(self.user_data_path()).await;
+        }
+        if channel == "traffic-monitor:save-profile" {
+            return crate::api::traffic_monitor::save_profile(self.user_data_path(), payload.unwrap_or_default()).await;
+        }
+        if channel == "traffic-monitor:preview-rule" {
+            return crate::api::traffic_monitor::preview_rule(payload.unwrap_or_default());
+        }
         // 各官方账号独立查询额度，在网络请求期间不持有应用状态锁。
         if channel == "service-provider:refresh-quota" {
             let paths = self.manager.lock().await.paths.clone();

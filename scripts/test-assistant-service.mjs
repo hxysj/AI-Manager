@@ -260,6 +260,28 @@ const server = createServer(async (request, response) => {
     response.end("data: [DONE]\n\n")
     return
   }
+  const reasoning = plan?.reasoning
+    ? {
+        id: "rs_fixture",
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: "选择对应的桌宠工具。" }],
+        encrypted_content: "encrypted-fixture-reasoning"
+      }
+    : null
+  if (reasoning) {
+    emit("response.output_item.added", {
+      output_index: 0,
+      item: { ...reasoning, summary: [] }
+    })
+    emit("response.reasoning_summary_text.delta", {
+      item_id: reasoning.id,
+      output_index: 0,
+      summary_index: 0,
+      delta: reasoning.summary[0].text
+    })
+    emit("response.output_item.done", { output_index: 0, item: reasoning })
+  }
+  const outputIndex = reasoning ? 1 : 0
   const item =
     plan?.type === "tool"
       ? {
@@ -284,7 +306,7 @@ const server = createServer(async (request, response) => {
           ]
         }
   emit("response.output_item.added", {
-    output_index: 0,
+    output_index: outputIndex,
     item: {
       ...item,
       ...(plan?.type === "tool" ? { arguments: "" } : { content: [] })
@@ -292,37 +314,37 @@ const server = createServer(async (request, response) => {
   })
   if (plan?.type === "tool") {
     emit("response.function_call_arguments.delta", {
-      output_index: 0,
+      output_index: outputIndex,
       item_id: item.id,
       delta: item.arguments
     })
     emit("response.function_call_arguments.done", {
-      output_index: 0,
+      output_index: outputIndex,
       item_id: item.id,
       arguments: item.arguments
     })
   } else {
     emit("response.content_part.added", {
-      output_index: 0,
+      output_index: outputIndex,
       item_id: item.id,
       content_index: 0,
       part: { type: "output_text", text: "", annotations: [] }
     })
     emit("response.output_text.delta", {
-      output_index: 0,
+      output_index: outputIndex,
       item_id: item.id,
       content_index: 0,
       delta: item.content[0].text
     })
   }
-  emit("response.output_item.done", { output_index: 0, item })
+  emit("response.output_item.done", { output_index: outputIndex, item })
   emit("response.completed", {
     response: {
       id,
       created_at: 1700000000,
       model: payload.model,
       status: "completed",
-      output: [item],
+      output: reasoning ? [reasoning, item] : [item],
       usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 }
     }
   })
@@ -466,6 +488,7 @@ try {
     {
       type: "tool",
       name: "set_pet_action",
+      reasoning: true,
       args: { action: "read_book", message: "正在读书" }
     },
     { text: "已让桌宠开始读书。" }
@@ -511,6 +534,30 @@ try {
   assert.equal(requests[0].path, "/v1/responses")
   assert.equal(requests[0].token, "Bearer loopback-only")
   assert.equal(requests[0].payload.model, "agent-test")
+  // 桌面助手的代理关闭上游存储，工具续答必须自带调用正文和结果。
+  const desktopContinuation = requests[1].payload.input
+  const desktopToolCall = desktopContinuation.find(
+    (item) => item.type === "function_call" && item.name === "set_pet_action"
+  )
+  assert.ok(desktopToolCall, "关闭上游存储后不能仅发送工具调用的引用")
+  assert.ok(
+    desktopContinuation.some(
+      (item) =>
+        item.type === "function_call_output" &&
+        item.call_id === desktopToolCall.call_id
+    )
+  )
+  assert.equal(requests[1].payload.store, false)
+  assert.equal(requests[1].payload.previous_response_id, undefined)
+  assert.ok(desktopContinuation.every((item) => item.type !== "item_reference"))
+  assert.ok(
+    desktopContinuation.some(
+      (item) =>
+        item.type === "reasoning" &&
+        item.encrypted_content === "encrypted-fixture-reasoning"
+    ),
+    "续答必须携带上游返回的加密推理内容"
+  )
   assert.equal(
     requests[0].payload.max_output_tokens,
     8192,
