@@ -810,6 +810,13 @@ async fn remember(
         config
             .input_receivers
             .insert(trusted.peer.id.clone(), true);
+        if let Some(layout) = &mut config.input_layout {
+            if !layout.slots.contains(&trusted.peer.id) {
+                if let Some(slot) = layout.slots.iter_mut().find(|slot| slot.is_empty()) {
+                    *slot = trusted.peer.id.clone();
+                }
+            }
+        }
     }
     config
         .peers
@@ -2484,12 +2491,37 @@ mod tests {
             assert_eq!(invoke("input-frame", frame(1, json!("含有\0的文本"))).await.0, StatusCode::BAD_REQUEST);
             assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::OK);
             assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::BAD_REQUEST);
+            let topology = json!({
+                "hostId": peer.id,
+                "twoRows": false,
+                "slots": [peer.id, auth.receiver, existing_peer.id, ""],
+                "names": {
+                    (peer.id.clone()): peer.name,
+                    (auth.receiver.clone()): "第二台电脑",
+                    (existing_peer.id.clone()): "第三台电脑"
+                },
+                "connectedIds": [peer.id, auth.receiver, existing_peer.id],
+                "activeId": auth.receiver
+            });
+            let mut spoofed = topology.clone();
+            spoofed["hostId"] = json!(existing_peer.id);
             assert_eq!(
-                invoke("input-frame", json!({"id":id,"sequence":2,"events":[],"edge":"top"})).await.0,
+                invoke(
+                    "input-frame",
+                    json!({"id":id,"sequence":2,"events":[],"topology":spoofed}),
+                ).await.0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                invoke(
+                    "input-frame",
+                    json!({"id":id,"sequence":2,"events":[],"edge":"top","topology":topology}),
+                ).await.0,
                 StatusCode::OK
             );
             let status = input_share::action(&registry, &paths, json!({"action":"status"})).await.unwrap();
             assert_eq!(status["edge"], "bottom");
+            assert_eq!(status["sharedLayout"], topology);
             assert_eq!(status["receiverPeerIds"], json!([existing_peer.id, peer.id]));
             assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
             let legacy_id = uuid::Uuid::new_v4();

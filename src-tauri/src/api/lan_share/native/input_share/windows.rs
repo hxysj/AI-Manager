@@ -1,4 +1,4 @@
-use super::{error, Edge, Input, ManagerError};
+use super::{error, Edge, Input, ManagerError, Routes};
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
@@ -112,20 +112,37 @@ pub(super) struct Capture {
     pub(super) cancel: CancellationToken,
     started: AtomicBool,
     user_stopped: AtomicBool,
-    edge: Mutex<Option<Edge>>,
-    away: Mutex<Option<(Edge, u16)>>,
+    routes: Mutex<Routes>,
+    away: Mutex<Option<(Edge, u16, String)>>,
     events: Mutex<VecDeque<Input>>,
 }
 
 impl Capture {
     pub(super) fn edge(&self) -> Option<Edge> {
-        let away = *self.away.lock().unwrap();
-        away.map(|(edge, _)| edge)
-            .or_else(|| *self.edge.lock().unwrap())
+        self.away.lock().unwrap().as_ref().map(|(edge, _, _)| *edge)
     }
 
-    pub(super) fn set_edge(&self, edge: Option<Edge>) {
-        *self.edge.lock().unwrap() = edge;
+    pub(super) fn set_routes(&self, routes: Routes) {
+        *self.routes.lock().unwrap() = routes;
+    }
+
+    pub(super) fn target(&self) -> Option<String> {
+        self.away
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, _, peer)| peer.clone())
+    }
+
+    pub(super) fn exits(&self, peer: &str) -> Vec<Edge> {
+        self.routes
+            .lock()
+            .unwrap()
+            .get(peer)
+            .into_iter()
+            .flatten()
+            .map(|(edge, _)| *edge)
+            .collect()
     }
 
     pub(super) fn started(&self) -> bool {
@@ -140,11 +157,72 @@ impl Capture {
         self.away.lock().unwrap().is_some()
     }
 
-    pub(super) fn return_local(&self, target_offset: Option<u16>) {
-        let away = self.away.lock().unwrap().take();
-        self.events.lock().unwrap().clear();
-        if let Some((edge, offset)) = away {
-            place_cursor(edge, target_offset.unwrap_or(offset));
+    pub(super) fn return_from(&self, peer: &str) {
+        let mut away = self.away.lock().unwrap();
+        if away.as_ref().is_some_and(|(_, _, target)| target == peer) {
+            let (edge, offset, _) = away.take().unwrap();
+            self.events.lock().unwrap().clear();
+            drop(away);
+            place_cursor(edge, offset);
+        }
+    }
+
+    pub(super) fn redirect(&self, peer: &str, exit: Edge, offset: u16) {
+        let mut away = self.away.lock().unwrap();
+        let Some((home_edge, home_offset, current)) = away.as_mut() else {
+            return;
+        };
+        if current != peer {
+            return;
+        }
+        let next = self
+            .routes
+            .lock()
+            .unwrap()
+            .get(peer)
+            .into_iter()
+            .flatten()
+            .find(|(edge, _)| *edge == exit)
+            .map(|(_, next)| next.clone());
+        let mut events = self.events.lock().unwrap();
+        events.clear();
+        if let Some(next) = next.as_ref().filter(|next| next.as_str() != "local") {
+            *current = next.clone();
+            events.push_back(Input::Enter {
+                offset,
+                edge: Some(exit),
+            });
+        } else {
+            let (edge, position) = if next.is_some() {
+                (exit.opposite(), offset)
+            } else {
+                (*home_edge, *home_offset)
+            };
+            *away = None;
+            drop(events);
+            drop(away);
+            place_cursor(edge, position);
+        }
+    }
+
+    fn enter(&self, edge: Edge, offset: u16, target: String) -> bool {
+        let mut away = self.away.lock().unwrap();
+        if away.is_some()
+            || !self.push(Input::Enter {
+                offset,
+                edge: Some(edge),
+            })
+        {
+            return false;
+        }
+        *away = Some((edge, offset, target));
+        true
+    }
+
+    pub(super) fn drain_for(&self, peer: &str, events: &mut Vec<Input>, limit: usize) {
+        let away = self.away.lock().unwrap();
+        if away.as_ref().is_some_and(|(_, _, target)| target == peer) {
+            self.drain(events, limit);
         }
     }
 
@@ -258,12 +336,19 @@ impl Hooks {
                         dy: dy.clamp(-32767, 32767),
                     });
             }
-            let Some(edge) = self.capture.edge() else {
-                return false;
-            };
             let desktop = Desktop::read();
-            if desktop.crossing(edge, input.pt, dx, dy)
-                && ![
+            let target = self
+                .capture
+                .routes
+                .lock()
+                .unwrap()
+                .get("local")
+                .into_iter()
+                .flatten()
+                .find(|(edge, _)| desktop.crossing(*edge, input.pt, dx, dy))
+                .cloned();
+            if let Some((edge, target)) = target.filter(|_| {
+                ![
                     VK_CONTROL,
                     VK_MENU,
                     VK_SHIFT,
@@ -277,15 +362,11 @@ impl Hooks {
                 ]
                 .into_iter()
                 .any(key_down)
-            {
+            }) {
                 let offset = desktop.offset(edge, input.pt);
-                if !self.capture.push(Input::Enter {
-                    offset,
-                    edge: Some(edge),
-                }) {
+                if !self.capture.enter(edge, offset, target) {
                     return false;
                 }
-                *self.capture.away.lock().unwrap() = Some((edge, offset));
                 // 光标停在本机内部，避免边缘钳位使外向的移动量被截断。
                 place_cursor(edge, offset);
                 return true;
@@ -476,7 +557,11 @@ pub(super) struct HeldInput {
 }
 
 impl HeldInput {
-    pub(super) fn apply(&mut self, input: Input, edge: Edge) -> Result<Option<u16>, ManagerError> {
+    pub(super) fn apply(
+        &mut self,
+        input: Input,
+        exits: &[Edge],
+    ) -> Result<Option<(Edge, u16)>, ManagerError> {
         match input {
             Input::Enter { .. } => {}
             Input::Move { dx, dy } => {
@@ -486,8 +571,13 @@ impl HeldInput {
                     x: current.x + dx,
                     y: current.y + dy,
                 });
-                if self.buttons.is_empty() && desktop.crossing(edge, next, dx, dy) {
-                    return Ok(Some(desktop.offset(edge, next)));
+                if self.buttons.is_empty() && self.keys.is_empty() {
+                    if let Some(&edge) = exits
+                        .iter()
+                        .find(|&&edge| desktop.crossing(edge, next, dx, dy))
+                    {
+                        return Ok(Some((edge, desktop.offset(edge, next))));
+                    }
                 }
                 if unsafe { SetCursorPos(next.x, next.y) } == 0 {
                     return Err(error("无法移动目标设备光标"));
@@ -691,9 +781,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn input_share_hands_off_events_only_to_the_next_screen() {
+        let capture = Capture::default();
+        capture.set_routes(Routes::from([
+            ("local".into(), vec![(Edge::Right, "second".into())]),
+            (
+                "second".into(),
+                vec![(Edge::Left, "local".into()), (Edge::Right, "third".into())],
+            ),
+            ("third".into(), vec![(Edge::Left, "second".into())]),
+        ]));
+        assert!(capture.enter(Edge::Right, 4_000, "second".into()));
+        let mut events = Vec::new();
+        capture.drain_for("third", &mut events, 128);
+        assert!(events.is_empty());
+        capture.drain_for("second", &mut events, 128);
+        assert!(matches!(
+            events.as_slice(),
+            [Input::Enter { offset: 4_000, .. }]
+        ));
+        events.clear();
+        capture.redirect("second", Edge::Right, 5_000);
+        capture.drain_for("second", &mut events, 128);
+        assert!(events.is_empty());
+        capture.drain_for("third", &mut events, 128);
+        assert!(matches!(
+            events.as_slice(),
+            [Input::Enter {
+                offset: 5_000,
+                edge: Some(Edge::Right)
+            }]
+        ));
+        events.clear();
+        capture.redirect("third", Edge::Left, 6_000);
+        capture.drain_for("second", &mut events, 128);
+        assert!(matches!(
+            events.as_slice(),
+            [Input::Enter {
+                offset: 6_000,
+                edge: Some(Edge::Left)
+            }]
+        ));
+        assert_eq!(capture.target().as_deref(), Some("second"));
+    }
+
+    #[test]
     fn input_share_forwards_scanless_and_remapped_keys_without_replaying_its_own() {
         let capture = Arc::new(Capture::default());
-        *capture.away.lock().unwrap() = Some((Edge::Right, 5_000));
+        *capture.away.lock().unwrap() = Some((Edge::Right, 5_000, "peer".into()));
         let mut hooks = Hooks {
             capture: capture.clone(),
             intercepted_keys: HashSet::new(),

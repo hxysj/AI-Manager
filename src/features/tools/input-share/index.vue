@@ -1,5 +1,5 @@
 <template>
-  <section class="input-share" aria-label="键鼠共享">
+  <section class="input-share" aria-label="键鼠共享" @scroll="closeDeviceMenu">
     <p v-if="!status && !failure" role="status">正在读取设备状态…</p>
     <p v-else-if="status?.supported === false">键鼠共享适用于 Windows。</p>
     <template v-else-if="status && layout">
@@ -17,11 +17,11 @@
             </h2>
             <p>拖动卡片匹配设备的摆放位置，从对应的屏幕边缘切换控制。</p>
           </div>
-          <span class="drag-tip"
+          <span v-if="!status.sharedLayout" class="drag-tip"
             ><Move :size="17" aria-hidden="true" />拖拽调整设备位置</span
           >
         </header>
-        <div class="device-matrix" :data-two-rows="layout.twoRows">
+        <div class="device-matrix" :data-two-rows="displayLayout.twoRows">
           <div
             v-for="(slot, index) in slots"
             :key="index"
@@ -35,17 +35,18 @@
               :data-tone="
                 slot.local ? 'local' : slot.online ? 'online' : 'offline'
               "
-              :data-active="
-                slot.local
-                  ? status.mode !== 'controlling'
-                  : status.mode === 'controlling' && slot.id === status.peerId
-              "
+              :data-active="slot.id === controllingId"
               :data-selected="slot.id === currentPeerId"
               :data-dragging="drag?.index === index && drag.moved"
               type="button"
               :aria-label="`${slot.name}，${cardBadge(slot)}，位置 ${index + 1}`"
-              :title="`${slot.name} · 拖拽或按 Alt + 方向键移动`"
+              :title="
+                status.sharedLayout
+                  ? slot.name
+                  : `${slot.name} · 拖拽或按 Alt + 方向键移动`
+              "
               @click="selectPeer(slot.id)"
+              @contextmenu="openDeviceMenu($event, slot.id)"
               @pointerdown="beginDrag($event, index)"
               @pointermove="moveDrag"
               @pointerup="endDrag"
@@ -74,13 +75,14 @@
               <Grip :size="18" aria-hidden="true" />
             </div>
             <span
-              v-if="slot?.local && targetEdge"
+              v-for="edge in slot?.local ? hostEdges : []"
+              :key="edge"
               class="device-direction"
-              :data-edge="targetEdge"
+              :data-edge="edge"
               aria-hidden="true"
               ><component
                 :is="
-                  targetEdge === 'top' || targetEdge === 'bottom'
+                  edge === 'top' || edge === 'bottom'
                     ? ArrowUpDown
                     : ArrowLeftRight
                 "
@@ -88,7 +90,7 @@
             /></span>
           </div>
         </div>
-        <div class="matrix-footer">
+        <div v-if="!status.sharedLayout" class="matrix-footer">
           <el-checkbox
             :model-value="layout.twoRows"
             :disabled="savingLayout || !status.running"
@@ -96,8 +98,10 @@
             >两行布局</el-checkbox
           >
           <span v-if="savingLayout" role="status">正在保存…</span>
-          <span v-else-if="selectedPeer && !targetEdge" role="status"
-            >将两台设备放在同一行或同一列即可切换</span
+          <span
+            v-else-if="pairedPeers.length && !hostEdges.length"
+            role="status"
+            >把已配对设备放到本机同行或同列即可连接</span
           >
         </div>
       </section>
@@ -136,7 +140,7 @@
               >
               <el-select
                 :model-value="currentPeerId"
-                :disabled="Boolean(busy || status.peerId || savingLayout)"
+                :disabled="Boolean(busy || savingLayout)"
                 aria-label="配对设备"
                 @change="selectPeer"
               >
@@ -145,6 +149,7 @@
                   :key="peer.id"
                   :label="peer.name"
                   :value="peer.id"
+                  @contextmenu="openDeviceMenu($event, peer.id)"
                 />
               </el-select>
               <span
@@ -156,14 +161,10 @@
             </div>
             <div class="connection-actions">
               <el-button
-                v-if="selectedPeer"
-                :disabled="Boolean(busy || savingLayout)"
-                @click="dispatch('unpair')"
-                >解除配对</el-button
-              >
-              <el-button
                 v-if="
                   status.peerId ||
+                  status.hosting ||
+                  status.automatic?.role === 'source' ||
                   status.automatic?.peerId === currentPeerId ||
                   receiverAuthorized
                 "
@@ -173,7 +174,7 @@
                 @click="dispatch('stop')"
                 >结束共享</el-button
               >
-              <template v-if="!status.peerId">
+              <template v-if="!status.peerId && !status.hosting">
                 <el-button
                   :disabled="!canConnect"
                   :loading="busy === 'allow'"
@@ -184,12 +185,12 @@
                 >
                 <el-button
                   type="primary"
-                  :disabled="!canConnect || !targetEdge"
+                  :disabled="!canConnect || !hostEdges.length"
                   :loading="busy === 'start'"
                   @click="dispatch('start')"
                 >
                   {{
-                    status.paused && status.automatic?.peerId === currentPeerId
+                    status.paused && status.automatic?.role === "source"
                       ? "恢复连接"
                       : "连接并共享"
                   }}
@@ -210,7 +211,7 @@
             /></span>
             <div>
               <h3>屏幕边缘切换</h3>
-              <p>从本机对应方向推向屏幕边缘。从对端相反方向的边缘移回。</p>
+              <p>沿设备布局移动到屏幕边缘，切换到同方向的下一台设备。</p>
             </div>
           </div>
           <div class="help-row">
@@ -225,6 +226,24 @@
         </section>
       </div>
     </template>
+    <div
+      v-if="deviceMenu"
+      class="device-menu"
+      role="menu"
+      :style="{ left: `${deviceMenu.x}px`, top: `${deviceMenu.y}px` }"
+      @pointerdown.stop
+      @keydown.esc.stop="closeDeviceMenu"
+    >
+      <button
+        ref="unpairItem"
+        class="unpair-menu-item"
+        type="button"
+        role="menuitem"
+        @click="unpairDevice"
+      >
+        解除配对
+      </button>
+    </div>
     <dialog
       ref="pairFormDialog"
       class="pairing-dialog"
@@ -369,6 +388,8 @@ const pairingDialog = ref(null)
 const pairingTitle = ref(null)
 const pairingFailure = ref("")
 const layoutNotice = ref("")
+const deviceMenu = ref(null)
+const unpairItem = ref(null)
 const drag = ref(null)
 const dropSlot = ref(-1)
 let timer
@@ -377,7 +398,7 @@ let pairingRevision = 0
 let closed = false
 let ignoreClick = false
 
-const currentPeerId = computed(() => status.value?.peerId || peerId.value)
+const currentPeerId = computed(() => peerId.value)
 // 当前设备的接收授权与控制端连接分别保存。
 const receiverAuthorized = computed(() =>
   status.value?.receiverPeerIds?.includes(currentPeerId.value)
@@ -407,29 +428,56 @@ watch(
 const selectedPeer = computed(() =>
   pairedPeers.value.find((peer) => peer.id === currentPeerId.value)
 )
-const slots = computed(() =>
-  layout.value.slots.map((id) => {
-    if (id === "local")
-      return { id, name: status.value.localName || "本机", local: true }
-    return pairedPeers.value.find((peer) => peer.id === id)
+const displayLayout = computed(() => status.value?.sharedLayout || layout.value)
+const slots = computed(() => {
+  const shared = status.value.sharedLayout
+  return displayLayout.value.slots.map((id) => {
+    if (!id) return null
+    if (id === "local" || id === status.value.localId)
+      return {
+        id: "local",
+        name: status.value.localName || "本机",
+        local: true,
+        host:
+          !shared &&
+          (status.value.hosting || status.value.automatic?.role === "source")
+      }
+    const paired = pairedPeers.value.find((peer) => peer.id === id)
+    return shared
+      ? {
+          id,
+          name: shared.names[id],
+          host: id === shared.hostId,
+          online: shared.connectedIds?.includes(id)
+        }
+      : paired
   })
-)
+})
+const controllingId = computed(() => {
+  const current = status.value?.sharedLayout?.activeId
+  if (current) return current === status.value.localId ? "local" : current
+  return status.value?.mode === "controlling" ? status.value.peerId : "local"
+})
 const ready = computed(() =>
   ["ready", "connected", "controlling", "receiving"].includes(
     status.value?.mode
   )
 )
-const targetEdge = computed(() => {
-  if (!layout.value || !currentPeerId.value) return null
+const hostEdges = computed(() => {
+  if (!layout.value || status.value?.sharedLayout) return []
   const { slots, twoRows } = layout.value
   const local = slots.indexOf("local")
-  const peer = slots.indexOf(currentPeerId.value)
-  if (local < 0 || peer < 0) return null
+  if (local < 0) return []
   const columns = twoRows ? 2 : 4
-  if (Math.floor(local / columns) === Math.floor(peer / columns))
-    return peer < local ? "left" : "right"
-  if (local % columns === peer % columns) return peer < local ? "top" : "bottom"
-  return null
+  const edges = new Set()
+  for (const [index, id] of slots.entries()) {
+    if (!pairedPeers.value.some((peer) => peer.id === id)) continue
+    if (Math.floor(local / columns) === Math.floor(index / columns))
+      edges.add(index < local ? "left" : "right")
+    else if (local % columns === index % columns)
+      edges.add(index < local ? "top" : "bottom")
+  }
+  return [...edges]
 })
 const canConnect = computed(() =>
   Boolean(selectedPeer.value && !busy.value && !savingLayout.value)
@@ -438,28 +486,34 @@ const stateText = computed(() => {
   const state = status.value
   const automatic =
     state.automatic?.peerId === currentPeerId.value ? state.automatic : null
-  if (ready.value) return "已连接"
-  if (state.paused && automatic) return "自动连接已暂停"
-  if (state.mode === "connecting" || automatic?.role === "source")
+  if (ready.value)
+    return state.hosting
+      ? `已连接 ${state.connectedPeerIds.length} 台设备`
+      : "已连接"
+  if (state.paused && state.automatic?.role === "source")
+    return "自动连接已暂停"
+  if (state.mode === "connecting" || state.automatic?.role === "source")
     return "正在连接对端"
   if (receiverAuthorized.value) return "已授权 · 等待对端连接"
   return "等待连接"
 })
 const stateDetail = computed(() => {
-  const { mode, edge } = status.value
+  const { mode } = status.value
   if (mode === "controlling") return "正在控制对端"
   if (mode === "receiving") return "对端正在控制本机"
   if (mode === "connected") return "等待对端切入"
   if (mode === "ready")
-    return edge ? `从本机${edgeLabels[edge]}切换` : "等待布局对齐"
+    return hostEdges.value.length
+      ? `从本机${hostEdges.value.map((side) => edgeLabels[side]).join("、")}切换`
+      : ""
   return ""
 })
 
 function cardBadge(device) {
+  if (device.host) return device.local ? "主设备 · 本机" : "主设备"
   if (device.local)
-    return status.value.mode === "receiving" ? "正在接收键鼠" : "本机"
-  if (device.id === currentPeerId.value && status.value.mode === "controlling")
-    return "正在接收键鼠"
+    return status.value.mode === "receiving" ? "本机 · 正在接收键鼠" : "本机"
+  if (controllingId.value === device.id) return "正在接收键鼠"
   return device.online ? "在线设备" : "离线设备"
 }
 
@@ -550,10 +604,14 @@ async function selectPeer(id) {
   if (
     ignoreClick ||
     id === "local" ||
-    status.value.peerId ||
+    !pairedPeers.value.some((peer) => peer.id === id) ||
     savingLayout.value
   )
     return
+  if (status.value.sharedLayout) {
+    peerId.value = id
+    return
+  }
   const { slots } = layout.value
   if (!slots.includes(id)) {
     const open = slots.indexOf("")
@@ -584,7 +642,13 @@ async function swapSlots(from, to, restoreFocus = false) {
 
 // 指针捕获用于 WebView 内拖拽，释放时用命中的槽位交换卡片。
 function beginDrag(event, index) {
-  if (event.button !== 0 || !status.value.running || savingLayout.value) return
+  if (
+    event.button !== 0 ||
+    status.value.sharedLayout ||
+    !status.value.running ||
+    savingLayout.value
+  )
+    return
   ignoreClick = false
   drag.value = { index, x: event.clientX, y: event.clientY, moved: false }
   event.currentTarget.setPointerCapture(event.pointerId)
@@ -623,6 +687,11 @@ function cancelDrag() {
 }
 
 function moveWithKeys(event, index) {
+  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+    openDeviceMenu(event, slots.value[index]?.id)
+    return
+  }
+  if (status.value.sharedLayout) return
   if (!event.altKey || !status.value.running) return
   const { twoRows } = layout.value
   const neighbors = {
@@ -635,6 +704,32 @@ function moveWithKeys(event, index) {
   if (target === undefined) return
   event.preventDefault()
   void swapSlots(index, target, true)
+}
+
+// 右键只操作指向的设备，当前正在控制的设备不会改变菜单目标。
+async function openDeviceMenu(event, id) {
+  if (!pairedPeers.value.some((peer) => peer.id === id)) return
+  event.preventDefault()
+  const anchor = event.currentTarget.getBoundingClientRect()
+  const x = event.clientX || anchor.left
+  const y = event.clientY || anchor.bottom
+  deviceMenu.value = {
+    id,
+    x: Math.max(4, Math.min(x, window.innerWidth - 142)),
+    y: Math.max(4, Math.min(y, window.innerHeight - 42))
+  }
+  await nextTick()
+  unpairItem.value?.focus()
+}
+
+function closeDeviceMenu() {
+  deviceMenu.value = null
+}
+
+function unpairDevice() {
+  const id = deviceMenu.value?.id
+  deviceMenu.value = null
+  if (id && !savingLayout.value) void dispatch("unpair", { peerId: id })
 }
 
 function pairDevice() {
@@ -661,7 +756,7 @@ async function dispatch(action, details = {}) {
     await inputShareApi({
       action,
       peerId: currentPeerId.value,
-      edge: targetEdge.value || "right",
+      edge: hostEdges.value[0] || "right",
       ...details
     })
     if (action === "pair") pairAddress.value = ""
@@ -686,6 +781,7 @@ async function dispatch(action, details = {}) {
 }
 
 onMounted(() => {
+  document.addEventListener("pointerdown", closeDeviceMenu)
   async function poll() {
     await refresh()
     if (!closed) timer = setTimeout(poll, status.value?.peerId ? 150 : 750)
@@ -693,6 +789,7 @@ onMounted(() => {
   void poll()
 })
 onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", closeDeviceMenu)
   closed = true
   clearTimeout(timer)
 })
@@ -711,6 +808,35 @@ onBeforeUnmount(() => {
   overflow: auto;
   padding: 12px 2px 24px;
   color: var(--color-text);
+
+  .device-menu {
+    position: fixed;
+    z-index: 2200;
+    min-width: 132px;
+    padding: 4px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-panel);
+    box-shadow: var(--shadow-panel);
+
+    .unpair-menu-item {
+      display: block;
+      width: 100%;
+      padding: 6px 10px;
+      border: 0;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--el-color-danger);
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+
+      &:hover,
+      &:focus-visible {
+        background: var(--color-panel-soft);
+      }
+    }
+  }
 
   .share-panel {
     min-width: 0;

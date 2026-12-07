@@ -596,16 +596,18 @@ async fn install_extension(
     let mut target = url::Url::from_file_path(directory.join("manifest.json"))
         .map_err(|_| error("SIMO 的扩展目录无法转换为浏览器地址"))?;
     target.set_fragment(Some(&marker));
-    command.arg("--new-window").arg(target.as_str()).spawn()?;
+    // 由 Chrome 在指定配置的现有窗口打开安装标签，必要时再创建窗口。
+    command.arg(target.as_str()).spawn()?;
 
     let script = format!(
         "& {{\n{}\n}} -Chrome $env:AI_MANAGER_INSTALL_CHROME -Directory $env:AI_MANAGER_INSTALL_DIRECTORY -Marker $env:AI_MANAGER_INSTALL_MARKER -ExtensionId $env:AI_MANAGER_INSTALL_EXTENSION",
         include_str!("../../../node/browser-guide-install.ps1")
     );
+    let bootstrap = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; & ([scriptblock]::Create([Console]::In.ReadToEnd()))";
     let encoded = base64::engine::general_purpose::STANDARD.encode(
-        script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+        bootstrap.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
     );
-    // 固定脚本随应用编译，路径和本次标识单独传入。
+    // 固定脚本随应用编译，通过标准输入传入以避免 Windows 命令行长度限制。
     let mut helper = tokio::process::Command::new("powershell.exe");
     helper
         .args(["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", &encoded])
@@ -613,10 +615,19 @@ async fn install_extension(
         .env("AI_MANAGER_INSTALL_DIRECTORY", directory)
         .env("AI_MANAGER_INSTALL_MARKER", marker)
         .env("AI_MANAGER_INSTALL_EXTENSION", ORIGIN.trim_start_matches("chrome-extension://").trim_end_matches('/'))
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .creation_flags(0x08000000);
-    let result = tokio::time::timeout(std::time::Duration::from_secs(48), helper.output())
+    let result = tokio::time::timeout(std::time::Duration::from_secs(48), async {
+        let mut child = helper.spawn()?;
+        let mut input = child.stdin.take()
+            .ok_or_else(|| std::io::Error::other("无法创建 Chrome 安装脚本输入"))?;
+        input.write_all(script.as_bytes()).await?;
+        drop(input);
+        child.wait_with_output().await
+    })
         .await.map_err(|_| error("等待 Chrome 安装超时"))??;
     let message = String::from_utf8_lossy(&result.stdout);
     match (result.status.success(), message.trim()) {
@@ -625,7 +636,8 @@ async fn install_extension(
         (_, "WINDOW_FOCUS") => Err(error("请解锁 Windows，并保持 Chrome 安装窗口在前台后重试")),
         (_, "EXTENSIONS_PAGE") => Err(error("无法从 Chrome 安装窗口读取扩展管理页")),
         (_, "DEVELOPER_MODE_BLOCKED" | "LOAD_BLOCKED") => Err(error("所选 Chrome 配置不允许加载本地扩展，请检查其管理策略")),
-        (_, "FOLDER_DIALOG" | "FOLDER_PATH") => Err(error("Chrome 未能自动选择扩展目录")),
+        (_, "FOLDER_DIALOG") => Err(error("未识别到 Chrome 的扩展目录选择器")),
+        (_, "FOLDER_PATH") => Err(error("已找到 Chrome 扩展目录选择器，但未能提交目录")),
         (_, "INSTALL_NOT_CONFIRMED") => Err(error("Chrome 尚未确认扩展已安装，请检查扩展页提示")),
         _ => Err(error("Windows 无法执行 Chrome 扩展安装")),
     }
