@@ -3,6 +3,8 @@ use super::{
     InputRole, LanShareRuntime, LanShareServerRegistry, ManagerError, Peer, TransportAuth,
     INPUT_PREFIX,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
+use bytes::Bytes;
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,7 +21,26 @@ use windows::{Capture, ClipboardSync, HeldInput};
 const LEASE: Duration = Duration::from_secs(2);
 const MAX_EVENTS: usize = 128;
 const MAX_CLIPBOARD: usize = 64 * 1024;
+const MAX_CLIPBOARD_IMAGE: usize = 3 * 1024 * 1024;
 const PORT: u16 = super::INPUT_PORT;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClipboardItem {
+    Text(String),
+    Png(Vec<u8>),
+}
+
+impl ClipboardItem {
+    fn valid_text(text: &str) -> bool {
+        text.len() <= MAX_CLIPBOARD
+            && !text.contains('\0')
+            && serde_json::to_string(text).is_ok_and(|json| json.len() <= 128 * 1024)
+    }
+
+    fn valid_png(bytes: &[u8]) -> bool {
+        bytes.len() <= MAX_CLIPBOARD_IMAGE && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    }
+}
 
 async fn bind_listener(
     ports: impl IntoIterator<Item = u16>,
@@ -364,6 +385,8 @@ struct Frame {
     sequence: u64,
     events: Vec<Input>,
     clipboard: Option<String>,
+    #[serde(default, rename = "clipboardImage")]
+    clipboard_image: bool,
     edge: Option<Edge>,
     #[serde(rename = "exitEdges")]
     exit_edges: Option<Vec<Edge>>,
@@ -412,6 +435,15 @@ struct Link {
 
 impl Link {
     async fn call(&self, operation: &str, payload: Value) -> Result<Value, ManagerError> {
+        self.call_with_bytes(operation, payload, Vec::new()).await
+    }
+
+    async fn call_with_bytes(
+        &self,
+        operation: &str,
+        payload: Value,
+        bytes: Vec<u8>,
+    ) -> Result<Value, ManagerError> {
         // 控制链路失联时要及时恢复本机输入。
         tokio::time::timeout(
             LEASE,
@@ -421,7 +453,7 @@ impl Link {
                 &self.auth,
                 operation,
                 payload,
-                &[][..],
+                bytes,
                 None,
             ),
         )
@@ -441,6 +473,7 @@ struct Inbound {
     id: Uuid,
     edge: Edge,
     clipboard: Option<ClipboardSync>,
+    clipboard_images: bool,
     sequence: u64,
     touched: Instant,
     active: bool,
@@ -912,7 +945,11 @@ pub(super) async fn remote(
     peer: &Peer,
     operation: &str,
     payload: Value,
+    bytes: Bytes,
 ) -> Result<Value, ManagerError> {
+    if operation != "input-frame" && !bytes.is_empty() {
+        return Err(error("键鼠数据帧无效"));
+    }
     let id: Uuid = serde_json::from_value(payload["id"].clone())?;
     let mut runtime = registry.inner.lock().await;
     // 在落地输入前再次校验，配对撤销可能发生在请求解密之后。
@@ -942,11 +979,13 @@ pub(super) async fn remote(
         }
         // 当前客户端总是请求同步，握手字段允许旧版对端保留原选择。
         let clipboard = payload["clipboard"] == true;
+        let clipboard_images = clipboard && payload["clipboardImages"] == true;
         sessions.inbound = Some(Inbound {
             peer_id: peer.id.clone(),
             id,
             edge,
             clipboard: clipboard.then(ClipboardSync::new),
+            clipboard_images,
             sequence: 0,
             touched: Instant::now(),
             active: false,
@@ -956,7 +995,7 @@ pub(super) async fn remote(
         sessions.error.clear();
         let registry = registry.clone();
         tauri::async_runtime::spawn(async move { watch_receiver(registry, id).await });
-        return Ok(json!({"clipboard":clipboard}));
+        return Ok(json!({"clipboard":clipboard,"clipboardImages":clipboard_images}));
     }
 
     let inbound = sessions
@@ -987,8 +1026,11 @@ pub(super) async fn remote(
                 || frame.events.len() > MAX_EVENTS
                 || frame.events.iter().any(|event| !event.valid())
                 || frame.clipboard.as_ref().is_some_and(|text| {
-                    inbound.clipboard.is_none() || text.len() > MAX_CLIPBOARD || text.contains('\0')
+                    inbound.clipboard.is_none() || !ClipboardItem::valid_text(text)
                 })
+                || frame.clipboard_image != !bytes.is_empty()
+                || (frame.clipboard_image && (!inbound.clipboard_images
+                    || frame.clipboard.is_some() || !ClipboardItem::valid_png(&bytes)))
             {
                 return Err(error("键鼠数据帧无效"));
             }
@@ -1002,11 +1044,21 @@ pub(super) async fn remote(
                     inbound.edge = edge;
                 }
             }
+            let incoming = if frame.clipboard_image {
+                Some(ClipboardItem::Png(bytes.to_vec()))
+            } else {
+                frame.clipboard.filter(|text| !text.is_empty()).map(ClipboardItem::Text)
+            };
             let clipboard = inbound
                 .clipboard
                 .as_mut()
-                .filter(|_| frame.clipboard_active != Some(false))
-                .and_then(|clipboard| clipboard.exchange(frame.clipboard));
+                .and_then(|clipboard| {
+                    clipboard.exchange(
+                        incoming,
+                        inbound.clipboard_images,
+                        frame.clipboard_active != Some(false),
+                    )
+                });
             let mut exit = None;
             for event in frame.events {
                 if let Input::Enter { offset, edge } = event {
@@ -1032,11 +1084,17 @@ pub(super) async fn remote(
                     }
                 }
             }
-            Ok(json!({
+            let mut response = json!({
                 "returnOffset":exit.map(|(_, offset)| offset),
                 "exitEdge":exit.map(|(edge, _)| edge),
-                "clipboard":clipboard
-            }))
+                "clipboard":null
+            });
+            match clipboard {
+                Some(ClipboardItem::Text(text)) => response["clipboard"] = json!(text),
+                Some(ClipboardItem::Png(bytes)) => response["clipboardPng"] = json!(STANDARD.encode(bytes)),
+                None => {}
+            }
+            Ok(response)
         }
         _ => Err(error("未知键鼠共享操作")),
     }
@@ -1078,11 +1136,12 @@ async fn run_source(
         let handshake = futures_util::select! {
             _ = capture.cancel.cancelled().fuse() => return Ok(()),
             result = link.call("input-open", json!({
-                "id":id,"edge":entry,"clipboard":true
+                "id":id,"edge":entry,"clipboard":true,"clipboardImages":true
             })).fuse() => result?,
         };
         opened = true;
         let mut clipboard = (handshake["clipboard"] == true).then(ClipboardSync::new);
+        let clipboard_images = clipboard.is_some() && handshake["clipboardImages"] == true;
         {
             let mut runtime = registry.inner.lock().await;
             let sessions = &mut runtime.native.input_share;
@@ -1180,13 +1239,9 @@ async fn run_source(
             }) {
                 entry = edge;
             }
-            let copied = if clipboard_owner {
-                clipboard
-                    .as_mut()
-                    .and_then(|clipboard| clipboard.exchange(None))
-            } else {
-                None
-            };
+            let copied = clipboard
+                .as_mut()
+                .and_then(|clipboard| clipboard.exchange(None, clipboard_images, clipboard_owner));
             let heartbeat = if clipboard.is_some() { 150 } else { 500 };
             if events.is_empty()
                 && copied.is_none()
@@ -1194,22 +1249,36 @@ async fn run_source(
             {
                 continue;
             }
+            let (text, image) = match copied {
+                Some(ClipboardItem::Text(text)) => (Some(text), Vec::new()),
+                Some(ClipboardItem::Png(bytes)) => (None, bytes),
+                None => (None, Vec::new()),
+            };
             sequence += 1;
             let response = futures_util::select! {
                 _ = capture.cancel.cancelled().fuse() => return Ok(()),
-                result = link.call("input-frame", json!({
-                    "id":id,"sequence":sequence,"events":events,"clipboard":copied,
+                result = link.call_with_bytes("input-frame", json!({
+                    "id":id,"sequence":sequence,"events":events,"clipboard":text,"clipboardImage":!image.is_empty(),
                     "edge":entry,"exitEdges":capture.exits(&link.peer.id),
                     "topology":topology,"clipboardActive":clipboard_owner
-                })).fuse() => result?,
+                }), image).fuse() => result?,
             };
             sent = Instant::now();
             if let Some(clipboard) = clipboard.as_mut().filter(|_| clipboard_owner) {
                 if let Some(text) = response["clipboard"]
                     .as_str()
-                    .filter(|text| text.len() <= MAX_CLIPBOARD && !text.contains('\0'))
+                    .filter(|text| !text.is_empty() && ClipboardItem::valid_text(text))
                 {
-                    clipboard.apply(text.to_owned());
+                    clipboard.apply(ClipboardItem::Text(text.to_owned()));
+                } else if clipboard_images {
+                    if let Some(bytes) = response["clipboardPng"]
+                        .as_str()
+                        .filter(|data| data.len() <= MAX_CLIPBOARD_IMAGE.div_ceil(3) * 4)
+                        .and_then(|data| STANDARD.decode(data).ok())
+                        .filter(|bytes| ClipboardItem::valid_png(bytes))
+                    {
+                        clipboard.apply(ClipboardItem::Png(bytes));
+                    }
                 }
             }
             if let Some(offset) = response["returnOffset"]

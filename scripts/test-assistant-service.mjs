@@ -1335,6 +1335,7 @@ try {
   const browserScope = { hostname: "example.test", profileId: "Default" }
   const browserThread = await rpc("create-thread", browserScope)
   const beforeBrowserTools = tools.length
+  const beforeBrowserRequests = requests.length
   plans.push(
     ...Array.from({ length: 56 }, () => ({
       type: "tool",
@@ -1351,6 +1352,26 @@ try {
   const browserResult = await rpc("run", browserTurn)
   assert.equal(browserResult.text, "网页长任务全部完成。")
   assert.equal(tools.length - beforeBrowserTools, 56)
+  // 上游不保存响应，续答必须携带完整函数调用及其结果。
+  const browserRequests = requests.slice(beforeBrowserRequests)
+  assert.ok(browserRequests.length > 1)
+  for (const { payload } of browserRequests) {
+    assert.equal(payload.store, false)
+    assert.equal(payload.previous_response_id, undefined)
+    assert.ok(payload.input.every((item) => item.type !== "item_reference"))
+  }
+  const continuation = browserRequests[1].payload.input
+  const toolOutput = continuation.find(
+    (item) => item.type === "function_call_output"
+  )
+  assert.ok(toolOutput, "续答必须包含工具结果")
+  assert.ok(
+    continuation.some(
+      (item) =>
+        item.type === "function_call" && item.call_id === toolOutput.call_id
+    ),
+    "续答必须包含工具结果对应的原始调用"
+  )
   assert.ok(
     requests
       .at(-1)
@@ -1393,17 +1414,20 @@ try {
     "备用 Provider"
   )
   const beforeBrowserFailure = tools.length
+  const beforeBrowserFailureRequests = requests.length
+  const wrappedNotFound = {
+    type: "http-error",
+    status: 502,
+    message: "Upstream request failed",
+    detail: "上游返回 HTTP 404"
+  }
   plans.push(
     {
       type: "tool",
       name: "click_element",
       args: { target: { selector: "#save" } }
     },
-    {
-      type: "http-error",
-      status: 502,
-      message: "上游返回 HTTP 502（Bad Gateway）"
-    }
+    ...Array.from({ length: 6 }, () => wrappedNotFound)
   )
   await assert.rejects(
     rpc("run", {
@@ -1411,8 +1435,39 @@ try {
       runId: randomUUID(),
       message: "点击后验证保存结果"
     }),
-    /模型续答失败（本轮已有 1 次工具调用完成）：.*HTTP 502/
+    /模型续答失败（本轮已有 1 次工具调用完成）：.*HTTP 404.*HTTP 502/
   )
+  // 首次请求执行一次工具，续答请求失败后补发五次，内容始终一致。
+  const failedContinuation = requests.slice(beforeBrowserFailureRequests + 1)
+  assert.equal(failedContinuation.length, 6)
+  for (const { payload } of failedContinuation.slice(1)) {
+    assert.deepEqual(payload.input, failedContinuation[0].payload.input)
+  }
+  assert.equal(tools.length - beforeBrowserFailure, 1)
+
+  const beforeBrowserRecovery = requests.length
+  plans.push(
+    ...Array.from({ length: 5 }, () => ({
+      ...wrappedNotFound,
+      status: 404
+    })),
+    { text: "第五次重试成功。" }
+  )
+  const recoveredBrowser = await rpc("run", {
+    ...browserTurn,
+    runId: randomUUID(),
+    message: "继续检查结果"
+  })
+  assert.equal(recoveredBrowser.text, "第五次重试成功。")
+  assert.equal(requests.length - beforeBrowserRecovery, 6)
+  // 请求失败只结束本轮，已完成的操作不随下一轮自动执行。
+  plans.push({ text: "可以在原会话继续。" })
+  const resumedBrowser = await rpc("run", {
+    ...browserTurn,
+    runId: randomUUID(),
+    message: "继续检查结果"
+  })
+  assert.equal(resumedBrowser.text, "可以在原会话继续。")
   assert.equal(tools.length - beforeBrowserFailure, 1)
   await rpc("delete-thread", { ...browserScope, threadId: browserThread.id })
   console.log(

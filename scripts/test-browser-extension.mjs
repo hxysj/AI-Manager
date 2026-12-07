@@ -449,6 +449,25 @@ try {
     inPanel(`document.querySelector("#history-domain")?.textContent === "127.0.0.1"
       && document.querySelector("#model").value === "fixture-model"`)
   )
+  // 在真实 Chrome 中检查输入框随粘贴内容增长，到达上限后仍能滚动。
+  const promptSize = (text) =>
+    inPanel(`(() => {
+      const prompt = document.querySelector("#prompt");
+      prompt.value = ${JSON.stringify(text)};
+      prompt.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", bubbles: true }));
+      return { height: prompt.clientHeight, contentHeight: prompt.scrollHeight,
+        min: parseFloat(getComputedStyle(prompt).minHeight),
+        max: parseFloat(getComputedStyle(prompt).maxHeight) };
+    })()`)
+  const emptyPrompt = await promptSize("")
+  assert.equal(emptyPrompt.height, emptyPrompt.min)
+  const growingPrompt = await promptSize("第一行\n第二行\n第三行\n第四行")
+  assert.ok(growingPrompt.height > emptyPrompt.height)
+  assert.equal(growingPrompt.height, growingPrompt.contentHeight)
+  const cappedPrompt = await promptSize("粘贴的一行内容\n".repeat(48))
+  assert.ok(Math.abs(cappedPrompt.height - cappedPrompt.max) <= 1)
+  assert.ok(cappedPrompt.contentHeight > cappedPrompt.height)
+  assert.equal((await promptSize("删到只剩一行")).height, emptyPrompt.height)
   await inPanel(`(() => {
     const prompt = document.querySelector("#prompt");
     prompt.value = "正在原站点运行的测试任务";

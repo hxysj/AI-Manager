@@ -19,7 +19,7 @@ use tauri_plugin_opener::OpenerExt;
 
 pub mod ocr;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

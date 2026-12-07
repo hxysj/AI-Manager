@@ -254,10 +254,16 @@ pub(super) async fn secure_call(
         ));
     }
     let mut content = Vec::new();
+    // 键鼠共享的剪贴板响应可包含加密的 PNG，其他请求沿用原有响应限额。
+    let limit = if endpoint == INPUT_ENDPOINT && operation == "input-frame" {
+        MAX_BODY
+    } else {
+        256 * 1024
+    };
     let mut stream = response.bytes_stream();
     while let Some(bytes) = stream.next().await {
         let bytes = bytes.map_err(network_error)?;
-        if content.len() + bytes.len() > 256 * 1024 {
+        if content.len() + bytes.len() > limit {
             return Err(ManagerError::System("对方的加密响应过大。".into()));
         }
         content.extend_from_slice(&bytes);

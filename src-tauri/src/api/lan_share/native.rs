@@ -1218,7 +1218,7 @@ async fn process_secure_operation(
     match operation {
         #[cfg(windows)]
         "input-open" | "input-frame" | "input-close" => {
-            input_share::remote(registry, peer, operation, payload).await
+            input_share::remote(registry, peer, operation, payload, bytes).await
         }
         "info" | "ping" => {
             let runtime = registry.inner.lock().await;
@@ -1714,12 +1714,13 @@ where
     };
     let aad = auth.aad();
     // 文件大包单独排队并按帧限速，短消息和心跳无需等待文件许可。
-    let bulk = request
-        .body()
-        .size_hint()
-        .upper()
-        .map(|size| size > 64 * 1024)
-        .unwrap_or(true);
+    let bulk = !registry.input_only
+        && request
+            .body()
+            .size_hint()
+            .upper()
+            .map(|size| size > 64 * 1024)
+            .unwrap_or(true);
     let mut _permit = if bulk {
         Some(registry.transfer.acquire_upload().await)
     } else {
@@ -2387,7 +2388,7 @@ mod tests {
                 });
             }
             let id = uuid::Uuid::new_v4();
-            let open = || json!({"id":id,"edge":"right","clipboard":true});
+            let open = || json!({"id":id,"edge":"right","clipboard":true,"clipboardImages":true});
             let invoke = |op, payload| {
                 let registry = &registry;
                 let paths = &paths;
@@ -2472,7 +2473,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                input_share::remote(&initiator, &receiver, "input-open", open())
+                input_share::remote(&initiator, &receiver, "input-open", open(), Bytes::new())
                     .await
                     .unwrap()["clipboard"],
                 true
@@ -2486,6 +2487,15 @@ mod tests {
             let (status, response) = invoke("input-open", open()).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(response["data"]["clipboard"], true);
+            assert_eq!(response["data"]["clipboardImages"], true);
+            let image_frame = json!({
+                "id":id, "sequence":1, "events":[], "clipboardImage":true, "clipboardActive":false
+            });
+            for invalid in [Bytes::new(), Bytes::from_static(b"invalid-png")] {
+                assert!(input_share::remote(&registry, &peer, "input-frame", image_frame.clone(), invalid)
+                    .await
+                    .is_err());
+            }
             let frame = |sequence, clipboard| json!({"id":id,"sequence":sequence,"events":[],"clipboard":clipboard});
             assert_eq!(invoke("input-frame", frame(2, Value::Null)).await.0, StatusCode::BAD_REQUEST);
             assert_eq!(invoke("input-frame", frame(1, json!("含有\0的文本"))).await.0, StatusCode::BAD_REQUEST);
@@ -2523,12 +2533,44 @@ mod tests {
             assert_eq!(status["edge"], "bottom");
             assert_eq!(status["sharedLayout"], topology);
             assert_eq!(status["receiverPeerIds"], json!([existing_peer.id, peer.id]));
+            // 验证图片帧通过加密入口。非活动连接不接触系统剪贴板。
+            let mut png = Vec::new();
+            image::ImageEncoder::write_image(
+                image::codecs::png::PngEncoder::new(&mut png),
+                &[17, 34, 51, 255],
+                1,
+                1,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+            let packed = transport::pack(
+                &json!({"operation":"input-frame","sentAt":now_millis(),"payload":{
+                    "id":id,"sequence":3,"events":[],"clipboardImage":true,"clipboardActive":false
+                }}),
+                png,
+            )
+            .unwrap();
+            let packet = transport::encrypt(&auth.secret, &auth.aad(), &packed).unwrap();
+            let response = handle_secure_request(
+                encrypted_test_request(&auth, &packet),
+                &registry,
+                &paths,
+                None,
+                "127.0.0.1:9000".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+            let (status, response) = decoded_test_response(response, &auth, &packet).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(response["data"]["clipboard"].is_null());
+            assert!(response["data"]["clipboardPng"].is_null());
             assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
             let legacy_id = uuid::Uuid::new_v4();
             let (status, response) =
                 invoke("input-open", json!({"id":legacy_id,"edge":"right","clipboard":false})).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(response["data"]["clipboard"], false);
+            assert_eq!(response["data"]["clipboardImages"], false);
             assert_eq!(
                 invoke(
                     "input-frame",

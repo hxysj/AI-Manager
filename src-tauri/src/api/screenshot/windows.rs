@@ -557,13 +557,7 @@ unsafe fn set_bytes(format: u32, bytes: &[u8]) -> Result<(), ManagerError> {
     Ok(())
 }
 
-pub fn copy_image(app: &AppHandle, image: &DynamicImage) -> Result<(), ManagerError> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let png = super::image_data(image)?;
-    let png = STANDARD
-        .decode(png.split_once(',').unwrap().1)
-        .map_err(failure)?;
-    let rgba = image.to_rgba8();
+pub(crate) fn clipboard_dib(rgba: &RgbaImage) -> Vec<u8> {
     let mut header: BITMAPV5HEADER = unsafe { zeroed() };
     header.bV5Size = size_of::<BITMAPV5HEADER>() as u32;
     header.bV5Width = rgba.width() as i32;
@@ -586,6 +580,16 @@ pub fn copy_image(app: &AppHandle, image: &DynamicImage) -> Result<(), ManagerEr
     for p in rgba.pixels() {
         dib.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
     }
+    dib
+}
+
+pub fn copy_image(app: &AppHandle, image: &DynamicImage) -> Result<(), ManagerError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let png = super::image_data(image)?;
+    let png = STANDARD
+        .decode(png.split_once(',').unwrap().1)
+        .map_err(failure)?;
+    let dib = clipboard_dib(&image.to_rgba8());
     let window = app
         .get_webview_window("screenshot-capture")
         .or_else(|| app.get_webview_window("main"))
@@ -611,6 +615,35 @@ pub fn copy_image(app: &AppHandle, image: &DynamicImage) -> Result<(), ManagerEr
     Ok(())
 }
 
+// 读取已打开的剪贴板中的位图。文件引用由截图导入入口单独处理。
+pub(crate) unsafe fn clipboard_bitmap() -> Result<Option<RgbaImage>, ManagerError> {
+    if IsClipboardFormatAvailable(2) == 0 {
+        return Ok(None);
+    }
+    let bitmap = GetClipboardData(2) as HBITMAP;
+    let mut info: BITMAP = zeroed();
+    if GetObjectW(
+        bitmap,
+        size_of::<BITMAP>() as i32,
+        (&mut info as *mut BITMAP).cast(),
+    ) == 0
+    {
+        return Err(failure("读取剪贴板位图信息失败"));
+    }
+    let dc = GetDC(null_mut());
+    if dc.is_null() {
+        return Err(failure("无法读取剪贴板位图"));
+    }
+    let result = bitmap_image(
+        dc,
+        bitmap,
+        info.bmWidth as u32,
+        info.bmHeight.unsigned_abs(),
+    );
+    ReleaseDC(null_mut(), dc);
+    result.map(Some)
+}
+
 pub fn read_clipboard() -> Result<Vec<DynamicImage>, ManagerError> {
     unsafe {
         if OpenClipboard(null_mut()) == 0 {
@@ -633,29 +666,8 @@ pub fn read_clipboard() -> Result<Vec<DynamicImage>, ManagerError> {
             GlobalUnlock(memory);
             return Ok(vec![result?]);
         }
-        if IsClipboardFormatAvailable(2) != 0 {
-            let bitmap = GetClipboardData(2) as HBITMAP;
-            let mut info: BITMAP = zeroed();
-            if GetObjectW(
-                bitmap,
-                size_of::<BITMAP>() as i32,
-                (&mut info as *mut BITMAP).cast(),
-            ) == 0
-            {
-                return Err(failure("读取剪贴板位图信息失败"));
-            }
-            let dc = GetDC(null_mut());
-            if dc.is_null() {
-                return Err(failure("无法读取剪贴板位图"));
-            }
-            let result = bitmap_image(
-                dc,
-                bitmap,
-                info.bmWidth as u32,
-                info.bmHeight.unsigned_abs(),
-            );
-            ReleaseDC(null_mut(), dc);
-            return Ok(vec![DynamicImage::ImageRgba8(result?)]);
+        if let Some(image) = clipboard_bitmap()? {
+            return Ok(vec![DynamicImage::ImageRgba8(image)]);
         }
         if IsClipboardFormatAvailable(15) != 0 {
             let files = GetClipboardData(15) as _;

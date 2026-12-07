@@ -1,7 +1,9 @@
-use super::{error, Edge, Input, ManagerError, Routes};
+use super::{error, ClipboardItem, Edge, Input, ManagerError, Routes, MAX_CLIPBOARD_IMAGE};
+use crate::api::screenshot::windows::{clipboard_bitmap, clipboard_dib};
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
+    io::Cursor,
     mem::size_of,
     ptr::{null, null_mut},
     sync::{
@@ -16,7 +18,7 @@ use windows_sys::Win32::{
     System::{
         DataExchange::{
             CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-            OpenClipboard, SetClipboardData,
+            IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
         LibraryLoader::GetModuleHandleW,
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
@@ -26,6 +28,7 @@ use windows_sys::Win32::{
 
 const EDGE_INSET: i32 = 24;
 const CLIPBOARD_TEXT: u32 = 13;
+const CLIPBOARD_DIB_V5: u32 = 17;
 const SHARED_KEY_TAG: usize = 0x4149_4d4b;
 
 #[derive(Clone, Copy)]
@@ -650,34 +653,72 @@ impl Drop for Clipboard {
 
 pub(super) struct ClipboardSync {
     seen: u32,
-    pending: Option<String>,
+    active: bool,
+    pending: Option<ClipboardUpdate>,
+}
+
+struct ClipboardUpdate {
+    item: ClipboardItem,
+    dib: Option<Vec<u8>>,
+    sequence: u32,
 }
 
 impl ClipboardSync {
     pub(super) fn new() -> Self {
         Self {
             seen: unsafe { GetClipboardSequenceNumber() },
+            active: true,
             pending: None,
         }
     }
 
-    pub(super) fn apply(&mut self, text: String) {
-        self.pending = Some(text);
+    pub(super) fn apply(&mut self, item: ClipboardItem) {
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        let dib = match &item {
+            ClipboardItem::Text(_) => None,
+            ClipboardItem::Png(bytes) => {
+                let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(8192);
+                limits.max_image_height = Some(8192);
+                limits.max_alloc = Some(64 * 1024 * 1024);
+                reader.limits(limits);
+                let Ok(image) = reader.decode() else { return };
+                Some(clipboard_dib(&image.to_rgba8()))
+            }
+        };
+        self.pending = Some(ClipboardUpdate { item, dib, sequence });
         self.flush();
     }
 
     fn flush(&mut self) {
-        if let Some(text) = self.pending.as_deref() {
-            if let Ok(sequence) = write_clipboard(text) {
-                self.seen = sequence;
+        if let Some(update) = self.pending.as_ref() {
+            if let Ok(sequence) = write_clipboard(update) {
+                if let Some(sequence) = sequence {
+                    self.seen = sequence;
+                }
                 self.pending = None;
             }
         }
     }
 
-    pub(super) fn exchange(&mut self, incoming: Option<String>) -> Option<String> {
-        if let Some(text) = incoming {
-            self.apply(text);
+    pub(super) fn exchange(
+        &mut self,
+        incoming: Option<ClipboardItem>,
+        images: bool,
+        active: bool,
+    ) -> Option<ClipboardItem> {
+        if self.active != active {
+            // 切换设备时从当前序列号开始，只有之后的复制才会发给新目标。
+            self.active = active;
+            self.seen = unsafe { GetClipboardSequenceNumber() };
+            self.pending = None;
+        }
+        if !active {
+            return None;
+        }
+        if let Some(item) = incoming {
+            self.apply(item);
             return None;
         }
         self.flush();
@@ -686,52 +727,101 @@ impl ClipboardSync {
             return None;
         }
         // 读取失败时等待下一帧。同步写入产生的序列号已记录，避免双端回传。
-        let (text, read_sequence) = read_clipboard().ok()?;
+        let (item, read_sequence) = read_clipboard(images).ok()?;
         self.seen = read_sequence;
-        text
+        item
     }
 }
 
-fn read_clipboard() -> Result<(Option<String>, u32), ManagerError> {
+unsafe fn read_text() -> Option<String> {
     let limit = super::MAX_CLIPBOARD;
+    let handle = GetClipboardData(CLIPBOARD_TEXT);
+    if handle.is_null() {
+        return None;
+    }
+    let size = GlobalSize(handle) / 2;
+    let bytes = GlobalLock(handle);
+    if bytes.is_null() {
+        return None;
+    }
+    let units = std::slice::from_raw_parts(bytes.cast::<u16>(), size.min(limit + 1));
+    let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+    let text = String::from_utf16_lossy(&units[..end]);
+    GlobalUnlock(handle);
+    (end <= limit && !text.is_empty() && ClipboardItem::valid_text(&text)).then_some(text)
+}
+
+unsafe fn read_png(format: u32) -> Option<Vec<u8>> {
+    let handle = GetClipboardData(format);
+    if handle.is_null() {
+        return None;
+    }
+    let size = GlobalSize(handle);
+    if size > MAX_CLIPBOARD_IMAGE || size == 0 {
+        return None;
+    }
+    let bytes = GlobalLock(handle);
+    if bytes.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(bytes.cast::<u8>(), size);
+    let png = ClipboardItem::valid_png(bytes).then(|| bytes.to_vec());
+    GlobalUnlock(handle);
+    png
+}
+
+fn read_clipboard(images: bool) -> Result<(Option<ClipboardItem>, u32), ManagerError> {
     unsafe {
         if OpenClipboard(null_mut()) == 0 {
             return Err(error("剪贴板正在使用，请重试"));
         }
-        let _clipboard = Clipboard(null_mut());
-        let handle = GetClipboardData(CLIPBOARD_TEXT);
-        let sequence = GetClipboardSequenceNumber();
-        if handle.is_null() {
-            return Ok((None, sequence));
+        let clipboard = Clipboard(null_mut());
+        let synced = RegisterClipboardFormatW(windows_sys::w!("MonkeyThief.InputShare"));
+        let excluded = RegisterClipboardFormatW(windows_sys::w!("ExcludeClipboardContentFromMonitorProcessing"));
+        if IsClipboardFormatAvailable(synced) != 0 || IsClipboardFormatAvailable(excluded) != 0 {
+            return Ok((None, GetClipboardSequenceNumber()));
         }
-        let size = GlobalSize(handle) / 2;
-        let bytes = GlobalLock(handle);
-        if bytes.is_null() {
-            return Err(error("无法读取剪贴板"));
+        if images {
+            let format = RegisterClipboardFormatW(windows_sys::w!("PNG"));
+            if let Some(bytes) = read_png(format) {
+                return Ok((Some(ClipboardItem::Png(bytes)), GetClipboardSequenceNumber()));
+            }
+            if let Some(bitmap) = clipboard_bitmap()? {
+                let sequence = GetClipboardSequenceNumber();
+                drop(clipboard);
+                use image::ImageEncoder;
+                let mut bytes = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut bytes)
+                    .write_image(bitmap.as_raw(), bitmap.width(), bitmap.height(), image::ExtendedColorType::Rgba8)
+                    .map_err(|_| error("无法编码剪贴板图片"))?;
+                return Ok((ClipboardItem::valid_png(&bytes).then_some(ClipboardItem::Png(bytes)), sequence));
+            }
         }
-        let units = std::slice::from_raw_parts(bytes.cast::<u16>(), size.min(limit + 1));
-        let end = units
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(units.len());
-        let text = String::from_utf16_lossy(&units[..end]);
-        GlobalUnlock(handle);
-        if end > limit || text.len() > limit {
-            return Ok((None, sequence));
-        }
-        // 加密封包的 JSON 元数据有限额，控制字符转义后也需给输入事件留出空间。
-        if serde_json::to_string(&text)?.len() > 128 * 1024 {
-            return Ok((None, sequence));
-        }
-        Ok((Some(text), sequence))
+        let item = read_text().map(ClipboardItem::Text);
+        Ok((item, GetClipboardSequenceNumber()))
     }
 }
 
-fn write_clipboard(text: &str) -> Result<u32, ManagerError> {
-    if text.len() > super::MAX_CLIPBOARD || text.contains('\0') {
-        return Err(error("剪贴板文本无效或超过 64 KB"));
+unsafe fn set_bytes(format: u32, data: &[u8]) -> Result<(), ManagerError> {
+    let handle: HANDLE = GlobalAlloc(GMEM_MOVEABLE, data.len());
+    if handle.is_null() {
+        return Err(error("无法分配剪贴板数据"));
     }
-    let data: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let storage = GlobalLock(handle);
+    if storage.is_null() {
+        GlobalFree(handle);
+        return Err(error("无法写入剪贴板"));
+    }
+    std::ptr::copy_nonoverlapping(data.as_ptr(), storage.cast::<u8>(), data.len());
+    GlobalUnlock(handle);
+    if SetClipboardData(format, handle).is_null() {
+        GlobalFree(handle);
+        return Err(error("无法写入剪贴板"));
+    }
+    Ok(())
+}
+
+fn write_clipboard(update: &ClipboardUpdate) -> Result<Option<u32>, ManagerError> {
     unsafe {
         // 设置剪贴板所有者需要本线程的窗口句柄，使用不可见的消息窗口。
         let class = [83u16, 84, 65, 84, 73, 67, 0];
@@ -757,22 +847,42 @@ fn write_clipboard(text: &str) -> Result<u32, ManagerError> {
             return Err(error("剪贴板正在使用，请重试"));
         }
         let _clipboard = Clipboard(owner);
-        let handle: HANDLE = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2);
-        if handle.is_null() {
-            return Err(error("无法分配剪贴板数据"));
+        // 重试时按打开剪贴板之后的序列号核对，保留用户更新的内容。
+        if GetClipboardSequenceNumber() != update.sequence {
+            return Ok(None);
         }
-        let storage = GlobalLock(handle);
-        if storage.is_null() {
-            GlobalFree(handle);
+        let png_format = RegisterClipboardFormatW(windows_sys::w!("PNG"));
+        let duplicate = match &update.item {
+            ClipboardItem::Text(text) => {
+                IsClipboardFormatAvailable(CLIPBOARD_DIB_V5) == 0
+                    && IsClipboardFormatAvailable(png_format) == 0
+                    && read_text().as_ref() == Some(text)
+            }
+            ClipboardItem::Png(bytes) => read_png(png_format).as_ref() == Some(bytes),
+        };
+        if duplicate {
+            return Ok(Some(GetClipboardSequenceNumber()));
+        }
+        if EmptyClipboard() == 0 {
             return Err(error("无法写入剪贴板"));
         }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), storage.cast::<u16>(), data.len());
-        GlobalUnlock(handle);
-        if EmptyClipboard() == 0 || SetClipboardData(CLIPBOARD_TEXT, handle).is_null() {
-            GlobalFree(handle);
-            return Err(error("无法写入剪贴板"));
+        // 所有连接都能识别同步写入，避免切换设备时再次转发。
+        let synced = RegisterClipboardFormatW(windows_sys::w!("MonkeyThief.InputShare"));
+        let history = RegisterClipboardFormatW(windows_sys::w!("CanIncludeInClipboardHistory"));
+        set_bytes(synced, &1u32.to_le_bytes())?;
+        set_bytes(history, &1u32.to_le_bytes())?;
+        match &update.item {
+            ClipboardItem::Text(text) => {
+                let data: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+                set_bytes(CLIPBOARD_TEXT, &data)?;
+            }
+            ClipboardItem::Png(bytes) => {
+                let dib = update.dib.as_deref().expect("图片位图已生成");
+                set_bytes(png_format, bytes)?;
+                set_bytes(CLIPBOARD_DIB_V5, dib)?;
+            }
         }
-        Ok(GetClipboardSequenceNumber())
+        Ok(Some(GetClipboardSequenceNumber()))
     }
 }
 

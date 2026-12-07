@@ -1393,6 +1393,11 @@ function skillTags(text) {
 function renderSkillTags() {
   const input = ui.prompt
   const mirror = ui["prompt-mirror"]
+  // 先恢复初始高度再测量内容，输入框才能随文字增减伸缩。
+  const scrollTop = input.scrollTop
+  input.style.height = "0px"
+  input.style.height = `${input.scrollHeight}px`
+  input.scrollTop = scrollTop
   const tags = composing ? [] : skillTags(input.value)
   mirror.hidden = !tags.length
   input.classList.toggle("highlighted", Boolean(tags.length))
@@ -1410,7 +1415,6 @@ function renderSkillTags() {
     input.value.slice(offset),
     input.value.endsWith("\n") ? "\u200b" : ""
   )
-  mirror.style.height = `${input.offsetHeight}px`
   mirror.scrollTop = input.scrollTop
 }
 
@@ -1563,6 +1567,7 @@ ui.prompt.addEventListener("compositionend", () => {
 ui.prompt.onscroll = () => {
   ui["prompt-mirror"].scrollTop = ui.prompt.scrollTop
 }
+window.addEventListener("resize", renderSkillTags)
 ui.prompt.onclick = () => {
   const input = ui.prompt
   if (!composing && input.selectionStart === input.selectionEnd) {

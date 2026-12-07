@@ -368,12 +368,20 @@ async function runTurn(params, compress = false) {
         }
       })
     }
+    const modelRetryLimit = browserGuide ? 5 : 0
     const agent = new Agent({
       id: "application-assistant",
       name: "NOVA",
       maxRetries: 0,
-      // 框架的错误处理器另有重试策略，需独立关闭瞬时错误重放。
-      errorProcessors: [new StreamErrorRetryProcessor({ maxRetries: 0 })],
+      // SIMO 由同一个处理器重试当前模型步骤，复用已经完成的工具结果。
+      maxProcessorRetries: modelRetryLimit,
+      errorProcessors: [
+        new StreamErrorRetryProcessor({
+          maxRetries: modelRetryLimit,
+          matchers: [(error) => [404, 502].includes(error?.statusCode)],
+          delayMs: ({ retryCount }) => 200 * 2 ** retryCount
+        })
+      ],
       inputProcessors:
         !params.api || params.api === "responses"
           ? [
@@ -507,6 +515,10 @@ async function runTurn(params, compress = false) {
       {
         memory: { thread: params.threadId, resource: resourceId },
         abortSignal: controller.signal,
+        // 代理设置了 store=false，SIMO 必须在编码前知道这一点，才能随请求带上工具调用正文。
+        ...(browserGuide && (!params.api || params.api === "responses")
+          ? { providerOptions: { openai: { store: false } } }
+          : {}),
         // 显式条件让工具任务持续到模型结束，只在需要用户澄清时提前收尾。
         stopWhen: () => Boolean(choice),
         modelSettings: {

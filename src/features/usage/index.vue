@@ -1,643 +1,670 @@
 <template>
-  <section
-    ref="usageReportRef"
-    :class="['usage-view', { 'usage-view-loading-active': pageLoading }]"
-  >
+  <section class="usage-workspace" aria-label="模型用量统计">
     <div v-if="pageLoading" class="usage-view-loading">
-      <div class="usage-view-loading-content" role="status" aria-live="polite">
-        <RefreshCw class="usage-view-loading-icon" :size="20" />
-        <span class="usage-view-loading-text">正在加载用量数据...</span>
+      <div class="usage-view-loading-content" role="status">
+        <RefreshCw
+          class="usage-view-loading-icon"
+          :size="20"
+          aria-hidden="true"
+        />
+        <span>正在加载用量数据…</span>
       </div>
-    </div>
-
-    <header class="usage-view__toolbar">
-      <div>
-        <p class="usage-view__eyebrow">Token Usage</p>
-        <h1>模型用量统计</h1>
-        <p
-          v-if="appType === 'claude-desktop' && !serviceMode"
-          class="usage-desktop-note"
-        >
-          Cowork 按回合结算计数，Code 按已落盘请求计数；只统计日志中的真实
-          Token，缺失数据不估算。
-        </p>
-      </div>
-      <div class="usage-view__actions">
-        <label class="usage-view__currency">
-          <span>费用单位</span>
-          <select v-model="displayCurrency">
-            <option value="USD">$ 美元</option>
-            <option value="CNY">￥ 人民币</option>
-          </select>
-        </label>
-        <button type="button" @click="openPricingDialog">
-          <Settings :size="16" />
-          模型费用
-        </button>
-        <button
-          class="usage-view__report-button"
-          type="button"
-          :disabled="pending || reportExporting"
-          @click="exportUsageReport"
-        >
-          <Download :size="16" />
-          {{ reportExporting ? "导出中..." : "导出长图" }}
-        </button>
-        <button type="button" :disabled="pending" @click="syncUsage">
-          <RefreshCw :size="16" />
-          {{
-            syncing
-              ? serviceMode
-                ? "刷新中..."
-                : "同步中..."
-              : serviceMode
-                ? "刷新用量"
-                : "同步会话日志"
-          }}
-        </button>
-      </div>
-    </header>
-
-    <UsageOverview
-      v-if="!isReportExportWindow"
-      :summary="summary"
-      :dashboard="stats.dashboard"
-      :providers="providerStats"
-      :models="modelStats"
-      :period="overviewPeriod"
-      :active-filter-count="activeOverviewFilterCount"
-      :format-app-name="formatAppName"
-      :format-cost="formatCost"
-      :summary-coverage="summaryCoverage"
-      @period-change="dateTimeRange = createPresetDateTimeRange($event)"
-      @open-pricing="openPricingDialog"
-    >
-      <template #filters>
-        <section class="usage-view__filters" aria-label="用量筛选">
-          <label class="usage-view__field usage-filter-range">
-            <span>时间范围</span>
-            <el-date-picker
-              ref="dateTimeRangePickerRef"
-              v-model="dateTimeRange"
-              type="datetimerange"
-              :shortcuts="dateTimeShortcuts"
-              :default-time="defaultDateTimeRange"
-              :show-confirm="false"
-              clearable
-              end-placeholder="结束时间"
-              range-separator="至"
-              start-placeholder="开始时间"
-              @calendar-change="handleDateTimeRangeCalendarChange"
-            />
-          </label>
-          <label class="usage-view__field">
-            <span>应用</span>
-            <select v-model="appType" @change="resetScopedFilters">
-              <option value="all">全部</option>
-              <option v-for="item in appOptions" :key="item" :value="item">
-                {{ formatAppName(item) }}
-              </option>
-            </select>
-          </label>
-          <label class="usage-view__field">
-            <span>Provider</span>
-            <select v-model="providerId">
-              <option value="all">全部</option>
-              <option
-                v-for="item in providerOptions"
-                :key="item.providerId"
-                :value="item.providerId"
-              >
-                {{ item.providerName }}
-              </option>
-            </select>
-          </label>
-          <label class="usage-view__field">
-            <span>请求来源</span>
-            <select v-model="requestSource">
-              <option value="all">全部</option>
-              <option
-                v-for="item in requestSourceOptions"
-                :key="item"
-                :value="item"
-              >
-                {{ formatRequestSourceOption(item) }}
-              </option>
-            </select>
-          </label>
-          <label class="usage-view__field">
-            <span>模型</span>
-            <select v-model="model">
-              <option value="all">全部</option>
-              <option v-for="item in modelOptions" :key="item" :value="item">
-                {{ item }}
-              </option>
-            </select>
-          </label>
-        </section>
-      </template>
-    </UsageOverview>
-
-    <section class="usage-view__chart-grid">
-      <section class="usage-view__trend">
-        <div class="usage-view__section-header">
-          <div>
-            <h2>Token 趋势</h2>
-            <span>{{ tokenTrendLabel }}</span>
-          </div>
-          <div class="usage-view__chart-tabs" role="tablist">
-            <button
-              v-for="item in tokenTrendTabs"
-              :key="item.id"
-              type="button"
-              :class="[
-                'usage-view__chart-tab',
-                { 'usage-view__chart-tab--active': tokenTrendMode === item.id }
-              ]"
-              role="tab"
-              :aria-selected="tokenTrendMode === item.id"
-              @click="tokenTrendMode = item.id"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
-        <div class="usage-view__chart-box">
-          <div
-            v-show="tokenTrendSeries.length"
-            ref="trendChartRef"
-            class="usage-view__chart"
-            @wheel="handleTrendWheel"
-          ></div>
-          <div v-if="!tokenTrendSeries.length" class="usage-view__empty">
-            {{ tokenTrendEmptyText }}
-          </div>
-        </div>
-      </section>
-
-      <section class="usage-view__trend">
-        <div class="usage-view__section-header">
-          <div>
-            <h2>{{ usagePieTitle }}</h2>
-            <span>{{ usagePieCountLabel }}</span>
-          </div>
-          <div class="usage-view__chart-tabs" role="tablist">
-            <button
-              v-for="item in usagePieTabs"
-              :key="item.id"
-              type="button"
-              :class="[
-                'usage-view__chart-tab',
-                { 'usage-view__chart-tab--active': usagePieMode === item.id }
-              ]"
-              role="tab"
-              :aria-selected="usagePieMode === item.id"
-              @click="usagePieMode = item.id"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-        </div>
-        <div class="usage-view__chart-box">
-          <div
-            v-show="usagePieStats.length"
-            ref="providerPieRef"
-            class="usage-view__chart"
-          ></div>
-          <div v-if="!usagePieStats.length" class="usage-view__empty">
-            {{ usagePieEmptyText }}
-          </div>
-        </div>
-      </section>
-    </section>
-
-    <section class="usage-view__panel usage-view__logs">
-      <div class="usage-view__section-header">
-        <div>
-          <h2>请求日志</h2>
-          <span>{{ logTotalCount }} 条记录</span>
-        </div>
-        <div class="usage-view__section-actions">
-          <button
-            type="button"
-            :disabled="pending || !logTotalCount"
-            @click="exportUsageLogsCsv"
-          >
-            <Download :size="15" />
-            导出 CSV
-          </button>
-          <Database :size="18" />
-        </div>
-      </div>
-      <div v-if="logs.length" class="usage-view__log-area">
-        <div class="usage-view__table">
-          <div class="usage-view__table-head">
-            <span>时间</span>
-            <span>应用</span>
-            <span>Provider</span>
-            <span>请求来源</span>
-            <span>来源</span>
-            <span>Session</span>
-            <span>模型</span>
-            <span>输入</span>
-            <span>输出</span>
-            <span>缓存</span>
-            <span>总量</span>
-            <span>费用</span>
-          </div>
-          <div
-            v-for="item in paginatedLogs"
-            :key="item.requestId"
-            class="usage-view__table-row"
-          >
-            <span>{{ formatDateTime(item.createdAt) }}</span>
-            <span>{{ formatAppName(item.appType) }}</span>
-            <span :title="item.providerName">{{ item.providerName }}</span>
-            <span :title="formatRequestSource(item)">
-              {{ formatRequestSource(item) }}
-            </span>
-            <span>{{ formatDataSource(item.dataSource) }}</span>
-            <span :title="item.sessionId || item.sessionTitle">
-              {{ formatSessionLabel(item) }}
-            </span>
-            <span
-              :title="
-                item.requestModel && item.requestModel !== item.model
-                  ? `请求模型：${item.requestModel} → 上游模型：${item.model}`
-                  : item.model
-              "
-              >{{ item.model || "未识别模型" }}</span
-            >
-            <span
-              :title="
-                normalizeInput(item) === null
-                  ? usageMissingReason(item)
-                  : undefined
-              "
-            >
-              <TokenCount :value="normalizeInput(item)" />
-            </span>
-            <span
-              :title="
-                item.outputTokens === null
-                  ? usageMissingReason(item)
-                  : undefined
-              "
-            >
-              <TokenCount :value="item.outputTokens" />
-            </span>
-            <span
-              :title="
-                item.cacheReadTokens === null
-                  ? usageMissingReason(item)
-                  : undefined
-              "
-            >
-              <TokenCount :value="item.cacheReadTokens" />
-            </span>
-            <span
-              :title="
-                actualTokens(item) === null
-                  ? usageMissingReason(item)
-                  : undefined
-              "
-            >
-              <TokenCount :value="actualTokens(item)" />
-            </span>
-            <span :title="costMissingLabel(item) || undefined">
-              {{
-                item.totalCostUsd === null
-                  ? costMissingLabel(item) || "未知"
-                  : formatCost(item.totalCostUsd)
-              }}
-            </span>
-          </div>
-        </div>
-        <div class="usage-view__pager">
-          <div>
-            <span>
-              {{ logStartIndex + 1 }}-{{ logEndIndex }} / {{ logTotalCount }}
-            </span>
-            <select v-model.number="logPageSize">
-              <option :value="20">20 条/页</option>
-              <option :value="50">50 条/页</option>
-              <option :value="100">100 条/页</option>
-            </select>
-          </div>
-          <div>
-            <button type="button" :disabled="logPage <= 1" @click="prevLogPage">
-              <ChevronLeft :size="16" />
-            </button>
-            <span data-emphasis>第 {{ logPage }} / {{ totalLogPages }} 页</span>
-            <button
-              type="button"
-              :disabled="logPage >= totalLogPages"
-              @click="nextLogPage"
-            >
-              <ChevronRight :size="16" />
-            </button>
-          </div>
-        </div>
-      </div>
-      <div v-else class="usage-view__empty">暂无用量日志。</div>
-    </section>
-
-    <div v-if="pricingDialogOpen" class="usage-view__modal">
-      <section class="usage-view__dialog">
-        <header class="usage-view__dialog-header">
-          <div>
-            <p class="usage-view__eyebrow">Model Pricing</p>
-            <h2>模型费用设置</h2>
-          </div>
-          <button type="button" @click="closePricingDialog">
-            <X :size="18" />
-          </button>
-        </header>
-
-        <section class="usage-view__pricing-toolbar">
-          <label class="usage-view__field">
-            <span>人民币汇率</span>
-            <input
-              v-model.number="pricingDraft.exchangeRate"
-              min="0"
-              step="0.0001"
-              type="number"
-            />
-          </label>
-          <label class="usage-view__field">
-            <span>类型筛选</span>
-            <select v-model="pricingCategoryFilter">
-              <option value="all">全部类型</option>
-              <option
-                v-for="option in pricingCategoryOptions"
-                :key="option.value"
-                :value="option.value"
-              >
-                {{ option.label }}
-              </option>
-            </select>
-          </label>
-          <div class="usage-view__pricing-toolbar-actions">
-            <label class="usage-view__pricing-export">
-              <span>导出格式</span>
-              <select v-model="pricingExportFormat">
-                <option value="json">JSON</option>
-                <option value="csv">CSV</option>
-              </select>
-            </label>
-            <button type="button" @click="exportPricingFile">
-              <Download :size="16" />
-              导出模型费用
-            </button>
-            <button type="button" @click="openPricingImportDialog">
-              <Upload :size="16" />
-              导入模型费用
-            </button>
-            <button type="button" @click="addPricingItem">
-              <Plus :size="16" />
-              新增模型费用
-            </button>
-          </div>
-        </section>
-        <datalist id="usage-pricing-category-options">
-          <option
-            v-for="option in pricingCategoryOptions"
-            :key="option.value"
-            :value="option.value"
-          ></option>
-        </datalist>
-
-        <section class="usage-view__pricing-list">
-          <div class="usage-view__pricing-head">
-            <span>模型</span>
-            <span>类别</span>
-            <span>单位</span>
-            <span>输入/百万</span>
-            <span>输出/百万</span>
-            <span>缓存读/百万</span>
-            <span>缓存写/百万</span>
-            <span></span>
-          </div>
-          <div
-            v-for="item in pagedPricingItems"
-            :key="item.id"
-            class="usage-view__pricing-row"
-          >
-            <template v-if="pricingEditingId === item.id">
-              <input
-                v-model.trim="item.modelId"
-                placeholder="如 claude-sonnet-4"
-              />
-              <input
-                v-model.trim="item.modelCategory"
-                list="usage-pricing-category-options"
-                placeholder="输入或选择类别"
-              />
-              <select v-model="item.currency">
-                <option value="USD">$</option>
-                <option value="CNY">￥</option>
-              </select>
-              <input
-                v-model.number="item.inputCostPerMillion"
-                min="0"
-                step="0.000001"
-                type="number"
-              />
-              <input
-                v-model.number="item.outputCostPerMillion"
-                min="0"
-                step="0.000001"
-                type="number"
-              />
-              <input
-                v-model.number="item.cacheReadCostPerMillion"
-                min="0"
-                step="0.000001"
-                type="number"
-              />
-              <input
-                v-model.number="item.cacheCreationCostPerMillion"
-                min="0"
-                step="0.000001"
-                type="number"
-              />
-            </template>
-            <template v-else>
-              <span class="usage-view__pricing-value" :title="item.modelId">
-                {{ item.modelId || "未填写" }}
-              </span>
-              <span
-                class="usage-view__pricing-category"
-                :title="formatModelCategory(item.modelCategory)"
-              >
-                {{ formatModelCategory(item.modelCategory) }}
-              </span>
-              <span class="usage-view__pricing-value">
-                {{ item.currency === "CNY" ? "￥" : "$" }}
-              </span>
-              <span class="usage-view__pricing-value">
-                {{ formatPricingAmount(item.inputCostPerMillion) }}
-              </span>
-              <span class="usage-view__pricing-value">
-                {{ formatPricingAmount(item.outputCostPerMillion) }}
-              </span>
-              <span class="usage-view__pricing-value">
-                {{ formatPricingAmount(item.cacheReadCostPerMillion) }}
-              </span>
-              <span class="usage-view__pricing-value">
-                {{ formatPricingAmount(item.cacheCreationCostPerMillion) }}
-              </span>
-            </template>
-            <div class="usage-view__pricing-actions">
-              <template v-if="pricingEditingId === item.id">
-                <button
-                  class="usage-view__pricing-save"
-                  type="button"
-                  :disabled="pricingSaving"
-                  @click="savePricingItem(item)"
-                >
-                  <Save :size="15" />
-                  保存
-                </button>
-                <button
-                  type="button"
-                  title="取消"
-                  :disabled="pricingSaving"
-                  @click="cancelPricingItem(item.id)"
-                >
-                  <X :size="15" />
-                </button>
-              </template>
-              <template v-else>
-                <button
-                  type="button"
-                  title="编辑"
-                  @click="editPricingItem(item.id)"
-                >
-                  <Pencil :size="15" />
-                </button>
-                <button
-                  type="button"
-                  title="删除"
-                  @click="removePricingItem(item.id)"
-                >
-                  <Trash2 :size="15" />
-                </button>
-              </template>
-            </div>
-          </div>
-          <div v-if="!pricingDraft.items.length" class="usage-view__empty">
-            暂无模型费用，点击新增后填写模型名和每百万 Token 单价。
-          </div>
-          <div
-            v-else-if="!filteredPricingItems.length"
-            class="usage-view__empty"
-          >
-            当前类型暂无模型费用。
-          </div>
-        </section>
-
-        <div
-          v-if="pricingDraft.items.length && filteredPricingItems.length"
-          class="usage-view__pricing-pagination"
-        >
-          <span>
-            第 {{ pricingPage }} / {{ pricingPageCount }} 页 ·
-            {{ pricingPageStart }}-{{ pricingPageEnd }} /
-            {{ filteredPricingItems.length }}
-          </span>
-          <label>
-            <span>每页</span>
-            <select v-model.number="pricingPageSize">
-              <option
-                v-for="item in pricingPageSizeOptions"
-                :key="item"
-                :value="item"
-              >
-                {{ item }}
-              </option>
-            </select>
-          </label>
-          <button
-            type="button"
-            :disabled="pricingPage <= 1"
-            @click="prevPricingPage"
-          >
-            <ChevronLeft :size="15" />
-          </button>
-          <button
-            type="button"
-            :disabled="pricingPage >= pricingPageCount"
-            @click="nextPricingPage"
-          >
-            <ChevronRight :size="15" />
-          </button>
-        </div>
-
-        <p v-if="pricingError" class="usage-view__error">{{ pricingError }}</p>
-
-        <footer class="usage-view__dialog-actions">
-          <button type="button" @click="closePricingDialog">取消</button>
-          <button type="button" :disabled="pricingSaving" @click="savePricing">
-            {{ pricingSaving ? "保存中..." : "保存费用配置" }}
-          </button>
-        </footer>
-      </section>
     </div>
 
     <div
-      v-if="pricingImportOpen"
-      class="usage-view__modal usage-view__modal--stack"
+      ref="usageReportRef"
+      class="usage-view"
+      :class="{ 'usage-view-loading-active': pageLoading }"
+      :aria-busy="pageLoading"
+      :inert="pageLoading"
     >
-      <section class="usage-view__import-dialog">
-        <header class="usage-view__dialog-header">
-          <div>
-            <p class="usage-view__eyebrow">Pricing Import</p>
-            <h2>批量导入模型费用</h2>
-          </div>
-          <button type="button" @click="closePricingImportDialog">
-            <X :size="18" />
-          </button>
-        </header>
-
-        <p class="usage-view__import-tip">
-          支持导入 JSON / CSV 文件，也可以直接粘贴
-          JSON；同名模型会自动覆盖去重。
-        </p>
-        <input
-          ref="pricingImportFileRef"
-          class="usage-view__file-input"
-          type="file"
-          accept=".json,.csv,application/json,text/csv"
-          @change="importPricingFile"
-        />
-        <div class="usage-view__import-file">
-          <button type="button" @click="selectPricingImportFile">
-            <Upload :size="15" />
-            选择 JSON/CSV 文件
-          </button>
-          <span>CSV 使用导出的表头即可再次导入。</span>
+      <header class="usage-view__toolbar">
+        <div>
+          <p class="usage-view__eyebrow">Token Usage</p>
+          <h1>模型用量统计</h1>
+          <p
+            v-if="appType === 'claude-desktop' && !serviceMode"
+            class="usage-desktop-note"
+          >
+            Cowork 按回合结算计数，Code 按已落盘请求计数；只统计日志中的真实
+            Token，缺失数据不估算。
+          </p>
         </div>
-        <textarea
-          v-model="pricingImportText"
-          class="usage-view__import-textarea"
-          :placeholder="pricingImportPlaceholder"
-          spellcheck="false"
-        ></textarea>
-        <p v-if="pricingImportMessage" class="usage-view__import-success">
-          {{ pricingImportMessage }}
-        </p>
-        <p v-if="pricingError" class="usage-view__error">{{ pricingError }}</p>
-
-        <footer class="usage-view__dialog-actions">
-          <button type="button" @click="clearPricingImport">清空</button>
-          <button type="button" @click="closePricingImportDialog">取消</button>
-          <button type="button" @click="importPricingJson">
-            <Upload :size="15" />
-            导入粘贴 JSON
+        <div class="usage-view__actions">
+          <label class="usage-view__currency">
+            <span>费用单位</span>
+            <select v-model="displayCurrency">
+              <option value="USD">$ 美元</option>
+              <option value="CNY">￥ 人民币</option>
+            </select>
+          </label>
+          <button type="button" @click="openPricingDialog">
+            <Settings :size="16" />
+            模型费用
           </button>
-        </footer>
+          <button
+            class="usage-view__report-button"
+            type="button"
+            :disabled="pending || reportExporting"
+            @click="exportUsageReport"
+          >
+            <Download :size="16" />
+            {{ reportExporting ? "导出中..." : "导出长图" }}
+          </button>
+          <button type="button" :disabled="pending" @click="syncUsage">
+            <RefreshCw :size="16" />
+            {{
+              syncing
+                ? serviceMode
+                  ? "刷新中..."
+                  : "同步中..."
+                : serviceMode
+                  ? "刷新用量"
+                  : "同步会话日志"
+            }}
+          </button>
+        </div>
+      </header>
+
+      <UsageOverview
+        v-if="!isReportExportWindow"
+        :summary="summary"
+        :dashboard="stats.dashboard"
+        :providers="providerStats"
+        :models="modelStats"
+        :period="overviewPeriod"
+        :active-filter-count="activeOverviewFilterCount"
+        :format-app-name="formatAppName"
+        :format-cost="formatCost"
+        :summary-coverage="summaryCoverage"
+        @period-change="dateTimeRange = createPresetDateTimeRange($event)"
+        @open-pricing="openPricingDialog"
+      >
+        <template #filters>
+          <section class="usage-view__filters" aria-label="用量筛选">
+            <label class="usage-view__field usage-filter-range">
+              <span>时间范围</span>
+              <el-date-picker
+                ref="dateTimeRangePickerRef"
+                v-model="dateTimeRange"
+                type="datetimerange"
+                :shortcuts="dateTimeShortcuts"
+                :default-time="defaultDateTimeRange"
+                :show-confirm="false"
+                clearable
+                end-placeholder="结束时间"
+                range-separator="至"
+                start-placeholder="开始时间"
+                @calendar-change="handleDateTimeRangeCalendarChange"
+              />
+            </label>
+            <label class="usage-view__field">
+              <span>应用</span>
+              <select v-model="appType" @change="resetScopedFilters">
+                <option value="all">全部</option>
+                <option v-for="item in appOptions" :key="item" :value="item">
+                  {{ formatAppName(item) }}
+                </option>
+              </select>
+            </label>
+            <label class="usage-view__field">
+              <span>Provider</span>
+              <select v-model="providerId">
+                <option value="all">全部</option>
+                <option
+                  v-for="item in providerOptions"
+                  :key="item.providerId"
+                  :value="item.providerId"
+                >
+                  {{ item.providerName }}
+                </option>
+              </select>
+            </label>
+            <label class="usage-view__field">
+              <span>请求来源</span>
+              <select v-model="requestSource">
+                <option value="all">全部</option>
+                <option
+                  v-for="item in requestSourceOptions"
+                  :key="item"
+                  :value="item"
+                >
+                  {{ formatRequestSourceOption(item) }}
+                </option>
+              </select>
+            </label>
+            <label class="usage-view__field">
+              <span>模型</span>
+              <select v-model="model">
+                <option value="all">全部</option>
+                <option v-for="item in modelOptions" :key="item" :value="item">
+                  {{ item }}
+                </option>
+              </select>
+            </label>
+          </section>
+        </template>
+      </UsageOverview>
+
+      <section class="usage-view__chart-grid">
+        <section class="usage-chart-card" aria-labelledby="usage-trend-title">
+          <header class="usage-chart-heading">
+            <div class="usage-chart-summary">
+              <div class="usage-chart-title">
+                <ChartNoAxesCombined :size="15" aria-hidden="true" />
+                <h2 id="usage-trend-title" class="usage-chart-label">
+                  Token 趋势
+                </h2>
+              </div>
+              <span class="usage-chart-detail">{{ tokenTrendLabel }}</span>
+            </div>
+            <div class="usage-chart-switch" role="group" aria-label="趋势维度">
+              <button
+                v-for="item in tokenTrendTabs"
+                :key="item.id"
+                class="usage-chart-option"
+                type="button"
+                :aria-pressed="tokenTrendMode === item.id"
+                @click="tokenTrendMode = item.id"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </header>
+          <div class="usage-chart-body">
+            <div
+              v-show="tokenTrendSeries.length"
+              ref="trendChartRef"
+              class="usage-chart-canvas"
+              @wheel="handleTrendWheel"
+            ></div>
+            <div v-if="!tokenTrendSeries.length" class="usage-chart-empty">
+              {{ tokenTrendEmptyText }}
+            </div>
+          </div>
+        </section>
+
+        <section class="usage-chart-card" aria-labelledby="usage-share-title">
+          <header class="usage-chart-heading">
+            <div class="usage-chart-summary">
+              <div class="usage-chart-title">
+                <ChartPie :size="15" aria-hidden="true" />
+                <h2 id="usage-share-title" class="usage-chart-label">
+                  {{ usagePieTitle }}
+                </h2>
+              </div>
+              <span class="usage-chart-detail">{{ usagePieCountLabel }}</span>
+            </div>
+            <div class="usage-chart-switch" role="group" aria-label="占比维度">
+              <button
+                v-for="item in usagePieTabs"
+                :key="item.id"
+                class="usage-chart-option"
+                type="button"
+                :aria-pressed="usagePieMode === item.id"
+                @click="usagePieMode = item.id"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </header>
+          <div class="usage-chart-body">
+            <div
+              v-show="usagePieStats.length"
+              ref="providerPieRef"
+              class="usage-chart-canvas"
+            ></div>
+            <div v-if="!usagePieStats.length" class="usage-chart-empty">
+              {{ usagePieEmptyText }}
+            </div>
+          </div>
+        </section>
       </section>
+
+      <section class="usage-view__panel usage-view__logs">
+        <div class="usage-view__section-header">
+          <div>
+            <h2>请求日志</h2>
+            <span>{{ logTotalCount }} 条记录</span>
+          </div>
+          <div class="usage-view__section-actions">
+            <button
+              type="button"
+              :disabled="pending || !logTotalCount"
+              @click="exportUsageLogsCsv"
+            >
+              <Download :size="15" />
+              导出 CSV
+            </button>
+            <Database :size="18" />
+          </div>
+        </div>
+        <div v-if="logs.length" class="usage-view__log-area">
+          <div class="usage-view__table">
+            <div class="usage-view__table-head">
+              <span>时间</span>
+              <span>应用</span>
+              <span>Provider</span>
+              <span>请求来源</span>
+              <span>来源</span>
+              <span>Session</span>
+              <span>模型</span>
+              <span>输入</span>
+              <span>输出</span>
+              <span>缓存</span>
+              <span>总量</span>
+              <span>费用</span>
+            </div>
+            <div
+              v-for="item in paginatedLogs"
+              :key="item.requestId"
+              class="usage-view__table-row"
+            >
+              <span>{{ formatDateTime(item.createdAt) }}</span>
+              <span>{{ formatAppName(item.appType) }}</span>
+              <span :title="item.providerName">{{ item.providerName }}</span>
+              <span :title="formatRequestSource(item)">
+                {{ formatRequestSource(item) }}
+              </span>
+              <span>{{ formatDataSource(item.dataSource) }}</span>
+              <span :title="item.sessionId || item.sessionTitle">
+                {{ formatSessionLabel(item) }}
+              </span>
+              <span
+                :title="
+                  item.requestModel && item.requestModel !== item.model
+                    ? `请求模型：${item.requestModel} → 上游模型：${item.model}`
+                    : item.model
+                "
+                >{{ item.model || "未识别模型" }}</span
+              >
+              <span
+                :title="
+                  normalizeInput(item) === null
+                    ? usageMissingReason(item)
+                    : undefined
+                "
+              >
+                <TokenCount :value="normalizeInput(item)" />
+              </span>
+              <span
+                :title="
+                  item.outputTokens === null
+                    ? usageMissingReason(item)
+                    : undefined
+                "
+              >
+                <TokenCount :value="item.outputTokens" />
+              </span>
+              <span
+                :title="
+                  item.cacheReadTokens === null
+                    ? usageMissingReason(item)
+                    : undefined
+                "
+              >
+                <TokenCount :value="item.cacheReadTokens" />
+              </span>
+              <span
+                :title="
+                  actualTokens(item) === null
+                    ? usageMissingReason(item)
+                    : undefined
+                "
+              >
+                <TokenCount :value="actualTokens(item)" />
+              </span>
+              <span :title="costMissingLabel(item) || undefined">
+                {{
+                  item.totalCostUsd === null
+                    ? costMissingLabel(item) || "未知"
+                    : formatCost(item.totalCostUsd)
+                }}
+              </span>
+            </div>
+          </div>
+          <div class="usage-view__pager">
+            <div>
+              <span>
+                {{ logStartIndex + 1 }}-{{ logEndIndex }} / {{ logTotalCount }}
+              </span>
+              <select v-model.number="logPageSize">
+                <option :value="20">20 条/页</option>
+                <option :value="50">50 条/页</option>
+                <option :value="100">100 条/页</option>
+              </select>
+            </div>
+            <div>
+              <button
+                type="button"
+                :disabled="logPage <= 1"
+                @click="prevLogPage"
+              >
+                <ChevronLeft :size="16" />
+              </button>
+              <span data-emphasis
+                >第 {{ logPage }} / {{ totalLogPages }} 页</span
+              >
+              <button
+                type="button"
+                :disabled="logPage >= totalLogPages"
+                @click="nextLogPage"
+              >
+                <ChevronRight :size="16" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div v-else class="usage-view__empty">暂无用量日志。</div>
+      </section>
+
+      <div v-if="pricingDialogOpen" class="usage-view__modal">
+        <section class="usage-view__dialog">
+          <header class="usage-view__dialog-header">
+            <div>
+              <p class="usage-view__eyebrow">Model Pricing</p>
+              <h2>模型费用设置</h2>
+            </div>
+            <button type="button" @click="closePricingDialog">
+              <X :size="18" />
+            </button>
+          </header>
+
+          <section class="usage-view__pricing-toolbar">
+            <label class="usage-view__field">
+              <span>人民币汇率</span>
+              <input
+                v-model.number="pricingDraft.exchangeRate"
+                min="0"
+                step="0.0001"
+                type="number"
+              />
+            </label>
+            <label class="usage-view__field">
+              <span>类型筛选</span>
+              <select v-model="pricingCategoryFilter">
+                <option value="all">全部类型</option>
+                <option
+                  v-for="option in pricingCategoryOptions"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <div class="usage-view__pricing-toolbar-actions">
+              <label class="usage-view__pricing-export">
+                <span>导出格式</span>
+                <select v-model="pricingExportFormat">
+                  <option value="json">JSON</option>
+                  <option value="csv">CSV</option>
+                </select>
+              </label>
+              <button type="button" @click="exportPricingFile">
+                <Download :size="16" />
+                导出模型费用
+              </button>
+              <button type="button" @click="openPricingImportDialog">
+                <Upload :size="16" />
+                导入模型费用
+              </button>
+              <button type="button" @click="addPricingItem">
+                <Plus :size="16" />
+                新增模型费用
+              </button>
+            </div>
+          </section>
+          <datalist id="usage-pricing-category-options">
+            <option
+              v-for="option in pricingCategoryOptions"
+              :key="option.value"
+              :value="option.value"
+            ></option>
+          </datalist>
+
+          <section class="usage-view__pricing-list">
+            <div class="usage-view__pricing-head">
+              <span>模型</span>
+              <span>类别</span>
+              <span>单位</span>
+              <span>输入/百万</span>
+              <span>输出/百万</span>
+              <span>缓存读/百万</span>
+              <span>缓存写/百万</span>
+              <span></span>
+            </div>
+            <div
+              v-for="item in pagedPricingItems"
+              :key="item.id"
+              class="usage-view__pricing-row"
+            >
+              <template v-if="pricingEditingId === item.id">
+                <input
+                  v-model.trim="item.modelId"
+                  placeholder="如 claude-sonnet-4"
+                />
+                <input
+                  v-model.trim="item.modelCategory"
+                  list="usage-pricing-category-options"
+                  placeholder="输入或选择类别"
+                />
+                <select v-model="item.currency">
+                  <option value="USD">$</option>
+                  <option value="CNY">￥</option>
+                </select>
+                <input
+                  v-model.number="item.inputCostPerMillion"
+                  min="0"
+                  step="0.000001"
+                  type="number"
+                />
+                <input
+                  v-model.number="item.outputCostPerMillion"
+                  min="0"
+                  step="0.000001"
+                  type="number"
+                />
+                <input
+                  v-model.number="item.cacheReadCostPerMillion"
+                  min="0"
+                  step="0.000001"
+                  type="number"
+                />
+                <input
+                  v-model.number="item.cacheCreationCostPerMillion"
+                  min="0"
+                  step="0.000001"
+                  type="number"
+                />
+              </template>
+              <template v-else>
+                <span class="usage-view__pricing-value" :title="item.modelId">
+                  {{ item.modelId || "未填写" }}
+                </span>
+                <span
+                  class="usage-view__pricing-category"
+                  :title="formatModelCategory(item.modelCategory)"
+                >
+                  {{ formatModelCategory(item.modelCategory) }}
+                </span>
+                <span class="usage-view__pricing-value">
+                  {{ item.currency === "CNY" ? "￥" : "$" }}
+                </span>
+                <span class="usage-view__pricing-value">
+                  {{ formatPricingAmount(item.inputCostPerMillion) }}
+                </span>
+                <span class="usage-view__pricing-value">
+                  {{ formatPricingAmount(item.outputCostPerMillion) }}
+                </span>
+                <span class="usage-view__pricing-value">
+                  {{ formatPricingAmount(item.cacheReadCostPerMillion) }}
+                </span>
+                <span class="usage-view__pricing-value">
+                  {{ formatPricingAmount(item.cacheCreationCostPerMillion) }}
+                </span>
+              </template>
+              <div class="usage-view__pricing-actions">
+                <template v-if="pricingEditingId === item.id">
+                  <button
+                    class="usage-view__pricing-save"
+                    type="button"
+                    :disabled="pricingSaving"
+                    @click="savePricingItem(item)"
+                  >
+                    <Save :size="15" />
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    title="取消"
+                    :disabled="pricingSaving"
+                    @click="cancelPricingItem(item.id)"
+                  >
+                    <X :size="15" />
+                  </button>
+                </template>
+                <template v-else>
+                  <button
+                    type="button"
+                    title="编辑"
+                    @click="editPricingItem(item.id)"
+                  >
+                    <Pencil :size="15" />
+                  </button>
+                  <button
+                    type="button"
+                    title="删除"
+                    @click="removePricingItem(item.id)"
+                  >
+                    <Trash2 :size="15" />
+                  </button>
+                </template>
+              </div>
+            </div>
+            <div v-if="!pricingDraft.items.length" class="usage-view__empty">
+              暂无模型费用，点击新增后填写模型名和每百万 Token 单价。
+            </div>
+            <div
+              v-else-if="!filteredPricingItems.length"
+              class="usage-view__empty"
+            >
+              当前类型暂无模型费用。
+            </div>
+          </section>
+
+          <div
+            v-if="pricingDraft.items.length && filteredPricingItems.length"
+            class="usage-view__pricing-pagination"
+          >
+            <span>
+              第 {{ pricingPage }} / {{ pricingPageCount }} 页 ·
+              {{ pricingPageStart }}-{{ pricingPageEnd }} /
+              {{ filteredPricingItems.length }}
+            </span>
+            <label>
+              <span>每页</span>
+              <select v-model.number="pricingPageSize">
+                <option
+                  v-for="item in pricingPageSizeOptions"
+                  :key="item"
+                  :value="item"
+                >
+                  {{ item }}
+                </option>
+              </select>
+            </label>
+            <button
+              type="button"
+              :disabled="pricingPage <= 1"
+              @click="prevPricingPage"
+            >
+              <ChevronLeft :size="15" />
+            </button>
+            <button
+              type="button"
+              :disabled="pricingPage >= pricingPageCount"
+              @click="nextPricingPage"
+            >
+              <ChevronRight :size="15" />
+            </button>
+          </div>
+
+          <p v-if="pricingError" class="usage-view__error">
+            {{ pricingError }}
+          </p>
+
+          <footer class="usage-view__dialog-actions">
+            <button type="button" @click="closePricingDialog">取消</button>
+            <button
+              type="button"
+              :disabled="pricingSaving"
+              @click="savePricing"
+            >
+              {{ pricingSaving ? "保存中..." : "保存费用配置" }}
+            </button>
+          </footer>
+        </section>
+      </div>
+
+      <div
+        v-if="pricingImportOpen"
+        class="usage-view__modal usage-view__modal--stack"
+      >
+        <section class="usage-view__import-dialog">
+          <header class="usage-view__dialog-header">
+            <div>
+              <p class="usage-view__eyebrow">Pricing Import</p>
+              <h2>批量导入模型费用</h2>
+            </div>
+            <button type="button" @click="closePricingImportDialog">
+              <X :size="18" />
+            </button>
+          </header>
+
+          <p class="usage-view__import-tip">
+            支持导入 JSON / CSV 文件，也可以直接粘贴
+            JSON；同名模型会自动覆盖去重。
+          </p>
+          <input
+            ref="pricingImportFileRef"
+            class="usage-view__file-input"
+            type="file"
+            accept=".json,.csv,application/json,text/csv"
+            @change="importPricingFile"
+          />
+          <div class="usage-view__import-file">
+            <button type="button" @click="selectPricingImportFile">
+              <Upload :size="15" />
+              选择 JSON/CSV 文件
+            </button>
+            <span>CSV 使用导出的表头即可再次导入。</span>
+          </div>
+          <textarea
+            v-model="pricingImportText"
+            class="usage-view__import-textarea"
+            :placeholder="pricingImportPlaceholder"
+            spellcheck="false"
+          ></textarea>
+          <p v-if="pricingImportMessage" class="usage-view__import-success">
+            {{ pricingImportMessage }}
+          </p>
+          <p v-if="pricingError" class="usage-view__error">
+            {{ pricingError }}
+          </p>
+
+          <footer class="usage-view__dialog-actions">
+            <button type="button" @click="clearPricingImport">清空</button>
+            <button type="button" @click="closePricingImportDialog">
+              取消
+            </button>
+            <button type="button" @click="importPricingJson">
+              <Upload :size="15" />
+              导入粘贴 JSON
+            </button>
+          </footer>
+        </section>
+      </div>
     </div>
   </section>
 </template>
@@ -651,6 +678,7 @@ import {
 import {
   GridComponent,
   LegendComponent,
+  TitleComponent,
   TooltipComponent
 } from "echarts/components"
 import * as echarts from "echarts/core"
@@ -658,6 +686,8 @@ import { CanvasRenderer } from "echarts/renderers"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   BarChart3,
+  ChartNoAxesCombined,
+  ChartPie,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -684,6 +714,7 @@ echarts.use([
   EchartsPieChart,
   GridComponent,
   LegendComponent,
+  TitleComponent,
   TooltipComponent,
   CanvasRenderer
 ])
@@ -853,11 +884,14 @@ const modelPieStats = computed(() => {
     if (!groups.has(name)) {
       groups.set(name, {
         name,
-        value: 0
+        value: null
       })
     }
 
-    groups.get(name).value += item.actualTokens
+    if (item.actualTokens != null) {
+      const group = groups.get(name)
+      group.value = (group.value ?? 0) + item.actualTokens
+    }
   }
 
   return Array.from(groups.values()).sort(
@@ -2513,19 +2547,34 @@ function renderCharts() {
   renderProviderPie()
 }
 
+// 导出的长图使用浅色画布，页面内的坐标轴和图例跟随当前主题。
+function getUsageChartColors() {
+  if (document.body.classList.contains("usage-report-exporting")) {
+    return { text: "#14213a", muted: "#5f7087", line: "#dbe5ed" }
+  }
+
+  const styles = getComputedStyle(usageReportRef.value)
+  return {
+    text: styles.getPropertyValue("--color-text").trim(),
+    muted: styles.getPropertyValue("--color-text-muted").trim(),
+    line: styles.getPropertyValue("--color-line").trim()
+  }
+}
+
 function renderTrendChart() {
   if (!trendChartRef.value || !tokenTrendSeries.value.length) {
     return
   }
 
   trendChart = trendChart || echarts.init(trendChartRef.value)
+  const colors = getUsageChartColors()
   trendChart.setOption(
     {
       textStyle: { fontSize: getFontSize() },
       color: [
-        "#2f5f91",
-        "#4f8f7b",
-        "#9f6b3d",
+        "#3b82f6",
+        "#14a38e",
+        "#bd842e",
         "#7b6ea8",
         "#b05c5c",
         "#5d7fa4",
@@ -2534,7 +2583,7 @@ function renderTrendChart() {
       ],
       tooltip: {
         trigger: "axis",
-        appendToBody: true,
+        confine: true,
         textStyle: { fontSize: getFontSize() },
         formatter: (params) => {
           const items = params.filter((item) => Number(item.value) > 0)
@@ -2548,36 +2597,41 @@ function renderTrendChart() {
       },
       grid: {
         containLabel: true,
-        top: 28,
-        right: 18,
-        bottom: 28,
-        left: 48
+        top: 36,
+        right: 16,
+        bottom: 12,
+        left: 6
       },
       legend: {
         type: "scroll",
-        pageTextStyle: { fontSize: getFontSize("xs") },
-        top: 0,
+        pageTextStyle: { color: colors.muted, fontSize: getFontSize("xs") },
+        top: 4,
+        left: 0,
         right: 0,
         itemWidth: 10,
         itemHeight: 10,
         textStyle: {
-          color: "#5f7087",
-          fontSize: getFontSize("sm")
+          color: colors.muted,
+          fontSize: getFontSize("xs")
         }
       },
       xAxis: {
         type: "category",
         data: trendStats.value.map((item) => item.date),
         axisTick: { show: false },
-        axisLine: { lineStyle: { color: "#dbe5ed" } },
-        axisLabel: { color: "#5f7087", fontSize: getFontSize("sm") }
+        axisLine: { lineStyle: { color: colors.line } },
+        axisLabel: {
+          color: colors.muted,
+          fontSize: getFontSize("xs"),
+          hideOverlap: true
+        }
       },
       yAxis: {
         type: "value",
-        splitLine: { lineStyle: { color: "#edf2f8" } },
+        splitLine: { lineStyle: { color: colors.line, type: "dashed" } },
         axisLabel: {
-          color: "#5f7087",
-          fontSize: getFontSize("sm"),
+          color: colors.muted,
+          fontSize: getFontSize("xs"),
           formatter: (value) => formatTokenCountParts(value).compact
         }
       },
@@ -2599,52 +2653,62 @@ function renderProviderPie() {
   }
 
   providerPie = providerPie || echarts.init(providerPieRef.value)
+  const colors = getUsageChartColors()
+  // 保留未知用量，环图只汇总已记录的 Token。
+  const total = usagePieStats.value.reduce(
+    (sum, item) => (item.value == null ? sum : (sum ?? 0) + item.value),
+    null
+  )
   providerPie.setOption(
     {
       textStyle: { fontSize: getFontSize() },
-      color: ["#2f5f91", "#5d7fa4", "#8aa7c4", "#b9c9d8", "#d8e2ec"],
+      color: ["#3b82f6", "#14a38e", "#6489c2", "#8c7db5", "#bd842e"],
+      title: {
+        text: formatTokenCountParts(total).compact,
+        subtext: summary.value.unknownFields?.actualTokens
+          ? "已记录 Tokens"
+          : "总 Tokens",
+        left: "center",
+        top: "34%",
+        itemGap: 4,
+        textStyle: { color: colors.text, fontSize: getFontSize("lg") },
+        subtextStyle: { color: colors.muted, fontSize: getFontSize("xs") }
+      },
       tooltip: {
         trigger: "item",
-        appendToBody: true,
+        confine: true,
         textStyle: { fontSize: getFontSize() },
         formatter: (item) => {
-          return `${item.name}<br />${formatTokenCount(item.value)} Tokens · ${item.percent}%`
+          return `${echarts.format.encodeHTML(item.name)}<br />${formatTokenCount(item.value)} Tokens · ${item.percent}%`
         }
       },
       legend: {
         type: "scroll",
-        orient: "vertical",
-        pageTextStyle: { fontSize: getFontSize("xs") },
+        pageTextStyle: { color: colors.muted, fontSize: getFontSize("xs") },
+        left: 0,
         right: 0,
-        top: 0,
-        itemWidth: 10,
+        bottom: 4,
+        icon: "circle",
+        itemWidth: 8,
         itemHeight: 10,
         formatter: (name) => {
           return name.length > 24 ? `${name.slice(0, 24)}...` : name
         },
         textStyle: {
-          color: "#5f7087",
-          fontSize: getFontSize("sm"),
-          width: 150,
-          overflow: "truncate"
+          color: colors.muted,
+          fontSize: getFontSize("xs")
         }
       },
       series: [
         {
           type: "pie",
-          right: 170,
-          radius: ["42%", "68%"],
-          center: ["50%", "52%"],
-          avoidLabelOverlap: true,
-          label: {
-            color: "#14213a",
-            fontSize: getFontSize("sm"),
-            formatter: "{d}%"
-          },
-          labelLine: {
-            length: 10,
-            length2: 8
-          },
+          bottom: 36,
+          radius: ["56%", "88%"],
+          label: { show: false },
+          labelLine: { show: false },
+          showEmptyCircle: true,
+          stillShowZeroSum: false,
+          emptyCircleStyle: { color: colors.line },
           data: usagePieStats.value
         }
       ]
@@ -2881,46 +2945,20 @@ function formatSessionLabel(item) {
   display: none;
 }
 
-.usage-view {
-  .usage-desktop-note {
-    max-width: 45rem;
-    margin: 8px 0 0;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-xs);
-    line-height: 1.5;
-  }
+.usage-workspace {
   position: relative;
-  display: flex;
   height: 100%;
   min-height: 0;
-  flex-direction: column;
-  gap: 12px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  padding-right: 4px;
-  color: var(--color-text);
-
-  :deep(.token-count) {
-    font-size: inherit;
-  }
-
-  :deep(.token-count-exact) {
-    font-size: var(--font-size-xs);
-  }
-
-  &.usage-view-loading-active {
-    overflow-y: hidden;
-  }
 
   .usage-view-loading {
     position: absolute;
     inset: 0;
-    z-index: 20;
+    z-index: 34;
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--color-page) 68%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--color-page) 70%, transparent);
     backdrop-filter: blur(2px);
 
     .usage-view-loading-content {
@@ -2930,23 +2968,57 @@ function formatSessionLabel(item) {
       gap: 10px;
       padding: 0 18px;
       border: 1px solid var(--color-line);
-      border-radius: 8px;
+      border-radius: 12px;
       background: color-mix(in srgb, var(--color-panel) 96%, transparent);
       box-shadow: var(--shadow-panel);
       color: var(--color-text);
       font-size: var(--font-size-base);
-    }
-
-    .usage-view-loading-icon {
-      flex: none;
-      color: var(--color-primary);
-      animation: usage-loading-spin 0.8s linear infinite;
-    }
-
-    .usage-view-loading-text {
       line-height: 1.4;
-      white-space: nowrap;
+
+      .usage-view-loading-icon {
+        flex: none;
+        color: var(--color-primary);
+        animation: usage-loading-spin 0.8s linear infinite;
+
+        @media (prefers-reduced-motion: reduce) {
+          animation: none;
+        }
+      }
     }
+  }
+}
+
+.usage-view {
+  position: relative;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: 4px;
+  color: var(--color-text);
+
+  &.usage-view-loading-active {
+    overflow-y: hidden;
+  }
+
+  .usage-desktop-note {
+    max-width: 45rem;
+    margin: 8px 0 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+
+  :deep(.token-count) {
+    font-size: inherit;
+  }
+
+  :deep(.token-count-exact) {
+    font-size: var(--font-size-xs);
   }
 
   &__toolbar {
@@ -3096,43 +3168,110 @@ function formatSessionLabel(item) {
     font-size: var(--font-size-sm);
   }
 
-  &__panel,
-  &__trend {
+  &__panel {
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
   }
 
-  &__trend {
-    display: flex;
-    flex: none;
-    flex-direction: column;
-    gap: 8px;
-    padding: 14px;
-  }
-
-  &__chart-grid {
+  .usage-view__chart-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     flex: none;
-    gap: 12px;
-  }
+    gap: 14px;
 
-  &__chart {
-    width: 100%;
-    height: 260px;
-    min-width: 0;
-  }
+    .usage-chart-card {
+      min-width: 0;
+      padding: 15px 16px 13px;
+      border: 1px solid var(--color-line);
+      border-radius: 12px;
+      background: var(--color-panel);
 
-  &__chart-box {
-    position: relative;
-    height: 260px;
-    min-width: 0;
-  }
+      .usage-chart-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--color-line);
 
-  &__chart-box &__empty {
-    height: 260px;
-    min-height: 0;
+        .usage-chart-summary {
+          display: flex;
+          min-width: 0;
+          flex-direction: column;
+          gap: 3px;
+
+          .usage-chart-title {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--color-primary);
+
+            .usage-chart-label {
+              margin: 0;
+              color: var(--color-text);
+              font-size: 15px;
+              line-height: 20px;
+            }
+          }
+
+          .usage-chart-detail {
+            color: var(--color-text-muted);
+            font-size: var(--font-size-xs);
+            font-variant-numeric: tabular-nums;
+          }
+        }
+
+        .usage-chart-switch {
+          display: inline-flex;
+          padding: 3px;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel-soft);
+
+          .usage-chart-option {
+            min-height: 26px;
+            padding: 0 8px;
+            border: 1px solid transparent;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--color-text-muted);
+            font: inherit;
+            font-size: var(--font-size-xs);
+            cursor: pointer;
+
+            &[aria-pressed="true"] {
+              border-color: var(--color-line);
+              background: var(--color-panel);
+              color: var(--color-text);
+            }
+
+            &:hover {
+              color: var(--color-primary);
+            }
+          }
+        }
+      }
+
+      .usage-chart-body {
+        min-width: 0;
+        padding-top: 8px;
+
+        .usage-chart-canvas,
+        .usage-chart-empty {
+          width: 100%;
+          height: 240px;
+        }
+
+        .usage-chart-empty {
+          display: grid;
+          place-items: center;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+      }
+    }
   }
 
   &__section-header {
@@ -3177,35 +3316,6 @@ function formatSessionLabel(item) {
   &__section-actions button:disabled {
     cursor: not-allowed;
     opacity: 0.5;
-  }
-
-  &__chart-tabs {
-    display: inline-flex;
-    flex: none;
-    gap: 4px;
-    padding: 3px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-  }
-
-  &__chart-tab {
-    display: inline-flex;
-    height: 26px;
-    align-items: center;
-    justify-content: center;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--color-text-muted);
-    cursor: pointer;
-    font-size: var(--font-size-sm);
-  }
-
-  &__chart-tab--active {
-    background: var(--color-primary-solid);
-    color: #ffffff;
   }
 
   &__panel {

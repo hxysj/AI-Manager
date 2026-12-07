@@ -273,7 +273,7 @@
           />
         </label>
         <p class="pairing-dialog-description">
-          配对成功后，两台设备互相允许键鼠控制，连接期间双向同步剪贴板文本。
+          配对成功后，两台设备互相允许键鼠控制，连接期间双向同步新复制的文本和图片。
         </p>
         <div
           v-for="peer in pendingPeers"
@@ -328,7 +328,7 @@
           <code>{{ pairingRequest.code }}</code>
         </div>
         <p class="pairing-dialog-description">
-          确认配对后，两台设备互相允许键鼠控制，连接期间双向同步剪贴板文本。
+          确认配对后，两台设备互相允许键鼠控制，连接期间双向同步新复制的文本和图片。
         </p>
         <p v-if="pairingFailure" class="feedback" role="alert">
           {{ pairingFailure }}
