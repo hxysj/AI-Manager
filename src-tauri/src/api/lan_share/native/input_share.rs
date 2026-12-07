@@ -9,10 +9,11 @@ use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 mod windows;
@@ -39,6 +40,73 @@ impl ClipboardItem {
 
     fn valid_png(bytes: &[u8]) -> bool {
         bytes.len() <= MAX_CLIPBOARD_IMAGE && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    }
+
+    fn from_response(response: &Value, images: bool) -> Option<Self> {
+        if let Some(text) = response["clipboard"]
+            .as_str()
+            .filter(|text| !text.is_empty() && Self::valid_text(text))
+        {
+            return Some(Self::Text(text.to_owned()));
+        }
+        if !images {
+            return None;
+        }
+        response["clipboardPng"]
+            .as_str()
+            .filter(|data| data.len() <= MAX_CLIPBOARD_IMAGE.div_ceil(3) * 4)
+            .and_then(|data| STANDARD.decode(data).ok())
+            .filter(|bytes| Self::valid_png(bytes))
+            .map(Self::Png)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ClipboardDelivery {
+    from: String,
+    item: Arc<ClipboardItem>,
+    joined_through: u64,
+}
+
+fn next_delivery(
+    receiver: &mut broadcast::Receiver<ClipboardDelivery>,
+    peer: &str,
+    images: bool,
+    joined: u64,
+) -> Option<Arc<ClipboardItem>> {
+    loop {
+        match receiver.try_recv() {
+            Ok(delivery) if delivery.from != peer && joined <= delivery.joined_through
+                && (images || matches!(delivery.item.as_ref(), ClipboardItem::Text(_))) =>
+            {
+                return Some(delivery.item);
+            }
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClipboardMembership(VecDeque<(Instant, u64)>);
+
+impl ClipboardMembership {
+    fn observe(&mut self, generation: Option<u64>, observed_at: Instant) {
+        if let Some(generation) = generation.filter(|new| {
+            self.0.back().is_none_or(|(_, previous)| new > previous)
+        }) {
+            self.0.push_back((observed_at, generation));
+            if self.0.len() > 16 {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    fn at(&self, captured_at: Instant) -> Option<u64> {
+        self.0.iter().rev()
+            .find(|(observed_at, _)| *observed_at <= captured_at)
+            .map(|(_, generation)| *generation)
+            .or_else(|| (!self.0.is_empty()).then_some(0))
     }
 }
 
@@ -261,6 +329,45 @@ mod layout_tests {
     use super::*;
 
     #[test]
+    fn input_share_clipboard_fans_out_to_current_peers_without_replay() {
+        let before_join = Instant::now();
+        let after_join = before_join + Duration::from_millis(50);
+        let mut membership = ClipboardMembership::default();
+        membership.observe(Some(3), before_join);
+        membership.observe(Some(4), after_join);
+        // 即使旧复制从对端队列延迟取出，也只覆盖当时已加入的链路。
+        assert_eq!(membership.at(before_join + Duration::from_millis(20)), Some(3));
+        assert_eq!(membership.at(after_join), Some(4));
+
+        let (deliveries, mut author) = broadcast::channel(16);
+        let mut first = deliveries.subscribe();
+        let mut second = deliveries.subscribe();
+        let text = Arc::new(ClipboardItem::Text("同一条复制记录".into()));
+        let image = Arc::new(ClipboardItem::Png(vec![1, 2, 3]));
+        let deliver = |item, joined_through| {
+            deliveries.send(ClipboardDelivery {
+                from: "author".into(),
+                item,
+                joined_through,
+            }).unwrap();
+        };
+        deliver(text.clone(), 3);
+        let mut newcomer = deliveries.subscribe();
+        // 旧响应可能在新设备握手后才到达，仍以请求发出时的成员范围分发。
+        deliver(text.clone(), 3);
+        deliver(image.clone(), 4);
+        assert_eq!(next_delivery(&mut author, "author", true, 1), None);
+        assert_eq!(next_delivery(&mut first, "first", true, 2), Some(text.clone()));
+        assert_eq!(next_delivery(&mut first, "first", true, 2), Some(text.clone()));
+        assert_eq!(next_delivery(&mut first, "first", true, 2), Some(image.clone()));
+        assert_eq!(next_delivery(&mut second, "second", false, 3), Some(text.clone()));
+        assert_eq!(next_delivery(&mut second, "second", false, 3), Some(text));
+        assert_eq!(next_delivery(&mut second, "second", false, 3), None);
+        assert_eq!(next_delivery(&mut newcomer, "new", true, 4), Some(image));
+        assert_eq!(next_delivery(&mut newcomer, "new", true, 4), None);
+    }
+
+    #[test]
     fn input_share_listener_skips_busy_port() {
         tauri::async_runtime::block_on(async {
             let occupied = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
@@ -392,6 +499,8 @@ struct Frame {
     exit_edges: Option<Vec<Edge>>,
     #[serde(rename = "clipboardActive")]
     clipboard_active: Option<bool>,
+    #[serde(rename = "clipboardGeneration")]
+    clipboard_generation: Option<u64>,
     topology: Option<Topology>,
 }
 
@@ -466,6 +575,8 @@ struct Outbound {
     id: Uuid,
     capture: Arc<Capture>,
     links: BTreeMap<String, (Uuid, bool)>,
+    clipboard: broadcast::Sender<ClipboardDelivery>,
+    clipboard_generation: u64,
 }
 
 struct Inbound {
@@ -474,6 +585,7 @@ struct Inbound {
     edge: Edge,
     clipboard: Option<ClipboardSync>,
     clipboard_images: bool,
+    clipboard_membership: ClipboardMembership,
     sequence: u64,
     touched: Instant,
     active: bool,
@@ -838,6 +950,8 @@ fn reconcile_source(runtime: &mut LanShareRuntime, registry: &LanShareServerRegi
             id,
             capture: capture.clone(),
             links: BTreeMap::new(),
+            clipboard: broadcast::channel(16).0,
+            clipboard_generation: 0,
         });
         let registry = registry.clone();
         tauri::async_runtime::spawn(async move {
@@ -927,10 +1041,12 @@ fn begin_link(
     let id = Uuid::new_v4();
     source.links.insert(link.peer.id.clone(), (id, false));
     let capture = source.capture.clone();
+    let clipboard = source.clipboard.clone();
+    let generation = source.clipboard_generation;
     let group_id = source.id;
     let registry = registry.clone();
     tauri::async_runtime::spawn(async move {
-        run_source(registry, link, group_id, id, edge, capture).await;
+        run_source(registry, link, group_id, id, edge, capture, clipboard, generation).await;
     });
     Ok(())
 }
@@ -978,14 +1094,18 @@ pub(super) async fn remote(
             return Err(error("请在目标设备选择本机，再点击「允许控制」"));
         }
         // 当前客户端总是请求同步，握手字段允许旧版对端保留原选择。
-        let clipboard = payload["clipboard"] == true;
-        let clipboard_images = clipboard && payload["clipboardImages"] == true;
+        let clipboard = (payload["clipboard"] == true).then(ClipboardSync::new).flatten();
+        let clipboard_images = clipboard.is_some() && payload["clipboardImages"] == true;
+        let clipboard_enabled = clipboard.is_some();
+        let mut clipboard_membership = ClipboardMembership::default();
+        clipboard_membership.observe(payload["clipboardGeneration"].as_u64(), Instant::now());
         sessions.inbound = Some(Inbound {
             peer_id: peer.id.clone(),
             id,
             edge,
-            clipboard: clipboard.then(ClipboardSync::new),
+            clipboard,
             clipboard_images,
+            clipboard_membership,
             sequence: 0,
             touched: Instant::now(),
             active: false,
@@ -995,7 +1115,7 @@ pub(super) async fn remote(
         sessions.error.clear();
         let registry = registry.clone();
         tauri::async_runtime::spawn(async move { watch_receiver(registry, id).await });
-        return Ok(json!({"clipboard":clipboard,"clipboardImages":clipboard_images}));
+        return Ok(json!({"clipboard":clipboard_enabled,"clipboardImages":clipboard_images}));
     }
 
     let inbound = sessions
@@ -1049,6 +1169,7 @@ pub(super) async fn remote(
             } else {
                 frame.clipboard.filter(|text| !text.is_empty()).map(ClipboardItem::Text)
             };
+            inbound.clipboard_membership.observe(frame.clipboard_generation, Instant::now());
             let clipboard = inbound
                 .clipboard
                 .as_mut()
@@ -1089,10 +1210,15 @@ pub(super) async fn remote(
                 "exitEdge":exit.map(|(edge, _)| edge),
                 "clipboard":null
             });
-            match clipboard {
-                Some(ClipboardItem::Text(text)) => response["clipboard"] = json!(text),
-                Some(ClipboardItem::Png(bytes)) => response["clipboardPng"] = json!(STANDARD.encode(bytes)),
-                None => {}
+            if let Some(event) = clipboard {
+                match event.item.as_ref() {
+                    ClipboardItem::Text(text) => response["clipboard"] = json!(text),
+                    ClipboardItem::Png(bytes) => response["clipboardPng"] = json!(STANDARD.encode(bytes)),
+                }
+                // 按复制发生时已知的连接范围分发，即使事件在队列里等过一轮。
+                if let Some(generation) = inbound.clipboard_membership.at(event.captured_at) {
+                    response["clipboardGeneration"] = json!(generation);
+                }
             }
             Ok(response)
         }
@@ -1130,45 +1256,59 @@ async fn run_source(
     id: Uuid,
     mut entry: Edge,
     capture: Arc<Capture>,
+    deliveries: broadcast::Sender<ClipboardDelivery>,
+    initial_generation: u64,
 ) {
     let mut opened = false;
     let result = async {
         let handshake = futures_util::select! {
             _ = capture.cancel.cancelled().fuse() => return Ok(()),
             result = link.call("input-open", json!({
-                "id":id,"edge":entry,"clipboard":true,"clipboardImages":true
+                "id":id,"edge":entry,"clipboard":true,"clipboardImages":true,
+                "clipboardGeneration":initial_generation
             })).fuse() => result?,
         };
         opened = true;
-        let mut clipboard = (handshake["clipboard"] == true).then(ClipboardSync::new);
+        let mut clipboard = (handshake["clipboard"] == true)
+            .then(ClipboardSync::new)
+            .flatten();
         let clipboard_images = clipboard.is_some() && handshake["clipboardImages"] == true;
-        {
+        let (mut relay, joined) = {
             let mut runtime = registry.inner.lock().await;
             let sessions = &mut runtime.native.input_share;
-            let Some((_, ready)) = sessions
+            let Some(source) = sessions
                 .outbound
                 .as_mut()
                 .filter(|source| source.id == group_id)
-                .and_then(|source| source.links.get_mut(&link.peer.id))
+            else {
+                return Ok(());
+            };
+            let Some((_, ready)) = source.links.get_mut(&link.peer.id)
                 .filter(|(link_id, _)| *link_id == id)
             else {
                 return Ok(());
             };
             *ready = true;
+            source.clipboard_generation += 1;
+            let joined = source.clipboard_generation;
+            // 链路就绪时订阅后续复制事件，连接成功之前的事件不会进入本链路。
+            let relay = deliveries.subscribe();
             sessions.error.clear();
             reconcile_source(&mut runtime, &registry);
-        }
+            (relay, joined)
+        };
         let mut timer = tokio::time::interval(Duration::from_millis(20));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut sent = Instant::now();
         let mut sequence = 0u64;
+        let mut sent_generation = None;
         let mut events = Vec::with_capacity(MAX_EVENTS);
         loop {
             futures_util::select! {
                 _ = capture.cancel.cancelled().fuse() => return Ok(()),
                 _ = timer.tick().fuse() => {}
             }
-            let (topology, clipboard_owner) = {
+            let (topology, joined_through) = {
                 let runtime = registry.inner.lock().await;
                 if runtime.native.authenticate(&link.peer.id).is_none() {
                     return Err(error("设备配对已失效"));
@@ -1188,16 +1328,7 @@ async fn run_source(
                 else {
                     return Ok(());
                 };
-                let layout = source_layout(&runtime);
-                let owner = capture.target().or_else(|| {
-                    layout
-                        .as_ref()?
-                        .slots
-                        .iter()
-                        .find(|peer| source.links.get(*peer).is_some_and(|(_, ready)| *ready))
-                        .cloned()
-                });
-                let topology = layout.map(|layout| {
+                let topology = source_layout(&runtime).map(|layout| {
                     let config = &runtime.native.config;
                     let mut names = BTreeMap::new();
                     let slots = layout.slots.map(|slot| {
@@ -1229,7 +1360,7 @@ async fn run_source(
                         active_id,
                     }
                 });
-                (topology, owner.as_deref() == Some(link.peer.id.as_str()))
+                (topology, source.clipboard_generation)
             };
             events.clear();
             capture.drain_for(&link.peer.id, &mut events, MAX_EVENTS);
@@ -1239,19 +1370,23 @@ async fn run_source(
             }) {
                 entry = edge;
             }
-            let copied = clipboard
-                .as_mut()
-                .and_then(|clipboard| clipboard.exchange(None, clipboard_images, clipboard_owner));
+            let copied = clipboard.as_mut().and_then(|clipboard| {
+                clipboard
+                    .exchange(None, clipboard_images, true)
+                    .map(|event| event.item)
+                    .or_else(|| next_delivery(&mut relay, &link.peer.id, clipboard_images, joined))
+            });
             let heartbeat = if clipboard.is_some() { 150 } else { 500 };
             if events.is_empty()
                 && copied.is_none()
+                && sent_generation == Some(joined_through)
                 && sent.elapsed() < Duration::from_millis(heartbeat)
             {
                 continue;
             }
-            let (text, image) = match copied {
+            let (text, image) = match copied.as_deref() {
                 Some(ClipboardItem::Text(text)) => (Some(text), Vec::new()),
-                Some(ClipboardItem::Png(bytes)) => (None, bytes),
+                Some(ClipboardItem::Png(bytes)) => (None, bytes.clone()),
                 None => (None, Vec::new()),
             };
             sequence += 1;
@@ -1260,25 +1395,24 @@ async fn run_source(
                 result = link.call_with_bytes("input-frame", json!({
                     "id":id,"sequence":sequence,"events":events,"clipboard":text,"clipboardImage":!image.is_empty(),
                     "edge":entry,"exitEdges":capture.exits(&link.peer.id),
-                    "topology":topology,"clipboardActive":clipboard_owner
+                    "topology":topology,"clipboardGeneration":joined_through
                 }), image).fuse() => result?,
             };
             sent = Instant::now();
-            if let Some(clipboard) = clipboard.as_mut().filter(|_| clipboard_owner) {
-                if let Some(text) = response["clipboard"]
-                    .as_str()
-                    .filter(|text| !text.is_empty() && ClipboardItem::valid_text(text))
-                {
-                    clipboard.apply(ClipboardItem::Text(text.to_owned()));
-                } else if clipboard_images {
-                    if let Some(bytes) = response["clipboardPng"]
-                        .as_str()
-                        .filter(|data| data.len() <= MAX_CLIPBOARD_IMAGE.div_ceil(3) * 4)
-                        .and_then(|data| STANDARD.decode(data).ok())
-                        .filter(|bytes| ClipboardItem::valid_png(bytes))
-                    {
-                        clipboard.apply(ClipboardItem::Png(bytes));
-                    }
+            sent_generation = Some(joined_through);
+            if let Some(clipboard) = clipboard.as_mut() {
+                if let Some(item) = ClipboardItem::from_response(&response, clipboard_images) {
+                    let item = Arc::new(item);
+                    clipboard.apply(item.clone());
+                    let _ = deliveries.send(ClipboardDelivery {
+                        from: link.peer.id.clone(),
+                        item,
+                        // 刚加入的设备不接收加入前已经在途的帧。
+                        joined_through: response["clipboardGeneration"]
+                            .as_u64()
+                            .unwrap_or(joined_through)
+                            .min(joined_through),
+                    });
                 }
             }
             if let Some(offset) = response["returnOffset"]

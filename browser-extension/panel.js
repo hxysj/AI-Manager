@@ -8,7 +8,8 @@ import {
 const ui = Object.fromEntries(
   [...document.querySelectorAll("[id]")].map((element) => [element.id, element])
 )
-const windowId = (await chrome.windows.getCurrent()).id
+// 每个侧栏实例只展示它所属的标签页。
+const tabId = Number(new URLSearchParams(location.search).get("tabId"))
 const pending = new Map()
 const approvals = new Map()
 const desktopUnavailable =
@@ -36,7 +37,6 @@ const toolLabels = {
 }
 let channel
 let current
-let activeTab
 let catalog
 let connected = false
 let threadId = ""
@@ -86,7 +86,7 @@ function request(method, params = {}, id = crypto.randomUUID()) {
       channel.postMessage({
         id,
         method,
-        params: { windowId, bindingId: current?.id, ...params }
+        params: { bindingId: current?.id, ...params }
       })
     } catch (error) {
       pending.delete(id)
@@ -116,10 +116,7 @@ function connect() {
           void refreshScope(true).catch((error) => notify(error.message))
       }
       updateControls()
-    } else if (
-      message.type === "scope" &&
-      (!activeTab || message.tabId === activeTab)
-    ) {
+    } else if (message.type === "scope" && message.tabId === tabId) {
       void refreshScope().catch((error) => notify(error.message))
     } else if (message.type === "event" && run && run.id === message.runId) {
       const event = message.event
@@ -301,7 +298,6 @@ async function refreshScope(force = false) {
   if (revision !== scopeRevision) return
   scopePending = false
   const page = result.page
-  activeTab = result.tabId
   const previous = current
   current = page
   if (previous?.id !== page?.id) {
@@ -1162,7 +1158,7 @@ ui["history-backdrop"].onclick = ui["history-close"].onclick = () =>
 ui["close-panel"].onclick = () => {
   if (chrome.sidePanel?.close) {
     void chrome.sidePanel
-      .close({ windowId })
+      .close({ tabId })
       .catch((error) => notify(error.message))
   } else {
     window.close()
@@ -1796,9 +1792,4 @@ ui.compose.onsubmit = async (event) => {
     void refreshScope().catch((error) => notify(error.message))
   }
 }
-chrome.tabs.onActivated.addListener((info) => {
-  if (info.windowId !== windowId) return
-  activeTab = info.tabId
-  void refreshScope().catch((error) => notify(error.message))
-})
 connect()

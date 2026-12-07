@@ -128,9 +128,21 @@ async function bindPage(tab) {
   }
 }
 
-chrome.action.onClicked.addListener((tab) => {
-  // 打开侧栏必须保留点击工具栏图标产生的用户手势。
-  chrome.sidePanel.open({ windowId: tab.windowId }).catch(console.warn)
+chrome.action.onClicked.addListener(async (tab) => {
+  // 先发出标签级配置，再同步发起打开请求，保留工具栏点击的用户手势。
+  try {
+    await Promise.all([
+      chrome.sidePanel.setOptions({
+        tabId: tab.id,
+        path: `panel.html?tabId=${tab.id}`,
+        enabled: true
+      }),
+      chrome.sidePanel.open({ tabId: tab.id })
+    ])
+  } catch (error) {
+    console.warn(error)
+    return
+  }
   void chrome.storage.session
     .remove(pauseKey(tab.id))
     .then(() => scopeFor(tab))
@@ -750,11 +762,16 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
   return true
 })
 chrome.runtime.onConnect.addListener((panel) => {
+  const panelUrl = chrome.runtime.getURL("panel.html")
   if (
     panel.name !== "browser-guide" ||
-    panel.sender?.url !== chrome.runtime.getURL("panel.html")
+    !panel.sender?.url?.startsWith(panelUrl)
   )
     return
+  // 来源中的标签 ID 固定到本次连接，切换标签不会让后台侧栏读到其他页面。
+  const match = /^\?tabId=(\d+)$/.exec(panel.sender.url.slice(panelUrl.length))
+  if (!match) return
+  const tabId = Number(match[1])
   panels.add(panel)
   panel.onDisconnect.addListener(() => {
     panels.delete(panel)
@@ -770,7 +787,7 @@ chrome.runtime.onConnect.addListener((panel) => {
     picks.delete(panel)
   })
   panel.onMessage.addListener((message) => {
-    void handlePanel(panel, message).catch((error) => {
+    void handlePanel(panel, tabId, message).catch((error) => {
       send(panel, { type: "response", id: message.id, error: error.message })
     })
   })
@@ -778,7 +795,7 @@ chrome.runtime.onConnect.addListener((panel) => {
   else connect()
 })
 
-async function handlePanel(panel, { id, method, params = {} }) {
+async function handlePanel(panel, tabId, { id, method, params = {} }) {
   const respond = (data) => send(panel, { type: "response", id, data })
   if (method === "approve") {
     const approval = approvals.get(params.id)
@@ -813,13 +830,9 @@ async function handlePanel(panel, { id, method, params = {} }) {
     )
     return
   }
-  const [tab] = await chrome.tabs.query({
-    windowId: params.windowId,
-    active: true
-  })
-  if (method === "scope")
-    return respond({ ...(await scopeFor(tab)), tabId: tab?.id })
-  const page = tab ? await binding(tab.id) : null
+  const tab = await chrome.tabs.get(tabId)
+  if (method === "scope") return respond(await scopeFor(tab))
+  const page = await binding(tabId)
   if (!page || page.id !== params.bindingId || page.location !== tab.url)
     throw new Error("请先在当前网页点击扩展图标授权")
   if (method === "revoke") {

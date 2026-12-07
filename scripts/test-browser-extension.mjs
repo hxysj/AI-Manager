@@ -111,6 +111,16 @@ try {
     `
     let receive, active;
     const pending = new Map();
+    const openSidePanel = chrome.sidePanel.open.bind(chrome.sidePanel);
+    chrome.sidePanel.open = async options => {
+      try {
+        await openSidePanel(options);
+        globalThis.fixturePanelOpenError = null;
+      } catch (error) {
+        globalThis.fixturePanelOpenError = error.message;
+        throw error;
+      }
+    };
     chrome.runtime.connectNative = () => ({
       onMessage: { addListener(fn) { receive = fn } },
       onDisconnect: { addListener() {} },
@@ -243,23 +253,31 @@ try {
       `chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab.url === ${JSON.stringify(`${origin}/`)} && tab.status === "complete")`
     )
   )
+  const firstTab = await evaluate(
+    panelSession,
+    "chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab)"
+  )
+  const firstPanelUrl = `${panelUrl}?tabId=${firstTab.id}`
+  await send("Page.navigate", { url: firstPanelUrl }, panelSession)
+  await waitFor(() =>
+    evaluate(panelSession, `location.href === ${JSON.stringify(firstPanelUrl)}`)
+  )
   const binding = await evaluate(
     panelSession,
     `
     (async () => {
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       await chrome.storage.local.set({ autoExecute: true });
       const port = globalThis.fixturePort = chrome.runtime.connect({ name: "browser-guide" });
       const response = await new Promise(resolve => {
         const id = crypto.randomUUID();
         port.onMessage.addListener(message => { if (message.id === id) resolve(message); });
-        port.postMessage({ id, method: "scope", params: { windowId: tab.windowId } });
+        port.postMessage({ id, method: "scope" });
       });
       if (!response.data?.page) throw Error(JSON.stringify(response));
       const { page } = response.data;
       globalThis.fixtureSend = () => {
         const id = crypto.randomUUID();
-        port.postMessage({ id, method: "send", params: { windowId: tab.windowId, bindingId: page.id } });
+        port.postMessage({ id, method: "send", params: { bindingId: page.id } });
         return id;
       };
       fixtureSend();
@@ -278,6 +296,42 @@ try {
   const workerSession = await attach(workerTarget.targetId)
   const inWorker = (expression) => evaluate(workerSession, expression)
   await waitFor(() => inWorker("fixtureReady()"))
+  const toolbarClick = async (url) => {
+    const { targetInfos } = await send("Target.getTargets", {
+      filter: [{ type: "tab" }]
+    })
+    const target = targetInfos.find((item) => item.url === url)
+    assert.ok(target, `未找到标签 ${url}`)
+    await send("Extensions.triggerAction", {
+      id: extensionId,
+      targetId: target.targetId
+    })
+    await waitFor(() =>
+      inWorker("typeof fixturePanelOpenError !== 'undefined'")
+    )
+    assert.equal(await inWorker("fixturePanelOpenError"), null)
+    await inWorker("delete globalThis.fixturePanelOpenError")
+  }
+  await toolbarClick(`${origin}/`)
+  assert.equal(
+    await inWorker(
+      `chrome.sidePanel.getOptions({tabId:${firstTab.id}}).then(options => options.path)`
+    ),
+    `panel.html?tabId=${firstTab.id}`
+  )
+  const sidePanels =
+    'chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })'
+  await waitFor(async () =>
+    (await inWorker(sidePanels)).some(
+      (context) => context.documentUrl === firstPanelUrl
+    )
+  )
+  assert.equal(
+    await inWorker(
+      "chrome.sidePanel.getOptions({}).then(options => options.path)"
+    ),
+    undefined
+  )
   const pairingUrl = `${origin}/browser-guide#test-ticket`
   const { targetId: pairingTarget } = await send("Target.createTarget", {
     url: pairingUrl,
@@ -479,10 +533,57 @@ try {
       `typeof fixtureReady() === "string" && fixtureReady() !== ${JSON.stringify(secondRun)}`
     )
   )
+  const secondUrl = new URL("/second-tab", otherSite).href
   const { targetId: otherTab } = await send("Target.createTarget", {
-    url: otherSite.href
+    url: secondUrl
   })
   await send("Target.activateTarget", { targetId: otherTab })
+  const secondTab = await waitFor(() =>
+    inPanel(`chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) =>
+      tab?.url === ${JSON.stringify(secondUrl)} ? tab : null
+    )`)
+  )
+  const secondPanelUrl = `${panelUrl}?tabId=${secondTab.id}`
+  assert.equal(secondTab.windowId, firstTab.windowId)
+  assert.equal(
+    await inWorker(
+      `chrome.sidePanel.getOptions({tabId:${secondTab.id}}).then(options => options.path)`
+    ),
+    undefined
+  )
+  assert.ok(
+    !(await inWorker(sidePanels)).some(
+      (context) => context.documentUrl === secondPanelUrl
+    )
+  )
+  assert.equal(
+    await inPanel('document.querySelector("#history-domain").textContent'),
+    "127.0.0.1"
+  )
+  await toolbarClick(secondUrl)
+  await waitFor(async () =>
+    (await inWorker(sidePanels)).some(
+      (context) => context.documentUrl === secondPanelUrl
+    )
+  )
+  await inWorker(`chrome.sidePanel.close({ tabId: ${secondTab.id} })`)
+  await waitFor(
+    async () =>
+      !(await inWorker(sidePanels)).some(
+        (context) => context.documentUrl === secondPanelUrl
+      )
+  )
+  await send("Target.activateTarget", { targetId: pageTarget.targetId })
+  await waitFor(async () =>
+    (await inWorker(sidePanels)).some(
+      (context) => context.documentUrl === firstPanelUrl
+    )
+  )
+  await send("Target.closeTarget", { targetId: otherTab })
+
+  // 同一个标签内跨站导航时，仍要保留原任务并展示新站点的记录。
+  const originalSession = await attach(pageTarget.targetId)
+  await send("Page.navigate", { url: otherSite.href }, originalSession)
   await waitFor(() =>
     inPanel(`document.querySelector("#history-domain").textContent === "localhost"
       && !document.querySelector("#background-run").hidden`)
@@ -497,24 +598,22 @@ try {
     inPanel(`document.querySelector("#background-run").textContent.includes("原任务的最终结果")
       && document.querySelector("#history-domain").textContent === "localhost"`)
   )
-  const otherSession = await attach(otherTab)
-  await send("Page.navigate", { url: `${origin}/details` }, otherSession)
+  await send("Page.navigate", { url: `${origin}/details` }, originalSession)
   await waitFor(() =>
     inPanel(`document.querySelector("#history-domain").textContent === "127.0.0.1"
       && document.querySelector("#background-run").hidden`)
   )
-  const activeDocument = `chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
-    const key = "page-" + tab.id;
-    return (await chrome.storage.session.get(key))[key]?.documentId;
-  })`
+  const activeDocument = `chrome.storage.session.get("page-${firstTab.id}").then(
+    stored => stored["page-${firstTab.id}"]?.documentId
+  )`
   const previousDocument = await waitFor(() => inPanel(activeDocument))
-  await send("Page.reload", { ignoreCache: true }, otherSession)
+  await send("Page.reload", { ignoreCache: true }, originalSession)
   await waitFor(async () => {
     const documentId = await inPanel(activeDocument)
     return documentId && documentId !== previousDocument
   })
   console.log(
-    "Chrome 扩展验证通过：本地配对、网页工具、侧栏跟随标签与导航、跨站切换后保留原任务结果"
+    "Chrome 扩展验证通过：本地配对、网页工具、标签页独立开关侧栏、跨站导航后保留原任务结果"
   )
   await send("Browser.close")
 } finally {
