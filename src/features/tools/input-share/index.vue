@@ -17,9 +17,27 @@
             </h2>
             <p>拖动卡片匹配设备的摆放位置，从对应的屏幕边缘切换控制。</p>
           </div>
-          <span v-if="!status.sharedLayout" class="drag-tip"
-            ><Move :size="17" aria-hidden="true" />拖拽调整设备位置</span
-          >
+          <div class="sharing-controls">
+            <el-button
+              v-if="isSharing || isMember"
+              plain
+              type="danger"
+              :disabled="Boolean(busy && busy !== 'stop')"
+              :loading="busy === 'stop'"
+              @click="dispatch('stop')"
+              >{{ isMember ? "退出共享" : "关闭共享" }}</el-button
+            >
+            <el-button
+              v-if="!isMember && (!isSharing || status.paused)"
+              type="primary"
+              :disabled="Boolean(busy || savingLayout || !hostEdges.length)"
+              :loading="busy === 'start'"
+              @click="dispatch('start')"
+              >{{
+                status.paused && isSharing ? "恢复连接" : "连接并共享"
+              }}</el-button
+            >
+          </div>
         </header>
         <div class="device-matrix" :data-two-rows="displayLayout.twoRows">
           <div
@@ -163,40 +181,6 @@
                 >
               </li>
             </ul>
-            <div class="connection-actions">
-              <el-button
-                v-if="
-                  status.peerId ||
-                  status.hosting ||
-                  status.automatic?.role === 'source'
-                "
-                plain
-                type="danger"
-                :loading="busy === 'stop'"
-                @click="dispatch('stop')"
-                >结束共享</el-button
-              >
-              <template
-                v-if="
-                  !status.peerId &&
-                  !status.hosting &&
-                  (status.automatic?.role !== 'source' || status.paused)
-                "
-              >
-                <el-button
-                  type="primary"
-                  :disabled="Boolean(busy || savingLayout || !hostEdges.length)"
-                  :loading="busy === 'start'"
-                  @click="dispatch('start')"
-                >
-                  {{
-                    status.paused && status.automatic?.role === "source"
-                      ? "恢复连接"
-                      : "连接并共享"
-                  }}
-                </el-button>
-              </template>
-            </div>
           </div>
         </section>
 
@@ -365,8 +349,7 @@ import {
   Keyboard,
   Lightbulb,
   Link2,
-  Monitor,
-  Move
+  Monitor
 } from "lucide-vue-next"
 import { ElButton, ElCheckbox } from "element-plus"
 import "element-plus/es/components/button/style/css"
@@ -478,6 +461,12 @@ const ready = computed(() =>
   ["ready", "connected", "controlling", "receiving"].includes(
     status.value?.mode
   )
+)
+const isMember = computed(
+  () => Boolean(status.value?.peerId) && !status.value?.hosting
+)
+const isSharing = computed(
+  () => status.value?.hosting || status.value?.automatic?.role === "source"
 )
 const hostEdges = computed(() => {
   if (!layout.value || status.value?.sharedLayout) return []
@@ -891,17 +880,15 @@ onBeforeUnmount(() => {
       }
     }
 
-    .drag-tip {
-      display: inline-flex;
+    .sharing-controls {
+      display: flex;
       flex: none;
       align-items: center;
-      gap: 7px;
-      padding: 6px 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 10px;
-      background: var(--color-panel-soft);
-      color: var(--color-text-muted);
-      font-size: 12px;
+      gap: 8px;
+
+      :deep(.el-button) {
+        margin: 0;
+      }
     }
   }
 
@@ -1308,15 +1295,6 @@ onBeforeUnmount(() => {
             }
           }
         }
-
-        .connection-actions {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 8px;
-          :deep(.el-button) {
-            margin: 0;
-          }
-        }
       }
     }
 
@@ -1372,9 +1350,6 @@ onBeforeUnmount(() => {
   .input-share {
     .share-details {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .panel-heading .drag-tip {
-      display: none;
     }
     .matrix-panel
       .device-matrix

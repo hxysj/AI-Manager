@@ -368,6 +368,72 @@ mod layout_tests {
     }
 
     #[test]
+    fn input_share_member_exit_closes_group_only_after_the_last_member() {
+        tauri::async_runtime::block_on(async {
+            let registry = LanShareServerRegistry::for_input_share();
+            let root = std::env::temp_dir().join(format!("input-share-{}", Uuid::new_v4()));
+            let paths = crate::core::paths::resolve_app_paths(&root);
+            let first = Peer { id: "native-input-first".into(), ..Peer::default() };
+            let second = Peer { id: "native-input-second".into(), ..Peer::default() };
+            let first_id = Uuid::new_v4();
+            let second_id = Uuid::new_v4();
+            let capture = Arc::new(Capture::default());
+            {
+                let mut runtime = registry.inner.lock().await;
+                runtime.handle = Some(tauri::async_runtime::spawn(std::future::pending::<()>()));
+                runtime.native.config.id = "native-input-host".into();
+                runtime.native.config.peers = [first.clone(), second.clone()].into_iter()
+                    .map(|peer| super::super::TrustedPeer { peer, secret: "test".into(), secure: true })
+                    .collect();
+                runtime.native.config.input_preference = Some(InputPreference {
+                    role: InputRole::Source, edge: Edge::Right, peer_id: first.id.clone(),
+                });
+                runtime.native.config.input_layout = Some(InputLayout {
+                    two_rows: false,
+                    slots: ["local".into(), first.id.clone(), second.id.clone(), String::new()],
+                });
+                runtime.native.input_share.outbound = Some(Outbound {
+                    id: Uuid::new_v4(),
+                    capture: capture.clone(),
+                    links: BTreeMap::from([
+                        (first.id.clone(), (first_id, true)),
+                        (second.id.clone(), (second_id, true)),
+                    ]),
+                    departed: HashSet::new(),
+                    clipboard: broadcast::channel(16).0,
+                    clipboard_generation: 2,
+                });
+            }
+            assert!(remote(&registry, &paths, &first, "input-close", json!({"id":second_id}), Bytes::new()).await.is_err());
+            remote(&registry, &paths, &first, "input-close", json!({"id":first_id}), Bytes::new()).await.unwrap();
+            {
+                let runtime = registry.inner.lock().await;
+                let source = runtime.native.input_share.outbound.as_ref().unwrap();
+                assert!(source.departed.contains(&first.id));
+                assert_eq!(source.links.len(), 1);
+                assert!(runtime.native.config.input_preference.is_some());
+                assert!(!capture.cancel.is_cancelled());
+            }
+            remote(&registry, &paths, &second, "input-close", json!({"id":second_id}), Bytes::new()).await.unwrap();
+            let mut runtime = registry.inner.lock().await;
+            assert!(runtime.native.input_share.outbound.is_none());
+            assert!(runtime.native.config.input_preference.is_none());
+            assert!(capture.cancel.is_cancelled());
+            runtime.handle.take().unwrap().abort();
+            drop(runtime);
+            let saved: Config = serde_json::from_slice(
+                &std::fs::read(registry.config_file(&paths)).unwrap(),
+            ).unwrap();
+            assert!(saved.input_preference.is_none());
+            assert_eq!(saved.peers.len(), 2);
+            let root = root.canonicalize().unwrap();
+            let temp = std::env::temp_dir().canonicalize().unwrap();
+            assert_eq!(root.parent(), Some(temp.as_path()));
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    #[test]
     fn input_share_listener_skips_busy_port() {
         tauri::async_runtime::block_on(async {
             let occupied = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
@@ -543,6 +609,26 @@ struct Link {
 }
 
 impl Link {
+    fn new(sender: &str, trusted: super::TrustedPeer) -> Result<Self, ManagerError> {
+        peer_origin(&trusted.peer)?;
+        Ok(Self {
+            auth: TransportAuth {
+                sender: sender.to_owned(),
+                receiver: trusted.peer.id.clone(),
+                secret: trusted.secret,
+                pairing_id: String::new(),
+            },
+            peer: trusted.peer,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .http1_only()
+                .tcp_nodelay(true)
+                .build()
+                .map_err(super::network_error)?,
+        })
+    }
+
     async fn call(&self, operation: &str, payload: Value) -> Result<Value, ManagerError> {
         self.call_with_bytes(operation, payload, Vec::new()).await
     }
@@ -575,6 +661,7 @@ struct Outbound {
     id: Uuid,
     capture: Arc<Capture>,
     links: BTreeMap<String, (Uuid, bool)>,
+    departed: HashSet<String>,
     clipboard: broadcast::Sender<ClipboardDelivery>,
     clipboard_generation: u64,
 }
@@ -800,6 +887,11 @@ pub(super) async fn action(
         "stop" => {
             let mut config = runtime.native.config.clone();
             let sessions = &runtime.native.input_share;
+            let leaving = sessions.inbound.as_ref().map(|session| {
+                let trusted = runtime.native.authenticate(&session.peer_id)
+                    .ok_or_else(|| error("主设备的配对已失效"))?;
+                Link::new(&config.id, trusted).map(|link| (link, session.id))
+            });
             let target = sessions
                 .inbound
                 .as_ref()
@@ -819,16 +911,23 @@ pub(super) async fn action(
                     pref.peer_id == target
                 }
             });
-            runtime.native.input_share.stop();
-            runtime.native.input_share.paused = true;
-            runtime.native.input_share.error.clear();
             if clear_preference {
                 config.input_preference = None;
             }
             if clear_preference || removed {
+                super::write_json(&registry.config_file(paths), &json!(config)).await?;
                 runtime.native.config = config;
-                super::write_json(&registry.config_file(paths), &json!(runtime.native.config))
-                    .await?;
+            }
+            runtime.native.input_share.stop();
+            runtime.native.input_share.paused = true;
+            runtime.native.input_share.error.clear();
+            drop(runtime);
+            drop(_storage);
+            if let Some(leaving) = leaving {
+                let (link, id) = leaving?;
+                link.call("input-close", json!({"id":id})).await.map_err(|cause| {
+                    error(&format!("本机已退出共享，主设备未确认退出：{cause}"))
+                })?;
             }
             Ok(json!(true))
         }
@@ -896,6 +995,17 @@ pub(super) async fn action(
             sessions.error.clear();
             if method == "start" {
                 reconcile_source(&mut runtime, registry);
+            } else {
+                let rejoin = runtime.native.online(&preference.peer_id).then(|| {
+                    runtime.native.authenticate(&preference.peer_id)
+                        .and_then(|peer| Link::new(&runtime.native.config.id, peer).ok())
+                }).flatten();
+                drop(runtime);
+                drop(_storage);
+                if let Some(link) = rejoin {
+                    // 主设备仍在共享时，重新授权可让已退出的设备重新加入。
+                    let _ = link.call("input-rejoin", json!({})).await;
+                }
             }
             Ok(json!(true))
         }
@@ -950,6 +1060,7 @@ fn reconcile_source(runtime: &mut LanShareRuntime, registry: &LanShareServerRegi
             id,
             capture: capture.clone(),
             links: BTreeMap::new(),
+            departed: HashSet::new(),
             clipboard: broadcast::channel(16).0,
             clipboard_generation: 0,
         });
@@ -1004,7 +1115,7 @@ fn reconcile_source(runtime: &mut LanShareRuntime, registry: &LanShareServerRegi
         }) else {
             continue;
         };
-        if source.links.contains_key(peer) || !online {
+        if source.links.contains_key(peer) || source.departed.contains(peer) || !online {
             continue;
         }
         let result = begin_link(registry, source, &runtime.native.config.id, trusted, edge);
@@ -1021,23 +1132,7 @@ fn begin_link(
     trusted: super::TrustedPeer,
     edge: Edge,
 ) -> Result<(), ManagerError> {
-    peer_origin(&trusted.peer)?;
-    let link = Link {
-        auth: TransportAuth {
-            sender: sender.to_owned(),
-            receiver: trusted.peer.id.clone(),
-            secret: trusted.secret,
-            pairing_id: String::new(),
-        },
-        peer: trusted.peer,
-        client: reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .http1_only()
-            .tcp_nodelay(true)
-            .build()
-            .map_err(super::network_error)?,
-    };
+    let link = Link::new(sender, trusted)?;
     let id = Uuid::new_v4();
     source.links.insert(link.peer.id.clone(), (id, false));
     let capture = source.capture.clone();
@@ -1058,6 +1153,7 @@ pub(super) async fn auto_connect(registry: &LanShareServerRegistry) {
 
 pub(super) async fn remote(
     registry: &LanShareServerRegistry,
+    paths: &AppPaths,
     peer: &Peer,
     operation: &str,
     payload: Value,
@@ -1066,11 +1162,46 @@ pub(super) async fn remote(
     if operation != "input-frame" && !bytes.is_empty() {
         return Err(error("键鼠数据帧无效"));
     }
-    let id: Uuid = serde_json::from_value(payload["id"].clone())?;
+    let _storage = if operation == "input-close" {
+        Some(registry.storage.lock().await)
+    } else {
+        None
+    };
     let mut runtime = registry.inner.lock().await;
     // 在落地输入前再次校验，配对撤销可能发生在请求解密之后。
     if runtime.handle.is_none() || runtime.native.authenticate(&peer.id).is_none() {
         return Err(error("设备配对已失效"));
+    }
+    if operation == "input-rejoin" {
+        if let Some(source) = runtime.native.input_share.outbound.as_mut() {
+            if source.departed.remove(&peer.id) {
+                reconcile_source(&mut runtime, registry);
+            }
+        }
+        return Ok(json!({}));
+    }
+    let id: Uuid = serde_json::from_value(payload["id"].clone())?;
+    if operation == "input-close" {
+        if let Some(source) = runtime.native.input_share.outbound.as_mut() {
+            if !source.links.get(&peer.id).is_some_and(|(link_id, _)| *link_id == id) {
+                return Err(error("待关闭的设备连接已失效"));
+            }
+            if source.links.iter().any(|(peer_id, (_, ready))| peer_id != &peer.id && *ready) {
+                source.links.remove(&peer.id);
+                source.departed.insert(peer.id.clone());
+                source.capture.return_from(&peer.id);
+                reconcile_source(&mut runtime, registry);
+            } else {
+                // 最后一台成员主动退出时，同时关闭主设备的自动连接。
+                let mut config = runtime.native.config.clone();
+                config.input_preference = None;
+                super::write_json(&registry.config_file(paths), &json!(config)).await?;
+                runtime.native.config = config;
+                runtime.native.input_share.stop();
+                runtime.native.input_share.error.clear();
+            }
+            return Ok(json!({}));
+        }
     }
     let authorized = runtime.native.config.input_receivers.contains_key(&peer.id)
         || runtime

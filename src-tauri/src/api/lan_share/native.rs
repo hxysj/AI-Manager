@@ -1217,8 +1217,8 @@ async fn process_secure_operation(
 ) -> Result<Value, ManagerError> {
     match operation {
         #[cfg(windows)]
-        "input-open" | "input-frame" | "input-close" => {
-            input_share::remote(registry, peer, operation, payload, bytes).await
+        "input-open" | "input-frame" | "input-close" | "input-rejoin" => {
+            input_share::remote(registry, paths, peer, operation, payload, bytes).await
         }
         "info" | "ping" => {
             let runtime = registry.inner.lock().await;
@@ -1779,7 +1779,7 @@ where
                 operation == "pair-status" && metadata["payload"]["requestId"] == pairing_id
             }
             "paired" if registry.input_only => matches!(operation.as_str(),
-                "ping" | "device-removed" | "input-open" | "input-frame" | "input-close"
+                "ping" | "device-removed" | "input-open" | "input-frame" | "input-close" | "input-rejoin"
             ),
             "paired" => matches!(
                 operation.as_str(),
@@ -2473,7 +2473,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                input_share::remote(&initiator, &receiver, "input-open", open(), Bytes::new())
+                input_share::remote(&initiator, &initiator_paths, &receiver, "input-open", open(), Bytes::new())
                     .await
                     .unwrap()["clipboard"],
                 true
@@ -2492,7 +2492,7 @@ mod tests {
                 "id":id, "sequence":1, "events":[], "clipboardImage":true, "clipboardActive":false
             });
             for invalid in [Bytes::new(), Bytes::from_static(b"invalid-png")] {
-                assert!(input_share::remote(&registry, &peer, "input-frame", image_frame.clone(), invalid)
+                assert!(input_share::remote(&registry, &paths, &peer, "input-frame", image_frame.clone(), invalid)
                     .await
                     .is_err());
             }
@@ -2580,9 +2580,56 @@ mod tests {
             );
             let next_port = *INPUT_ALTERNATE_PORTS.start();
             assert_eq!(invoke("ping", json!({"listenPort":next_port})).await.0, StatusCode::OK);
+            let leave_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let leave_port = leave_listener.local_addr().unwrap().port();
+            {
+                let mut runtime = registry.inner.lock().await;
+                let trusted = runtime.native.config.peers.iter_mut()
+                    .find(|trusted| trusted.peer.id == peer.id).unwrap();
+                assert_eq!(trusted.peer.port, next_port);
+                trusted.peer.port = leave_port;
+            }
+            let leave_auth = TransportAuth {
+                sender: auth.receiver.clone(),
+                receiver: auth.sender.clone(),
+                secret: auth.secret.clone(),
+                pairing_id: String::new(),
+            };
+            let leave_host = tauri::async_runtime::spawn(async move {
+                let (stream, _) = leave_listener.accept().await.unwrap();
+                hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(
+                        hyper_util::rt::TokioIo::new(stream),
+                        hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
+                            let auth = leave_auth.clone();
+                            async move {
+                                let ciphertext = request.into_body().collect().await.unwrap().to_bytes();
+                                let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&ciphertext[..12]);
+                                let (metadata, _) = transport::unpack(
+                                    transport::decrypt(&auth.secret, &auth.aad(), &ciphertext).unwrap(),
+                                ).unwrap();
+                                assert_eq!(metadata["operation"], "input-close");
+                                assert_eq!(metadata["payload"]["id"], json!(legacy_id));
+                                let response = transport::encrypt(
+                                    &auth.secret,
+                                    &format!("{}|response|{nonce}", auth.aad()),
+                                    &serde_json::to_vec(&lan_share_response(json!({}))).unwrap(),
+                                ).unwrap();
+                                Ok::<_, Infallible>(Response::builder()
+                                    .header("x-lan-version", transport::VERSION)
+                                    .body(Full::new(Bytes::from(response)))
+                                    .unwrap())
+                            }
+                        }),
+                    )
+                    .await
+                    .unwrap();
+            });
             input_share::action(&registry, &paths, json!({"action":"stop"}))
                 .await
                 .unwrap();
+            leave_host.await.unwrap();
             assert_eq!(invoke("input-open", open()).await.0, StatusCode::BAD_REQUEST);
             // 分组连接只读取布局，离线时也能保存自动连接。
             registry.inner.lock().await.native.nearby.remove(&peer.id);
@@ -2611,8 +2658,11 @@ mod tests {
             assert_eq!(status["automatic"]["peerId"], peer.id);
             assert_eq!(status["automatic"]["role"], "source");
             assert_eq!(status["paused"], false);
+            let saved: Config = serde_json::from_slice(
+                &tokio::fs::read(registry.config_file(&paths)).await.unwrap(),
+            ).unwrap();
+            assert!(saved.input_preference.is_some_and(|pref| pref.role == InputRole::Source));
             let mut runtime = registry.inner.lock().await;
-            assert_eq!(runtime.native.authenticate(&peer.id).unwrap().peer.port, next_port);
             assert!(!runtime.native.config.input_receivers.contains_key(&existing_peer.id));
             assert!(runtime.native.authenticate(&existing_peer.id).is_some());
             assert!(!runtime.native.config.input_receivers.contains_key(&peer.id));
