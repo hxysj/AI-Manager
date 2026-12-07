@@ -1,6 +1,7 @@
 import {
   Activity,
   Braces,
+  Cable,
   Compass,
   FileDiff,
   GitBranchIcon,
@@ -86,6 +87,14 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       theme: "green"
     },
     {
+      id: "traffic-monitor",
+      label: "流量观测",
+      summary: "查看本机连接和网卡流量，编辑代理服务器与应用分流规则。",
+      meta: "连接 / 流量 / 分流规则",
+      icon: Cable,
+      theme: "blue"
+    },
+    {
       id: "multi-protocol-gateway",
       label: "多协议反代",
       summary:
@@ -132,7 +141,8 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
     {
       id: "input-share",
       label: "键鼠共享",
-      summary: "在已配对的 Windows 电脑之间共享键盘和鼠标，从屏幕边缘切换控制。",
+      summary:
+        "在已配对的 Windows 电脑之间共享键盘和鼠标，从屏幕边缘切换控制。",
       meta: "局域网 / Windows",
       icon: Keyboard,
       theme: "blue"

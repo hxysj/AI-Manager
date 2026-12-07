@@ -337,6 +337,18 @@ impl AppState {
             return network_quality::dispatch(&app, action, payload.unwrap_or_else(|| json!({})))
                 .await;
         }
+        if channel == "traffic-monitor:snapshot" {
+            return crate::api::traffic_monitor::snapshot().await;
+        }
+        if channel == "traffic-monitor:installed-apps" {
+            return crate::api::traffic_monitor::installed_apps().await;
+        }
+        if channel == "traffic-monitor:app-icons" {
+            return crate::api::traffic_monitor::app_icons(payload.unwrap_or_default()).await;
+        }
+        if channel == "traffic-monitor:check-proxy" {
+            return crate::api::traffic_monitor::check_proxy(payload.unwrap_or_default()).await;
+        }
         // 各官方账号独立查询额度，在网络请求期间不持有应用状态锁。
         if channel == "service-provider:refresh-quota" {
             let paths = self.manager.lock().await.paths.clone();

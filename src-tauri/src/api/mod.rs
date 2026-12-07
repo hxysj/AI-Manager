@@ -31,6 +31,7 @@ pub(crate) mod desktop_pet;
 pub mod skills;
 pub mod system;
 pub mod tools;
+pub mod traffic_monitor;
 pub mod web_mcp;
 pub mod translation;
 pub mod usage;

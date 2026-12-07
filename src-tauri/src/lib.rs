@@ -66,9 +66,13 @@ async fn dispatch_api(
             .await
             .map_err(|error| error.to_string());
     }
-    // MCP 配置和短时授权码只经过本地 IPC，避免输入和返回值进入诊断日志。
+    // MCP 配置、短时授权码和流量观测数据只经过本地 IPC，不写应用诊断日志。
     if channel.starts_with("app-log:") || channel.starts_with("web-mcp:")
         || channel == "input-share:action"
+        || matches!(
+            channel.as_str(),
+            "traffic-monitor:snapshot" | "traffic-monitor:installed-apps" | "traffic-monitor:app-icons"
+        )
     {
         return state
             .dispatch(app, &channel, payload)
