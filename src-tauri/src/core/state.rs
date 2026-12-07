@@ -113,7 +113,71 @@ impl AppState {
         }
     }
 
-    pub async fn dispatch(
+    pub fn dispatch<'a>(
+        &'a self,
+        app: AppHandle,
+        channel: &'a str,
+        payload: Option<Value>,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, ManagerError>> {
+        // 恢复链路独立进入备份处理，避免通用分发的异步状态叠加到 IPC 调用栈。
+        match channel {
+            "data:preview-restore" | "data:restore" | "data:local-backup-preview"
+            | "data:local-backup-restore" | "data:cloud-preview" | "data:cloud-pull" => {
+                Box::pin(self.dispatch_restore(app, channel, payload))
+            }
+            _ => Box::pin(self.dispatch_general(app, channel, payload)),
+        }
+    }
+
+    async fn dispatch_restore(
+        &self,
+        app: AppHandle,
+        channel: &str,
+        payload: Option<Value>,
+    ) -> Result<Value, ManagerError> {
+        let mut guard = self.manager.lock().await;
+        let manager = &mut *guard;
+        let restoring = matches!(channel, "data:restore" | "data:local-backup-restore" | "data:cloud-pull");
+        if restoring {
+            manager.preserve_pending_usage_provider_bindings().await?;
+        }
+        let payload = payload.unwrap_or_else(|| json!({}));
+        let result = match channel {
+            "data:preview-restore" => data::preview_data_backup_restore(
+                &app, &manager.paths, &manager.app_settings, &mut manager.data_backup_cache,
+            ).await,
+            "data:restore" => data::restore_data_backup(
+                &manager.paths, &mut manager.app_settings, &mut manager.state,
+                &mut manager.data_backup_cache, payload,
+            ).await,
+            "data:local-backup-preview" => data::preview_local_backup_restore(
+                &manager.user_data_path, &manager.paths, &manager.app_settings,
+                &mut manager.data_backup_cache, payload,
+            ).await,
+            "data:local-backup-restore" => data::restore_local_backup(
+                &manager.user_data_path, &manager.paths, &mut manager.app_settings, &mut manager.state,
+                &mut manager.data_backup_cache, payload,
+            ).await,
+            "data:cloud-preview" => data::preview_cloud_backup_restore(
+                &manager.paths, &manager.app_settings, &mut manager.data_backup_cache, payload,
+            ).await,
+            "data:cloud-pull" => data::pull_cloud_backup(
+                &manager.paths, &mut manager.app_settings, &mut manager.state,
+                &mut manager.data_backup_cache, payload,
+            ).await,
+            _ => return Err(ManagerError::UnknownChannel(channel.into())),
+        };
+        if restoring {
+            self.web_mcp.reconcile_chatgpt(&manager.paths).await?;
+            if result.is_ok() {
+                runtime_provider::capture_key_bindings(&manager.paths)?;
+                app_logs::configure(manager.app_settings.system.log_enabled).await;
+            }
+        }
+        result
+    }
+
+    async fn dispatch_general(
         &self,
         app: AppHandle,
         channel: &str,
@@ -489,9 +553,6 @@ impl AppState {
         }
         let mut manager = self.manager.lock().await;
         let result = manager.dispatch(app, channel, payload).await;
-        if matches!(channel, "data:restore" | "data:local-backup-restore" | "data:cloud-pull") {
-            self.web_mcp.reconcile_chatgpt(&manager.paths).await?;
-        }
         if result.is_ok()
             && matches!(
                 channel,
@@ -500,23 +561,12 @@ impl AppState {
                     | "claude-desktop:save"
                     | "claude-desktop:delete"
                     | "claude-desktop:import"
-                    | "data:restore"
-                    | "data:local-backup-restore"
-                    | "data:cloud-pull"
             )
         {
             runtime_provider::capture_key_bindings(&manager.paths)?;
         }
         let close_action = matches!(channel, "settings:save" | "app:close-action")
             .then(|| manager.app_settings.system.close_action.clone());
-        if result.is_ok()
-            && matches!(
-                channel,
-                "data:restore" | "data:local-backup-restore" | "data:cloud-pull"
-            )
-        {
-            app_logs::configure(manager.app_settings.system.log_enabled).await;
-        }
         drop(manager);
 
         if result.is_ok() {
@@ -866,9 +916,6 @@ impl ManagerState {
                 | "provider:save"
                 | "codex-models:sync"
                 | "provider:delete"
-                | "data:restore"
-                | "data:local-backup-restore"
-                | "data:cloud-pull"
                 | "runtime:switch"
                 | "runtime:clear"
         ) {
@@ -1062,25 +1109,6 @@ impl ManagerState {
                 Ok(result)
             }
             "data:export" => data::export_data_backup(&app, &self.paths, &self.app_settings).await,
-            "data:preview-restore" => {
-                data::preview_data_backup_restore(
-                    &app,
-                    &self.paths,
-                    &self.app_settings,
-                    &mut self.data_backup_cache,
-                )
-                .await
-            }
-            "data:restore" => {
-                data::restore_data_backup(
-                    &self.paths,
-                    &mut self.app_settings,
-                    &mut self.state,
-                    &mut self.data_backup_cache,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
             "data:local-backups" => data::list_local_backups(&self.user_data_path).await,
             "data:local-backup-now" => {
                 data::create_local_backup_now(
@@ -1092,48 +1120,8 @@ impl ManagerState {
                 )
                 .await
             }
-            "data:local-backup-preview" => {
-                data::preview_local_backup_restore(
-                    &self.user_data_path,
-                    &self.paths,
-                    &self.app_settings,
-                    &mut self.data_backup_cache,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "data:local-backup-restore" => {
-                data::restore_local_backup(
-                    &self.user_data_path,
-                    &self.paths,
-                    &mut self.app_settings,
-                    &mut self.state,
-                    &mut self.data_backup_cache,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "data:cloud-preview" => {
-                data::preview_cloud_backup_restore(
-                    &self.paths,
-                    &self.app_settings,
-                    &mut self.data_backup_cache,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
             "data:cloud-inspect" => {
                 data::inspect_cloud_backup(payload.unwrap_or_else(|| json!({}))).await
-            }
-            "data:cloud-pull" => {
-                data::pull_cloud_backup(
-                    &self.paths,
-                    &mut self.app_settings,
-                    &mut self.state,
-                    &mut self.data_backup_cache,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
             }
             "app-log:list" => {
                 app_logs::list_logs(
@@ -3070,34 +3058,39 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    async fn backup_test_state(root: &Path) -> (AppPaths, Arc<AppState>) {
+        let paths = resolve_app_paths(root);
+        ensure_app_directories(&paths).await.unwrap();
+        provider_store::initialize(&paths).unwrap();
+        let app_settings = normalize_app_settings(root.join("app-settings.json"), Some(json!({
+                "dataPath": root.to_string_lossy(), "cliConfigPaths": { "codex": root.join("codex").to_string_lossy() },
+                "localBackup": { "enabled": true, "lastBackupAt": 0 }
+        })));
+        let state = Arc::new(AppState::new(ManagerState {
+            user_data_path: root.to_path_buf(),
+            workspace_root: root.to_path_buf(),
+            resource_dir: root.to_path_buf(),
+            paths: paths.clone(),
+            app_settings,
+            quick_switch_collapsed: true,
+            data_backup_cache: data::DataBackupCache::new(),
+            codex_login_cache: codex_account::CodexLoginCache::new(),
+            google_login: google_account::GoogleLogin::default(),
+            proxy_server_registry: proxy::ProxyServerRegistry::new(),
+            gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
+            service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
+            desktop_manager: claude_desktop::DesktopManager::new(),
+            lan_share_registry: lan_share::LanShareServerRegistry::new(),
+            state: json!({ "ready": true }),
+        }));
+        (paths, state)
+    }
+
     #[test]
     fn scheduled_backup_releases_state_lock_and_preserves_concurrent_settings() {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let root = std::env::temp_dir().join(format!("ai-manager-startup-test-{}", uuid::Uuid::new_v4()));
-            let paths = resolve_app_paths(&root);
-            ensure_app_directories(&paths).await.unwrap();
-            provider_store::initialize(&paths).unwrap();
-            let app_settings = normalize_app_settings(root.join("app-settings.json"), Some(json!({
-                "dataPath": root.to_string_lossy(), "cliConfigPaths": { "codex": root.join("codex").to_string_lossy() },
-                "localBackup": { "enabled": true, "lastBackupAt": 0 }
-            })));
-            let state = Arc::new(AppState::new(ManagerState {
-                user_data_path: root.clone(),
-                workspace_root: root.clone(),
-                resource_dir: root.clone(),
-                paths: paths.clone(),
-                app_settings,
-                quick_switch_collapsed: true,
-                data_backup_cache: data::DataBackupCache::new(),
-                codex_login_cache: codex_account::CodexLoginCache::new(),
-                google_login: google_account::GoogleLogin::default(),
-                proxy_server_registry: proxy::ProxyServerRegistry::new(),
-                gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
-            service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
-                desktop_manager: claude_desktop::DesktopManager::new(),
-                lan_share_registry: lan_share::LanShareServerRegistry::new(),
-                state: json!({ "ready": true })
-            }));
+            let (paths, state) = backup_test_state(&root).await;
             let database_guard = database::open(&paths).unwrap();
             database_guard.execute_batch("BEGIN IMMEDIATE;").unwrap();
             let backup_state = state.clone();
@@ -3126,5 +3119,44 @@ mod tests {
             assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
             std::fs::remove_dir_all(root).unwrap();
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_backup_restore_dispatch_fits_on_small_worker_stack() {
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default().any_thread().build(context).unwrap();
+        let app_handle = app.handle().clone();
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_stack_size(1024 * 1024)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let root = std::env::temp_dir().join(format!("ai-manager-restore-test-{}", uuid::Uuid::new_v4()));
+                let (paths, state) = backup_test_state(&root).await;
+                let prompt = Path::new(&paths.prompts_dir).join("restore.md");
+                tokio::fs::write(&prompt, "备份验证").await.unwrap();
+                assert!(state.create_local_backup_if_due().await.unwrap());
+                let backups = data::list_local_backups(&root).await.unwrap();
+                tokio::fs::remove_file(&prompt).await.unwrap();
+                tokio::spawn(async move {
+                    let preview = crate::dispatch_command(
+                        app_handle.clone(), &state, "data:local-backup-preview",
+                        Some(json!({"backupId": backups["backups"][0]["id"]})),
+                    ).await.unwrap();
+                    let restored = crate::dispatch_command(
+                        app_handle, &state, "data:local-backup-restore",
+                        Some(json!({"restoreId": preview["restoreId"]})),
+                    ).await.unwrap();
+                    assert_eq!(restored["canceled"], false);
+                    assert_eq!(tokio::fs::read_to_string(prompt).await.unwrap(), "备份验证");
+                }).await.unwrap();
+                let resolved = root.canonicalize().unwrap();
+                assert_eq!(resolved.parent(), Some(std::env::temp_dir().canonicalize().unwrap().as_path()));
+                std::fs::remove_dir_all(resolved).unwrap();
+            });
     }
 }

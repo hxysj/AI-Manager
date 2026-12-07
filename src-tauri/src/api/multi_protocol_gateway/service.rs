@@ -46,7 +46,9 @@ pub async fn start(registry: &GatewayServerRegistry, paths: &AppPaths) -> Result
     if guard.as_ref().is_some_and(|(_, task)| !task.is_finished()) {
         return Ok(());
     }
-    let listener = TcpListener::bind(address).await?;
+    let listener = TcpListener::bind(address).await.map_err(|cause| {
+        ManagerError::System(format!("共享网关无法监听 {address}：{cause}"))
+    })?;
     *guard = Some((
         address,
         spawn_listener(
