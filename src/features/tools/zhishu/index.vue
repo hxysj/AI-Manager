@@ -64,6 +64,9 @@
               @change="choosePreset"
             >
               <option :value="defaultPresetId">默认组</option>
+              <option v-if="council && !activePreset" :value="presetId">
+                本次议事（组合已删除）
+              </option>
               <option
                 v-for="preset in currentPresets"
                 :key="preset.id"
@@ -81,7 +84,9 @@
               新建组合
             </button>
             <button
-              v-if="presetId !== defaultPresetId && activePreset && !council"
+              v-if="
+                presetId !== defaultPresetId && activePreset && !council?.paused
+              "
               class="btn small"
               type="button"
               :disabled="working || opening"
@@ -229,8 +234,8 @@
                   scholarName(member.provider)
                 }}</span>
                 <span
-                  class="model-status"
-                  :class="{ online: memberStatus(member) === 'ready' }"
+                  class="model-status connection-state"
+                  :data-connection-state="memberStatus(member)"
                 >
                   {{ statusLabel(memberStatus(member)) }}
                 </span>
@@ -248,34 +253,14 @@
             </div>
           </div>
           <div class="row academy-view-controls">
-            <select
-              v-if="consultationRecords.length"
-              class="org-select"
-              aria-label="切换历史策问"
-              :value="activeId"
+            <button
+              class="btn small"
+              type="button"
               :disabled="working || opening"
-              @change="
-                selectSession(
-                  consultationRecords.find(
-                    (item) => item.id === $event.target.value
-                  )
-                )
-              "
+              @click="historyOpen = true"
             >
-              <option
-                :value="activeId"
-                v-if="!consultationRecords.some((item) => item.id === activeId)"
-              >
-                当前策问
-              </option>
-              <option
-                v-for="item in consultationRecords"
-                :key="item.id"
-                :value="item.id"
-              >
-                {{ item.title }}
-              </option>
-            </select>
+              策问历史
+            </button>
             <div class="view-toggle" role="group" aria-label="切换并列列数">
               <button
                 v-for="columns in [1, 2, 3]"
@@ -383,10 +368,14 @@
                 </span>
                 <span class="off-title">
                   {{ currentOfficer.name }}
-                  <small
-                    >绑定模型：{{ currentOfficer.model }} ·
-                    {{ currentOfficer.status }}</small
-                  >
+                  <small>
+                    绑定模型：{{ currentOfficer.model }} ·
+                    <span
+                      class="connection-state"
+                      :data-connection-state="memberStatus(currentOfficer)"
+                      >{{ currentOfficer.status }}</span
+                    >
+                  </small>
                 </span>
                 <span class="btn small drawer-toggle" />
               </summary>
@@ -1156,8 +1145,8 @@
                 />
               </label>
               <span
-                class="pill"
-                :class="isModelReady(model.id) ? 'ok' : 'warn'"
+                class="pill connection-state"
+                :data-connection-state="modelStatus(model.id)"
                 >{{ statusLabel(modelStatus(model.id)) }}</span
               >
             </div>
@@ -1171,7 +1160,8 @@
               <div class="site-state">
                 <span>网站账号</span>
                 <div
-                  :class="isModelReady(model.id) ? 'state-good' : 'state-warn'"
+                  class="connection-state"
+                  :data-connection-state="modelStatus(model.id)"
                 >
                   {{ statusLabel(modelStatus(model.id)) }}
                 </div>
@@ -1213,9 +1203,17 @@
         class="content"
         aria-label="史馆记录"
       >
-        <div v-if="!archiveRecords.length" class="page-empty">
+        <ConsultationHistory
+          v-if="archiveFilter === 'consultation'"
+          :records="consultationRecords"
+          :active-id="activeId"
+          :disabled="working || opening || linking"
+          @select="openWorkRecord"
+          @delete="deleteConsultation"
+        />
+        <div v-else-if="!archiveRecords.length" class="page-empty">
           <Archive :size="30" aria-hidden="true" />
-          <p>暂无{{ archiveFilter === "council" ? "议事" : "咨询" }}记录</p>
+          <p>暂无议事记录</p>
         </div>
         <ul v-else class="record-list">
           <li v-for="item in archiveRecords" :key="item.id">
@@ -1282,6 +1280,25 @@
         </ul>
       </section>
     </main>
+    <ElDialog
+      v-model="historyOpen"
+      title="策问历史"
+      class="zhishu-history-dialog"
+      width="min(560px, calc(100vw - 24px))"
+      append-to-body
+      align-center
+      destroy-on-close
+    >
+      <p v-if="historyError" class="history-error" role="alert">
+        {{ historyError }}
+      </p>
+      <ConsultationHistory
+        :records="consultationRecords"
+        :active-id="activeId"
+        @select="openConsultation"
+        @delete="deleteConsultation"
+      />
+    </ElDialog>
     <ElDialog
       :model-value="Boolean(detailTurn)"
       title="本轮策问详情"
@@ -1485,12 +1502,13 @@
           </div>
           <div class="preset-foot-actions">
             <button
-              v-if="presetDraft.id && !council"
+              v-if="presetDraft.id"
+              class="delete-preset"
               type="button"
               :disabled="savingPreset"
               @click="deletePreset"
             >
-              删除
+              删除组合
             </button>
             <button
               v-if="presetDraft.id && !council"
@@ -1564,6 +1582,7 @@ import CouncilCostume from "./CouncilCostume.vue"
 import CouncilHall from "./CouncilHall.vue"
 import ScholarPortrait from "./ScholarPortrait.vue"
 import AcademyAnswerPreview from "./AcademyAnswerPreview.vue"
+import ConsultationHistory from "./ConsultationHistory.vue"
 
 const models = [
   { id: "chatgpt", name: "ChatGPT", site: "chatgpt.com", scholar: "翰林学士" },
@@ -1581,7 +1600,8 @@ const models = [
     site: "chat.deepseek.com",
     scholar: "算学博士"
   },
-  { id: "doubao", name: "豆包", site: "www.doubao.com", scholar: "词章学士" }
+  { id: "doubao", name: "豆包", site: "www.doubao.com", scholar: "词章学士" },
+  { id: "kimi", name: "Kimi", site: "www.kimi.com", scholar: "校书学士" }
 ]
 const promptExamples = [
   {
@@ -1628,7 +1648,7 @@ const historyKey = "zhishu:web-consultations"
 const presetsKey = "zhishu:web-presets"
 const defaultPresetId = "__default__"
 const extensionUpdateNotice =
-  "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.2.0。"
+  "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.3.0。"
 const profiles = ref([])
 const onlineProfiles = ref([])
 const profile = ref("")
@@ -1642,6 +1662,8 @@ const connectionPresetId = ref("")
 const openedTabs = new Map()
 const selected = ref([])
 const activeId = ref(crypto.randomUUID())
+const historyOpen = ref(false)
+const historyError = ref("")
 const mode = ref("consultation")
 const page = ref("consultation")
 const answerColumns = ref(3)
@@ -1804,7 +1826,9 @@ const pendingRoster = computed(() => {
   const preset = currentPresets.value.find(
     (item) => item.id === (session.pendingPresetId || session.presetId)
   )
-  return preset?.version > session.presetVersion &&
+  return preset &&
+    (preset.id !== session.presetId ||
+      preset.version > session.presetVersion) &&
     validCouncilRoster(preset.members)
     ? preset
     : null
@@ -1909,7 +1933,11 @@ async function fetchModelStates(profileId, providers) {
     availabilityOnly: true,
     members: providers.map((provider) => ({ id: provider, provider }))
   })
-  if (result.some((item) => item.workspaceProtocol !== 2)) {
+  if (
+    result.some((item) => item.workspaceProtocol !== 2) ||
+    (providers.includes("kimi") &&
+      !result.some((item) => item.provider === "kimi"))
+  ) {
     throw new Error(extensionUpdateNotice)
   }
   return Object.fromEntries(result.map((item) => [item.provider, item.status]))
@@ -1932,10 +1960,16 @@ function openWorkRecord(item) {
   selectSession(item)
 }
 
+function openConsultation(item) {
+  historyOpen.value = false
+  historyError.value = ""
+  selectSession(item)
+}
+
 function draftQuestion(text) {
   followup.value = null
   question.value = text
-  composer.value?.focus()
+  if (!historyOpen.value) composer.value?.focus()
 }
 
 function toggleAdoption(answer) {
@@ -2137,6 +2171,7 @@ function newSession() {
   turns.value = []
   question.value = ""
   followup.value = null
+  if (council.value && !activePreset.value) presetId.value = defaultPresetId
   council.value = null
   decreeGoal.value = ""
   decreeConstraints.value = ""
@@ -2181,8 +2216,8 @@ function saveHistory() {
   if (!turns.value.length && !council.value) return
   const id = activeId.value
   const title = (council.value?.issue || turns.value[0].question).slice(0, 48)
-  const previousVersion =
-    records.value.find((item) => item.id === id)?.storageVersion || 0
+  const previous = records.value.find((item) => item.id === id)
+  const previousVersion = previous?.storageVersion || 0
   const current = JSON.parse(
     JSON.stringify({
       id,
@@ -2191,6 +2226,11 @@ function saveHistory() {
       presetId: presetId.value,
       turns: council.value ? turns.value : turns.value.slice(-20),
       council: council.value,
+      lastMessageAt: council.value
+        ? undefined
+        : (turns.value.at(-1)?.lastMessageAt ??
+          previous?.lastMessageAt ??
+          previous?.updatedAt),
       updatedAt: Date.now(),
       storageVersion: previousVersion + 1
     })
@@ -2210,14 +2250,33 @@ function saveHistory() {
     return
   }
   try {
-    localStorage.setItem(
-      historyKey,
-      JSON.stringify(
-        retained.filter((item) => item.council?.protocol !== councilVersion)
-      )
-    )
+    persistConsultationHistory(retained)
   } catch {
     notice.value = "本地记录保存失败，本次议事仍可在页面查看。"
+  }
+}
+
+function persistConsultationHistory(items) {
+  localStorage.setItem(
+    historyKey,
+    JSON.stringify(
+      items.filter((item) => item.council?.protocol !== councilVersion)
+    )
+  )
+}
+
+function deleteConsultation(id) {
+  const retained = records.value.filter(
+    (item) => item.council || item.id !== id
+  )
+  try {
+    persistConsultationHistory(retained)
+    records.value = retained
+    historyError.value = ""
+    if (activeId.value === id) newSession()
+  } catch (error) {
+    if (historyOpen.value) historyError.value = "无法删除本地策问记录。"
+    else notice.value = "无法删除本地策问记录。"
   }
 }
 
@@ -2233,14 +2292,20 @@ function choosePreset() {
 
 function editPreset(id) {
   const existing = currentPresets.value.find((item) => item.id === id)
-  const fromDefault = id === defaultPresetId
+  const fromSnapshot = !existing && id && council.value?.presetId === id
   presetError.value = ""
   presetDraft.value = {
     id: existing?.id || "",
-    name: existing?.name || (fromDefault ? "默认组副本" : ""),
+    name:
+      existing?.name ||
+      (fromSnapshot
+        ? id === defaultPresetId
+          ? "默认组副本"
+          : "本次组合副本"
+        : ""),
     members: (
       existing?.members ||
-      (fromDefault ? council.value.members : null) ||
+      (fromSnapshot ? council.value.members : null) ||
       councilRoles.slice(0, 5).map(({ id }) => ({ role: id, provider: "" }))
     ).map((member) => ({ ...member })),
     providers: existing?.providers?.slice() || []
@@ -2374,7 +2439,7 @@ async function savePreset() {
     ])
   ) {
     if (council.value?.paused) {
-      if (council.value.presetId === defaultPresetId) {
+      if (council.value.presetId !== item.id) {
         council.value.pendingPresetId = item.id
         saveHistory()
       }
@@ -2391,7 +2456,11 @@ function deletePreset() {
   if (!id || !persistPresets(presets.value.filter((item) => item.id !== id)))
     return
   if (connectionPresetId.value === id) connectionPresetId.value = ""
-  if (presetId.value === id) {
+  if (council.value?.pendingPresetId === id) {
+    delete council.value.pendingPresetId
+    saveHistory()
+  }
+  if (presetId.value === id && !council.value) {
     presetId.value = defaultPresetId
     choosePreset()
   }
@@ -2514,11 +2583,17 @@ async function runRound(
     status: "running",
     binding: binding ? { ...binding } : null
   }))
-  turns.value.push({ id: crypto.randomUUID(), question: title, stage, answers })
+  turns.value.push({
+    id: crypto.randomUUID(),
+    question: title,
+    stage,
+    answers,
+    lastMessageAt: Date.now()
+  })
   const turn = turns.value.at(-1)
   await Promise.all(
     turn.answers.map(async (answer, index) => {
-      activeRequests.set(answer.id, { answer, profile: profileId })
+      activeRequests.set(answer.id, { answer, profile: profileId, turn })
       try {
         const memberId = answer.role || answer.provider
         const result = await browser("web-send", {
@@ -2537,6 +2612,7 @@ async function runRound(
           throw new Error("网页未返回任务会话，请重新加载智枢扩展")
         answer.binding = { ...result.session, profile: profileId }
         answer.text = result.text
+        if (answer.text) turn.lastMessageAt = Date.now()
         answer.status = "done"
         if (result.truncated)
           answer.error = "本地显示已截断，完整回答可在网页查看。"
@@ -2877,8 +2953,15 @@ onMounted(async () => {
     unlisten = await subscribeReady(
       "zhishu:web-progress",
       ({ requestId, data }) => {
-        const answer = activeRequests.get(requestId)?.answer
-        if (answer && typeof data?.text === "string") answer.text = data.text
+        const request = activeRequests.get(requestId)
+        if (
+          request &&
+          typeof data?.text === "string" &&
+          request.answer.text !== data.text
+        ) {
+          request.answer.text = data.text
+          if (data.text) request.turn.lastMessageAt = Date.now()
+        }
       }
     )
     if (disposed) {
@@ -2907,6 +2990,18 @@ onBeforeUnmount(() => {
 <style scoped lang="less" src="./academy.less"></style>
 
 <style lang="less">
+.zhishu-history-dialog.el-dialog {
+  .el-dialog__body {
+    max-height: 64dvh;
+    overflow: auto;
+
+    .history-error {
+      margin: 0 0 8px;
+      color: var(--color-danger);
+    }
+  }
+}
+
 .zhishu-answer-dialog.el-dialog {
   max-height: calc(100dvh - 32px);
 
@@ -3115,6 +3210,10 @@ onBeforeUnmount(() => {
     }
     .preset-footer {
       justify-content: space-between;
+
+      .delete-preset {
+        color: #b42318;
+      }
 
       .preset-foot-note {
         color: #64748b;

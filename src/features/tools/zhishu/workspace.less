@@ -289,6 +289,29 @@
     color: var(--blue);
   }
 
+  .connection-state {
+    color: var(--connection-tone, var(--text-2));
+
+    &[data-connection-state="ready"] {
+      --connection-tone: var(--green);
+      --connection-bg: var(--green-bg);
+    }
+
+    &[data-connection-state="login-required"] {
+      --connection-tone: var(--color-warning);
+      --connection-bg: var(--amber-bg);
+    }
+
+    &[data-connection-state="unavailable"] {
+      --connection-tone: var(--red);
+      --connection-bg: var(--red-bg);
+    }
+
+    &.pill {
+      background: var(--connection-bg, var(--surface-3));
+    }
+  }
+
   .panel {
     background: var(--surface);
     border: 1px solid var(--line);
@@ -653,12 +676,7 @@
         }
 
         .model-status {
-          color: var(--text-2);
           font-size: 12px;
-
-          &.online {
-            color: var(--green);
-          }
         }
       }
 

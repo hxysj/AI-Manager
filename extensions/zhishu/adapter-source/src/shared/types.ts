@@ -10,6 +10,7 @@ export type AIProvider =
   | "meta"
   | "deepseek"
   | "doubao"
+  | "kimi"
 export type Locale = "en" | "zh-TW" | "ja" | "de" | "ko"
 export type ThemeMode = "system" | "light" | "dark"
 

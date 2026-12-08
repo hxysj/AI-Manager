@@ -25,6 +25,13 @@ const websites = {
     hosts: ["www.doubao.com"],
     path: /^\/chat(?:\/[^/]+)?\/?$/,
     newPath: /^\/chat\/?$/
+  },
+  kimi: {
+    url: "https://www.kimi.com/",
+    hosts: ["www.kimi.com"],
+    path: /^(?:\/|\/chat\/(?!history\/?$)[^/]+\/?)$/,
+    newPath: /^\/$/,
+    newSearch: "?chat_enter_method=new_chat"
   }
 }
 const providerIds = Object.keys(websites)
@@ -414,7 +421,7 @@ export function attachZhishuWeb(port) {
         pathname: page.pathname,
         origin: page.origin,
         fresh:
-          !page.search &&
+          (!page.search || page.search === website.newSearch) &&
           !page.hash &&
           (website.newPath
             ? website.newPath.test(page.pathname)

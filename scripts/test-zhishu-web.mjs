@@ -620,17 +620,22 @@ try {
   const prompt = "  第一行\n\n    带缩进的第三行  "
   for (const [provider, pathname] of [
     ["deepseek", "/a/chat/s/fixture"],
-    ["doubao", "/chat/fixture"]
+    ["doubao", "/chat/fixture"],
+    ["kimi", "/chat/fixture"]
   ]) {
     open(`open-again-${provider}`, provider)
     await settled(() => resultFor(`open-again-${provider}`))
     const target = created.at(-1)
+    if (provider === "kimi") target.url += "?chat_enter_method=new_chat"
+    const initialUrl = target.url
     ask(provider, { provider, taskId: "group-2", startNew: true, text: prompt })
     await settled(() => sent.some((item) => item.requestId === provider))
     assert.equal(
       sent.find((item) => item.requestId === provider).payload.text,
       prompt
     )
+    if (provider === "kimi")
+      assert.equal(target.url, initialUrl, "Kimi 带新建参数的首页应直接发送")
     target.url = `${new URL(target.url).origin}${pathname}`
     runtimeMessages.fire(
       {
@@ -648,6 +653,16 @@ try {
       }
     )
     assert.equal(resultFor(provider).data.session.pathname, pathname)
+    if (provider === "kimi") {
+      target.url = `${new URL(target.url).origin}/chat/history`
+      bridge.handle({
+        id: "kimi-history",
+        method: "web-status",
+        params: { members: [{ id: "kimi", provider }] }
+      })
+      await settled(() => resultFor("kimi-history"))
+      assert.notEqual(resultFor("kimi-history").data[0].status, "ready")
+    }
   }
   assert.equal(
     resultFor("deepseek").data.session.windowId,

@@ -30,7 +30,8 @@ await build({
     "gemini",
     "grok",
     "deepseek",
-    "doubao"
+    "doubao",
+    "kimi"
   ].map((name) => `extensions/zhishu/adapter-source/src/content/${name}.ts`),
   outdir: "extensions/zhishu/zhishu-adapters",
   bundle: true,

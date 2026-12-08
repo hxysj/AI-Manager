@@ -1,0 +1,209 @@
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { once } from "node:events"
+import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { basename, dirname, join } from "node:path"
+import { promisify } from "node:util"
+import { build } from "esbuild"
+
+const temp = await realpath(tmpdir())
+const root = await mkdtemp(join(temp, "zhishu-kimi-"))
+const chromePath =
+  process.env.CHROME_PATH ||
+  "C:/Program Files/Google/Chrome/Application/chrome.exe"
+const server = createServer()
+
+try {
+  const { outputFiles } = await build({
+    entryPoints: ["extensions/zhishu/adapter-source/src/content/kimi.ts"],
+    bundle: true,
+    platform: "browser",
+    format: "iife",
+    target: "chrome116",
+    write: false
+  })
+  server.on("request", (request, response) => {
+    if (request.url === "/adapter.js") {
+      response.setHeader("content-type", "text/javascript")
+      response.end(outputFiles[0].text)
+      return
+    }
+    response.setHeader("content-type", "text/html; charset=utf-8")
+    response.end(`<!doctype html><meta charset="utf-8">
+        <style>.chat-input-editor { min-height: 42px; white-space: pre-wrap; border: solid 1px }</style>
+        <aside><div class="user-info-container user-area__main" aria-haspopup="menu" hidden>
+          <button class="user-profile-trigger">账户</button>
+        </div></aside>
+        <div class="header-right"><button class="login-button">登录</button></div>
+        <div class="chat-content-list"></div>
+        <div class="chat-editor-content">
+          <div class="chat-input-editor" contenteditable="true"><p><br></p></div>
+          <div class="send-button-container disabled"><svg class="send-icon" name="Send" width="20" height="20"></svg></div>
+        </div>
+        <span class="mic-button__stop">语音</span>
+        <output id="result"></output>
+        <script>
+          let listener
+          const events = []
+          window.chrome.runtime = {
+            id: "fixture",
+            onMessage: { addListener(callback) { listener = callback } },
+            sendMessage(event) { events.push(event); return Promise.resolve() }
+          }
+        </script>
+        <script src="/adapter.js"></script>
+        <script>
+          const $ = (selector) => document.querySelector(selector)
+          const expect = (value, message) => { if (!value) throw Error(message) }
+          const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+          const status = () => {
+            listener({ action: "CHECK_STATUS" }, {}, () => {})
+            return events.findLast((event) => event.action === "STATUS_REPORT")?.payload.loggedIn
+          }
+          const send = (id, text) => new Promise((resolve) => listener({
+            action: "SEND_MESSAGE", provider: "kimi", requestId: id, workflowId: id,
+            payload: { text, pathname: location.pathname, requireEmptyThread: location.pathname === "/" }
+          }, {}, resolve))
+          const accepted = (id) => events.some((event) => event.action === "PROVIDER_REQUEST_STATE" &&
+            event.requestId === id && event.payload.state === "submission_accepted")
+          const done = (id) => events.find((event) => event.action === "RESPONSE_DONE" && event.requestId === id)
+          const prompt = '中文回读\\n\\n  "引号"与 **Markdown**'
+          const list = $(".chat-content-list")
+          const editor = $(".chat-input-editor")
+          let clicks = 0
+          let posted
+          const setAction = (state) => { $(".send-button-container").className = "send-button-container " + state }
+          editor.addEventListener("input", () => {
+            const draft = editor.textContent
+            // 模拟实测收到 input 后的 Lexical 段落渲染。
+            editor.replaceChildren(...draft.split("\\n").map((line) => {
+              const paragraph = document.createElement("p")
+              if (line) {
+                const span = document.createElement("span")
+                span.textContent = line
+                paragraph.append(span)
+              } else paragraph.append(document.createElement("br"))
+              return paragraph
+            }))
+            setAction(draft.trim() ? "" : "disabled")
+          })
+          $(".send-button-container").addEventListener("click", () => {
+            clicks++
+            posted = Array.from(editor.children, (block) => block.textContent).join("\\n")
+            editor.replaceChildren()
+            setAction("loading")
+            if (location.pathname === "/")
+              history.pushState({}, "", "/chat/fixture?chat_enter_method=new_chat")
+          })
+          const appendTurn = () => {
+            list.insertAdjacentHTML("beforeend",
+              '<div class="chat-content-item-user"><div class="user-content__text" style="white-space:pre-wrap"></div></div>' +
+              '<div class="chat-content-item-assistant"><div class="thinking-container"><span class="is-running">思考中</span></div>' +
+              '<div class="segment-assistant"><div class="segment-content-box"><div class="toolcall-rollup__tail-in">' +
+              '<div class="markdown-container"><div class="markdown"><p>本轮说明</p></div></div></div></div></div>' +
+              '<button aria-label="复制">复制</button></div>')
+            const userRow = list.lastElementChild.previousElementSibling
+            userRow.querySelector(".user-content__text").textContent = prompt
+            setAction("stop")
+            return userRow
+          }
+
+          ;(async () => {
+            const account = $(".user-info-container")
+            account.remove()
+            expect(status() === false, "访客主编辑器存在时仍应提示登录")
+            $(".login-button").remove()
+            expect(status() === null, "初始化应为检查中")
+            document.body.insertAdjacentHTML("beforeend",
+              '<div class="login-modal-next-mask"><div class="login-desktop-cn">登录弹窗</div></div>')
+            expect(status() === false, "无 dialog 角色的登录弹窗应被识别")
+            $(".login-modal-next-mask").remove()
+            $("aside").append(account)
+            expect(status() === true, "挂载的账户按钮应使空白聊天页就绪")
+            $(".header-right").insertAdjacentHTML("afterbegin", '<button class="login-button">登录</button>')
+            expect(status() === null, "账户与访客入口同时出现时应继续检查")
+            $(".login-button").remove()
+            history.pushState({}, "", "/chat/history")
+            expect(status() === null, "历史搜索页不应被识别为聊天页")
+            history.pushState({}, "", "/chat/unmounted?chat_enter_method=history")
+            expect(status() === null, "历史消息尚未挂载时应继续检查")
+            history.pushState({}, "", "/?chat_enter_method=new_chat")
+            editor.textContent = "待替换草稿"
+            await send("first", prompt)
+            await delay(200)
+            expect(clicks === 1 && posted.replaceAll("\\u00a0", " ") === prompt,
+              "多行草稿应替换后发送一次 " + JSON.stringify({
+                error: done("first")?.payload, posted, current: editor.innerText, html: editor.innerHTML
+              }))
+            expect(!accepted("first"), "首发仅切路由不能确认提交")
+            const first = appendTurn()
+            await delay(200)
+            expect(accepted("first"), "新气泡应在获得 ID 前就能确认提交")
+            first.dataset.conversationTurnId = "first"
+            await delay(4200)
+            expect(!done("first"), "复制可用而停止态仍在时应等待")
+            const firstAnswer = list.lastElementChild
+            firstAnswer.querySelector(".thinking-container").remove()
+            setAction("disabled")
+            await delay(5400)
+            expect(done("first")?.payload === "本轮说明", "首轮回复归属错误")
+
+            await send("second", prompt)
+            await delay(200)
+            list.firstElementChild.replaceWith(list.firstElementChild.cloneNode(true))
+            await delay(100)
+            expect(!accepted("second"), "同文旧气泡重挂载不能确认提交")
+            const second = appendTurn()
+            second.dataset.archerId = "second-message"
+            second.dataset.conversationTurnId = "second"
+            const secondAnswer = list.lastElementChild
+            secondAnswer.querySelector(".markdown").innerHTML =
+              '<p>第二轮说明</p><div><span>JavaScript</span><pre><code class="language-javascript">console.log("weather");</code></pre></div><p>KIMI-END</p>'
+            await delay(200)
+            expect(accepted("second"), "同文续发应绑定新增用户轮次")
+            second.replaceWith(second.cloneNode(true))
+            secondAnswer.querySelector(".thinking-container").remove()
+            setAction("disabled")
+            await delay(5400)
+            expect(done("second")?.payload ===
+              '第二轮说明\\n\\n\`\`\`javascript\\nconsole.log("weather");\\n\`\`\`\\n\\nKIMI-END',
+              "应只返回新轮次的完整正文 " + JSON.stringify(done("second")?.payload))
+            expect(clicks === 2, "每轮应只点击一次")
+            $("#result").textContent = "通过"
+          })().catch((error) => { $("#result").textContent = error.message })
+        </script>`)
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+
+  const { stdout } = await promisify(execFile)(
+    chromePath,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--disable-background-networking",
+      `--user-data-dir=${join(root, "profile")}`,
+      "--dump-dom",
+      "--virtual-time-budget=20000",
+      `http://127.0.0.1:${server.address().port}/`
+    ],
+    { windowsHide: true, timeout: 45000 }
+  )
+  const result = stdout.match(/<output id="result">([^<]*)<\/output>/)?.[1]
+  assert.equal(result, "通过", result || "浏览器未返回 Kimi 适配结果")
+  console.log("智枢 Kimi 适配验证通过，覆盖登录、多行输入、同文续发和完整正文")
+} finally {
+  server.close()
+  const resolved = await realpath(root)
+  assert.equal(dirname(resolved).toLowerCase(), temp.toLowerCase())
+  assert.match(basename(resolved), /^zhishu-kimi-/)
+  await rm(resolved, {
+    recursive: true,
+    force: true,
+    maxRetries: 10,
+    retryDelay: 200
+  })
+}
