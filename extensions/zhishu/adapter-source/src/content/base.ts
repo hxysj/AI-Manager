@@ -323,12 +323,30 @@ export function createContentScript(config: ContentScriptConfig): void {
     })
   }
 
+  function conversationError(
+    pathname?: string,
+    requireEmptyThread = false
+  ): string | undefined {
+    if (pathname && location.pathname !== pathname)
+      return "error.conversation_changed"
+    if (
+      requireEmptyThread &&
+      (queryUserMessages().length || queryResponses().length)
+    ) {
+      return "error.conversation_not_empty"
+    }
+  }
+
   async function sendMessage(
     text: string,
     requestId?: string,
-    workflowId?: string
+    workflowId?: string,
+    pathname?: string,
+    requireEmptyThread?: boolean
   ): Promise<void> {
     if (!text.trim()) throw new Error(encodeError("error.empty_message"))
+    const initialError = conversationError(pathname, requireEmptyThread)
+    if (initialError) throw new Error(encodeError(initialError, { provider }))
     if (waitingForResponse)
       throw new Error(encodeError("error.response_in_progress", { provider }))
     if (loggedOutDetector())
@@ -448,7 +466,13 @@ export function createContentScript(config: ContentScriptConfig): void {
     }
 
     const beginFirstSendAttempt = async (): Promise<void> => {
-      const firstAttempt = await activateSend(text, requestId, generation)
+      const firstAttempt = await activateSend(
+        text,
+        requestId,
+        generation,
+        pathname,
+        requireEmptyThread
+      )
       if (!isActiveRequest(requestId, generation)) return
       if (sendConfirmation !== "heuristic") {
         if (!firstAttempt.ok) {
@@ -627,7 +651,9 @@ export function createContentScript(config: ContentScriptConfig): void {
   async function activateSend(
     text: string,
     requestId: string | undefined,
-    generation: number
+    generation: number,
+    pathname?: string,
+    requireEmptyThread?: boolean
   ): Promise<SendActivationResult> {
     let input: Element | null
     try {
@@ -659,6 +685,9 @@ export function createContentScript(config: ContentScriptConfig): void {
     )
     if (!isActiveRequest(requestId, generation))
       return { ok: false, path: "enter-key", detail: "request cancelled" }
+    // 写入期间网页可能自行跳转，点击前再次核对会话和空白状态。
+    const errorKey = conversationError(pathname, requireEmptyThread)
+    if (errorKey) return { ok: false, path: "button-click", errorKey }
     if (sendConfirmation !== "heuristic") {
       if (sendStarted()) return { ok: true, path: "button-click" }
       if (queryInput() !== input || !inputTextMatches(input, text)) {
@@ -1366,10 +1395,21 @@ export function createContentScript(config: ContentScriptConfig): void {
   ) => {
     if (sender.id && sender.id !== chrome.runtime.id) return false
     if (message.action === "SEND_MESSAGE" && message.provider === provider) {
-      const { text = "" } =
-        (message.payload as { text?: string } | undefined) ?? {}
+      const {
+        text = "",
+        pathname,
+        requireEmptyThread
+      } = (message.payload as
+        | { text?: string; pathname?: string; requireEmptyThread?: boolean }
+        | undefined) ?? {}
       const previousGeneration = responseGeneration
-      const sending = sendMessage(text, message.requestId, message.workflowId)
+      const sending = sendMessage(
+        text,
+        message.requestId,
+        message.workflowId,
+        pathname,
+        requireEmptyThread
+      )
       const acknowledgedEarly = Boolean(
         config.acknowledgeOnRequestStart &&
         responseGeneration !== previousGeneration &&

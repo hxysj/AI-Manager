@@ -218,7 +218,9 @@
                   {{ answer.error }}
                 </p>
                 <footer
-                  v-if="answer.text || answer.binding"
+                  v-if="
+                    answer.text || answer.binding || answer.status === 'running'
+                  "
                   class="answer-actions"
                 >
                   <button
@@ -229,7 +231,14 @@
                     复制
                   </button>
                   <button
-                    v-if="answer.binding && mode === 'consultation'"
+                    v-if="answer.binding?.sessionId"
+                    type="button"
+                    @click="openAnswerSession(answer)"
+                  >
+                    打开会话
+                  </button>
+                  <button
+                    v-if="answer.binding?.sessionId && mode === 'consultation'"
                     type="button"
                     :disabled="working || !connected"
                     @click="prepareFollowup(answer)"
@@ -547,19 +556,13 @@ const scopeMembers = computed(() => {
     provider
   }))
 })
-const readyMembers = computed(() =>
-  scopeMembers.value.filter(
-    (member) =>
-      selected.value.includes(member.id) &&
-      states.value[member.id]?.status === "ready"
-  )
+const selectedMembers = computed(() =>
+  scopeMembers.value.filter((member) => selected.value.includes(member.id))
 )
-const membersReady = computed(
-  () =>
-    scopeMembers.value.length >= 3 &&
-    scopeMembers.value.every(
-      (member) => states.value[member.id]?.status === "ready"
-    )
+const readyMembers = computed(() =>
+  selectedMembers.value.filter(
+    (member) => states.value[member.id]?.status === "ready"
+  )
 )
 const canSend = computed(
   () =>
@@ -568,16 +571,15 @@ const canSend = computed(
     !opening.value &&
     Boolean(question.value.trim()) &&
     (mode.value === "council"
-      ? membersReady.value
+      ? scopeMembers.value.length >= 3
       : followup.value
-        ? states.value[followup.value.provider]?.status === "ready"
-        : selected.value.length > 0 &&
-          readyMembers.value.length === selected.value.length)
+        ? followup.value.binding.profile === profile.value
+        : selectedMembers.value.length > 0)
 )
 const emptyMessage = computed(() => {
   if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
   if (mode.value === "council")
-    return "选择已保存的官员组织，待所有官员就绪后输入议题。"
+    return "选择官员组织并输入议题，智枢会为每名官员打开新会话。"
   return "选择已保存的组织，勾选要参与问答的成员。"
 })
 
@@ -652,7 +654,8 @@ async function refresh() {
       members: members.map(({ id, provider, binding }) => ({
         id,
         provider,
-        tabId: binding?.tabId || openedTabs.get(id) || states.value[id]?.tabId
+        tabId: binding?.tabId || openedTabs.get(id) || states.value[id]?.tabId,
+        sessionId: binding?.sessionId
       }))
     })
     if (disposed || current !== profile.value || members !== scopeMembers.value)
@@ -706,6 +709,7 @@ async function openModels(members) {
       const { tabId } = await browser("web-open", {
         profile: profile.value,
         provider: member.provider,
+        sessionId: member.binding?.sessionId,
         tabId: reserved.get(member.id),
         excludeTabIds: [...reserved]
           .filter(([id, tab]) => id !== member.id && tab)
@@ -898,16 +902,21 @@ function deletePreset() {
   }
 }
 
+async function openAnswerSession(answer) {
+  try {
+    await browser("web-open", {
+      profile: answer.binding.profile,
+      provider: answer.provider,
+      sessionId: answer.binding.sessionId
+    })
+  } catch (error) {
+    notice.value = String(error?.message || error)
+  }
+}
+
 function prepareFollowup(answer) {
-  const state = states.value[answer.provider]
-  if (
-    profile.value !== answer.binding.profile ||
-    state?.tabId !== answer.binding.tabId ||
-    state.documentId !== answer.binding.documentId ||
-    state.pathname !== answer.binding.pathname
-  ) {
-    notice.value =
-      "原浏览器会话已切换或重新加载。打开原对话后可通过新的提问继续。"
+  if (profile.value !== answer.binding.profile) {
+    notice.value = "请切换到本任务使用的 Chrome 配置后追问。"
     return
   }
   followup.value = answer
@@ -922,12 +931,10 @@ async function sendQuestion() {
     const preset = activePreset.value
     council.value = {
       issue: text,
+      taskId: crypto.randomUUID(),
       presetId: preset.id,
       presetVersion: preset.version,
-      members: preset.members.map((member) => ({
-        ...member,
-        binding: bindingFor(member.role)
-      })),
+      members: preset.members.map((member) => ({ ...member, binding: null })),
       stage: "memorial",
       stageOutputs: {}
     }
@@ -935,51 +942,28 @@ async function sendQuestion() {
     await continueCouncil()
     return
   }
-  const providerIds = followup.value
-    ? [followup.value.provider]
-    : readyMembers.value.map((member) => member.provider)
+  const messages = followup.value
+    ? [
+        {
+          provider: followup.value.provider,
+          text,
+          binding: followup.value.binding
+        }
+      ]
+    : selectedMembers.value.map(({ provider }) => ({ provider, text }))
   notice.value = ""
-  if (followup.value) {
-    const binding = followup.value.binding
-    const state = states.value[followup.value.provider]
-    if (
-      binding.profile !== profile.value ||
-      binding.tabId !== state.tabId ||
-      binding.documentId !== state.documentId ||
-      binding.pathname !== state.pathname
-    ) {
-      notice.value = "原浏览器会话已切换，请重新选择模型。"
-      return
-    }
-  }
   working.value = true
   question.value = ""
   followup.value = null
   try {
-    await runRound(
-      text,
-      providerIds.map((provider) => ({
-        provider,
-        text,
-        binding: bindingFor(provider)
-      }))
-    )
+    await runRound(text, messages)
   } finally {
     finishRound()
   }
 }
 
-function bindingFor(provider) {
-  const state = states.value[provider]
-  return {
-    profile: profile.value,
-    tabId: state.tabId,
-    documentId: state.documentId,
-    pathname: state.pathname
-  }
-}
-
-async function runRound(title, messages, stage) {
+async function runRound(title, messages, stage, taskId = messages[0]?.binding?.taskId || crypto.randomUUID()) {
+  const profileId = profile.value
   const answers = messages.map(({ provider, role, binding }) => ({
     id: crypto.randomUUID(),
     provider,
@@ -987,24 +971,28 @@ async function runRound(title, messages, stage) {
     text: "",
     error: "",
     status: "running",
-    binding: { ...binding }
+    binding: binding ? { ...binding } : null
   }))
   turns.value.push({ id: crypto.randomUUID(), question: title, stage, answers })
   const turn = turns.value.at(-1)
   await Promise.all(
     turn.answers.map(async (answer, index) => {
-      activeRequests.set(answer.id, answer)
+      activeRequests.set(answer.id, { answer, profile: profileId })
       try {
         const result = await browser("web-send", {
           ...answer.binding,
+          profile: profileId,
+          taskId,
+          startNew: !answer.binding,
           provider: answer.provider,
           requestId: answer.id,
           text: messages[index].text
         })
+        if (!result.session?.sessionId)
+          throw new Error("网页未返回任务会话，请重新加载智枢扩展")
+        answer.binding = { ...result.session, profile: profileId }
         answer.text = result.text
         answer.status = "done"
-        if (typeof result.pathname === "string")
-          answer.binding.pathname = result.pathname
         if (result.truncated)
           answer.error = "本地显示已截断，完整回答可在网页查看。"
       } catch (error) {
@@ -1031,25 +1019,21 @@ async function continueCouncil() {
     (item) => !session.stageOutputs[item.role]
   )
   if (!messages.length) return
+  if (messages.some(({ binding }) => binding && !binding.sessionId)) {
+    notice.value = "此议事记录来自旧版，请新建议题以使用独立会话。"
+    return
+  }
   if (
-    messages.some((item) => {
-      const state = states.value[item.role]
-      return (
-        state?.status !== "ready" ||
-        profile.value !== item.binding.profile ||
-        state.tabId !== item.binding.tabId ||
-        state.documentId !== item.binding.documentId ||
-        state.pathname !== item.binding.pathname
-      )
-    })
+    messages.some(({ binding }) => binding && binding.profile !== profile.value)
   ) {
-    notice.value = "议事网页会话已切换或暂不可用，请核对浏览器里的议事标签页。"
+    notice.value = "请切换到本任务使用的 Chrome 配置后继续议事。"
     return
   }
   working.value = true
   notice.value = ""
   try {
-    const answers = await runRound(session.issue, messages, session.stage)
+    session.taskId ??= crypto.randomUUID()
+    const answers = await runRound(session.issue, messages, session.stage, session.taskId)
     for (const answer of answers) {
       if (answer.status !== "done") continue
       const member = session.members.find((item) => item.role === answer.role)
@@ -1108,7 +1092,7 @@ function approveDecision() {
 async function stopAnswer(answer) {
   try {
     await browser("web-stop", {
-      profile: answer.binding.profile,
+      profile: activeRequests.get(answer.id)?.profile || profile.value,
       requestId: answer.id
     })
   } catch (error) {
@@ -1117,7 +1101,7 @@ async function stopAnswer(answer) {
 }
 
 function stopAll() {
-  for (const answer of activeRequests.values()) void stopAnswer(answer)
+  for (const { answer } of activeRequests.values()) void stopAnswer(answer)
 }
 
 async function copyAnswer(text) {
@@ -1145,7 +1129,7 @@ onMounted(async () => {
     unlisten = await subscribeReady(
       "zhishu:web-progress",
       ({ requestId, data }) => {
-        const answer = activeRequests.get(requestId)
+        const answer = activeRequests.get(requestId)?.answer
         if (answer && typeof data?.text === "string") answer.text = data.text
       }
     )

@@ -6,22 +6,32 @@ const websites = {
   claude: { url: "https://claude.ai/new", hosts: ["claude.ai"] },
   gemini: {
     url: "https://gemini.google.com/app",
-    hosts: ["gemini.google.com"]
+    hosts: ["gemini.google.com"],
+    newPath: /^\/(?:u\/\d+\/)?app\/?$/
   },
-  grok: { url: "https://grok.com/", hosts: ["grok.com"] },
+  grok: {
+    url: "https://grok.com/",
+    hosts: ["grok.com"],
+    newPath: /^\/(?:chat\/?)?$/
+  },
   deepseek: {
     url: "https://chat.deepseek.com/",
     hosts: ["chat.deepseek.com"],
-    path: /^\/(?:a\/chat(?:\/s\/[^/]+)?\/?|sign_in\/?|sign_up\/?)?$/
+    path: /^\/(?:a\/chat(?:\/s\/[^/]+)?\/?|sign_in\/?|sign_up\/?)?$/,
+    newPath: /^\/(?:a\/chat\/?)?$/
   },
   doubao: {
     url: "https://www.doubao.com/chat",
     hosts: ["www.doubao.com"],
-    path: /^\/chat(?:\/[^/]+)?\/?$/
+    path: /^\/chat(?:\/[^/]+)?\/?$/,
+    newPath: /^\/chat\/?$/
   }
 }
 const providerIds = Object.keys(websites)
 const maxReplyLength = 28000
+// 桌面桥接重连时，仍按原来的标签页和对话地址识别当前浏览器任务。
+const taskSessions = new Map()
+const taskWindows = new Map()
 
 function allowedUrl(provider, url) {
   try {
@@ -51,6 +61,10 @@ function providerError(text) {
         "error.send_action_unavailable": "未找到此网页聊天框的发送按钮",
         "error.send_action_disabled": "网页发送按钮当前不可用",
         "error.send_unconfirmed": "网页未出现本次发送记录，请在浏览器核对",
+        "error.conversation_changed":
+          "任务标签页已切换会话，请回到本任务的对话",
+        "error.conversation_not_empty":
+          "网页已有对话内容，无法从空白会话开始任务",
         "error.response_in_progress": "此网页已有回答正在生成",
         "error.prompt_not_inserted": "网页编辑器未接收问题",
         "error.send_failed": "网页未确认发送，请先在浏览器核对",
@@ -137,12 +151,25 @@ export function attachZhishuWeb(port) {
       entry.binding.documentId !== sender.documentId
     )
       return
+    const page = new URL(sender.url)
     if (
       message.action !== "RESPONSE_CHUNK" &&
       message.action !== "RESPONSE_DONE"
     )
       return
     if (typeof message.payload !== "string") return
+    if (entry.session.windowId !== sender.tab.windowId) {
+      finish(requestId, { error: "任务标签页已被移出智枢窗口" })
+      return
+    }
+    if (
+      entry.session.pathname &&
+      (entry.session.pathname !== page.pathname ||
+        entry.session.origin !== page.origin)
+    ) {
+      finish(requestId, { error: "网页已切换到另一段会话，本次请求已中断" })
+      return
+    }
     const text = message.payload.slice(0, maxReplyLength)
     const truncated = text.length < message.payload.length
     if (message.action === "RESPONSE_CHUNK") {
@@ -150,15 +177,30 @@ export function attachZhishuWeb(port) {
     } else if (text.startsWith("[Error:")) {
       finish(requestId, { error: providerError(text) })
     } else if (text.trim()) {
+      const { pathname, origin } = page
+      entry.session.pathname = pathname
+      entry.session.origin = origin
+      entry.session.documentId = entry.binding.documentId
       finish(requestId, {
-        data: { text, truncated, pathname: new URL(sender.url).pathname }
+        data: {
+          text,
+          truncated,
+          session: {
+            sessionId: entry.sessionId,
+            taskId: entry.session.taskId,
+            windowId: entry.session.windowId,
+            tabId: entry.binding.tabId,
+            documentId: entry.binding.documentId,
+            pathname
+          }
+        }
       })
     } else {
       finish(requestId, { error: "网页已结束生成，适配器没有读到回答" })
     }
   }
 
-  function onTabGone(tabId) {
+  function invalidateTab(tabId) {
     bindings.delete(tabId)
     for (const [id, entry] of pending) {
       if (entry.binding.tabId === tabId)
@@ -166,8 +208,15 @@ export function attachZhishuWeb(port) {
     }
   }
 
+  function onTabGone(tabId) {
+    invalidateTab(tabId)
+    for (const [id, session] of taskSessions) {
+      if (session.tabId === tabId) taskSessions.delete(id)
+    }
+  }
+
   function onTabUpdated(tabId, changes) {
-    if (changes.status === "loading") onTabGone(tabId)
+    if (changes.status === "loading") invalidateTab(tabId)
   }
 
   chrome.runtime.onMessage.addListener(onPageMessage)
@@ -207,12 +256,21 @@ export function attachZhishuWeb(port) {
         await sendToPage(binding, message)
       }
       await reported
+      const page = new URL(frame.result)
+      const website = websites[provider]
       return {
         provider,
         status: binding.status,
         tabId: tab.id,
         documentId: binding.documentId,
-        pathname: new URL(frame.result).pathname
+        pathname: page.pathname,
+        origin: page.origin,
+        fresh:
+          !page.search &&
+          !page.hash &&
+          (website.newPath
+            ? website.newPath.test(page.pathname)
+            : page.pathname === new URL(website.url).pathname)
       }
     } finally {
       clearTimeout(timer)
@@ -232,6 +290,60 @@ export function attachZhishuWeb(port) {
     return scans.get(tab.id)
   }
 
+  async function openTaskTab(taskId, provider) {
+    const url = websites[provider].url
+    const opening = taskWindows.get(taskId)
+    if (opening) {
+      const window = await opening
+      return chrome.tabs.create({ windowId: window.id, url, active: false })
+    }
+    // 先登记创建中的窗口，同批并行请求随后都把标签页放进这个窗口。
+    const created = chrome.windows
+      .create({ url, focused: false })
+      .then((window) => {
+        if (!Number.isInteger(window?.id))
+          throw new Error("无法创建智枢任务窗口")
+        return window
+      })
+      .catch((error) => {
+        taskWindows.delete(taskId)
+        throw error
+      })
+    taskWindows.set(taskId, created)
+    const window = await created
+    const [firstTab] = window.tabs?.length
+      ? window.tabs
+      : await chrome.tabs.query({ windowId: window.id, index: 0 })
+    if (!Number.isInteger(firstTab?.id))
+      throw new Error("无法打开任务窗口的首个网页")
+    return firstTab
+  }
+
+  async function waitForNewConversation(id, provider, session) {
+    const deadline = Date.now() + 25000
+    while (starting.has(id) && !closed && Date.now() < deadline) {
+      const tab = await chrome.tabs.get(session.tabId).catch(() => null)
+      if (!tab) throw new Error("新会话标签页已关闭")
+      if (tab.windowId !== session.windowId)
+        throw new Error("任务标签页已被移出智枢窗口")
+      if (tab.status === "complete" && allowedUrl(provider, tab.url)) {
+        const state = await check(provider, tab)
+        if (state.status === "login-required") {
+          throw new Error("请在浏览器登录此模型的账户，再开始新任务")
+        }
+        if (state.status === "ready") {
+          if (!state.fresh)
+            throw new Error("网站打开了已有对话，请检查新会话入口")
+          return state
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+    if (starting.has(id) && !closed)
+      throw new Error("新会话页面尚未就绪，请检查浏览器")
+    return null
+  }
+
   async function execute({ id, method, params }) {
     if (method === "web-status") {
       // 只检测桌面端所选组织里的站点，优先保留已绑定的席位。
@@ -243,12 +355,19 @@ export function attachZhishuWeb(port) {
       )
       if (!allowed.length) return []
       const tabs = await chrome.tabs.query({})
+      const controlledTabs = new Set(
+        Array.from(taskSessions.values(), (item) => item.tabId)
+      )
       const used = new Set()
       const assigned = allowed.map((member) => {
+        const session = taskSessions.get(member.sessionId)
         const tab = tabs.find(
           (item) =>
             item.id === member.tabId &&
             allowedUrl(member.provider, item.url) &&
+            (!controlledTabs.has(item.id) ||
+              (session?.tabId === item.id &&
+                session.windowId === item.windowId)) &&
             !used.has(item.id)
         )
         if (tab) used.add(tab.id)
@@ -264,7 +383,9 @@ export function attachZhishuWeb(port) {
           if (!tab && !member.tabId) {
             tab = ordered.find(
               (item) =>
-                !used.has(item.id) && allowedUrl(member.provider, item.url)
+                !used.has(item.id) &&
+                !controlledTabs.has(item.id) &&
+                allowedUrl(member.provider, item.url)
             )
             if (tab) used.add(tab.id)
           }
@@ -295,7 +416,29 @@ export function attachZhishuWeb(port) {
     }
     if (!providerIds.includes(provider)) throw new Error("未知网页模型")
     if (method === "web-open") {
+      if (params.sessionId) {
+        const session = taskSessions.get(params.sessionId)
+        const tab =
+          session?.provider === provider &&
+          (await chrome.tabs.get(session.tabId).catch(() => null))
+        const page =
+          tab && allowedUrl(provider, tab.url) ? new URL(tab.url) : null
+        if (
+          !page ||
+          tab.windowId !== session.windowId ||
+          page.origin !== session.origin ||
+          page.pathname !== session.pathname
+        ) {
+          throw new Error("本任务的网页会话已关闭或切换")
+        }
+        await chrome.windows.update(tab.windowId, { focused: true })
+        await chrome.tabs.update(tab.id, { active: true })
+        return { tabId: tab.id }
+      }
       const tabs = await chrome.tabs.query({})
+      const controlledTabs = new Set(
+        Array.from(taskSessions.values(), (item) => item.tabId)
+      )
       const excluded = new Set(
         Array.isArray(params.excludeTabIds)
           ? params.excludeTabIds.slice(0, providerIds.length)
@@ -303,11 +446,17 @@ export function attachZhishuWeb(port) {
       )
       const tab =
         tabs.find(
-          (item) => item.id === params.tabId && allowedUrl(provider, item.url)
+          (item) =>
+            item.id === params.tabId &&
+            !controlledTabs.has(item.id) &&
+            allowedUrl(provider, item.url)
         ) ||
         (!params.tabId &&
           tabs.find(
-            (item) => !excluded.has(item.id) && allowedUrl(provider, item.url)
+            (item) =>
+              !excluded.has(item.id) &&
+              !controlledTabs.has(item.id) &&
+              allowedUrl(provider, item.url)
           ))
       if (tab) {
         await chrome.windows.update(tab.windowId, { focused: true })
@@ -321,19 +470,62 @@ export function attachZhishuWeb(port) {
     const text = typeof params.text === "string" ? params.text : ""
     if (!text.trim() || text.length > 24000)
       throw new Error("问题为空或超过 24000 字")
+    const startNew = params.startNew === true
+    if (
+      startNew &&
+      (typeof params.taskId !== "string" ||
+        !params.taskId ||
+        params.taskId.length > 64)
+    ) {
+      throw new Error("缺少智枢任务编号，请更新桌面端")
+    }
+    const sessionId = startNew ? id : params.sessionId
+    let session = taskSessions.get(sessionId)
+    if (
+      !startNew &&
+      (!session ||
+        session.provider !== provider ||
+        session.tabId !== params.tabId)
+    ) {
+      throw new Error("找不到本任务的网页会话，请从智枢开启新任务")
+    }
+    if (starting.has(id) || pending.has(id) || (startNew && session))
+      throw new Error("任务请求已在处理")
     starting.add(id)
-    const tab = await chrome.tabs.get(params.tabId).catch(() => null)
-    const state =
-      tab && allowedUrl(provider, tab.url) ? await check(provider, tab) : null
+    let state
+    try {
+      if (startNew) {
+        // 每个参与者从自己的新标签页开始，模型相同的官员也分别创建。
+        const tab = await openTaskTab(params.taskId, provider)
+        session = {
+          provider,
+          taskId: params.taskId,
+          tabId: tab.id,
+          windowId: tab.windowId
+        }
+        taskSessions.set(sessionId, session)
+        state = await waitForNewConversation(id, provider, session)
+      } else {
+        const tab = await chrome.tabs.get(session.tabId).catch(() => null)
+        if (tab && tab.windowId !== session.windowId)
+          throw new Error("任务标签页已被移出智枢窗口")
+        if (tab && allowedUrl(provider, tab.url))
+          state = await check(provider, tab)
+      }
+    } catch (error) {
+      if (starting.delete(id)) throw error
+      return
+    }
     if (!starting.delete(id)) return
     if (closed || state?.status !== "ready") throw new Error("网页会话尚未就绪")
-    const binding = bindings.get(tab.id)
+    const binding = bindings.get(session.tabId)
     if (
       !binding ||
       binding.documentId !== state.documentId ||
-      binding.documentId !== params.documentId ||
-      binding.tabId !== params.tabId ||
-      state.pathname !== params.pathname
+      (!startNew &&
+        (binding.documentId !== session.documentId ||
+          state.pathname !== session.pathname ||
+          state.origin !== session.origin))
     )
       throw new Error("网页会话已切换，请刷新连接后重新选择")
     if (
@@ -347,7 +539,7 @@ export function attachZhishuWeb(port) {
       if (entry) stopPage(id, entry)
       finish(id, { error: "等待网页回答超时，请在浏览器核对是否已发送" })
     }, 600000)
-    pending.set(id, { provider, binding, timer })
+    pending.set(id, { provider, binding, timer, session, sessionId })
     try {
       if (provider === "gemini")
         await chrome.tabs.update(binding.tabId, { active: true })
@@ -357,10 +549,18 @@ export function attachZhishuWeb(port) {
         provider,
         workflowId: id,
         requestId: id,
-        payload: { text }
+        payload: {
+          text,
+          pathname: state.pathname,
+          requireEmptyThread: startNew
+        }
       })
       if (!ack?.ok && !ack?.failureAlreadyReported) {
-        finish(id, { error: "网页未确认受理，请在浏览器核对本次消息" })
+        finish(id, {
+          error: ack?.error
+            ? providerError(`[Error: ${ack.error}]`)
+            : "网页未确认受理，请在浏览器核对本次消息"
+        })
       }
     } catch {
       finish(id, { error: "无法确认网页是否受理，请在浏览器核对本次消息" })
