@@ -133,7 +133,7 @@
               council.stage === 'review' && councilReview?.verdict === 'revise'
             "
             type="button"
-            @click="returnDecision"
+            @click="$emit('return-decision')"
           >
             按封驳意见修订
           </button>
