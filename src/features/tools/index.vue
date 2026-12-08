@@ -42,7 +42,8 @@
       class="tools-view-detail-page"
       :class="{
         'tools-view-mcp': activeTool === 'web-mcp',
-        'tools-view-simo': activeTool === 'browser-guide'
+        'tools-view-simo': activeTool === 'browser-guide',
+        'tools-view-zhishu': activeTool === 'zhishu'
       }"
     >
       <header class="tools-view-detail-head">
@@ -1199,6 +1200,17 @@ onMounted(() => {
 @keyframes tools-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+.tools-view-detail-page.tools-view-zhishu {
+  .tools-view-detail-head {
+    margin-bottom: 0;
+    padding-bottom: 0;
+
+    .tools-view-detail-nav {
+      font-size: calc(var(--font-size-base) + 2px);
+    }
   }
 }
 

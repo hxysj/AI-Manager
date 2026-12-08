@@ -1,4 +1,4 @@
-import { attachZhishuWeb } from "./zhishu-web.js"
+import { attachZhishuWeb, workspaceProtocol } from "./zhishu-web.js"
 
 const host = "com.monkeythief.zhishu"
 const pending = new Map()
@@ -49,7 +49,7 @@ function connect() {
 async function reconnect() {
   const { profileKey } = await chrome.storage.local.get("profileKey")
   if (!profileKey || connection) return
-  await request(connect(), "web-ready", { profileKey })
+  await request(connect(), "web-ready", { profileKey, workspaceProtocol })
   await chrome.action.setBadgeText({ text: "ON" })
 }
 
@@ -80,7 +80,7 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
         ticket: message.ticket
       })
       await chrome.storage.local.set({ profileKey })
-      await request(port, "web-ready", { profileKey })
+      await request(port, "web-ready", { profileKey, workspaceProtocol })
       await chrome.action.setBadgeText({ text: "ON" })
       start()
       respond({ connected: true })

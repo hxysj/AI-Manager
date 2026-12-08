@@ -1,0 +1,350 @@
+<template>
+  <section
+    class="hall"
+    :class="{ dense: seats.length >= 7 }"
+    aria-label="议事圆桌"
+  >
+    <svg class="hall-bg-svg" viewBox="0 0 600 420" preserveAspectRatio="none">
+      <defs>
+        <pattern
+          id="floorTile"
+          width="48"
+          height="48"
+          patternUnits="userSpaceOnUse"
+        >
+          <path
+            d="M48 0 H0 V48"
+            fill="none"
+            stroke="rgba(145,112,72,.08)"
+            stroke-width="1"
+          />
+        </pattern>
+      </defs>
+      <rect width="600" height="420" fill="url(#floorTile)" />
+      <circle cx="24" cy="24" r="7" fill="rgba(145,112,72,.14)" />
+      <circle cx="576" cy="24" r="7" fill="rgba(145,112,72,.14)" />
+      <circle cx="24" cy="396" r="7" fill="rgba(145,112,72,.14)" />
+      <circle cx="576" cy="396" r="7" fill="rgba(145,112,72,.14)" />
+    </svg>
+    <div class="hall-floor">
+      <div class="hall-stage">
+        <svg class="stage-ring-svg" viewBox="0 0 100 100" aria-hidden="true">
+          <circle
+            cx="50"
+            cy="50"
+            :r="seats.length >= 7 ? 38.5 : 37.5"
+            fill="none"
+            stroke="rgba(146,112,70,.24)"
+            stroke-width=".55"
+            stroke-dasharray="2.2 2.2"
+          />
+          <circle
+            cx="50"
+            cy="50"
+            r="29"
+            fill="none"
+            stroke="rgba(146,112,70,.14)"
+            stroke-width=".5"
+          />
+        </svg>
+        <div class="table-wrap">
+          <svg viewBox="0 0 240 240" aria-hidden="true">
+            <use :href="`${illustrations}#round-table`" />
+          </svg>
+          <div class="table-scroll-topic" :title="topic">
+            {{ topic || "待下旨立题" }}
+          </div>
+        </div>
+        <button
+          v-for="(seat, index) in seats"
+          :key="seat.id"
+          type="button"
+          class="official"
+          :class="{ selected: activeSeat === seat.id, speaking: seat.speaking }"
+          :style="seatPosition(index)"
+          :title="`${seat.name} · ${seat.model} · ${seat.status}`"
+          :aria-label="`查看 ${seat.name} 职责`"
+          :aria-pressed="activeSeat === seat.id"
+          @click="$emit('select', seat.id)"
+        >
+          <span class="official-portrait"
+            ><CouncilCostume :role="seat.role"
+          /></span>
+          <span class="official-label">
+            <span>{{ seat.name.split("（")[0] }}</span>
+            <small>{{ seat.model }}</small>
+            <span v-if="seat.duties.length > 1" class="official-inherit-badge"
+              >兼{{ seat.duties.length - 1 }}职</span
+            >
+          </span>
+        </button>
+      </div>
+    </div>
+    <p v-if="!seats.length" class="hall-empty">选择官员组织后查看席位</p>
+  </section>
+</template>
+
+<script setup>
+import CouncilCostume from "./CouncilCostume.vue"
+import illustrations from "./council-art.svg"
+
+const props = defineProps({
+  seats: { type: Array, required: true },
+  activeSeat: { type: String, default: "" },
+  topic: { type: String, default: "" }
+})
+
+defineEmits(["select"])
+
+// 从正上方开始在圆周上等距排座。
+function seatPosition(index) {
+  const angle = -Math.PI / 2 + (index * 2 * Math.PI) / props.seats.length
+  const radius = props.seats.length >= 7 ? 38.5 : 37.5
+  return {
+    left: `${50 + radius * Math.cos(angle)}%`,
+    top: `${50 + radius * Math.sin(angle)}%`
+  }
+}
+</script>
+
+<style scoped lang="less">
+.hall {
+  min-height: 250px;
+  flex: 1;
+  border: 1px solid #d7c7ae;
+  border-radius: 13px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    #fbf7ef 0%,
+    #f3eadc 58%,
+    #e6d8c3 100%
+  );
+  box-shadow:
+    inset 0 0 0 5px rgba(255, 255, 255, 0.45),
+    inset 0 0 50px rgba(95, 66, 36, 0.12),
+    var(--shadow-sm);
+}
+.hall-bg-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+.hall-stage {
+  position: relative;
+  width: 360px;
+  height: 360px;
+  z-index: 2;
+  flex-shrink: 0;
+}
+.stage-ring-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+.table-wrap {
+  position: absolute;
+  width: 46%;
+  height: 46%;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  pointer-events: none;
+}
+.table-wrap svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+.table-scroll-topic {
+  position: absolute;
+  left: 50%;
+  top: 49%;
+  transform: translate(-50%, -50%);
+  width: 52%;
+  text-align: center;
+  font-size: 12px;
+  color: #4a3019;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  letter-spacing: 0.02em;
+}
+
+/* Officials arranged on true circle */
+.official {
+  position: absolute;
+  z-index: 5;
+  width: 80px;
+  text-align: center;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  transition:
+    left 0.45s cubic-bezier(0.22, 0.8, 0.28, 1),
+    top 0.45s cubic-bezier(0.22, 0.8, 0.28, 1);
+}
+.hall.dense .official {
+  width: 68px;
+}
+.official-portrait {
+  width: 52px;
+  height: 58px;
+  margin: 0 auto;
+  position: relative;
+  border-radius: 26px 26px 10px 10px;
+  background: radial-gradient(circle at 50% 34%, #fffdf8 0%, #f5ebda 100%);
+  border: 2px solid #d7be94;
+  box-shadow:
+    0 5px 12px rgba(60, 40, 18, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.hall.dense .official-portrait,
+.hall.compact .official-portrait {
+  width: 40px;
+  height: 45px;
+}
+.official-portrait svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.official:hover .official-portrait {
+  transform: translateY(-3px) scale(1.04);
+  border-color: #b98945;
+}
+.official.selected .official-portrait {
+  border-color: var(--blue);
+  box-shadow:
+    0 0 0 3px rgba(57, 120, 216, 0.24),
+    0 6px 14px rgba(34, 64, 120, 0.22);
+  transform: translateY(-2px);
+}
+.official.speaking .official-portrait {
+  border-color: #d99a26;
+  animation: speakPulse 1.4s infinite ease-in-out;
+}
+@keyframes speakPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px rgba(217, 154, 38, 0.28),
+      0 6px 14px rgba(145, 95, 20, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 7px rgba(217, 154, 38, 0.45),
+      0 8px 18px rgba(145, 95, 20, 0.3);
+  }
+}
+.official-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  margin-top: -6px;
+  position: relative;
+  z-index: 2;
+  background: rgba(255, 253, 249, 0.96);
+  border: 1px solid #d9c7aa;
+  border-radius: 7px;
+  padding: 2px 6px;
+  box-shadow: 0 2px 6px rgba(52, 36, 18, 0.12);
+  max-width: 100%;
+}
+.official.selected .official-label {
+  border-color: var(--blue);
+  background: #f3f8ff;
+}
+.official-label > span:first-child {
+  font-size: 12px;
+  color: #332415;
+  white-space: nowrap;
+}
+.official-label small {
+  font-size: 10.5px;
+  color: #7a6852;
+  white-space: nowrap;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.official-inherit-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  margin-top: 1px;
+  background: #fff2d6;
+  color: #9f6212;
+  border: 1px solid #ead19d;
+  white-space: nowrap;
+}
+
+.hall {
+  .hall-floor {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    container-type: size;
+
+    .hall-stage {
+      width: clamp(230px, min(100cqw, 100cqh), 460px);
+      height: auto;
+      aspect-ratio: 1;
+
+      .official {
+        display: grid;
+        justify-items: center;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        font: inherit;
+      }
+    }
+  }
+  .hall-empty {
+    position: absolute;
+    bottom: 14px;
+    margin: 0;
+    color: #7a6852;
+    font-size: 13px;
+  }
+}
+@container (max-height: 328px) or (max-width: 328px) {
+  .hall .hall-floor .hall-stage .official {
+    width: 68px;
+    .official-portrait {
+      width: 40px;
+      height: 45px;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .official,
+  .official-portrait {
+    transition: none;
+    animation: none;
+  }
+}
+</style>

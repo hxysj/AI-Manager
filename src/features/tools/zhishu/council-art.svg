@@ -1,0 +1,509 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="official-chair" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_zhongshu_ling_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#f0c8a8"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_zhongshu_ling_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#7b2429"/>
+        <stop offset="100%" stop-color="#541519"/>
+      </linearGradient>
+      <linearGradient id="p_zhongshu_ling_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_zhongshu_ling_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#e7c98d" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#a87d32" stroke="#e7c98d" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">鹤</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#f0c8a8" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#f0c8a8" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_zhongshu_ling_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#e0a388" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#e0a388" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M39 56 Q50 61 61 56 Q59 71 50 75 Q41 71 39 56 Z" fill="#2c2420" opacity=".92"/>
+      <path d="M43 54 Q50 51 57 54" stroke="#2c2420" stroke-width="2" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M29 26 L10 23 Q8 25 10 27.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 23 Q92 25 90 27.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 14 Q34 10 50 10 Q66 10 67 14 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="15" width="7" height="5" rx="1.5" fill="#e5bc63" opacity=".9"/>
+
+  </symbol>
+<symbol id="official-critic" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_shizhong_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#ecc4a5"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_shizhong_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#245343"/>
+        <stop offset="100%" stop-color="#17382d"/>
+      </linearGradient>
+      <linearGradient id="p_shizhong_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_shizhong_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#d7c69d" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#3a6e59" stroke="#d7c69d" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">獬</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#ecc4a5" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#ecc4a5" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_shizhong_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#d99f84" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#d99f84" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M44 55 Q50 52 56 55" stroke="#2d2623" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+      <path d="M45 60 Q50 71 55 60 Q50 63 45 60 Z" fill="#2d2623"/>
+
+
+      <path d="M29 26 L10 23 Q8 25 10 27.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 23 Q92 25 90 27.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 14 Q34 10 50 10 Q66 10 67 14 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="15" width="7" height="5" rx="1.5" fill="#6c7785" opacity=".9"/>
+
+  </symbol>
+<symbol id="official-planner" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_shangshu_ling_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#efd0b2"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_shangshu_ling_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#253d63"/>
+        <stop offset="100%" stop-color="#182945"/>
+      </linearGradient>
+      <linearGradient id="p_shangshu_ling_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_shangshu_ling_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#d9c08a" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#3a5d8f" stroke="#d9c08a" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">麒</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#efd0b2" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#efd0b2" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_shangshu_ling_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#dba288" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#dba288" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M43 55 Q50 53 57 55" stroke="#352c28" stroke-width="1.7" fill="none" stroke-linecap="round"/>
+      <path d="M44 61 Q50 67 56 61" stroke="#352c28" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M29 26 L10 23 Q8 25 10 27.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 23 Q92 25 90 27.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 14 Q34 10 50 10 Q66 10 67 14 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="15" width="7" height="5" rx="1.5" fill="#cfd8e3" opacity=".9"/>
+
+  </symbol>
+<symbol id="official-engineering" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_gongbu_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#e7be9c"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_gongbu_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#435261"/>
+        <stop offset="100%" stop-color="#2c3742"/>
+      </linearGradient>
+      <linearGradient id="p_gongbu_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_gongbu_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#c7d0d9" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#5c6f82" stroke="#c7d0d9" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">工</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#e7be9c" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#e7be9c" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_gongbu_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#d3997d" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#d3997d" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+    <path d="M44 55 Q50 53 56 55" stroke="#3a322d" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+
+      <path d="M29 26 L10 23 Q8 25 10 27.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 23 Q92 25 90 27.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 14 Q34 10 50 10 Q66 10 67 14 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="15" width="7" height="5" rx="1.5" fill="#6c7785" opacity=".9"/>
+
+  </symbol>
+<symbol id="official-product" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_libu_rites_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#f6d7c1"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_libu_rites_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#873b56"/>
+        <stop offset="100%" stop-color="#5e253a"/>
+      </linearGradient>
+      <linearGradient id="p_libu_rites_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_libu_rites_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#f0d9b5" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#b5637d" stroke="#f0d9b5" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">凤</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#f6d7c1" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#f6d7c1" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_libu_rites_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#e9a99d" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#e9a99d" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.3" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#c95e63" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+
+      <path d="M31 36 Q32 16 50 15 Q68 16 69 36 Q65 26 50 25 Q35 26 31 36 Z" fill="#231f20"/>
+      <ellipse cx="50" cy="14" rx="11" ry="8" fill="#1d191a"/>
+      <path d="M36 15 Q50 9 64 15" stroke="#d8a84e" stroke-width="2.2" fill="none"/>
+      <circle cx="50" cy="11" r="3.2" fill="#d94f5c" stroke="#f3d085" stroke-width="1"/>
+      <line x1="29" y1="18" x2="71" y2="18" stroke="#e2b85c" stroke-width="1.5" stroke-linecap="round"/>
+      <circle cx="29" cy="18" r="2" fill="#f2d388"/><circle cx="71" cy="18" r="2" fill="#f2d388"/>
+
+  </symbol>
+<symbol id="official-resources" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_hubu_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#efc9a7"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_hubu_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#8c5e28"/>
+        <stop offset="100%" stop-color="#613f18"/>
+      </linearGradient>
+      <linearGradient id="p_hubu_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_hubu_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#f0d79c" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#b38239" stroke="#f0d79c" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">户</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#efc9a7" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#efc9a7" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_hubu_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#dc9e82" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#dc9e82" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M43 55 Q50 53 57 55" stroke="#352c28" stroke-width="1.7" fill="none" stroke-linecap="round"/>
+      <path d="M44 61 Q50 67 56 61" stroke="#352c28" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M29 26 L10 23 Q8 25 10 27.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 23 Q92 25 90 27.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 14 Q34 10 50 10 Q66 10 67 14 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="15" width="7" height="5" rx="1.5" fill="#e5bc63" opacity=".9"/>
+
+  </symbol>
+<symbol id="official-risk" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_bingbu_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#e2b492"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_bingbu_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#472b2b"/>
+        <stop offset="100%" stop-color="#2e1919"/>
+      </linearGradient>
+      <linearGradient id="p_bingbu_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_bingbu_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#cfa56b" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#8c3d35" stroke="#cfa56b" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">虎</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#e2b492" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#e2b492" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_bingbu_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#cc8e70" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#cc8e70" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+    <path d="M44 55 Q50 53 56 55" stroke="#3a322d" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+
+      <path d="M29 33 Q30 11 50 10 Q70 11 71 33 Z" fill="url(#p_bingbu_i_metal)" stroke="#2b211a" stroke-width="1.2"/>
+      <path d="M47 4 L53 4 L52 12 L48 12 Z" fill="#c79e52"/>
+      <path d="M50 4 Q55 -1 59 5" stroke="#b93232" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+      <path d="M28 31 Q50 26 72 31 L70 35 Q50 30 30 35 Z" fill="#b88e44"/>
+
+  </symbol>
+<symbol id="official-compliance" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_xingbu_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#ecc7aa"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_xingbu_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#36354d"/>
+        <stop offset="100%" stop-color="#222133"/>
+      </linearGradient>
+      <linearGradient id="p_xingbu_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_xingbu_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#c7c5dc" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#555378" stroke="#c7c5dc" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">法</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#ecc7aa" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#ecc7aa" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_xingbu_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#d69d85" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#d69d85" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+      <path d="M44 55 Q50 52 56 55" stroke="#2d2623" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+      <path d="M45 60 Q50 71 55 60 Q50 63 45 60 Z" fill="#2d2623"/>
+
+
+      <path d="M29 26 L10 21 Q8 23 10 25.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 21 Q92 23 90 25.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 11 Q34 7 50 7 Q66 7 67 11 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="12" width="7" height="5" rx="1.5" fill="#6c7785" opacity=".9"/>
+
+  </symbol>
+<symbol id="official-organization" viewBox="0 0 100 108">
+    <defs>
+      <linearGradient id="p_libu_personnel_i_skin" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#f1cdb0"/>
+        <stop offset="100%" stop-color="#dfb28f"/>
+      </linearGradient>
+      <linearGradient id="p_libu_personnel_i_robe" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#315b6e"/>
+        <stop offset="100%" stop-color="#1f3d4b"/>
+      </linearGradient>
+      <linearGradient id="p_libu_personnel_i_metal" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#7c8796"/>
+        <stop offset="50%" stop-color="#454e59"/>
+        <stop offset="100%" stop-color="#272d36"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 108 Q12 75 34 68 L41 64 L59 64 L66 68 Q88 75 90 108 Z" fill="url(#p_libu_personnel_i_robe)"/>
+    <path d="M35 68 L50 86 L65 68" fill="none" stroke="#dce6ec" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M38 66 L50 80 L62 66" fill="#f7f2e8" opacity=".9"/>
+    <rect x="41" y="84" width="18" height="16" rx="2.5" fill="#4b8096" stroke="#dce6ec" stroke-width="1.3"/>
+    <text x="50" y="95.5" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff7e2" font-family="serif">吏</text>
+    <rect x="43" y="57" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="32.5" cy="46" rx="3.2" ry="5.5" fill="#f1cdb0" stroke="#cfa07f" stroke-width=".7"/>
+    <ellipse cx="67.5" cy="46" rx="3.2" ry="5.5" fill="#f1cdb0" stroke="#cfa07f" stroke-width=".7"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#p_libu_personnel_i_skin)" stroke="#cfa07e" stroke-width=".8"/>
+    <ellipse cx="39" cy="49" rx="4.2" ry="2.4" fill="#dda389" opacity=".32"/>
+    <ellipse cx="61" cy="49" rx="4.2" ry="2.4" fill="#dda389" opacity=".32"/>
+    <path d="M33 34 L35 45 L33 44 Z M67 34 L65 45 L67 44 Z" fill="#231f20"/>
+    <path d="M37 40 Q41.5 37.5 46 39.5" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <path d="M54 39.5 Q58.5 37.5 63 40" stroke="#2c2421" stroke-width="1.9" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="42.2" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="42.7" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M39 43.2 Q42 41.4 45 43.3" stroke="#31241e" stroke-width="1" fill="none"/>
+
+    <ellipse cx="58" cy="44" rx="2.7" ry="1.8" fill="#ffffff"/>
+    <circle cx="57.8" cy="44" r="1.45" fill="#241c18"/>
+    <circle cx="58.3" cy="43.5" r=".45" fill="#ffffff"/>
+    <path d="M55 43.3 Q58 41.4 61 43.2" stroke="#31241e" stroke-width="1" fill="none"/>
+    <path d="M50 44 L49 50.5 Q50 51.8 51.6 50.5" stroke="#bf8e6f" stroke-width="1.1" fill="none" stroke-linecap="round"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27262" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+
+
+
+      <path d="M29 26 L10 23 Q8 25 10 27.5 L29 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M71 26 L90 23 Q92 25 90 27.5 L71 29 Z" fill="#232833" stroke="#141820" stroke-width=".8"/>
+      <path d="M31 32 L33 14 Q34 10 50 10 Q66 10 67 14 L69 32 Z" fill="#262c38" stroke="#141820" stroke-width="1"/>
+      <path d="M31 30 Q50 26 69 30 L69 34 Q50 30 31 34 Z" fill="#1c212b"/>
+      <rect x="46.5" y="15" width="7" height="5" rx="1.5" fill="#cfd8e3" opacity=".9"/>
+
+  </symbol>
+<symbol id="round-table" viewBox="0 0 240 240">
+    <defs>
+      <radialGradient id="rt_surface" cx="42%" cy="35%" r="65%">
+        <stop offset="0%" stop-color="#7c4f31"/>
+        <stop offset="52%" stop-color="#5c361f"/>
+        <stop offset="100%" stop-color="#3c2112"/>
+      </radialGradient>
+      <linearGradient id="rt_rim" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#9e6d47"/>
+        <stop offset="50%" stop-color="#5a341d"/>
+        <stop offset="100%" stop-color="#2c170b"/>
+      </linearGradient>
+      <linearGradient id="scroll_bg" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#fbf3df"/>
+        <stop offset="100%" stop-color="#efe0be"/>
+      </linearGradient>
+    </defs>
+    <circle cx="120" cy="128" r="108" fill="rgba(45,26,12,.22)"/>
+    <circle cx="120" cy="124" r="108" fill="#3a2011"/>
+    <circle cx="120" cy="118" r="107" fill="url(#rt_surface)" stroke="url(#rt_rim)" stroke-width="6"/>
+    <circle cx="120" cy="118" r="97" fill="none" stroke="#cfa463" stroke-width="1.2" opacity=".65"/>
+    <circle cx="120" cy="118" r="92" fill="none" stroke="#cfa463" stroke-width=".7" stroke-dasharray="4 4" opacity=".45"/>
+    <rect x="61" y="92" width="118" height="50" rx="3" fill="url(#scroll_bg)" stroke="#bfa06c" stroke-width="1.2"/>
+    <rect x="55" y="88" width="8" height="58" rx="3" fill="#c79b52" stroke="#7d5824" stroke-width="1"/>
+    <rect x="177" y="88" width="8" height="58" rx="3" fill="#c79b52" stroke="#7d5824" stroke-width="1"/>
+    <rect x="33" y="106" width="18" height="18" rx="3" fill="#9c2f2f" stroke="#d8ad66" stroke-width="1"/>
+    <text x="42" y="119" text-anchor="middle" font-size="9" fill="#f9e6c1" font-family="serif">玺</text>
+    <circle cx="198" cy="115" r="10.5" fill="#e9f2ec" stroke="#85a694" stroke-width="1.5"/>
+    <circle cx="198" cy="115" r="6.5" fill="#b7d4be"/>
+    <rect x="92" y="156" width="22" height="13" rx="3" fill="#2e3540" stroke="#535d6b" stroke-width="1"/>
+    <line x1="120" y1="164" x2="152" y2="158" stroke="#d8b57c" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="120" cy="164" r="2" fill="#222"/>
+  </symbol>
+</svg>

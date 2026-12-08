@@ -4,14 +4,17 @@ import {
   CHATGPT_ACCOUNT_SELECTORS,
   CHATGPT_INPUT_SELECTORS,
   CHATGPT_LOGGED_OUT_SELECTORS,
+  CHATGPT_RESPONSE_SELECTORS,
+  CHATGPT_SEND_SELECTORS,
   CHATGPT_STOP_SELECTORS,
   CHATGPT_USER_MESSAGE_SELECTORS,
-  CHATGPT_RESPONSE_SELECTORS,
-  isChatGptSendControl,
-  isChatGptAssistantResponseTurn,
+  chatGptComposerScope,
   chatGptResponseContentRoot,
+  isChatGptResponseCandidate,
+  isChatGptResponseComplete,
+  isChatGptSendControl,
   isChatGptStopControl,
-  isIncompleteChatGptAssistantTurn,
+  isChatGptVisibleMessage,
   isUsableChatGptComposerInput
 } from "./chatgptDom"
 
@@ -58,9 +61,11 @@ createContentScript({
     const expected = text.replace(/\r\n?/g, "\n")
     const actual = readStructuredComposerText(input).replace(/\r\n?/g, "\n")
     // Chrome 会用不换行空格保留富文本中的缩进，只在对应普通空格时视为一致。
-    return actual.replace(/\u00a0/g, (space, index) =>
-      expected[index] === " " ? " " : space
-    ) === expected
+    return (
+      actual.replace(/\u00a0/g, (space, index) =>
+        expected[index] === " " ? " " : space
+      ) === expected
+    )
   },
   sendConfirmation: "single-activation",
 
@@ -69,24 +74,33 @@ createContentScript({
   requireVisibleInput: true,
   inputFilter: isUsableChatGptComposerInput,
 
-  sendButtonSelectors: [
-    '[data-testid="send-button"]',
-    "#composer-submit-button",
-    'button[data-testid*="composer-send"]',
-    'button[aria-label="Send prompt"]',
-    'button[aria-label="Send"]'
-  ],
+  sendButtonSelectors: CHATGPT_SEND_SELECTORS,
   sendButtonFilter: isChatGptSendControl,
+  sendButtonScope: chatGptComposerScope,
   userMessageSelectors: CHATGPT_USER_MESSAGE_SELECTORS,
-  requireSameComposerForClearConfirmation: true,
+  userMessageFilter: isChatGptVisibleMessage,
+  userMessageKey: (message) =>
+    message.closest("[data-turn-key]")?.getAttribute("data-turn-key") ||
+    message
+      .closest("[data-chatgpt-search-unit-key]")
+      ?.getAttribute("data-chatgpt-search-unit-key") ||
+    null,
+  userMessageText: (message) => {
+    const bubble = message.matches("[data-user-message-bubble]")
+      ? message
+      : (message.querySelector("[data-user-message-bubble]") ?? message)
+    return (bubble as HTMLElement).innerText || bubble.textContent || ""
+  },
+  // 先确认本次提交的用户轮次，再从该轮次之后收集回复。
+  requireMatchingUserMessageForGenerationSignals: true,
+  anchorSemanticResponsesAfterMatchingUserMessage: true,
 
   // Response container — ChatGPT uses multiple assistant messages
   // (thinking messages + final response all share the same structure)
   responseSelectors: CHATGPT_RESPONSE_SELECTORS,
-  responseFilter: (candidate) =>
-    !candidate.matches('[data-testid^="conversation-turn-"]') ||
-    isChatGptAssistantResponseTurn(candidate),
+  responseFilter: isChatGptResponseCandidate,
   responseContentRoot: chatGptResponseContentRoot,
+  prepareResponse: isChatGptResponseComplete,
   // ChatGPT can remount the latest assistant turn while it transitions from
   // streaming to complete. Compare semantic turn growth/text rather than DOM
   // element identity so a visible remounted response is still collected.
@@ -98,26 +112,8 @@ createContentScript({
   loginDetector: chatGptLoginStatus,
   loggedOutDetector: () => chatGptLoginStatus() === false,
 
-  // Detect if ChatGPT is still generating/thinking/searching
-  // Key insight: when ChatGPT is still working, a "stop" button is visible
-  isThinking: () => {
-    // Check for stop/cancel button — if it exists, ChatGPT is still working
-    if (hasVisibleElement(CHATGPT_STOP_SELECTORS, isChatGptStopControl))
-      return true
-    // The stop button is only mounted while tokens are actively arriving: it is removed before
-    // the last render commits, and it can vanish entirely between the phases of a multi-step
-    // answer (search, reasoning). On its own it lets a pause longer than doneDelay read as
-    // "finished". A turn only grows a copy button once its message is complete (no hover
-    // needed), so use that to cover the gaps the stop button leaves.
-    // Note: this pins us to ChatGPT's copy-turn-action-button testid. If it is renamed we wait
-    // until the background 600s timeout and surface an error — loud beats silently shipping
-    // half an answer into the next provider's prompt.
-    const turns = document.querySelectorAll(
-      '[data-testid^="conversation-turn-"]'
-    )
-    const lastTurn = turns[turns.length - 1]
-    return Boolean(lastTurn && isIncompleteChatGptAssistantTurn(lastTurn))
-  },
+  isThinking: () =>
+    hasVisibleElement(CHATGPT_STOP_SELECTORS, isChatGptStopControl),
 
   // ChatGPT needs longer done delay because of multi-step thinking
   doneDelay: 3000,

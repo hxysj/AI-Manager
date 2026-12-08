@@ -43,8 +43,11 @@ export interface ContentScriptConfig {
   inputFilter?: (element: Element) => boolean
   sendButtonSelectors: string[]
   sendButtonFilter?: (element: Element) => boolean
+  sendButtonScope?: (input: Element) => Element | null
   userMessageSelectors?: string[]
   userMessageTracking?: "element-identity" | "semantic-count"
+  userMessageFilter?: (element: Element) => boolean
+  userMessageKey?: (element: Element) => string | null
   userMessageText?: (element: Element) => string
   sendConfirmation?: "heuristic" | "matching-user-message" | "single-activation"
   readInputText?: (element: Element) => string
@@ -174,7 +177,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     count: 0,
     latestText: ""
   }
-  let userMessageBaselineEls = new Set<Element>()
+  let userMessageBaseline = new Set<Element | string>()
   let matchingUserMessageBaselineCount = 0
   let sawMatchingUserMessage = false
   let matchingUserMessageElement: Element | undefined
@@ -237,7 +240,12 @@ export function createContentScript(config: ContentScriptConfig): void {
       cleanup()
       return
     }
-    chrome.runtime.sendMessage(message).catch(() => {})
+    // 站内切换地址后，浏览器消息来源的 URL 可能仍是旧地址。
+    const outgoing =
+      message.action === "RESPONSE_CHUNK" || message.action === "RESPONSE_DONE"
+        ? { ...message, pageUrl: location.href }
+        : message
+    chrome.runtime.sendMessage(outgoing).catch(() => {})
   }
 
   function reportRequestState(
@@ -369,11 +377,7 @@ export function createContentScript(config: ContentScriptConfig): void {
       querySemanticResponses(),
       extractResponseText
     )
-    userMessageBaselineEls = new Set(queryUserMessages())
-    matchingUserMessageBaselineCount = matchingPromptCount(
-      Array.from(userMessageBaselineEls, userMessageText),
-      text
-    )
+    captureUserMessageBaseline(text)
     sawMatchingUserMessage = false
     // This SEND is now the active request. Recovery always consumes a settled failure's
     // tombstone before starting Retry, and no older cleanup may target this newer request.
@@ -670,7 +674,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     if (!input)
       return { ok: false, path: "enter-key", detail: "input disappeared" }
     lastActivatedInput = input
-    const sendButton = await retryLookup(
+    let sendButton = await retryLookup(
       () => querySendButton(input),
       SEND_BUTTON_TIMEOUT_MS,
       () => isActiveRequest(requestId, generation)
@@ -689,6 +693,9 @@ export function createContentScript(config: ContentScriptConfig): void {
           errorKey: "error.send_unconfirmed"
         }
       }
+      // 查找期间页面可能重挂载按钮，点击前重新确认它仍是当前输入区的唯一候选。
+      if (sendButton && config.sendButtonScope)
+        sendButton = querySendButton(input)
       if (!sendButton)
         return {
           ok: false,
@@ -715,11 +722,7 @@ export function createContentScript(config: ContentScriptConfig): void {
           querySemanticResponses(),
           extractResponseText
         )
-        userMessageBaselineEls = new Set(queryUserMessages())
-        matchingUserMessageBaselineCount = matchingPromptCount(
-          Array.from(userMessageBaselineEls, userMessageText),
-          text
-        )
+        captureUserMessageBaseline(text)
         sawMatchingUserMessage = false
         matchingUserMessageElement = undefined
         responseWaitStartedAt = Date.now()
@@ -775,6 +778,19 @@ export function createContentScript(config: ContentScriptConfig): void {
   }
 
   function querySendButton(input: Element): Element | null {
+    if (config.sendButtonScope) {
+      const scope = config.sendButtonScope(input)
+      // 严格模式只接受当前输入区内唯一可用的发送控件。
+      const candidates = Array.from(
+        scope?.querySelectorAll(config.sendButtonSelectors.join(", ")) ?? []
+      ).filter(
+        (element) =>
+          isVisible(element) &&
+          !isDisabled(element) &&
+          (config.sendButtonFilter?.(element) ?? true)
+      )
+      return candidates.length === 1 ? candidates[0] : null
+    }
     const container = input.closest?.(
       'form, fieldset, [data-testid*="composer"], [class*="composer"], [class*="input-area"]'
     )
@@ -799,9 +815,23 @@ export function createContentScript(config: ContentScriptConfig): void {
     const selectors = config.userMessageSelectors ?? []
     return selectors.length
       ? distinctSemanticResponseTurns(
-          Array.from(document.querySelectorAll(selectors.join(", ")))
+          Array.from(document.querySelectorAll(selectors.join(", "))).filter(
+            config.userMessageFilter ?? (() => true)
+          )
         )
       : []
+  }
+
+  function captureUserMessageBaseline(text: string): void {
+    const messages = queryUserMessages()
+    // 有稳定轮次键的消息在节点重挂载后仍属于发送前的历史。
+    userMessageBaseline = new Set(
+      messages.map((element) => config.userMessageKey?.(element) ?? element)
+    )
+    matchingUserMessageBaselineCount = matchingPromptCount(
+      messages.map(userMessageText),
+      text
+    )
   }
 
   function userMessageText(element: Element): string {
@@ -811,10 +841,21 @@ export function createContentScript(config: ContentScriptConfig): void {
 
   function hasNewMatchingUserMessage(): boolean {
     if (sawMatchingUserMessage) {
+      const anchor = matchingUserMessageElement
       if (
         !anchorSemanticResponsesAfterMatchingUserMessage ||
-        matchingUserMessageElement?.isConnected
+        (anchor?.isConnected && (config.userMessageFilter?.(anchor) ?? true))
       ) {
+        return true
+      }
+      const key = anchor && config.userMessageKey?.(anchor)
+      if (key) {
+        // 只恢复已确认的轮次，避免同文案的后续消息挪动回复锚点。
+        const current = queryUserMessages().find(
+          (element) => config.userMessageKey?.(element) === key
+        )
+        if (!current) return false
+        matchingUserMessageElement = current
         return true
       }
       // React may remount the confirmed user bubble. Reacquire the actual live element so
@@ -837,7 +878,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     }
     matchingUserMessageElement = messages.find(
       (element) =>
-        !userMessageBaselineEls.has(element) &&
+        !userMessageBaseline.has(config.userMessageKey?.(element) ?? element) &&
         contentMatchesPrompt(userMessageText(element), activePromptText)
     )
     sawMatchingUserMessage = Boolean(matchingUserMessageElement)
@@ -1300,7 +1341,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     clearCancelledRequestCleanup()
     responseBaselineEls.clear()
     semanticResponseBaseline = { count: 0, latestText: "" }
-    userMessageBaselineEls.clear()
+    userMessageBaseline.clear()
     matchingUserMessageBaselineCount = 0
     sawMatchingUserMessage = false
     matchingUserMessageElement = undefined

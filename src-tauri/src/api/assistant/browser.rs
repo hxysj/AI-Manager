@@ -21,6 +21,8 @@ const HOST: &str = "com.monkeythief.browser_guide";
 const ORIGIN: &str = "chrome-extension://bdgeggdaaddepidehgjdnpibdlnaghhe/";
 const ZHISHU_HOST: &str = "com.monkeythief.zhishu";
 const ZHISHU_ORIGIN: &str = "chrome-extension://cbeagljnmjmokooifoaaefpdhhiaclkh/";
+const ZHISHU_WORKSPACE_PROTOCOL: u64 = 2;
+const ZHISHU_EXTENSION_UPDATE: &str = "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.2.0。";
 const FRAME_LIMIT: usize = 256 * 1024;
 const RESEARCH_SKILL: &str = include_str!("../../../../assets/browser-skills/web-research/SKILL.md");
 const AUTOMATION_SKILL: &str = include_str!("../../../../assets/browser-skills/browser-automation/SKILL.md");
@@ -106,7 +108,8 @@ pub struct BrowserGuide {
     active: Mutex<HashMap<String, Run>>,
     connections: AtomicUsize,
     connected_profiles: Mutex<HashMap<Uuid, String>>,
-    web_clients: Mutex<HashMap<Uuid, Connection>>,
+    web_clients: Mutex<HashMap<Uuid, (Connection, u64)>>,
+    web_window_open: Mutex<()>,
     #[cfg(windows)]
     profiles: Mutex<profiles::Pairing>,
 }
@@ -123,6 +126,7 @@ impl Default for BrowserGuide {
             connections: AtomicUsize::new(0),
             connected_profiles: Mutex::new(HashMap::new()),
             web_clients: Mutex::new(HashMap::new()),
+            web_window_open: Mutex::new(()),
             #[cfg(windows)]
             profiles: Mutex::new(profiles::Pairing::default()),
         }
@@ -368,7 +372,8 @@ impl BrowserGuide {
             let profile = profiles::profile_by_key(&PathBuf::from(&context.paths.storage_dir), key, self.target)?
                 .ok_or_else(|| error("请在 AI-Manager 配对当前 Chrome 配置"))?;
             self.connected_profiles.lock().await.insert(client.id, profile);
-            self.web_clients.lock().await.insert(client.id, client.clone());
+            let protocol = params["workspaceProtocol"].as_u64().unwrap_or_default();
+            self.web_clients.lock().await.insert(client.id, (client.clone(), protocol));
             return Ok(json!({}));
         }
         #[cfg(windows)]
@@ -535,13 +540,46 @@ impl BrowserGuide {
     async fn web_command(&self, action: &str, payload: Option<&Value>) -> Result<Value, ManagerError> {
         let params = payload.ok_or_else(|| error("缺少 Chrome 配置信息"))?;
         let profile = params["profile"].as_str().ok_or_else(|| error("请选择 Chrome 配置"))?;
-        let client = {
+        let opens_workspace = action == "web-open" && params["sessionId"].is_null();
+        let _opening = if opens_workspace {
+            Some(self.web_window_open.lock().await)
+        } else {
+            None
+        };
+        let (client, other_profiles) = {
             let profiles = self.connected_profiles.lock().await;
             let clients = self.web_clients.lock().await;
-            clients.iter().find(|(id, client)| {
-                profiles.get(id).is_some_and(|value| value == profile) && !client.closed.is_cancelled()
-            }).map(|(_, client)| client.clone())
-        }.ok_or_else(|| error("智枢未连接这个 Chrome 配置，请启用智枢扩展并配对"))?;
+            let (current, protocol) = clients.iter()
+                .filter(|(id, (client, _))| {
+                    profiles.get(id).is_some_and(|value| value == profile) && !client.closed.is_cancelled()
+                })
+                .max_by_key(|(_, (_, protocol))| *protocol)
+                .map(|(_, client)| client.clone()).ok_or_else(|| {
+                error("智枢未连接这个 Chrome 配置，请启用智枢扩展并配对")
+            })?;
+            if protocol != ZHISHU_WORKSPACE_PROTOCOL {
+                return Err(error(ZHISHU_EXTENSION_UPDATE));
+            }
+            let mut others = HashMap::new();
+            if opens_workspace {
+                for (id, (client, protocol)) in clients.iter() {
+                    if let Some(name) = profiles.get(id).filter(|name| name.as_str() != profile) {
+                        if !client.closed.is_cancelled() {
+                            others.entry(name.clone()).or_insert_with(|| (client.clone(), *protocol));
+                        }
+                    }
+                }
+            }
+            (current, others)
+        };
+        for (name, (other, protocol)) in other_profiles {
+            if protocol != ZHISHU_WORKSPACE_PROTOCOL {
+                return Err(error(&format!("Chrome 配置「{name}」正在运行旧版智枢扩展，请重新加载扩展以检查工作窗口。")));
+            }
+            if Self::request_web(&other, "web-window", &Value::Null, Uuid::new_v4().to_string()).await? == json!(true) {
+                return Err(error(&format!("智枢工作窗口已在 Chrome 配置「{name}」中打开，请切回该配置或关闭那个窗口后再打开。")));
+            }
+        }
         let id = if action == "web-send" {
             let id = params["requestId"].as_str().filter(|id| Uuid::parse_str(id).is_ok())
                 .ok_or_else(|| error("无效的网页请求编号"))?;
@@ -552,6 +590,10 @@ impl BrowserGuide {
         } else {
             Uuid::new_v4().to_string()
         };
+        Self::request_web(&client, action, params, id).await
+    }
+
+    async fn request_web(client: &Connection, action: &str, params: &Value, id: String) -> Result<Value, ManagerError> {
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = client.pending.lock().await;

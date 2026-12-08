@@ -1,3 +1,5 @@
+import { isUsableControl, isVisible } from "./webChatDom"
+
 interface ClosestCapableElement {
   id: string
   closest(selectors: string): unknown
@@ -39,7 +41,16 @@ export const CHATGPT_LOGGED_OUT_SELECTORS = [
 export const CHATGPT_ACCOUNT_SELECTORS = [
   'button[data-testid="accounts-profile-button"]',
   'button[aria-label="Open profile menu"]',
-  'button[aria-label="打开个人资料菜单"][aria-haspopup="menu"]'
+  'button[aria-label="打开个人资料菜单"]'
+]
+
+export const CHATGPT_SEND_SELECTORS = [
+  '[data-testid="send-button"]',
+  "#composer-submit-button",
+  'button[data-testid*="composer-send"]',
+  'button[aria-label="Send prompt"]',
+  'button[aria-label="Send"]',
+  'button[type="submit"][aria-label="发送"]'
 ]
 
 export const CHATGPT_STOP_SELECTORS = [
@@ -47,13 +58,18 @@ export const CHATGPT_STOP_SELECTORS = [
   '[data-testid="composer-stop-button"]',
   'button[aria-label="Stop generating"]',
   'button[aria-label="Stop streaming"]',
-  'button[aria-label="Stop"]'
+  'button[aria-label="Stop"]',
+  'button[aria-label="停止"]',
+  '[role="button"][aria-label="停止"]'
 ]
 
 export const CHATGPT_USER_MESSAGE_SELECTORS = [
   '[data-message-author-role="user"]',
-  "[data-user-message-bubble] [data-search-result-target]"
+  "[data-user-message-bubble]"
 ]
+
+const CURRENT_RESPONSE_BODY =
+  "[data-chatgpt-assistant-response][data-final-response] > [data-response-body]"
 
 export const CHATGPT_RESPONSE_SELECTORS = [
   '[data-message-author-role="assistant"]',
@@ -64,14 +80,17 @@ export const CHATGPT_RESPONSE_SELECTORS = [
   '[data-testid^="conversation-turn-"]',
   // Observed in the current signed-in web layout, which has no legacy
   // message-role or conversation-turn test IDs.
-  '[data-markdown-text-style="assistant-message"]'
+  '[data-markdown-text-style="assistant-message"]',
+  CURRENT_RESPONSE_BODY
 ]
 
 const EXPLICIT_COMPOSER_SELECTOR =
   '[data-testid*="composer"], form[data-type="unified-composer"], form[data-chatgpt-composer]'
+const CONVERSATION_TURN_SELECTOR =
+  '[data-turn-key], [data-chatgpt-search-unit-key], [data-message-author-role], [data-testid^="conversation-turn-"]'
 const NON_COMPOSER_SELECTOR = [
-  "[data-message-author-role]",
-  '[data-testid^="conversation-turn-"]',
+  CONVERSATION_TURN_SELECTOR,
+  "[data-user-message-bubble]",
   "article",
   "dialog",
   '[role="dialog"]',
@@ -134,50 +153,74 @@ function isUnmarkedChatGptComposer(element: ClosestCapableElement): boolean {
 export function isChatGptComposerInput(
   element: ClosestCapableElement
 ): boolean {
+  if (element.closest(NON_COMPOSER_SELECTOR)) return false
   if (element.id === "prompt-textarea" || isWithinChatGptComposer(element))
     return true
   // 中文对话页的主输入框可以通过编辑器标签识别。
   return Boolean(
     element.matches?.(
       'div.ProseMirror[contenteditable="true"][role="textbox"][aria-label="询问 ChatGPT"]'
-    ) && !element.closest(NON_COMPOSER_SELECTOR)
+    )
   )
 }
 
-export function isUsableChatGptComposerInput(
-  element: ChatGptComposerElement
-): boolean {
+export function isUsableChatGptComposerInput(element: Element): boolean {
+  const input = element as Element & ChatGptComposerElement
   const editable =
-    element.isContentEditable ||
-    element.tagName === "TEXTAREA" ||
-    element.tagName === "INPUT"
+    input.isContentEditable ||
+    input.tagName === "TEXTAREA" ||
+    input.tagName === "INPUT"
+  // 前台模态窗口会阻断其外部的编辑器，即使其 contenteditable 属性仍在。
+  const modal = element.ownerDocument.querySelector(
+    'dialog:modal, [role="dialog"][aria-modal="true"]'
+  )
   return (
-    isChatGptComposerInput(element) &&
+    isChatGptComposerInput(input) &&
+    isVisible(element) &&
+    !(modal && isVisible(modal) && !modal.contains(element)) &&
     editable &&
-    !element.disabled &&
-    !element.readOnly &&
+    !input.disabled &&
+    !input.readOnly &&
     !element.closest(
       '[inert], [disabled], [readonly], [data-disabled="true"], [aria-disabled="true"], [aria-readonly="true"], [aria-hidden="true"]'
     )
   )
 }
 
-export function isChatGptSendControl(element: ClosestCapableElement): boolean {
-  const testId = element.getAttribute("data-testid")
+export function chatGptComposerScope(element: Element): Element | null {
+  return element.closest("form") ?? element.closest(EXPLICIT_COMPOSER_SELECTOR)
+}
+
+export function isChatGptSendControl(element: Element): boolean {
   return (
-    element.id === "composer-submit-button" ||
-    testId === "send-button" ||
-    Boolean(testId?.includes("composer-send")) ||
-    isWithinChatGptComposer(element)
+    isUsableControl(element) &&
+    !element.matches(CHATGPT_STOP_SELECTORS.join(", "))
   )
 }
 
-export function isChatGptStopControl(element: ClosestCapableElement): boolean {
-  const testId = element.getAttribute("data-testid")
+export function isChatGptStopControl(element: Element): boolean {
+  const scope = chatGptComposerScope(element)
+  if (
+    !scope ||
+    !isUsableControl(element) ||
+    element.closest(NON_COMPOSER_SELECTOR)
+  )
+    return false
   return (
-    testId === "stop-button" ||
-    testId === "composer-stop-button" ||
-    isWithinChatGptComposer(element)
+    scope.matches(EXPLICIT_COMPOSER_SELECTOR) ||
+    Array.from(scope.querySelectorAll(CHATGPT_INPUT_SELECTORS.join(", "))).some(
+      (candidate) =>
+        isChatGptComposerInput(candidate) &&
+        chatGptComposerScope(candidate) === scope
+    )
+  )
+}
+
+export function isChatGptVisibleMessage(element: Element): boolean {
+  // 保留滚出视口的历史轮次，过滤页面中隐藏的会话副本。
+  return (
+    isVisible(element) &&
+    (element.checkVisibility?.({ checkOpacity: true }) ?? true)
   )
 }
 
@@ -202,6 +245,8 @@ export function isChatGptAssistantResponseTurn(
 }
 
 export function chatGptResponseContentRoot(response: Element): Element {
+  const body = response.querySelector(CURRENT_RESPONSE_BODY)
+  if (body) return body
   if (response.matches('[data-testid^="conversation-turn-"]')) {
     // Do not serialize the surrounding turn's status/actions as answer text.
     return (
@@ -213,11 +258,42 @@ export function chatGptResponseContentRoot(response: Element): Element {
   return response
 }
 
-export function isIncompleteChatGptAssistantTurn(
-  turn: ChatGptTurnElement
-): boolean {
-  const assistant = isChatGptAssistantResponseTurn(turn)
+export function isChatGptResponseCandidate(response: Element): boolean {
+  if (!isChatGptVisibleMessage(response)) return false
+  // 同一轮次同时挂载多个面板时，优先采用明确标为最终回答的正文。
+  const body = response
+    .closest("[data-turn-key]")
+    ?.querySelector(CURRENT_RESPONSE_BODY)
+  if (body && !response.contains(body) && !body.contains(response)) return false
   return (
-    assistant && !turn.querySelector('[data-testid="copy-turn-action-button"]')
+    !response.matches('[data-testid^="conversation-turn-"]') ||
+    isChatGptAssistantResponseTurn(response) ||
+    Boolean(body)
+  )
+}
+
+export function isChatGptResponseComplete(response: Element): boolean {
+  const modernTurn = response.closest("[data-turn-key]")
+  if (modernTurn) {
+    // 完成态可以在轮次内，也可以在只包住本轮的外层。复制控件位于正文外。
+    const state = response.closest("[data-talvt-turn-state]")
+    if (
+      state &&
+      (modernTurn.contains(state) ||
+        (state.contains(modernTurn) &&
+          state.querySelectorAll("[data-turn-key]").length === 1))
+    ) {
+      return state.getAttribute("data-talvt-turn-state") === "complete"
+    }
+    return Boolean(
+      modernTurn.querySelector(
+        '.turn-action-controls button[aria-label="复制"], .turn-action-controls button[aria-label="Copy"], [data-testid="copy-turn-action-button"]'
+      )
+    )
+  }
+  const legacyTurn = response.closest('[data-testid^="conversation-turn-"]')
+  return (
+    !legacyTurn ||
+    Boolean(legacyTurn.querySelector('[data-testid="copy-turn-action-button"]'))
   )
 }

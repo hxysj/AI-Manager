@@ -55,6 +55,8 @@ const tabs = [tab, secondTab, otherProvider, deepseek, doubao, unrelatedDoubao]
 for (const personalTab of tabs) personalTab.windowId = 1
 const unownedTabs = new Set(tabs.map((item) => item.id))
 const sessionStorage = {}
+const localStorage = {}
+const workspaceUrl = "chrome-extension://zhishu/workspace.html"
 const loginStates = new Map()
 const sent = []
 const created = []
@@ -80,6 +82,17 @@ function navigateTab(tabId, url) {
 }
 
 function createTab({ url, active, windowId }) {
+  if (url === workspaceUrl) {
+    const marker = {
+      id: 100 + windowId,
+      url,
+      active,
+      status: "complete",
+      windowId
+    }
+    tabs.push(marker)
+    return marker
+  }
   const opened = {
     id: 20 + created.length,
     url: redirectNext || url,
@@ -94,8 +107,12 @@ function createTab({ url, active, windowId }) {
 }
 
 globalThis.chrome = {
-  runtime: { onMessage: runtimeMessages },
+  runtime: { onMessage: runtimeMessages, getURL: () => workspaceUrl },
   storage: {
+    local: {
+      get: async (key) => ({ [key]: structuredClone(localStorage[key]) }),
+      set: async (items) => Object.assign(localStorage, structuredClone(items))
+    },
     session: {
       get: async (key) => ({ [key]: structuredClone(sessionStorage[key]) }),
       set: async (items) =>
@@ -118,7 +135,11 @@ globalThis.chrome = {
   },
   tabs: {
     ...tabEvents,
-    query: async ({ windowId }) => {
+    query: async ({ windowId, url }) => {
+      if (url === workspaceUrl)
+        return tabs.filter(
+          (item) => item.url === url && !closedWindows.has(item.windowId)
+        )
       assert.ok(Number.isInteger(windowId), "不得扫描整个 Chrome 配置")
       return tabs.filter((item) => item.windowId === windowId)
     },
@@ -178,7 +199,8 @@ globalThis.chrome = {
 }
 
 const output = []
-const bridge = attachZhishuWeb({ postMessage: (value) => output.push(value) })
+const port = { postMessage: (value) => output.push(value) }
+let bridge = attachZhishuWeb(port)
 const settled = async (predicate) => {
   for (let index = 0; index < 80 && !predicate(); index += 1) {
     await new Promise((resolve) => setTimeout(resolve, 2))
@@ -230,7 +252,7 @@ try {
   assert.equal(windows.length, 0)
   ask("without-connection", { startNew: true })
   await settled(() => resultFor("without-connection"))
-  assert.match(resultFor("without-connection").error, /网页 AI 连接状态/)
+  assert.match(resultFor("without-connection").error, /通政司/)
   assert.equal(windows.length, 0)
   open("open-chatgpt", "chatgpt")
   open("open-deepseek", "deepseek")
@@ -245,6 +267,11 @@ try {
   assert.notEqual(connectionWindow, tab.windowId)
   assert.equal(resultFor("open-chatgpt").data.tabId, connectionChat.id)
   assert.equal(resultFor("open-deepseek").data.tabId, connectionDeepseek.id)
+  bridge.close()
+  bridge = attachZhishuWeb(port)
+  bridge.handle({ id: "recorded-window", method: "web-window" })
+  await settled(() => resultFor("recorded-window"))
+  assert.equal(resultFor("recorded-window").data, true)
 
   open("reuse", "chatgpt")
   await settled(() => resultFor("reuse"))
@@ -302,10 +329,30 @@ try {
   })
   await settled(() => resultFor("availability"))
   assert.deepEqual(resultFor("availability").data, [
-    { memberId: "chatgpt", provider: "chatgpt", status: "ready" },
-    { memberId: "deepseek", provider: "deepseek", status: "checking" },
-    { memberId: "doubao", provider: "doubao", status: "login-required" },
-    { memberId: "grok", provider: "grok", status: "closed" }
+    {
+      memberId: "chatgpt",
+      provider: "chatgpt",
+      status: "ready",
+      workspaceProtocol: 2
+    },
+    {
+      memberId: "deepseek",
+      provider: "deepseek",
+      status: "checking",
+      workspaceProtocol: 2
+    },
+    {
+      memberId: "doubao",
+      provider: "doubao",
+      status: "login-required",
+      workspaceProtocol: 2
+    },
+    {
+      memberId: "grok",
+      provider: "grok",
+      status: "closed",
+      workspaceProtocol: 2
+    }
   ])
   loginStates.clear()
 
@@ -315,19 +362,53 @@ try {
   assert.match(resultFor("wrong-conversation").error, /找不到本任务/)
   assert.equal(sent.length, 0)
 
+  connectionChat.url = "https://chatgpt.com/c/older"
+  connectionChat.hasDraft = true
+  ask("preserve-draft", { startNew: true, tabId: connectionChat.id })
+  await settled(() => resultFor("preserve-draft"))
+  assert.match(resultFor("preserve-draft").error, /已有草稿/)
+  assert.equal(connectionChat.url, "https://chatgpt.com/c/older")
+  assert.deepEqual(navigated, [])
+  connectionChat.hasDraft = false
+
+  redirectNext = "https://chatgpt.com/c/old-thread"
+  ask("redirect", { startNew: true, tabId: connectionChat.id })
+  await settled(() => resultFor("redirect"))
+  assert.match(resultFor("redirect").error, /已有对话/)
+  assert.ok(!sent.some((message) => message.requestId === "redirect"))
+
   const connectionTabCount = created.length
   ask("question", { taskId: "group-1", startNew: true, tabId: tab.id })
-  ask("second", { taskId: "group-1", startNew: true })
-  ask("third", { taskId: "group-1", startNew: true })
+  ask("second", {
+    taskId: "group-1",
+    startNew: true,
+    mode: "council",
+    role: "chair"
+  })
+  ask("third", {
+    taskId: "group-1",
+    startNew: true,
+    mode: "council",
+    role: "planner"
+  })
   await settled(() => sent.some((message) => message.requestId === "question"))
   await settled(() => sent.some((message) => message.requestId === "second"))
   await settled(() => sent.some((message) => message.requestId === "third"))
   const task = connectionChat
   const otherTask = connectionChatTwo
   const [thirdTask] = created.slice(connectionTabCount)
-  assert.equal(sent[0].tabId, task.id)
-  assert.equal(sent[1].tabId, otherTask.id)
-  assert.equal(sent[2].tabId, thirdTask.id)
+  assert.equal(
+    sent.find((message) => message.requestId === "question").tabId,
+    task.id
+  )
+  assert.equal(
+    sent.find((message) => message.requestId === "second").tabId,
+    otherTask.id
+  )
+  assert.equal(
+    sent.find((message) => message.requestId === "third").tabId,
+    thirdTask.id
+  )
   assert.equal(created.length, connectionTabCount + 1)
   assert.ok(sent[0].payload.requireEmptyThread)
   assert.equal(windows.length, 1)
@@ -405,6 +486,31 @@ try {
   reply("followup", task, documentFor(task.id), "RESPONSE_DONE", "追问回答")
   assert.equal(resultFor("followup").data.session.sessionId, session.sessionId)
 
+  const navigationCount = navigated.length
+  ask("continued-consultation", {
+    startNew: true,
+    mode: "consultation",
+    tabId: otherTask.id
+  })
+  await settled(() =>
+    sent.some((message) => message.requestId === "continued-consultation")
+  )
+  assert.equal(sent.at(-1).tabId, task.id)
+  assert.equal(sent.at(-1).payload.requireEmptyThread, false)
+  assert.equal(navigated.length, navigationCount)
+  assert.equal(created.length, connectionTabCount + 1)
+  reply(
+    "continued-consultation",
+    task,
+    documentFor(task.id),
+    "RESPONSE_DONE",
+    "继续咨询"
+  )
+  assert.equal(
+    resultFor("continued-consultation").data.session.sessionId,
+    session.sessionId
+  )
+
   const originalWindow = task.windowId
   task.windowId = tab.windowId
   ask("moved", session)
@@ -449,29 +555,20 @@ try {
   await settled(() => resultFor("closed"))
   assert.match(resultFor("closed").error, /找不到本任务/)
 
-  otherTask.hasDraft = true
-  ask("preserve-draft", { startNew: true, tabId: otherTask.id })
-  await settled(() => resultFor("preserve-draft"))
-  assert.match(resultFor("preserve-draft").error, /已有草稿/)
-  assert.equal(otherTask.url, "https://chatgpt.com/c/second-task")
-  assert.deepEqual(navigated, [])
-  otherTask.hasDraft = false
-
-  redirectNext = "https://chatgpt.com/c/old-thread"
-  ask("redirect", { startNew: true, tabId: otherTask.id })
-  await settled(() => resultFor("redirect"))
-  assert.match(resultFor("redirect").error, /已有对话/)
-  assert.ok(!sent.some((message) => message.requestId === "redirect"))
-
-  // 新咨询在同一个登记标签页进入空白会话，继续保留个人标签页。
-  ask("reuse-open-tab", { startNew: true, tabId: otherTask.id })
+  // 政事堂以官职区分网页。同一官职开始新议题时沿用已有会话。
+  ask("reuse-open-tab", {
+    startNew: true,
+    mode: "council",
+    role: "chair",
+    tabId: task.id
+  })
   await settled(() =>
     sent.some((message) => message.requestId === "reuse-open-tab")
   )
   assert.equal(sent.at(-1).tabId, otherTask.id)
-  assert.equal(otherTask.url, "https://chatgpt.com/")
+  assert.equal(otherTask.url, "https://chatgpt.com/c/second-task")
+  assert.equal(sent.at(-1).payload.requireEmptyThread, false)
   assert.equal(windows.length, 1)
-  otherTask.url = "https://chatgpt.com/c/reused"
   reply(
     "reuse-open-tab",
     otherTask,
@@ -518,7 +615,7 @@ try {
   closedWindows.add(connectionWindow)
   ask("closed-window", { provider: "doubao", startNew: true })
   await settled(() => resultFor("closed-window"))
-  assert.match(resultFor("closed-window").error, /网页 AI 连接状态/)
+  assert.match(resultFor("closed-window").error, /通政司/)
   assert.equal(windows.length, 1)
   open("reopen-connection", "grok")
   await settled(() => resultFor("reopen-connection"))
