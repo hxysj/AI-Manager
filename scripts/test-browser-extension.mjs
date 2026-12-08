@@ -111,6 +111,9 @@ try {
     `
     let receive, active;
     const pending = new Map();
+    const runs = new Map();
+    const threads = new Map([["site-history", "同站点的历史消息"]]);
+    const reply = (id, data) => queueMicrotask(() => receive({ type: "response", id, data }));
     const openSidePanel = chrome.sidePanel.open.bind(chrome.sidePanel);
     chrome.sidePanel.open = async options => {
       try {
@@ -131,6 +134,16 @@ try {
           resolve(message);
         } else if (message.method === "send") {
           active = message;
+          runs.set(message.id, message);
+          if (message.params.message) {
+            const threadId = message.params.threadId || crypto.randomUUID();
+            threads.set(threadId, message.params.message);
+            queueMicrotask(() => receive({ type: "event", runId: message.id, event: { type: "thread", threadId } }));
+          }
+        } else if (message.method === "threads") {
+          reply(message.id, { threads: Array.from(threads.keys(), id => ({ id, title: id })) });
+        } else if (message.method === "messages") {
+          reply(message.id, { messages: [{ role: "user", content: threads.get(message.params.threadId) }] });
         } else if (message.method === "pair-profile") {
           queueMicrotask(() => receive({ type: "response", id: message.id, data: { profileKey: "fixture-profile-key" } }));
         } else {
@@ -144,7 +157,9 @@ try {
       pending.set(id, resolve);
       receive({ type: "tool", id, runId: active.id, bindingId: active.params.bindingId, method, args });
     });
-    globalThis.fixtureFinish = (data = {}) => receive({ type: "response", id: active.id, data });
+    globalThis.fixtureRun = id => runs.get(id)?.params;
+    globalThis.fixtureDelta = (id, text) => receive({ type: "event", runId: id, event: { type: "text-delta", text } });
+    globalThis.fixtureFinish = (data = {}, id = active.id) => receive({ type: "response", id, data });
     globalThis.fixtureEmptyInjection = () => {
       const executeScript = chrome.scripting.executeScript;
       chrome.scripting.executeScript = async (...args) => {
@@ -321,8 +336,8 @@ try {
   )
   const sidePanels =
     'chrome.runtime.getContexts({ contextTypes: ["SIDE_PANEL"] })'
-  await waitFor(async () =>
-    (await inWorker(sidePanels)).some(
+  const firstSidePanel = await waitFor(async () =>
+    (await inWorker(sidePanels)).find(
       (context) => context.documentUrl === firstPanelUrl
     )
   )
@@ -528,12 +543,12 @@ try {
     prompt.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector("#compose").requestSubmit();
   })()`)
-  await waitFor(() =>
+  const firstConversation = await waitFor(() =>
     inWorker(
-      `typeof fixtureReady() === "string" && fixtureReady() !== ${JSON.stringify(secondRun)}`
+      `fixtureReady() !== ${JSON.stringify(secondRun)} && fixtureReady()`
     )
   )
-  const secondUrl = new URL("/second-tab", otherSite).href
+  const secondUrl = new URL("/second-tab", origin).href
   const { targetId: otherTab } = await send("Target.createTarget", {
     url: secondUrl
   })
@@ -566,6 +581,87 @@ try {
       (context) => context.documentUrl === secondPanelUrl
     )
   )
+  // 同站点的新标签从空白对话开始，两个任务独立收流并记住所选会话。
+  const { targetId: secondChat } = await send("Target.createTarget", {
+    url: secondPanelUrl,
+    background: true
+  })
+  const secondChatSession = await attach(secondChat)
+  const inSecondChat = (expression) => evaluate(secondChatSession, expression)
+  await waitFor(() =>
+    inSecondChat(`document.querySelector("#model")?.value === "fixture-model"
+      && !document.querySelector("#new-thread").disabled
+      && document.querySelector(".history-select")`)
+  )
+  assert.equal(
+    await inSecondChat(
+      'document.querySelector("#messages").textContent.trim()'
+    ),
+    ""
+  )
+  await inSecondChat(`(() => {
+    const prompt = document.querySelector("#prompt");
+    prompt.value = "第二个标签的独立问题";
+    prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector("#compose").requestSubmit();
+  })()`)
+  const secondConversation = await waitFor(() =>
+    inWorker(
+      `fixtureReady() !== ${JSON.stringify(firstConversation)} && fixtureReady()`
+    )
+  )
+  for (const [runId, tab] of [
+    [firstConversation, firstTab],
+    [secondConversation, secondTab]
+  ]) {
+    const params = await inWorker(`fixtureRun(${JSON.stringify(runId)})`)
+    assert.equal(params.tabId, tab.id)
+    assert.equal(params.threadId, null)
+  }
+  await inWorker(`fixtureDelta(${JSON.stringify(firstConversation)}, "仅在首个标签");
+    fixtureDelta(${JSON.stringify(secondConversation)}, "仅在第二标签"); true`)
+  await send("Target.activateTarget", { targetId: secondChat })
+  await waitFor(() =>
+    inSecondChat(
+      `document.querySelector("#messages").textContent.includes("仅在第二标签")`
+    )
+  )
+  await send("Target.activateTarget", { targetId: panelTargetId })
+  await waitFor(() =>
+    inPanel(
+      `document.querySelector("#messages").textContent.includes("仅在首个标签")`
+    )
+  )
+  assert.equal(
+    await inSecondChat(
+      `document.querySelector("#messages").textContent.includes("仅在首个标签")`
+    ),
+    false
+  )
+  const remembered = (
+    tab
+  ) => `chrome.storage.session.get("threads-${tab.id}").then(
+    data => new Map(data["threads-${tab.id}"]).get("127.0.0.1"))`
+  const firstThread = await waitFor(() => inWorker(remembered(firstTab)))
+  const secondThread = await waitFor(() => inWorker(remembered(secondTab)))
+  assert.notEqual(firstThread, secondThread)
+  await inWorker(
+    `fixtureFinish({ text: "第二个标签的最终结果" }, ${JSON.stringify(secondConversation)}); true`
+  )
+  await waitFor(() =>
+    inSecondChat(
+      `document.querySelector("#messages").textContent.includes("第二个标签的最终结果")`
+    )
+  )
+  assert.equal(await inPanel('document.querySelector("#stop").hidden'), false)
+  await send("Page.reload", { ignoreCache: true }, secondChatSession)
+  await waitFor(() =>
+    inSecondChat(
+      `document.querySelector("#messages")?.textContent.includes("第二个标签的独立问题")`
+    )
+  )
+  await send("Target.closeTarget", { targetId: secondChat })
+  await send("Target.activateTarget", { targetId: otherTab })
   await inWorker(`chrome.sidePanel.close({ tabId: ${secondTab.id} })`)
   await waitFor(
     async () =>
@@ -574,11 +670,12 @@ try {
       )
   )
   await send("Target.activateTarget", { targetId: pageTarget.targetId })
-  await waitFor(async () =>
-    (await inWorker(sidePanels)).some(
+  const restoredSidePanel = await waitFor(async () =>
+    (await inWorker(sidePanels)).find(
       (context) => context.documentUrl === firstPanelUrl
     )
   )
+  assert.equal(restoredSidePanel.documentId, firstSidePanel.documentId)
   await send("Target.closeTarget", { targetId: otherTab })
 
   // 同一个标签内跨站导航时，仍要保留原任务并展示新站点的记录。
@@ -593,7 +690,9 @@ try {
     ""
   )
   assert.equal(await inPanel(`document.querySelector("#stop").hidden`), false)
-  await inWorker(`fixtureFinish({ text: "原任务的最终结果" }); true`)
+  await inWorker(
+    `fixtureFinish({ text: "原任务的最终结果" }, ${JSON.stringify(firstConversation)}); true`
+  )
   await waitFor(() =>
     inPanel(`document.querySelector("#background-run").textContent.includes("原任务的最终结果")
       && document.querySelector("#history-domain").textContent === "localhost"`)
@@ -613,7 +712,7 @@ try {
     return documentId && documentId !== previousDocument
   })
   console.log(
-    "Chrome 扩展验证通过：本地配对、网页工具、标签页独立开关侧栏、跨站导航后保留原任务结果"
+    "Chrome 扩展验证通过：同站点标签页独立对话、并发流式回复、会话恢复和跨站任务保留"
   )
   await send("Browser.close")
 } finally {

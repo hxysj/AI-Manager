@@ -89,7 +89,7 @@ const {
   flex-wrap: wrap;
   .workspace-btn {
     box-sizing: border-box;
-    height: 26px;
+    height: var(--workspace-control-height);
     padding-block: 0;
     line-height: 1.25;
   }
@@ -99,7 +99,8 @@ const {
     border-radius: 7px;
     background: var(--preset-surface);
     .org-select {
-      width: 150px;
+      width: 162px;
+      --el-font-size-base: 15px;
       --el-fill-color-blank: var(--preset-surface);
       --el-fill-color-light: var(--preset-hover);
       --el-border-color: transparent;
@@ -108,8 +109,9 @@ const {
       --el-text-color-placeholder: var(--preset-ink);
       --el-select-input-focus-border-color: var(--preset-ink);
       :deep(.el-select__wrapper) {
-        min-height: 26px;
-        padding: 0 8px;
+        min-height: var(--workspace-control-height);
+        padding: 0 10px;
+        font-size: 15px;
         border-radius: 6px 0 0 6px;
         .el-select__input {
           outline: none;
@@ -160,11 +162,12 @@ const {
   box-shadow: 0 6px 18px #00000014;
   .el-select-dropdown {
     .el-select-dropdown__item {
-      height: 29px;
+      height: 34px;
       margin: 0 4px;
       padding: 0 8px;
       border-radius: 4px;
-      line-height: 29px;
+      font-size: 15px;
+      line-height: 34px;
       &.is-selected {
         background: var(--preset-hover);
       }

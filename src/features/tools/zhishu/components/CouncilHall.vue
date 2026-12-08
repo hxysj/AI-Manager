@@ -1,7 +1,7 @@
 <template>
   <section
     class="hall"
-    :class="{ dense: seats.length >= 7 }"
+    :class="{ dense: seats.length >= 6 }"
     aria-label="议事圆桌"
   >
     <svg class="hall-bg-svg" viewBox="0 0 600 420" preserveAspectRatio="none">
@@ -73,6 +73,14 @@
             <span class="official-portrait">
               <CouncilCostume :role="seat.role" />
             </span>
+            <span
+              v-if="seat.speaking"
+              class="official-bubble"
+              :class="{ 'bubble-left': index > seats.length / 2 }"
+              aria-hidden="true"
+            >
+              <i v-for="dot in 3" :key="dot" class="bubble-dot" />
+            </span>
           </button>
           <span class="official-label">
             <span>{{ seat.name.split("（")[0] }}</span>
@@ -129,13 +137,13 @@ const props = defineProps({
 
 defineEmits(["select", "change-model"])
 
-// 从正上方开始在圆周上等距排座。
+// 从正上方开始按角度均分席位。
 function seatPosition(index) {
   const angle = -Math.PI / 2 + (index * 2 * Math.PI) / props.seats.length
   const radius = props.seats.length >= 7 ? 38.5 : 37.5
   return {
     left: `calc(50% + var(--seat-radius-x, ${radius}%) * ${Math.cos(angle)})`,
-    top: `calc(50% + var(--seat-radius-y, ${radius}%) * ${Math.sin(angle)})`
+    top: `calc(50% + var(--seat-radius-y, 31.5%) * ${Math.sin(angle)})`
   }
 }
 </script>
@@ -188,8 +196,8 @@ function seatPosition(index) {
 }
 .table-wrap {
   position: absolute;
-  width: 46%;
-  height: 46%;
+  width: 48%;
+  height: 48%;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
@@ -209,13 +217,14 @@ function seatPosition(index) {
   transform: translate(-50%, -50%);
   width: 52%;
   text-align: center;
-  font-size: 12px;
+  font-size: 15px;
   color: #4a3019;
   line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
   letter-spacing: 0.02em;
 }
 
@@ -223,20 +232,22 @@ function seatPosition(index) {
 .official {
   position: absolute;
   z-index: 5;
-  width: 80px;
+  width: 88px;
   text-align: center;
   cursor: pointer;
+  pointer-events: none;
   transform: translate(-50%, -50%);
   transition:
     left 0.45s cubic-bezier(0.22, 0.8, 0.28, 1),
     top 0.45s cubic-bezier(0.22, 0.8, 0.28, 1);
 }
 .hall.dense .official {
-  width: 68px;
+  width: 78px;
+  --seat-radius-y: 34%;
 }
 .official-portrait {
-  width: 52px;
-  height: 58px;
+  width: 58px;
+  height: 64px;
   margin: 0 auto;
   position: relative;
   border-radius: 26px 26px 10px 10px;
@@ -253,8 +264,8 @@ function seatPosition(index) {
 }
 .hall.dense .official-portrait,
 .hall.compact .official-portrait {
-  width: 40px;
-  height: 45px;
+  width: 44px;
+  height: 48px;
 }
 .official-portrait svg {
   width: 100%;
@@ -293,8 +304,8 @@ function seatPosition(index) {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 1px;
-  margin-top: -6px;
+  gap: 0;
+  margin-top: -9px;
   position: relative;
   z-index: 2;
   background: rgba(255, 253, 249, 0.96);
@@ -309,12 +320,14 @@ function seatPosition(index) {
   background: #f3f8ff;
 }
 .official-label > span:first-child {
-  font-size: 12px;
+  font-size: 14px;
+  line-height: 1.3;
   color: #332415;
   white-space: nowrap;
 }
 .official-inherit-badge {
-  font-size: 10px;
+  font-size: 11px;
+  line-height: 1.3;
   padding: 0 5px;
   border-radius: 8px;
   margin-top: 1px;
@@ -344,12 +357,71 @@ function seatPosition(index) {
 
         .official-seat {
           display: grid;
+          position: relative;
           padding: 0;
           border: 0;
           border-radius: 26px 26px 10px 10px;
           background: transparent;
           cursor: pointer;
           pointer-events: auto;
+
+          .official-bubble {
+            position: absolute;
+            z-index: 3;
+            inset-block-start: 50%;
+            inset-inline-start: calc(100% + var(--bubble-offset, -10px));
+            display: flex;
+            align-items: center;
+            gap: 3px;
+            padding: 5px;
+            border: 1px solid #b6cbe8;
+            border-radius: 9px;
+            background: #fff;
+            box-shadow: 0 2px 6px rgba(35, 66, 115, 0.14);
+            color: #3978c2;
+            pointer-events: none;
+            transform: translateY(-35%);
+
+            &::before {
+              content: "";
+              position: absolute;
+              inset-block-start: 50%;
+              inset-inline-start: -4px;
+              width: 6px;
+              height: 6px;
+              border-inline-start: inherit;
+              border-block-end: inherit;
+              background: inherit;
+              transform: translateY(-50%) rotate(45deg);
+            }
+            &.bubble-left {
+              inset-inline-start: auto;
+              inset-inline-end: calc(100% + var(--bubble-offset, -10px));
+
+              &::before {
+                inset-inline-start: auto;
+                inset-inline-end: -4px;
+                transform: translateY(-50%) rotate(225deg);
+              }
+            }
+            .bubble-dot {
+              width: 4px;
+              height: 4px;
+              border-radius: 50%;
+              background: currentColor;
+              animation: bubble-bounce 1.2s ease-in-out infinite;
+
+              &:nth-child(2) {
+                animation-delay: 150ms;
+              }
+              &:nth-child(3) {
+                animation-delay: 300ms;
+              }
+              @media (prefers-reduced-motion: reduce) {
+                animation: none;
+              }
+            }
+          }
         }
 
         .official-label {
@@ -364,8 +436,8 @@ function seatPosition(index) {
             appearance: none;
             background: transparent;
             color: #7a6852;
-            font-size: 10.5px;
-            line-height: 1.4;
+            font-size: 12px;
+            line-height: 1.3;
             text-align: center;
             text-decoration: underline dotted;
             text-underline-offset: 2px;
@@ -388,7 +460,7 @@ function seatPosition(index) {
             border-radius: 8px;
             background: #f0f2f5;
             color: #525e6e;
-            font-size: 10px;
+            font-size: 11px;
             line-height: 1.2;
             white-space: nowrap;
 
@@ -411,26 +483,34 @@ function seatPosition(index) {
 }
 @container (max-height: 328px) or (max-width: 328px) {
   .hall .hall-floor .hall-stage .official {
-    width: 68px;
+    width: 74px;
     --seat-radius-x: 43%;
-    --seat-radius-y: 36%;
-    pointer-events: none;
+    --seat-radius-y: 31%;
 
     .official-portrait {
-      width: 28px;
-      height: 29px;
+      width: 38px;
+      height: 41px;
+    }
+    .official-seat .official-bubble {
+      gap: 2px;
+      padding: 4px 3px;
+
+      .bubble-dot {
+        width: 3px;
+        height: 3px;
+      }
     }
     .official-label {
       gap: 0;
       padding: 1px 4px;
 
       > span:first-child {
-        font-size: 10px;
+        font-size: 12px;
         line-height: 1.2;
       }
       .official-model,
       .official-activity {
-        font-size: 9px;
+        font-size: 11px;
         line-height: 1.2;
       }
       .official-activity {
@@ -438,10 +518,40 @@ function seatPosition(index) {
       }
     }
   }
+  .hall.dense .hall-floor .hall-stage .official {
+    --seat-radius-y: 36%;
+
+    .official-portrait {
+      width: 32px;
+      height: 34px;
+    }
+    .official-label {
+      > span:first-child {
+        font-size: 11px;
+      }
+      .official-model,
+      .official-activity {
+        font-size: 10px;
+      }
+    }
+  }
+}
+@keyframes bubble-bounce {
+  0%,
+  60%,
+  100% {
+    opacity: 0.45;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .official,
-  .official-portrait {
+  .official-portrait,
+  .official.speaking .official-portrait {
     transition: none;
     animation: none;
   }

@@ -69,6 +69,7 @@
           :data-adopted="
             mode === 'consultation' && answer.adopted ? '' : undefined
           "
+          :data-collapsed="collapsedAnswers.has(answer.id) ? '' : undefined"
         >
           <header
             :class="mode === 'council' ? 'feed-card-head' : 'answer-head'"
@@ -83,7 +84,7 @@
                 scholarName(answer.provider)
               }}</span>
             </div>
-            <span v-else
+            <span v-else class="feed-author"
               >{{
                 answer.role
                   ? `${memberName(answer.role, council ? council.protocol || 1 : councilVersion)} · `
@@ -91,12 +92,21 @@
               }}{{ modelName(answer.provider) }}</span
             >
             <span
-              v-if="answer.status !== 'running'"
+              v-if="answer.status !== 'running' || mode === 'council'"
               class="workspace-pill answer-status"
               :class="answer.status"
             >
               {{ answerLabel(answer.status) }}
             </span>
+            <button
+              v-if="mode === 'council'"
+              class="workspace-btn small answer-toggle"
+              type="button"
+              :aria-expanded="!collapsedAnswers.has(answer.id)"
+              @click="toggleAnswer(answer.id)"
+            >
+              {{ collapsedAnswers.has(answer.id) ? "展开" : "收起" }}
+            </button>
           </header>
           <AcademyAnswerPreview
             v-if="mode === 'consultation' && answer.text"
@@ -211,7 +221,7 @@
 </template>
 
 <script setup>
-import { toRefs } from "vue"
+import { reactive, toRefs } from "vue"
 import { answerLabel, modelName, scholarName } from "../models"
 import { councilStages, councilVersion, memberName } from "../council"
 import MarkdownContent from "@/components/MarkdownContent.vue"
@@ -238,6 +248,13 @@ const {
   toggleCarry,
   toggleAdoption
 } = toRefs(props.workspace)
+
+// 每条回答独立保留展开状态，筛选官员时也按回答 ID 恢复。
+const collapsedAnswers = reactive(new Set())
+
+function toggleAnswer(id) {
+  if (!collapsedAnswers.delete(id)) collapsedAnswers.add(id)
+}
 </script>
 
 <style scoped lang="less">
@@ -246,7 +263,7 @@ const {
     min-width: 0;
     .turn-q {
       color: var(--text);
-      font-size: 13.5px;
+      font-size: 15px;
       border-radius: 0 6px 6px 0;
       padding: 5px 9px;
       border-left: 2.5px solid var(--blue);
@@ -304,6 +321,14 @@ const {
           overflow: hidden;
           box-shadow: var(--shadow-sm);
           flex-shrink: 0;
+          &[data-collapsed] {
+            .feed-card-head {
+              border-bottom: 0;
+            }
+            > :not(.feed-card-head) {
+              display: none;
+            }
+          }
           .feed-card-head {
             display: flex;
             align-items: center;
@@ -312,10 +337,21 @@ const {
             padding: 7px 10px;
             border-bottom: 1px solid var(--line);
             background: var(--surface);
+
+            .feed-author {
+              min-width: 0;
+              overflow-wrap: anywhere;
+            }
+            .answer-status {
+              margin-inline-start: auto;
+            }
+            .answer-toggle {
+              flex: none;
+            }
           }
           .feed-card-body {
             padding: 8px 10px;
-            font-size: 13.5px;
+            font-size: 15px;
             color: var(--text-2);
             line-height: 1.55;
             :deep(thead) {

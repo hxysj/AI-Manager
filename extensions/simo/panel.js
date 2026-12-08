@@ -66,7 +66,10 @@ let modelProvider = ""
 let refreshingModels = false
 let modelCatalogTask
 let routingMode = ""
-const previousThreads = new Map()
+const threadKey = `threads-${tabId}`
+const previousThreads = new Map(
+  (await chrome.storage.session.get(threadKey))[threadKey] || []
+)
 const stored = await chrome.storage.local.get([
   "modelChoice",
   "modelChoices",
@@ -76,6 +79,15 @@ const stored = await chrome.storage.local.get([
 function notify(text = "") {
   ui.notice.textContent = text
   ui.notice.hidden = !text
+}
+
+// 记住本标签页在每个站点选中的对话。
+function rememberThread(hostname, id) {
+  if (previousThreads.get(hostname) === id) return
+  previousThreads.set(hostname, id)
+  void chrome.storage.session
+    .set({ [threadKey]: [...previousThreads] })
+    .catch((error) => notify(error.message))
 }
 
 function request(method, params = {}, id = crypto.randomUUID()) {
@@ -122,7 +134,7 @@ function connect() {
       const event = message.event
       if (event.type === "thread") {
         run.threadId = event.threadId
-        previousThreads.set(run.hostname, run.threadId)
+        rememberThread(run.hostname, run.threadId)
         if (
           current?.hostname === run.hostname &&
           run.revision === historyRevision
@@ -366,8 +378,6 @@ async function loadThreads(loadHistory) {
   threads = data.threads || []
   threadPage = 0
   moreThreads = data.hasMore
-  if (!threadId && !previousThreads.has(page.hostname))
-    threadId = threads[0]?.id || ""
   renderHistory()
   updateControls()
   if (loadHistory && run?.hostname !== page.hostname) await openThread(threadId)
@@ -737,7 +747,7 @@ function finishReply(turn, status, finalText = "") {
 async function openThread(id, older = false) {
   const revision = ++historyRevision
   threadId = id
-  if (current) previousThreads.set(current.hostname, id)
+  if (current) rememberThread(current.hostname, id)
   if (!older) {
     messagePage = 0
     ui.older.hidden = true

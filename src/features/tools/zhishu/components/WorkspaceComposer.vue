@@ -130,7 +130,7 @@ const {
     display: contents;
     .composer-input {
       min-width: 0;
-      padding: 6px 9px;
+      padding: 8px 10px;
       border: 1px solid var(--line-strong);
       border-radius: 8px;
       background: var(--surface);
@@ -149,7 +149,7 @@ const {
       flex-wrap: wrap;
       gap: 5px;
       justify-content: space-between;
-      font-size: 13px;
+      font-size: 14px;
       color: var(--text-2);
       > .workspace-btn:only-child {
         margin-left: auto;

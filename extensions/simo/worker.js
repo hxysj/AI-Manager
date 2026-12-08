@@ -149,7 +149,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     .finally(() => broadcast({ type: "scope", tabId: tab.id }))
 })
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void chrome.storage.session.remove(pauseKey(tabId))
+  void chrome.storage.session.remove([pauseKey(tabId), `threads-${tabId}`])
   void closeDebugger(tabId)
   void revoke(tabId)
 })
@@ -850,10 +850,10 @@ async function handlePanel(panel, tabId, { id, method, params = {} }) {
   }
   if (!["threads", "messages", "send", "delete-thread"].includes(method))
     throw new Error("未知侧栏操作")
-  // 域名和文档绑定只从扩展授权记录取值。
+  // 标签页、域名和文档绑定只从扩展授权记录取值。
   requestNative(
     method,
-    { ...params, origin: page.origin, bindingId: page.id },
+    { ...params, tabId: page.tabId, origin: page.origin, bindingId: page.id },
     panel,
     id,
     page

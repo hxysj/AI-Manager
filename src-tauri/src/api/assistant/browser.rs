@@ -94,6 +94,7 @@ struct Connection {
 struct Run {
     id: String,
     binding: String,
+    tab_id: Option<u64>,
     operate: Arc<AtomicBool>,
     connection: Connection,
     cancel: CancellationToken,
@@ -463,13 +464,20 @@ impl BrowserGuide {
                 }).collect();
                 let run = Run {
                     id: id.into(), binding: binding.into(),
+                    tab_id: params["tabId"].as_u64(),
                     operate: Arc::new(AtomicBool::new(skills.iter().any(|(id, _)| *id == "browser-automation"))),
                     connection: client.clone(), cancel: client.closed.child_token(),
                 };
                 {
                     let mut active = self.active.lock().await;
-                    if active.contains_key(id) || active.values().any(|run| run.connection.id == client.id) {
-                        return Err(error("SIMO 正在回复，请等待当前回复结束"));
+                    if active.contains_key(id) || active.values().any(|other| {
+                        other.connection.id == client.id
+                            && match (other.tab_id, run.tab_id) {
+                                (Some(other), Some(current)) => other == current,
+                                _ => true,
+                            }
+                    }) {
+                        return Err(error("当前标签页的 SIMO 正在回复，请等待本轮结束"));
                     }
                     active.insert(id.to_owned(), run.clone());
                 }

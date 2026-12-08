@@ -83,15 +83,15 @@
 </template>
 
 <script setup>
-import { toRefs } from 'vue'
-import { useZhishuWorkspace } from './use-zhishu-workspace'
-import ConsultationWorkspace from './components/ConsultationWorkspace.vue'
-import CouncilWorkspace from './components/CouncilWorkspace.vue'
-import ConnectionsWorkspace from './components/ConnectionsWorkspace.vue'
-import WorkspaceArchive from './components/WorkspaceArchive.vue'
-import WorkspaceExecution from './components/WorkspaceExecution.vue'
-import RoundDetailsDialog from './components/RoundDetailsDialog.vue'
-import PresetEditorDialog from './components/PresetEditorDialog.vue'
+import { toRefs } from "vue"
+import { useZhishuWorkspace } from "./use-zhishu-workspace"
+import ConsultationWorkspace from "./components/ConsultationWorkspace.vue"
+import CouncilWorkspace from "./components/CouncilWorkspace.vue"
+import ConnectionsWorkspace from "./components/ConnectionsWorkspace.vue"
+import WorkspaceArchive from "./components/WorkspaceArchive.vue"
+import WorkspaceExecution from "./components/WorkspaceExecution.vue"
+import RoundDetailsDialog from "./components/RoundDetailsDialog.vue"
+import PresetEditorDialog from "./components/PresetEditorDialog.vue"
 
 const workspace = useZhishuWorkspace()
 const {
@@ -141,17 +141,18 @@ const {
   --purple-bg: #f3efff;
   --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.04);
   --radius: 10px;
+  --workspace-control-height: 32px;
   display: flex;
   flex: 1;
   min-width: 0;
   min-height: 0;
   background: var(--surface);
   color: var(--text);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1.5;
   .sidebar {
-    width: 172px;
-    flex: 0 0 172px;
+    width: 182px;
+    flex: 0 0 182px;
     background: var(--surface-2);
     border-right: 1px solid var(--line);
     display: flex;
@@ -159,8 +160,8 @@ const {
     gap: 4px;
     box-sizing: border-box;
     .side-caption {
-      font-size: 12px;
-      letter-spacing: 0.08em;
+      font-size: 13px;
+      letter-spacing: 0.04em;
       color: var(--muted);
       padding: 10px 10px 4px;
     }
@@ -174,7 +175,7 @@ const {
       display: flex;
       align-items: center;
       gap: 9px;
-      font-size: 14px;
+      font-size: 16px;
       width: 100%;
       transition: 0.15s;
       position: relative;
@@ -191,13 +192,13 @@ const {
         }
       }
       .nav-icon {
-        width: 18px;
+        width: 20px;
         text-align: center;
-        font-size: 16px;
+        font-size: 18px;
       }
       .nav-count {
         margin-left: auto;
-        font-size: 12px;
+        font-size: 13px;
         padding: 1px 6px;
         border-radius: 10px;
         background: var(--surface-3);
@@ -219,7 +220,7 @@ const {
         align-items: center;
         justify-content: space-between;
         color: var(--text-2);
-        font-size: 13px;
+        font-size: 14px;
         .dot {
           width: 7px;
           height: 7px;
@@ -248,7 +249,7 @@ const {
     color: var(--workspace-btn-color, var(--text-2));
     padding: 6px 11px;
     border-radius: 8px;
-    font-size: 14px;
+    font-size: 15px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -276,7 +277,7 @@ const {
   }
   :deep(.workspace-btn.small) {
     padding: 4px 9px;
-    font-size: 13px;
+    font-size: 14px;
     border-radius: 7px;
   }
   :deep(.workspace-row) {
@@ -309,7 +310,7 @@ const {
     gap: 5px;
     border-radius: 20px;
     padding: 3px 9px;
-    font-size: 12px;
+    font-size: 13px;
     background: var(--surface-3);
     color: var(--text-2);
     white-space: nowrap;

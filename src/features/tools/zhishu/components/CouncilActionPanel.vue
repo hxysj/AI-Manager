@@ -85,7 +85,12 @@
           council.paused ? "议事已暂停" : councilStages[council.stage]
         }}</span>
         <div class="council-buttons">
-          <button v-if="working" class="btn" type="button" @click="$emit('stop')">
+          <button
+            v-if="working"
+            class="btn"
+            type="button"
+            @click="$emit('stop')"
+          >
             停止等待
           </button>
           <template v-else-if="council.paused">
@@ -282,7 +287,7 @@ const archiveStatus = computed(() => {
     gap: 5px;
     justify-content: space-between;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: 14px;
     .council-buttons {
       display: flex;
       align-items: center;
@@ -294,7 +299,8 @@ const archiveStatus = computed(() => {
         color: var(--text-2);
         padding: 6px 11px;
         border-radius: 8px;
-        font-size: 14px;
+        min-height: var(--workspace-control-height);
+        font-size: 15px;
         display: inline-flex;
         align-items: center;
         gap: 5px;

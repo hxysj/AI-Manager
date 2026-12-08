@@ -306,7 +306,7 @@ const {
 .council-page {
   .page-head {
     box-sizing: border-box;
-    min-height: 46px;
+    min-height: 50px;
     border-bottom: 1px solid var(--line);
     padding: 4px 12px;
     display: flex;
@@ -321,7 +321,7 @@ const {
     }
     .workspace-btn {
       box-sizing: border-box;
-      height: 26px;
+      height: var(--workspace-control-height);
       padding-block: 0;
       line-height: 1.25;
     }
@@ -351,26 +351,21 @@ const {
       background: var(--surface-2);
       list-style: none;
       display: grid;
-      grid-template-columns: repeat(12, minmax(56px, 1fr));
+      grid-template-columns: repeat(12, minmax(max-content, 1fr));
       gap: 3px;
       .step-node {
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 3px;
-        padding: 4px 3px;
+        padding: 4px 6px;
         border-radius: 5px;
         border: 1px solid transparent;
         background: var(--surface);
         color: var(--muted);
-        font-size: 12px;
+        font-size: 14px;
         transition: 0.15s;
         white-space: nowrap;
-        .step-number,
-        .step-label {
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
         &.done {
           background: var(--green-bg);
           color: var(--green);
@@ -395,14 +390,12 @@ const {
     }
     .council-layout {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) clamp(250px, 35%, 360px);
-      grid-template-rows: minmax(0, 1fr);
       gap: 10px;
       min-height: 0;
       flex: 1;
       grid-template:
         "hall feed" minmax(0, 1fr)
-        "composer feed" auto / minmax(0, 1fr) clamp(250px, 35%, 360px);
+        "composer feed" auto / minmax(0, 1fr) clamp(270px, 36%, 390px);
       .council-hall-slot {
         grid-area: hall;
       }
@@ -425,6 +418,7 @@ const {
           align-items: center;
           justify-content: space-between;
           gap: 8px;
+          flex-wrap: wrap;
           padding: 9px 12px;
           border-bottom: 1px solid var(--line);
           background: var(--surface-2);
@@ -433,19 +427,20 @@ const {
             display: flex;
             align-items: center;
             gap: 6px;
-            font-size: 14px;
+            font-size: 16px;
             color: var(--text);
           }
           .rail-filter {
             display: flex;
             gap: 4px;
+            margin-inline-start: auto;
             .filter-chip {
               border: 1px solid var(--line);
               background: var(--surface);
               color: var(--text-2);
               border-radius: 6px;
-              padding: 2px 8px;
-              font-size: 12px;
+              padding: 4px 8px;
+              font-size: 14px;
               &.active {
                 background: var(--blue-soft);
                 border-color: var(--blue-border);
@@ -465,9 +460,9 @@ const {
             padding: 8px 11px;
             cursor: pointer;
             .off-hero-portrait {
-              width: 42px;
-              height: 46px;
-              flex: 0 0 42px;
+              width: 48px;
+              height: 52px;
+              flex: 0 0 48px;
               border-radius: 10px;
               overflow: hidden;
               background: radial-gradient(circle at 50% 35%, #fffdf8, #f1e4ce);
@@ -479,9 +474,10 @@ const {
               flex: 1;
               .off-model {
                 display: block;
-                font-size: 12px;
-                color: var(--muted);
+                font-size: 14px;
+                color: var(--text-2);
                 margin-top: 1px;
+                overflow-wrap: anywhere;
               }
             }
             .drawer-toggle {
@@ -511,7 +507,7 @@ const {
               display: inline-flex;
               align-items: center;
               gap: 3px;
-              font-size: 12px;
+              font-size: 13px;
               padding: 2px 7px;
               border-radius: 6px;
               border: 1px solid transparent;

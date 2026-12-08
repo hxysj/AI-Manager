@@ -1209,7 +1209,7 @@ onMounted(() => {
     padding-bottom: 0;
 
     .tools-view-detail-nav {
-      font-size: calc(var(--font-size-base) + 2px);
+      font-size: calc(var(--font-size-base) + 3px);
     }
   }
 }
