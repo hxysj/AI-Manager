@@ -16,7 +16,7 @@ function openCouncilRecords() {
   return opening
 }
 
-// 按议题分别保存，组织换版和多轮发言可以归档到同一条完整记录。
+// 按议题分别保存，组合换版和多轮发言可以归档到同一条完整记录。
 export async function saveCouncilRecord(record, previousVersion) {
   const database = await openCouncilRecords()
   return new Promise((resolve, reject) => {

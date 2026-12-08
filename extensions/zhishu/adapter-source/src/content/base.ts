@@ -49,6 +49,7 @@ export interface ContentScriptConfig {
   userMessageFilter?: (element: Element) => boolean
   userMessageKey?: (element: Element) => string | null
   userMessageText?: (element: Element) => string
+  createSubmissionTracker?: (text: string) => (() => Element | null) | null
   sendConfirmation?: "heuristic" | "matching-user-message" | "single-activation"
   readInputText?: (element: Element) => string
   inputMatchesPrompt?: (element: Element, text: string) => boolean
@@ -62,6 +63,7 @@ export interface ContentScriptConfig {
   // Some providers mount only a preview of folded code. Return false until
   // response-local display controls have revealed the complete answer.
   prepareResponse?: (response: Element) => boolean
+  requireStableResponse?: boolean
   stopButtonSelectors?: string[]
   stopButtonFilter?: (element: Element) => boolean
   loginDetector: () => boolean | null
@@ -179,6 +181,7 @@ export function createContentScript(config: ContentScriptConfig): void {
   let matchingUserMessageBaselineCount = 0
   let sawMatchingUserMessage = false
   let matchingUserMessageElement: Element | undefined
+  let findSubmittedUserMessage: (() => Element | null) | undefined
   let waitingForResponse = false
   let lastResponseText = ""
   let lastChunkTime = 0
@@ -460,18 +463,33 @@ export function createContentScript(config: ContentScriptConfig): void {
         }
         // A dispatched click is uncertain until there is positive current-turn evidence.
         // Never refill or activate again while an earlier action may still be accepted.
+        const confirmationTimeout =
+          config.sendConfirmationTimeoutMs ??
+          STRICT_SEND_CONFIRMATION_TIMEOUT_MS
         scheduleForRequest(
           () => {
             if (sendStarted()) return
+            if (findSubmittedUserMessage) {
+              console.debug("智枢网页提交确认超时", {
+                provider,
+                plannedMs: confirmationTimeout,
+                observedMs: Date.now() - responseWaitStartedAt,
+                userMessageCount: queryUserMessages().length
+              })
+            }
             finishWithError(
-              encodeError("error.send_unconfirmed", { provider }),
+              encodeError(
+                findSubmittedUserMessage
+                  ? "error.submission_uncertain"
+                  : "error.send_unconfirmed",
+                { provider }
+              ),
               requestId,
               workflowId,
               generation
             )
           },
-          config.sendConfirmationTimeoutMs ??
-            STRICT_SEND_CONFIRMATION_TIMEOUT_MS,
+          confirmationTimeout,
           requestId,
           generation
         )
@@ -653,6 +671,15 @@ export function createContentScript(config: ContentScriptConfig): void {
       SEND_BUTTON_TIMEOUT_MS,
       () => isActiveRequest(requestId, generation)
     )
+    const tracker = config.createSubmissionTracker
+    const findSubmission =
+      sendButton && tracker
+        ? await retryLookup(
+            () => tracker(text),
+            INPUT_TIMEOUT_MS,
+            () => isActiveRequest(requestId, generation)
+          )
+        : null
     if (!isActiveRequest(requestId, generation))
       return { ok: false, path: "enter-key", detail: "request cancelled" }
     // 写入期间网页可能自行跳转，点击前再次核对会话和空白状态。
@@ -682,6 +709,12 @@ export function createContentScript(config: ContentScriptConfig): void {
           path: "button-click",
           errorKey: "error.send_action_disabled"
         }
+      if (tracker && !findSubmission)
+        return {
+          ok: false,
+          path: "button-click",
+          errorKey: "error.conversation_loading"
+        }
       if (sendConfirmation === "single-activation") {
         if (isThinking())
           return {
@@ -696,7 +729,8 @@ export function createContentScript(config: ContentScriptConfig): void {
           querySemanticResponses(),
           extractResponseText
         )
-        captureUserMessageBaseline(text)
+        if (!findSubmission) captureUserMessageBaseline(text)
+        findSubmittedUserMessage = findSubmission ?? undefined
         sawMatchingUserMessage = false
         matchingUserMessageElement = undefined
         responseWaitStartedAt = Date.now()
@@ -814,6 +848,10 @@ export function createContentScript(config: ContentScriptConfig): void {
   }
 
   function hasNewMatchingUserMessage(): boolean {
+    if (findSubmittedUserMessage) {
+      matchingUserMessageElement = findSubmittedUserMessage() ?? undefined
+      return Boolean(matchingUserMessageElement)
+    }
     if (sawMatchingUserMessage) {
       const anchor = matchingUserMessageElement
       if (
@@ -1034,8 +1072,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     })
   }
 
-  function updateResponse(): void {
-    const currentText = getLatestResponseText()
+  function updateResponse(currentText = getLatestResponseText()): void {
     if (!currentText || currentText === lastResponseText) return
     sawGenerationActivity = true
     reportRequestState("generating", "submitted")
@@ -1072,7 +1109,7 @@ export function createContentScript(config: ContentScriptConfig): void {
       }
       const currentText = getLatestResponseText()
       if (currentText) {
-        updateResponse()
+        updateResponse(currentText)
         return
       }
       // Reading chunks during generation must not start the no-response timeout
@@ -1087,6 +1124,10 @@ export function createContentScript(config: ContentScriptConfig): void {
           if (isCurrentTurnThinking()) return
           const finalText = getLatestResponseText()
           if (finalText) {
+            if (config.requireStableResponse) {
+              updateResponse(finalText)
+              return
+            }
             lastResponseText = finalText
             finishResponse()
             return
@@ -1128,7 +1169,10 @@ export function createContentScript(config: ContentScriptConfig): void {
     }
     // Must re-read before resetResponseState(): the baseline filter keys off waitingForResponse.
     const freshText = getLatestResponseText()
-    if (config.prepareResponse && !freshText) {
+    if (
+      (config.prepareResponse || config.requireStableResponse) &&
+      !freshText
+    ) {
       // A folded/remounted answer is not ready simply because an earlier
       // introductory chunk was cached. Wait for a complete fresh extraction.
       if (Date.now() - responseWaitStartedAt >= NO_RESPONSE_GRACE_MS) {
@@ -1136,6 +1180,11 @@ export function createContentScript(config: ContentScriptConfig): void {
       } else {
         scheduleResponseTimeout(checkIfDone, doneDelay, generation)
       }
+      return
+    }
+    // 收尾时若刚读到变化，重新等待完整的正文稳定窗口。
+    if (config.requireStableResponse && freshText !== lastResponseText) {
+      updateResponse(freshText)
       return
     }
     // A provider preparation hook declares the fresh answer complete. Cleanup
@@ -1315,6 +1364,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     matchingUserMessageBaselineCount = 0
     sawMatchingUserMessage = false
     matchingUserMessageElement = undefined
+    findSubmittedUserMessage = undefined
     activeRequestId = undefined
     activeWorkflowId = undefined
     activePromptText = ""
@@ -1607,7 +1657,7 @@ function composerTextMatches(input: Element, expected: string): boolean {
   return compact(getInputText(input)) === compact(expected)
 }
 
-function defaultInjectInput(input: Element, text: string): void {
+export function defaultInjectInput(input: Element, text: string): void {
   const element = input as HTMLElement
   focusWithoutScroll(element)
   if (

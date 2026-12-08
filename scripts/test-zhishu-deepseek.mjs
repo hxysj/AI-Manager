@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { once } from "node:events"
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { build } from "esbuild"
 
@@ -12,6 +13,14 @@ const root = await mkdtemp(join(temp, "zhishu-deepseek-"))
 const executable =
   process.env.CHROME_PATH ||
   "C:/Program Files/Google/Chrome/Application/chrome.exe"
+const server = createServer(async (request, response) => {
+  const script = request.url === "/adapter.js"
+  response.setHeader(
+    "content-type",
+    script ? "text/javascript" : "text/html; charset=utf-8"
+  )
+  response.end(await readFile(join(root, script ? "adapter.js" : "index.html")))
+})
 
 try {
   const { outputFiles } = await build({
@@ -29,12 +38,14 @@ try {
     `<!doctype html><meta charset="utf-8">
     <aside class="_3586175">
       <div class="_2afd28d" hidden>账户</div>
-      <a class="_546d736" href="#history">会话历史</a>
+      <a class="_546d736" href="/a/chat/s/history">会话历史</a>
     </aside>
-    <main class="_2bd7b35">
-      <div class="_9663006" style="white-space:pre-wrap">旧问题</div>
-      <div class="bubble-message-wrap"><div class="content">旧回答</div></div>
-    </main>
+    <main class="_2bd7b35"><div class="ds-virtual-list-visible-items">
+      <div class="_9663006" data-virtual-list-item-key="old-user"><div class="ds-message">
+        <div class="ds-collapsible-text"><div><span style="white-space:pre-wrap">旧问题</span></div></div>
+      </div><button>复制问题</button></div>
+      <div data-virtual-list-item-key="old-answer"><div class="ds-assistant-message-main-content">旧回答</div></div>
+    </div></main>
     <div class="_77cefa5">
       <div class="_020ab5b"><div class="_24fad49">
         <textarea class="ds-scroll-area"></textarea>
@@ -49,13 +60,20 @@ try {
     <script>
       let listener
       const events = []
+      const diagnostics = []
+      let confirmationDelay = 0
+      const originalTimeout = window.setTimeout.bind(window)
+      // 模拟后台标签页的确认回调晚于计划时间执行。
+      window.setTimeout = (callback, ms, ...args) =>
+        originalTimeout(callback, ms === 30000 ? ms + confirmationDelay : ms, ...args)
+      console.debug = (_, details) => diagnostics.push(details)
       window.chrome.runtime = {
         id: "fixture",
         onMessage: { addListener(callback) { listener = callback } },
         sendMessage(event) { events.push(event); return Promise.resolve() }
       }
     </script>
-    <script src="adapter.js"></script>
+    <script src="/adapter.js"></script>
     <script>
       const $ = (selector) => document.querySelector(selector)
       const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -69,17 +87,27 @@ try {
         payload: { text }
       }, {}, resolve))
       const done = (id) => events.find((event) => event.action === "RESPONSE_DONE" && event.requestId === id)
-      const accepted = () => events.some((event) =>
-        event.requestId === "send" && event.action === "PROVIDER_REQUEST_STATE" &&
+      const accepted = (id = "send") => events.some((event) =>
+        event.requestId === id && event.action === "PROVIDER_REQUEST_STATE" &&
         event.payload.state === "submission_accepted"
       )
-      const prompt = '中文草稿\\n\\n  "DS-CHECK"'
+      const prompt = '中文草稿\\n\\n  "DS  CHECK"\\n  [链接](https://example.test/original)'
       const input = $("textarea")
       const sendButton = $("._52c986b")
       let canEnableSend = false
       let clicks = 0
       let uploadClicks = 0
       let deliveredText
+      const list = $(".ds-virtual-list-visible-items")
+      const userRow = (key, text) => {
+        const row = document.createElement("div")
+        row.className = "_9663006"
+        row.setAttribute("data-virtual-list-item-key", key)
+        row.innerHTML = '<div class="ds-message"><div class="ds-collapsible-text">' +
+          '<div><span style="white-space:pre-wrap"></span></div></div></div><button>复制</button>'
+        row.querySelector("span").textContent = text
+        return row
+      }
       $(".f02f0e25").addEventListener("click", () => uploadClicks++)
       input.addEventListener("input", () => {
         // 模拟写入后异步启用，空框控件和回形针始终挂在页面上。
@@ -94,6 +122,10 @@ try {
         deliveredText = input.value
         input.value = ""
         sendButton.setAttribute("aria-label", "停止生成")
+        if (location.pathname === "/") {
+          history.pushState({}, "", "/a/chat/s/first-" + clicks)
+          return
+        }
         const oldUser = $("main ._9663006")
         oldUser.replaceWith(oldUser.cloneNode(true))
         // 上下文外即使出现相同用户文本，也不能成为提交证据。
@@ -118,7 +150,7 @@ try {
           clicks === 0 && uploadClicks === 0, "发送键禁用时不应点击附件")
 
         input.value = "已有草稿"
-        $("main ._9663006").textContent = prompt
+        $("main ._9663006 span").textContent = prompt
         canEnableSend = true
         await send("send", prompt)
         await delay(700)
@@ -126,22 +158,73 @@ try {
           "应完整替换草稿，并且只点击一次发送键")
         expect(!accepted(), "侧栏消息、历史气泡重挂载或停止信号造成假提交")
 
-        $("main").insertAdjacentHTML("beforeend",
-          '<div data-role="user" style="white-space:pre-wrap"></div>' +
-          '<div class="bubble-message-wrap"><div class="thinking-region"><div class="ds-markdown">思考过程</div></div>' +
-          '<div class="content"><div class="ds-assistant-message-main-content"><div class="ds-markdown"><p>本轮正文</p></div>' +
+        const wrong = userRow("wrong", prompt.replace("/original", "/different"))
+        list.append(wrong)
+        await delay(50)
+        expect(!accepted(), "链接目标不同的气泡不应确认提交")
+        wrong.remove()
+        // 旧同文气泡移出虚拟列表，只保留旧答案和新增气泡，可见同文数没有增加。
+        $('[data-virtual-list-item-key="old-user"]').remove()
+        const newUser = userRow("new-user", prompt)
+        list.append(newUser)
+        list.insertAdjacentHTML("beforeend",
+          '<div class="bubble-message-wrap" data-virtual-list-item-key="streaming">' +
+          '<div class="ds-think-content"><div class="ds-markdown">思考过程</div></div>' +
+          '<div class="content"><div class="ds-markdown ds-assistant-message-main-content"><p>本轮正文</p>' +
           '<div class="message-action-bar">操作栏</div></div><p>外层容器附加文本</p></div></div>')
-        $('[data-role="user"]').textContent = prompt
         await delay(4400)
         expect(accepted() && !done("send"), "主列表新气泡应确认提交，并等待生成结束")
+        newUser.replaceWith(newUser.cloneNode(true))
         sendButton.removeAttribute("aria-label")
         sendButton.classList.add("ds-button--disabled")
         sendButton.removeAttribute("tabindex")
-        $(".ds-assistant-message-main-content .ds-markdown").insertAdjacentHTML("beforeend", "<p>结束标记</p>")
+        const answer = $('[data-virtual-list-item-key="streaming"]')
+        const finalAnswer = answer.cloneNode(true)
+        finalAnswer.setAttribute("data-virtual-list-item-key", "complete")
+        finalAnswer.querySelector(".ds-assistant-message-main-content").insertAdjacentHTML("beforeend", "<p>结束标记</p>")
+        answer.replaceWith(finalAnswer)
         await delay(6800)
         expect(done("send")?.payload === "本轮正文\\n\\n结束标记",
           "回复应来自本轮正文：" + JSON.stringify(done("send")?.payload))
         expect(clicks === 1 && uploadClicks === 0, "测试期间发生额外点击")
+
+        list.replaceChildren()
+        await send("loading", prompt)
+        await delay(3200)
+        expect(done("loading")?.payload.includes("error.conversation_loading") &&
+          clicks === 1, "历史未挂载时应等待基线，且不能点击发送")
+        list.append(userRow("old-user", prompt))
+        await delay(50)
+        expect(!accepted("loading"), "历史恢复后不能确认已结束的请求")
+
+        list.replaceChildren()
+        history.pushState({}, "", "/")
+        input.value = ""
+        confirmationDelay = 500
+        await send("first", prompt)
+        await delay(700)
+        expect(clicks === 2 && location.pathname === "/a/chat/s/first-2" &&
+          !accepted("first"), "首发仅切路由不能确认送达")
+        await delay(30800)
+        expect(done("first")?.payload.includes("error.submission_uncertain") &&
+          clicks === 2, "首发未出现气泡应保留单次发送并返回待核对状态")
+        const lastObservation = diagnostics.at(-1)
+        expect(lastObservation?.plannedMs === 30000 &&
+          lastObservation.observedMs >= 30500 &&
+          lastObservation.userMessageCount === 0,
+          "超时诊断应同时记录计划和实际采样时间")
+        sendButton.removeAttribute("aria-label")
+
+        history.pushState({}, "", "/")
+        await send("fresh", prompt)
+        await delay(700)
+        list.append(userRow("fresh-user", prompt))
+        list.insertAdjacentHTML("beforeend",
+          '<div><div class="ds-assistant-message-main-content">首发回答</div></div>')
+        sendButton.removeAttribute("aria-label")
+        await delay(5500)
+        expect(accepted("fresh") && done("fresh")?.payload === "首发回答" &&
+          clicks === 3, "空白首发应绑定新会话并读取本轮回复")
 
         $("._77cefa5").insertAdjacentHTML("afterend",
           '<form><div class="ds-textarea-wrapper"><textarea name="search"></textarea></div><button>发送</button></form>')
@@ -152,6 +235,8 @@ try {
     </script>`
   )
 
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
   const { stdout } = await promisify(execFile)(
     executable,
     [
@@ -161,17 +246,18 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=17000",
-      pathToFileURL(html).href
+      "--virtual-time-budget=56000",
+      `http://127.0.0.1:${server.address().port}/a/chat/s/fixture`
     ],
     { windowsHide: true, timeout: 45000 }
   )
   const result = stdout.match(/<output id="result">([^<]*)<\/output>/)?.[1]
   assert.equal(result, "通过", result || "浏览器未返回 DeepSeek 适配结果")
   console.log(
-    "智枢 DeepSeek 适配验证通过，覆盖输入、单次发送、侧栏隔离与回复提取"
+    "智枢 DeepSeek 适配验证通过，覆盖同文重发、历史恢复、首发会话和回复重挂载"
   )
 } finally {
+  server.close()
   const resolved = await realpath(root)
   assert.equal(dirname(resolved).toLowerCase(), temp.toLowerCase())
   assert.match(basename(resolved), /^zhishu-deepseek-/)

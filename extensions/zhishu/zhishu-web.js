@@ -172,6 +172,9 @@ function providerError(text) {
         "error.send_action_unavailable": "未找到此网页聊天框的发送按钮",
         "error.send_action_disabled": "网页发送按钮当前不可用",
         "error.send_unconfirmed": "网页未出现本次发送记录，请在浏览器核对",
+        "error.submission_uncertain": "暂未确认网页是否接收，请核对当前会话",
+        "error.conversation_loading":
+          "网页历史消息尚未加载，请等当前会话加载完成",
         "error.conversation_changed":
           "任务标签页已切换会话，请回到本任务的对话",
         "error.conversation_not_empty":

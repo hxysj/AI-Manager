@@ -1,11 +1,20 @@
-import { createContentScript } from "./base"
+import { createContentScript, defaultInjectInput } from "./base"
 import { focusWithoutScroll } from "./focusWithoutScroll"
 import { readStructuredComposerText as readStructuredText } from "./composerText"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const inputRoot = "#input-engine-container"
-const inputSelector = `${inputRoot} .tiptap.ProseMirror[contenteditable="true"]`
+const textarea = 'textarea[data-testid="chat_input_input"]'
+const inputSelectors = [
+  `${inputRoot} .tiptap.ProseMirror[contenteditable="true"]`,
+  `${inputRoot} ${textarea}`
+]
+const blockingDialog =
+  '[data-testid="search-dialog-content"], #search-dialog-content, .search-dialog-content, [role="dialog"][aria-modal="true"], dialog:modal'
 const actionArea = '[data-testid="chat_input_action_mode"]'
+const sendButton =
+  '[data-testid="chat_input_send_button"], .guidance-input-actions button#flow-end-msg-send'
+const stopButton = '[data-testid="chat_input_stop_button"]'
 const sendControls = 'button, [role="button"]'
 const turns =
   '[data-testid="union_message"] [data-testid="message-block-container"]'
@@ -13,28 +22,46 @@ const user = '[data-testid="send_message"]'
 const assistant = '[data-testid="receive_message"]'
 const body = '[data-testid="message_text_content"]'
 
-function usableEditor(element: Element): boolean {
+function isEditable(element: Element): boolean {
   return (
     element instanceof HTMLElement &&
-    element.isContentEditable &&
+    (element instanceof HTMLTextAreaElement
+      ? !element.disabled && !element.readOnly
+      : element.isContentEditable) &&
     isVisible(element) &&
-    !element.closest('[role="dialog"], [role="search"], [aria-disabled="true"]')
+    !element.closest(
+      'dialog, [role="dialog"], [role="search"], [disabled], [aria-disabled="true"], [aria-readonly="true"]'
+    )
   )
 }
 
+function usableEditor(element: Element): boolean {
+  if (!isEditable(element)) return false
+  // 搜索弹窗与主编辑器分属不同子树，检查祖先无法判断遮挡。
+  if (Array.from(document.querySelectorAll(blockingDialog)).some(isVisible))
+    return false
+  if (element instanceof HTMLTextAreaElement) {
+    const candidates = element.closest(inputRoot)?.querySelectorAll(textarea)
+    return Array.from(candidates ?? []).filter(isEditable).length === 1
+  }
+  return true
+}
+
 function composer() {
-  return Array.from(document.querySelectorAll(inputSelector))
-    .find(usableEditor)
-    ?.closest(inputRoot)
+  for (const selector of inputSelectors) {
+    const editor = Array.from(document.querySelectorAll(selector)).find(
+      usableEditor
+    )
+    if (editor) return editor.closest(inputRoot)
+  }
+  return null
 }
 
 function inActionArea(element: Element): boolean {
   return (
     Boolean(composer()?.contains(element)) &&
     (Boolean(element.closest(actionArea)) ||
-      element.matches(
-        '[data-testid="chat_input_send_button"], [data-testid="chat_input_stop_button"]'
-      ))
+      element.matches(`${sendButton}, ${stopButton}`))
   )
 }
 
@@ -42,7 +69,7 @@ function isStop(element: Element): boolean {
   return (
     inActionArea(element) &&
     isUsableControl(element) &&
-    (element.matches('[data-testid="chat_input_stop_button"]') ||
+    (element.matches(stopButton) ||
       /^(?:停止(?:生成|回答|回复)?|Stop(?: generating| generation)?)(?:\s|$)/i.test(
         controlLabel(element)
       ))
@@ -54,7 +81,7 @@ function isSend(element: Element): boolean {
     inActionArea(element) &&
     isUsableControl(element) &&
     !isStop(element) &&
-    (element.matches('[data-testid="chat_input_send_button"]') ||
+    (element.matches(sendButton) ||
       /^(?:发送(?:消息)?|Send(?: message| prompt)?)(?:\s|$)/i.test(
         controlLabel(element)
       ))
@@ -79,19 +106,35 @@ function loggedOut(): boolean {
   ).some(
     (element) =>
       isVisible(element) &&
-      /^(?:登录|登录豆包|立即登录)$/.test(controlLabel(element))
+      [
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.textContent
+      ].some((label) =>
+        /^(?:登录|登录豆包|立即登录)$/.test(label?.trim() ?? "")
+      )
   )
 }
 
 function injectPrompt(element: Element, text: string): void {
   if (!usableEditor(element)) throw new Error("豆包编辑器当前不可用")
   const editor = element as HTMLElement
+  const rect = editor.getBoundingClientRect()
+  const hit = document.elementFromPoint(
+    rect.x + rect.width / 2,
+    rect.y + rect.height / 2
+  )
+  if (hit && !editor.contains(hit)) throw new Error("豆包编辑器被其他控件遮挡")
   focusWithoutScroll(editor)
   if (
     document.activeElement !== editor &&
     !editor.contains(document.activeElement)
   ) {
     throw new Error("豆包编辑器未获得焦点")
+  }
+  if (editor instanceof HTMLTextAreaElement) {
+    defaultInjectInput(editor, text)
+    return
   }
   // 选中整个输入框，让 ProseMirror 用一次纯文本粘贴替换原草稿。
   const selection = window.getSelection()
@@ -113,7 +156,7 @@ function injectPrompt(element: Element, text: string): void {
 
 createContentScript({
   provider: "doubao",
-  inputSelectors: [inputSelector],
+  inputSelectors,
   requireVisibleInput: true,
   inputFilter: usableEditor,
   readInputText: readStructuredText,
@@ -123,8 +166,12 @@ createContentScript({
   anchorSemanticResponsesAfterMatchingUserMessage: true,
   userMessageTracking: "semantic-count",
   userMessageSelectors: [`${turns} ${user}`, `${turns}${user}`],
-  userMessageText: (element) =>
-    readStructuredText(element.querySelector(body) ?? element),
+  userMessageFilter: isVisible,
+  userMessageText: (element) => {
+    const content = element.querySelector<HTMLElement>(body)
+    // 展示层可能用多级 div 渲染正文，按可见换行读取可避免把两段拼成一个词。
+    return content?.innerText || readStructuredText(content ?? element)
+  },
   sendButtonSelectors: [sendControls],
   sendButtonFilter: isSend,
   stopButtonSelectors: [sendControls],
@@ -133,7 +180,7 @@ createContentScript({
   responseFilter: isVisible,
   responseTracking: "semantic-latest",
   responseContentRoot: (response) =>
-    Array.from(response.querySelectorAll(body))
+    Array.from(response.querySelectorAll(`${body}:not(${body} ${body})`))
       .filter(
         (element) =>
           !element.closest(
@@ -151,11 +198,18 @@ createContentScript({
   loggedOutDetector: loggedOut,
   loginDetector: () => {
     if (loggedOut()) return false
-    const account = Array.from(
-      document.querySelectorAll(
-        '[data-testid="user_avatar"], [data-testid="user_menu"], [data-testid="sidebar_user_info"], [aria-label="用户菜单"], [aria-label="账户设置"]'
-      )
-    ).some(isVisible)
+    // 收起侧栏后，已登录头像仍挂载在导航栏账户菜单内。
+    const account =
+      Boolean(
+        document.querySelector(
+          'nav button[aria-haspopup="menu"] img[data-testid="chat_header_avatar_button"]'
+        )
+      ) ||
+      Array.from(
+        document.querySelectorAll(
+          '[data-testid="user_avatar"], [data-testid="user_menu"], [data-testid="sidebar_user_info"], [aria-label="用户菜单"], [aria-label="账户设置"]'
+        )
+      ).some(isVisible)
     const existingChat = Boolean(
       document.querySelector(`${turns} ${user}, ${turns}${user}`) &&
       document.querySelector(`${turns} ${assistant}, ${turns}${assistant}`)
@@ -185,5 +239,6 @@ createContentScript({
   immediateSendAfterInsertion: true,
   sendConfirmationTimeoutMs: 30_000,
   streamWhileThinking: true,
+  requireStableResponse: true,
   doneDelay: 4000
 })

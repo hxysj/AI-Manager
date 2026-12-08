@@ -41,60 +41,55 @@
       </button>
     </aside>
 
-    <main class="main">
-      <header class="page-head">
-        <div class="row page-heading">
-          <p class="page-title" role="heading" aria-level="2">
-            {{ activePage.label }}
-          </p>
-          <div v-if="isWorkPage" class="row preset-toolbar">
-            <select
-              id="zhishu-preset"
-              class="org-select"
-              v-model="presetId"
-              :aria-label="mode === 'consultation' ? '咨询组织' : '官员组织'"
-              :disabled="working || opening || Boolean(council)"
-              @change="choosePreset"
+    <main class="main" :aria-label="activePage.label">
+      <header v-if="page !== 'execution'" class="page-head">
+        <div v-if="isWorkPage" class="row preset-toolbar">
+          <select
+            id="zhishu-preset"
+            class="org-select"
+            v-model="presetId"
+            :aria-label="mode === 'consultation' ? '咨询组合' : '官员组合'"
+            :disabled="working || opening || Boolean(council)"
+            @change="choosePreset"
+          >
+            <option :value="defaultPresetId">默认组</option>
+            <option
+              v-for="preset in currentPresets"
+              :key="preset.id"
+              :value="preset.id"
             >
-              <option value="">选择已保存的组织</option>
-              <option
-                v-for="preset in currentPresets"
-                :key="preset.id"
-                :value="preset.id"
-              >
-                {{ preset.name }}
-              </option>
-            </select>
-            <button
-              class="btn small"
-              type="button"
-              :disabled="working || opening || Boolean(council)"
-              @click="editPreset()"
-            >
-              新建组织
-            </button>
-            <button
-              v-if="presetId && !council"
-              class="btn small"
-              type="button"
-              :disabled="working || opening"
-              @click="editPreset(presetId)"
-            >
-              编辑组织
-            </button>
-            <button
-              v-if="scopeMembers.length"
-              class="btn small"
-              type="button"
-              :disabled="!connected || working || opening"
-              @click="openModels(scopeMembers)"
-            >
-              打开组织网页
-            </button>
-            <span v-if="mode === 'council'" class="pill ok">
-              职能 {{ rosterDuties.length }}/9
-            </span>
-          </div>
+              {{ preset.name }}
+            </option>
+          </select>
+          <button
+            class="btn small"
+            type="button"
+            :disabled="working || opening || Boolean(council)"
+            @click="editPreset()"
+          >
+            新建组合
+          </button>
+          <button
+            v-if="presetId !== defaultPresetId && activePreset && !council"
+            class="btn small"
+            type="button"
+            :disabled="working || opening"
+            @click="editPreset(presetId)"
+          >
+            编辑组合
+          </button>
+          <button
+            v-if="scopeMembers.length"
+            class="btn small"
+            type="button"
+            :disabled="!connected || working || opening"
+            @click="openModels(scopeMembers)"
+          >
+            打开组合网页
+          </button>
+          <span v-if="mode === 'council'" class="pill ok">
+            职能 {{ rosterDuties.length }}/9
+          </span>
         </div>
         <div v-if="isWorkPage" class="head-actions">
           <button
@@ -108,17 +103,40 @@
             }}
           </button>
         </div>
-        <button
-          v-else-if="page === 'connections'"
-          class="btn small"
-          type="button"
-          :disabled="refreshing || opening"
-          @click="refresh()"
-        >
-          <RefreshCw :size="14" aria-hidden="true" />{{
-            refreshing ? "正在检查…" : "刷新状态"
-          }}
-        </button>
+        <div v-else-if="page === 'connections'" class="head-actions">
+          <template v-if="presets.length">
+            <select
+              v-model="connectionPresetId"
+              class="org-select"
+              aria-label="选择要打开的组合"
+              :disabled="opening"
+            >
+              <option value="" disabled>选择已保存的组合</option>
+              <option v-for="item in presets" :key="item.id" :value="item.id">
+                {{ item.name }} ·
+                {{ item.mode === "council" ? "政事堂" : "情报阁" }}
+              </option>
+            </select>
+            <button
+              class="btn small"
+              type="button"
+              :disabled="!connected || opening || !connectionPresetId"
+              @click="openConnectionPreset"
+            >
+              <ExternalLink :size="14" aria-hidden="true" />打开组合网页
+            </button>
+          </template>
+          <button
+            class="btn small"
+            type="button"
+            :disabled="refreshing || opening"
+            @click="refresh()"
+          >
+            <RefreshCw :size="14" aria-hidden="true" />{{
+              refreshing ? "正在检查…" : "刷新状态"
+            }}
+          </button>
+        </div>
         <div
           v-else-if="page === 'archive'"
           class="view-toggle"
@@ -149,7 +167,7 @@
         <section
           v-if="mode === 'consultation' && scopeMembers.length"
           class="intel-toolbar"
-          aria-label="组织成员网页"
+          aria-label="组合成员网页"
         >
           <div class="combo-strip">
             <div
@@ -205,13 +223,14 @@
           v-else-if="
             mode === 'council' &&
             !council &&
+            !usingDefaultPreset &&
             activePreset &&
             !validCouncilRoster(scopeMembers)
           "
           class="work-notice"
           role="status"
         >
-          请在编辑组织中移除旧版职位，再添加需要的席位。
+          请在编辑组合中移除旧版职位，再添加需要的席位。
         </p>
         <ol
           v-if="mode === 'council'"
@@ -365,7 +384,7 @@
                       {{ revision.reason
                       }}{{
                         revision.version
-                          ? ` · 组织第 ${revision.version} 版`
+                          ? ` · 组合第 ${revision.version} 版`
                           : ""
                       }}{{ revision.note ? ` · ${revision.note}` : "" }}
                     </li>
@@ -397,9 +416,10 @@
                       }}
                       · {{ result.status === "skipped" ? "已跳过" : "已提交" }}
                     </p>
-                    <div
+                    <MarkdownContent
                       v-if="result.delivery"
-                      v-html="renderMarkdown(result.delivery)"
+                      :text="result.delivery"
+                      disable-external-content
                     />
                   </article>
                 </details>
@@ -430,7 +450,13 @@
                     :class="
                       mode === 'council' ? 'feed-card' : 'panel answer-card'
                     "
+                    :aria-busy="answer.status === 'running'"
                   >
+                    <span
+                      v-if="answer.status === 'running'"
+                      class="answer-progress"
+                      aria-hidden="true"
+                    />
                     <header
                       :class="
                         mode === 'council' ? 'feed-card-head' : 'answer-head'
@@ -443,17 +469,22 @@
                             : ""
                         }}{{ modelName(answer.provider) }}</span
                       >
-                      <span class="pill answer-status" :class="answer.status">{{
-                        answerLabel(answer.status)
-                      }}</span>
+                      <span
+                        v-if="answer.status !== 'running'"
+                        class="pill answer-status"
+                        :class="answer.status"
+                      >
+                        {{ answerLabel(answer.status) }}
+                      </span>
                     </header>
-                    <div
+                    <MarkdownContent
                       v-if="answer.text"
                       class="answer-text"
                       :class="
                         mode === 'council' ? 'feed-card-body' : 'answer-body'
                       "
-                      v-html="renderMarkdown(answer.document || answer.text)"
+                      :text="answer.document || answer.text"
+                      disable-external-content
                     />
                     <p
                       v-else-if="answer.status === 'running'"
@@ -613,8 +644,13 @@
                     停止等待
                   </button>
                   <template v-else-if="council.paused">
-                    <button type="button" @click="editPreset(council.presetId)">
-                      编辑本次组织
+                    <button
+                      type="button"
+                      @click="
+                        editPreset(council.pendingPresetId || council.presetId)
+                      "
+                    >
+                      编辑本次组合
                     </button>
                     <button
                       v-if="pendingRoster"
@@ -911,7 +947,7 @@
             type="button"
             class="btn primary"
             :disabled="!connected || opening || !connectionProviders.length"
-            @click="openConnectionPages"
+            @click="openConnectionPages(connectionProviders)"
           >
             <ExternalLink :size="14" aria-hidden="true" />打开所选网页
           </button>
@@ -993,7 +1029,7 @@
     </main>
     <ElDialog
       :model-value="Boolean(presetDraft)"
-      :title="presetDraft?.id ? '编辑组织' : '新建组织'"
+      :title="presetDraft?.id ? '编辑组合' : '新建组合'"
       class="zhishu-organization-dialog"
       width="min(620px, calc(100vw - 24px))"
       append-to-body
@@ -1008,10 +1044,10 @@
         @submit.prevent="savePreset"
       >
         <label class="org-name-row">
-          <span>组织名称</span>
+          <span>组合名称</span>
           <input
             v-model.trim="presetDraft.name"
-            placeholder="输入组织名称"
+            placeholder="输入组合名称"
             required
             maxlength="64"
           />
@@ -1143,7 +1179,7 @@
             {{
               mode === "council"
                 ? "缺席的六部职能由三省兼任"
-                : "选择要加入组织的模型"
+                : "选择要加入组合的模型"
             }}
           </div>
           <div class="preset-foot-actions">
@@ -1182,7 +1218,7 @@
               class="save"
               :disabled="savingPreset"
             >
-              {{ savingPreset ? "正在核对…" : "保存组织" }}
+              {{ savingPreset ? "正在核对…" : "保存组合" }}
             </button>
           </div>
         </div>
@@ -1206,8 +1242,7 @@ import {
 } from "lucide-vue-next"
 import { ElDialog } from "element-plus"
 import "element-plus/es/components/dialog/style/css"
-import { micromark } from "micromark"
-import { gfm, gfmHtml } from "micromark-extension-gfm"
+import MarkdownContent from "@/components/MarkdownContent.vue"
 import { subscribeReady } from "@/api/request"
 import {
   advanceCouncil,
@@ -1266,9 +1301,9 @@ const pages = [
 ]
 const historyKey = "zhishu:web-consultations"
 const presetsKey = "zhishu:web-presets"
+const defaultPresetId = "__default__"
 const extensionUpdateNotice =
   "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.2.0。"
-const markdownOptions = { extensions: [gfm()], htmlExtensions: [gfmHtml()] }
 const profiles = ref([])
 const onlineProfiles = ref([])
 const profile = ref("")
@@ -1278,6 +1313,7 @@ const readyModels = computed(() =>
   models.filter((model) => isModelReady(model.id))
 )
 const connectionProviders = ref([])
+const connectionPresetId = ref("")
 const openedTabs = new Map()
 const selected = ref([])
 const activeId = ref(crypto.randomUUID())
@@ -1289,7 +1325,7 @@ const transcriptFilter = ref("all")
 const selectedOfficerId = ref("")
 const records = ref([])
 const presets = ref([])
-const presetId = ref("")
+const presetId = ref(defaultPresetId)
 const presetDraft = ref(null)
 const presetError = ref("")
 const savingPreset = ref(false)
@@ -1342,9 +1378,21 @@ const pendingExecutionCount = computed(
 const currentPresets = computed(() =>
   presets.value.filter((item) => item.mode === mode.value)
 )
-const activePreset = computed(() =>
-  currentPresets.value.find((item) => item.id === presetId.value)
-)
+const usingDefaultPreset = computed(() => presetId.value === defaultPresetId)
+const activePreset = computed(() => {
+  if (!usingDefaultPreset.value)
+    return currentPresets.value.find((item) => item.id === presetId.value)
+  const providers = readyModels.value.map((model) => model.id)
+  const members = providers.length
+    ? councilRoles
+        .slice(0, Math.max(3, providers.length))
+        .map(({ id }, index) => ({
+          role: id,
+          provider: providers[index % providers.length]
+        }))
+    : []
+  return { id: defaultPresetId, version: 0, providers, members }
+})
 const scopeMembers = computed(() => {
   if (mode.value === "council") {
     return (council.value?.members || activePreset.value?.members || []).map(
@@ -1413,7 +1461,7 @@ const pendingRoster = computed(() => {
   const session = council.value
   if (!session?.paused) return null
   const preset = currentPresets.value.find(
-    (item) => item.id === session.presetId
+    (item) => item.id === (session.pendingPresetId || session.presetId)
   )
   return preset?.version > session.presetVersion &&
     validCouncilRoster(preset.members)
@@ -1456,9 +1504,10 @@ const canSend = computed(
 )
 const emptyMessage = computed(() => {
   if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
-  if (mode.value === "council")
-    return "选择官员组织并输入议题，智枢会在连接窗口中为每名官员开启新会话。"
-  return "选择已保存的组织，勾选要参与问答的成员。"
+  if (usingDefaultPreset.value && !readyModels.value.length)
+    return "请在通政司打开并登录要使用的网页 AI。"
+  if (mode.value === "council") return "输入待议事项，下旨立题。"
+  return "输入问题，向勾选的模型发起咨询。"
 })
 
 function browser(action, params) {
@@ -1498,6 +1547,16 @@ function memberStatus(member) {
   return modelStatus(member.provider)
 }
 
+function memberTab(id, provider, binding) {
+  const opened = openedTabs.get(id)
+  const state = states.value[id]
+  return (
+    binding?.tabId ||
+    (opened?.provider === provider ? opened.tabId : undefined) ||
+    (state?.provider === provider ? state.tabId : undefined)
+  )
+}
+
 async function fetchModelStates(profileId, providers) {
   if (!providers.length) return {}
   const result = await browser("web-status", {
@@ -1517,10 +1576,10 @@ function openWorkspacePage(next) {
   page.value = next
   if (isWorkPage.value && mode.value !== next) {
     mode.value = next
-    presetId.value = ""
+    presetId.value = defaultPresetId
     newSession()
   }
-  if (next === "connections") void refresh()
+  if (next === "connections" || isWorkPage.value) void refresh()
 }
 
 function openWorkRecord(item) {
@@ -1536,31 +1595,27 @@ function executionTaskStatus(item, task) {
   return result.status === "skipped" ? "已跳过" : "已登记"
 }
 
-function openConnectionPages() {
-  // 连接窗口只打开本次勾选的站点，不给组织席位分配标签页。
+function openConnectionPages(providers) {
+  // 通政司按网站打开页面，同一模型分给多个席位时只连接一次。
   return openModels(
-    connectionProviders.value.map((provider) => ({ id: provider, provider })),
+    [...new Set(providers)].map((provider) => ({ id: provider, provider })),
     false
   )
 }
 
-function answerLabel(status) {
-  return (
-    { running: "生成中", done: "已完成", error: "失败", interrupted: "已中断" }[
-      status
-    ] || ""
+function openConnectionPreset() {
+  const preset = presets.value.find(
+    (item) => item.id === connectionPresetId.value
   )
+  const providers =
+    preset.mode === "council"
+      ? preset.members.map((member) => member.provider)
+      : preset.providers
+  return openConnectionPages(providers)
 }
 
-function renderMarkdown(text) {
-  const template = document.createElement("template")
-  template.innerHTML = micromark(text, markdownOptions)
-  // 回复只作为文本阅读。图片和链接由原网页负责展示与打开。
-  for (const image of template.content.querySelectorAll("img"))
-    image.replaceWith(image.alt)
-  for (const link of template.content.querySelectorAll("a"))
-    link.removeAttribute("href")
-  return template.innerHTML
+function answerLabel(status) {
+  return { done: "已完成", error: "失败", interrupted: "已中断" }[status] || ""
 }
 
 async function refresh(provider) {
@@ -1591,7 +1646,9 @@ async function refresh(provider) {
     const members = scopeMembers.value
     const providers = provider
       ? [provider]
-      : presetDraft.value || page.value === "connections"
+      : presetDraft.value ||
+          page.value === "connections" ||
+          (usingDefaultPreset.value && !council.value)
         ? models.map((model) => model.id)
         : [...new Set(members.map((member) => member.provider))]
     const [result, availability] = await Promise.all([
@@ -1601,8 +1658,7 @@ async function refresh(provider) {
             members: members.map(({ id, provider, binding }) => ({
               id,
               provider,
-              tabId:
-                binding?.tabId || openedTabs.get(id) || states.value[id]?.tabId,
+              tabId: memberTab(id, provider, binding),
               sessionId: binding?.sessionId
             }))
           })
@@ -1666,9 +1722,7 @@ async function openModels(members, trackSeats = true) {
   const reserved = new Map(
     scopeMembers.value.map((member) => [
       member.id,
-      member.binding?.tabId ||
-        openedTabs.get(member.id) ||
-        states.value[member.id]?.tabId
+      memberTab(member.id, member.provider, member.binding)
     ])
   )
   try {
@@ -1687,7 +1741,7 @@ async function openModels(members, trackSeats = true) {
       })
       if (trackSeats) {
         reserved.set(member.id, tabId)
-        openedTabs.set(member.id, tabId)
+        openedTabs.set(member.id, { provider: member.provider, tabId })
       }
     }
     await refresh()
@@ -1709,7 +1763,9 @@ function newSession() {
   decreeConstraints.value = ""
   decisionNote.value = ""
   executionNotes.value = {}
-  selected.value = []
+  selected.value = usingDefaultPreset.value
+    ? activePreset.value.providers.slice()
+    : []
   selectedOfficerId.value = ""
   transcriptFilter.value = "all"
   notice.value = ""
@@ -1728,7 +1784,9 @@ function selectSession(item) {
     presetId.value = council.value.presetId
     choosePreset()
   } else {
-    selected.value = []
+    selected.value = usingDefaultPreset.value
+      ? activePreset.value.providers.slice()
+      : []
   }
   question.value = ""
   followup.value = null
@@ -1779,7 +1837,9 @@ function saveHistory() {
 }
 
 function choosePreset() {
-  selected.value = []
+  selected.value = usingDefaultPreset.value
+    ? activePreset.value.providers.slice()
+    : []
   followup.value = null
   states.value = {}
   openedTabs.clear()
@@ -1788,12 +1848,14 @@ function choosePreset() {
 
 function editPreset(id) {
   const existing = currentPresets.value.find((item) => item.id === id)
+  const fromDefault = id === defaultPresetId
   presetError.value = ""
   presetDraft.value = {
     id: existing?.id || "",
-    name: existing?.name || "",
+    name: existing?.name || (fromDefault ? "默认组副本" : ""),
     members: (
       existing?.members ||
+      (fromDefault ? council.value.members : null) ||
       councilRoles.slice(0, 5).map(({ id }) => ({ role: id, provider: "" }))
     ).map((member) => ({ ...member })),
     providers: existing?.providers?.slice() || []
@@ -1927,7 +1989,11 @@ async function savePreset() {
     ])
   ) {
     if (council.value?.paused) {
-      notice.value = `组织第 ${item.version} 版已保存，确认应用后将重新立题。`
+      if (council.value.presetId === defaultPresetId) {
+        council.value.pendingPresetId = item.id
+        saveHistory()
+      }
+      notice.value = `组合第 ${item.version} 版已保存，确认应用后将重新立题。`
     } else {
       presetId.value = item.id
       choosePreset()
@@ -1937,12 +2003,11 @@ async function savePreset() {
 
 function deletePreset() {
   const id = presetDraft.value?.id
-  if (
-    id &&
-    persistPresets(presets.value.filter((item) => item.id !== id)) &&
-    presetId.value === id
-  ) {
-    presetId.value = ""
+  if (!id || !persistPresets(presets.value.filter((item) => item.id !== id)))
+    return
+  if (connectionPresetId.value === id) connectionPresetId.value = ""
+  if (presetId.value === id) {
+    presetId.value = defaultPresetId
     choosePreset()
   }
 }
@@ -2064,10 +2129,7 @@ async function runRound(
           role: answer.role,
           taskId,
           startNew: !answer.binding,
-          tabId:
-            answer.binding?.tabId ||
-            openedTabs.get(memberId) ||
-            states.value[memberId]?.tabId,
+          tabId: memberTab(memberId, answer.provider, answer.binding),
           provider: answer.provider,
           requestId: answer.id,
           text: messages[index].text
@@ -2166,7 +2228,7 @@ function resumeCouncil(applyVersion) {
     const preset = pendingRoster.value
     if (!preset) return
     session.revisions.push({
-      reason: "调整官员组织",
+      reason: "调整官员组合",
       version: session.presetVersion,
       stage: session.stage,
       members: session.members,
@@ -2175,6 +2237,9 @@ function resumeCouncil(applyVersion) {
       pending: session.stageOutputs
     })
     session.presetVersion = preset.version
+    session.presetId = preset.id
+    presetId.value = preset.id
+    delete session.pendingPresetId
     session.members = preset.members.map((member) => ({
       ...member,
       binding: null
@@ -2183,7 +2248,7 @@ function resumeCouncil(applyVersion) {
     session.stage = "framing"
     session.stageOutputs = {}
     session.artifacts = { decree: session.decree }
-    notice.value = `已应用第 ${preset.version} 版组织，可以重新立题。`
+    notice.value = `已应用第 ${preset.version} 版组合，可以重新立题。`
   }
   session.paused = false
   saveHistory()
@@ -2373,6 +2438,15 @@ async function copyAnswer(text) {
   }
 }
 
+watch(readyModels, (current, previous) => {
+  if (mode.value !== "consultation" || !usingDefaultPreset.value) return
+  // 默认组选中刚就绪的模型，保留用户对仍在线模型的勾选选择。
+  const previousIds = new Set(previous.map((model) => model.id))
+  selected.value = current
+    .filter(({ id }) => selected.value.includes(id) || !previousIds.has(id))
+    .map(({ id }) => id)
+})
+
 watch(profile, () => {
   modelStates.value = {}
   connectionProviders.value = []
@@ -2414,7 +2488,7 @@ onMounted(async () => {
     }
     void refresh()
     interval = setInterval(() => {
-      if ((!working.value || connectionStatusOpen.value) && !document.hidden)
+      if ((!working.value || page.value === "connections") && !document.hidden)
         void refresh()
     }, 4500)
   } catch (error) {

@@ -18,6 +18,7 @@ const props = defineProps({
   text: { type: String, default: "" },
   sourceRanges: Boolean,
   documentHtml: Boolean,
+  disableExternalContent: Boolean,
   resolveImage: Function
 })
 const content = ref(null)
@@ -130,7 +131,7 @@ function renderDocumentHtml(html, marker) {
 }
 
 // 工作区文档支持 HTML，选区定位仍使用编译时生成的源码偏移。
-const html = computed(() => {
+const markup = computed(() => {
   const options = {
     extensions: [gfm()],
     htmlExtensions: [gfmHtml()],
@@ -247,6 +248,18 @@ const html = computed(() => {
   })
   const rendered = compile(options)(positioned)
   return props.documentHtml ? renderDocumentHtml(rendered, marker) : rendered
+})
+
+const html = computed(() => {
+  if (!props.disableExternalContent) return markup.value
+  // 在惰性模板中移除外部资源，保留链接文字和图片说明。
+  const template = document.createElement("template")
+  template.innerHTML = markup.value
+  for (const image of template.content.querySelectorAll("img"))
+    image.replaceWith(image.alt)
+  for (const link of template.content.querySelectorAll("a"))
+    link.replaceWith(...link.childNodes)
+  return template.innerHTML
 })
 
 watch(

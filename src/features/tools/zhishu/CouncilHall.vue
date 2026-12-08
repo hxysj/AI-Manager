@@ -80,7 +80,7 @@
         </button>
       </div>
     </div>
-    <p v-if="!seats.length" class="hall-empty">选择官员组织后查看席位</p>
+    <p v-if="!seats.length" class="hall-empty">选择官员组合后查看席位</p>
   </section>
 </template>
 

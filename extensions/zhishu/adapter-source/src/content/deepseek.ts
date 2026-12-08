@@ -1,5 +1,10 @@
 import { createContentScript } from "./base"
 import { readStructuredComposerText as readStructuredText } from "./composerText"
+import {
+  distinctSemanticResponseTurns,
+  responsesFollowingAnchor
+} from "./responseTracking"
+import { contentMatchesPrompt } from "./sendConfirmation"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const currentComposer = "._77cefa5"
@@ -13,10 +18,16 @@ const stopLabel =
   /^(?:停止(?:生成|回答|回复)?|Stop(?: generating| generation)?)(?:\s|$)/i
 const stopControls = `:is(button, [role="button"], ${sendControl}):is([aria-label], [title], :has(svg[data-icon="stop"]))`
 const currentMessages = "._2bd7b35"
-const legacyMessages = "._3586175"
-const messageScope = `:is(${currentMessages}, ${legacyMessages})`
+const currentList = `${currentMessages} .ds-virtual-list-visible-items`
+const legacyList = "._3586175:not(:has(a._546d736))"
+const messageScope = `:is(${currentList}, ${legacyList})`
 const userRole =
   '[data-message-author-role="user"], [data-role="user"], ._9663006'
+const userBody = ".ds-message .ds-collapsible-text > div > span"
+const userSelectors = [
+  `${currentList} > :is(${userRole})`,
+  `${legacyList} :is(${userRole})`
+]
 const assistantBody = ".ds-assistant-message-main-content"
 const assistantTurn =
   '.bubble-message-wrap, [data-message-author-role="assistant"], [data-role="assistant"]'
@@ -88,17 +99,148 @@ function isSend(element: Element): boolean {
   )
 }
 
-function inMessageList(element: Element): boolean {
-  // 新版的旧容器类属于侧栏，只有旧版页面才从该容器读取消息。
+function readable(element: Element): boolean {
   return (
     isVisible(element) &&
-    (element.checkVisibility?.({ checkOpacity: true }) ?? true) &&
-    Boolean(
-      element.closest(currentMessages) ||
-      (!document.querySelector(`${currentComposer}, ${currentMessages}`) &&
-        element.closest(legacyMessages))
-    )
+    (element.checkVisibility?.({ checkOpacity: true }) ?? true)
   )
+}
+
+function messageList(): Element | undefined {
+  const modern = document.querySelector(
+    `${currentComposer}, ${currentMessages}`
+  )
+  // 只在没有新版标记时回退，并确认旧容器确实包含会话消息。
+  const lists = Array.from(
+    document.querySelectorAll(modern ? currentList : legacyList)
+  ).filter(
+    (list) =>
+      readable(list) &&
+      (modern || list.querySelector(`${userRole}, ${assistantTurn}`))
+  )
+  if (lists.length === 1) return lists[0]
+}
+
+function inMessageList(element: Element): boolean {
+  return readable(element) && Boolean(messageList()?.contains(element))
+}
+
+const sessionPath = /^\/a\/chat\/s\/[^/]+$/
+
+function createSubmissionTracker(text: string): (() => Element | null) | null {
+  const originalPath = location.pathname.replace(/\/$/, "")
+  const continuing = sessionPath.test(originalPath)
+  const list = messageList()
+  const readUsers = (root: Element) =>
+    distinctSemanticResponseTurns(
+      Array.from(root.querySelectorAll(userSelectors.join(", "))).filter(
+        readable
+      )
+    )
+  const originalUsers = list ? readUsers(list) : []
+  const originalTail = originalUsers.at(-1)
+  // 会话 URL 先于虚拟列表渲染。没有历史锚点时等待，避免以零条消息取基线。
+  if (continuing && !originalTail) return null
+
+  const rowKey = (row: Element) =>
+    row.getAttribute("data-virtual-list-item-key")
+  const readUser = (row: Element) => {
+    const body = row.querySelector(userBody)
+    return readStructuredText(body ?? row).replace(/\r\n?/g, "\n")
+  }
+  const replyRows = (root: Element) =>
+    Array.from(root.children).filter(
+      (row) => readable(row) && Boolean(row.querySelector(assistantBody))
+    )
+  const originalReply =
+    list && originalTail
+      ? responsesFollowingAnchor(replyRows(list), originalTail).at(-1)
+      : undefined
+  const replyKey = originalReply && rowKey(originalReply)
+  const replyText = originalReply?.querySelector(assistantBody)?.textContent
+  const originalKeys = new Set(originalUsers.map(rowKey).filter(Boolean))
+  const tailKey = originalTail && rowKey(originalTail)
+  const tailText = originalTail && readUser(originalTail)
+  const expected = text.replace(/\r\n?/g, "\n")
+  const knownPaths = new Set(
+    Array.from(
+      document.querySelectorAll<HTMLAnchorElement>('a[href*="/a/chat/s/"]')
+    )
+      .filter((link) => link.origin === location.origin)
+      .map((link) => link.pathname.replace(/\/$/, ""))
+  )
+  let boundPath = continuing ? originalPath : undefined
+  let invalid = false
+  let acceptedRow: Element | undefined
+  let acceptedKey: string | null = null
+
+  return () => {
+    if (invalid) return null
+    const path = location.pathname.replace(/\/$/, "")
+    if (!boundPath && path !== originalPath) {
+      if (!sessionPath.test(path) || knownPaths.has(path)) {
+        invalid = true
+        return null
+      }
+      boundPath = path
+    }
+    if (boundPath && path !== boundPath) {
+      invalid = true
+      return null
+    }
+    if (!boundPath) return null
+    const current = messageList()
+    if (!current) return null
+    const users = readUsers(current)
+    const matches = (row: Element) => {
+      const actual = readUser(row)
+      return (
+        actual === expected ||
+        (!current.matches(currentList) &&
+          contentMatchesPrompt(actual, expected))
+      )
+    }
+    if (acceptedRow) {
+      return (
+        users.find(
+          (row) =>
+            (row === acceptedRow ||
+              (acceptedKey && rowKey(row) === acceptedKey)) &&
+            matches(row)
+        ) ?? null
+      )
+    }
+
+    // 虚拟列表键只用于同一请求内找回锚点，需同时核对会话和原文。
+    const tail = users.find(
+      (row) =>
+        row === originalTail ||
+        (tailKey && rowKey(row) === tailKey && readUser(row) === tailText)
+    )
+    const previousReply =
+      originalReply &&
+      replyRows(current).find(
+        (row) =>
+          row === originalReply ||
+          (replyKey &&
+            rowKey(row) === replyKey &&
+            row.querySelector(assistantBody)?.textContent === replyText)
+      )
+    const anchor = previousReply ?? tail
+    if (continuing && !anchor) return null
+    const following = anchor ? responsesFollowingAnchor(users, anchor) : users
+    const candidates = following.filter(
+      (row) =>
+        !originalUsers.includes(row) &&
+        !originalKeys.has(rowKey(row)) &&
+        matches(row)
+    )
+    if (candidates.length !== 1 || (!continuing && users[0] !== candidates[0]))
+      return null
+    acceptedRow = candidates[0]
+    acceptedKey = rowKey(acceptedRow)
+    return acceptedRow
+  }
 }
 
 const authPath = /^\/sign_(?:in|up)\/?$/
@@ -121,8 +263,8 @@ createContentScript({
   sendConfirmation: "single-activation",
   requireMatchingUserMessageForGenerationSignals: true,
   anchorSemanticResponsesAfterMatchingUserMessage: true,
-  userMessageTracking: "semantic-count",
-  userMessageSelectors: [`${messageScope} :is(${userRole})`],
+  createSubmissionTracker,
+  userMessageSelectors: userSelectors,
   userMessageFilter: inMessageList,
   userMessageText: readStructuredText,
   sendButtonSelectors: [
@@ -135,13 +277,13 @@ createContentScript({
   stopButtonSelectors: [stopControls],
   stopButtonFilter: isStop,
   responseSelectors: [
-    `${currentMessages} ${assistantBody}`,
+    `${currentList} ${assistantBody}`,
     `${messageScope} :is(${assistantTurn}) :is(.content, .ds-markdown)`
   ],
   responseFilter: (element) => {
     if (
       !inMessageList(element) ||
-      element.closest(`${userRole}, .thinking-region`)
+      element.closest(`${userRole}, .thinking-region, .ds-think-content`)
     )
       return false
     // 同一条回复同时命中外层内容区和新版正文时，优先读取正文根。
@@ -157,7 +299,7 @@ createContentScript({
   responseContentRoot: (response) => {
     const copy = response.cloneNode(true) as Element
     for (const extra of copy.querySelectorAll(
-      '.thinking-region, .message-action-bar, [role="button"]'
+      '.thinking-region, .ds-think-content, .message-action-bar, [role="button"]'
     ))
       extra.remove()
     return copy
@@ -193,5 +335,6 @@ createContentScript({
   immediateSendAfterInsertion: true,
   sendConfirmationTimeoutMs: 30_000,
   streamWhileThinking: true,
+  requireStableResponse: true,
   doneDelay: 4000
 })
