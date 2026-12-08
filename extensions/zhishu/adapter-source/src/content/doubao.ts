@@ -88,24 +88,41 @@ function isSend(element: Element): boolean {
   )
 }
 
+function visibleLoginPrompt(element: Element): boolean {
+  if (
+    !isVisible(element) ||
+    element.checkVisibility?.({ checkOpacity: true }) === false
+  )
+    return false
+  // 收起的侧栏可能移出视口，但内部登录按钮仍有布局盒。
+  const { top, right, bottom, left } = element.getBoundingClientRect()
+  return (
+    right > 0 &&
+    bottom > 0 &&
+    left < window.innerWidth &&
+    top < window.innerHeight
+  )
+}
+
 function loggedOut(): boolean {
   const dialogs = document.querySelectorAll('[role="dialog"]')
   if (
     Array.from(dialogs).some(
       (element) =>
-        isVisible(element) &&
+        visibleLoginPrompt(element) &&
         (element.querySelector('[data-testid="login_agreement_check"]') ||
           element.textContent?.includes("登录以解锁更多功能"))
     )
   )
     return true
+  // 访客首页的登录入口位于主内容区。
   return Array.from(
     document.querySelectorAll(
-      '[data-testid="login_button"], header button, aside button, nav button'
+      'button[data-testid="to_login_button"], [data-testid="login_button"], header button, aside button, nav button'
     )
   ).some(
     (element) =>
-      isVisible(element) &&
+      visibleLoginPrompt(element) &&
       [
         element.getAttribute("aria-label"),
         element.getAttribute("title"),

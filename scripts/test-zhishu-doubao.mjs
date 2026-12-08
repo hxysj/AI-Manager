@@ -80,9 +80,38 @@ try {
       ;(async () => {
         expect(status() === true, "收起侧栏的头像和刷新后的 textarea 应判为就绪")
         document.body.insertAdjacentHTML("afterbegin",
+          '<aside id="offscreen-login" style="position:fixed;left:-1000px"><button aria-label="登录">登录</button></aside>')
+        expect(status() === true, "移出视口的登录入口不能覆盖已登录账户")
+        $("#offscreen-login").remove()
+        document.body.insertAdjacentHTML("afterbegin",
           '<header><button aria-label="登录" title="登录">登录</button></header>')
         expect(status() === false, "可见登录入口应优先")
         $("header").remove()
+        // 访客首页的主区入口在登录弹窗关闭后也应被识别。
+        const accountNav = $("nav")
+        const pane = $(".ProseMirror")
+        accountNav.remove()
+        pane.style.visibility = "visible"
+        $("main").insertAdjacentHTML("beforeend",
+          '<button data-testid="to_login_button">登录</button>')
+        const guestLogin = $('[data-testid="to_login_button"]')
+        expect(status() === false, "访客首页的主区登录入口应判为未登录")
+        $("main").setAttribute("aria-hidden", "true")
+        document.body.insertAdjacentHTML("afterbegin",
+          '<div role="dialog">登录以解锁更多功能<button role="checkbox" data-testid="login_agreement_check">同意</button></div>')
+        expect(status() === false, "访客登录弹窗打开时应判为未登录")
+        $('[role="dialog"]').remove()
+        $("main").removeAttribute("aria-hidden")
+        expect(status() === false, "关闭登录弹窗后仍应识别主区登录入口")
+        guestLogin.hidden = true
+        expect(status() === null, "隐藏的主区登录入口应被排除")
+        guestLogin.hidden = false
+        guestLogin.style.cssText = "position:fixed;left:-1000px"
+        expect(status() === null, "移出视口的主区登录入口应被排除")
+        guestLogin.remove()
+        document.body.prepend(accountNav)
+        pane.style.visibility = "hidden"
+        expect(status() === true, "账户头像恢复后应判为就绪")
         document.body.insertAdjacentHTML("afterbegin",
           '<div data-testid="search-dialog-content">搜索 <input></div>')
         expect(status() === null, "搜索弹窗应暂停适配")
@@ -91,7 +120,6 @@ try {
         expect(done("blocked")?.payload.includes("error.input_not_found") &&
           input.value === "" && clicks === 0, "搜索弹窗期间不应写入或发送")
         $('[data-testid="search-dialog-content"]').remove()
-        const pane = $(".ProseMirror")
         pane.style.visibility = "visible"
         expect(status() === true, "主富文本恢复后应判为就绪")
         pane.style.visibility = "hidden"
