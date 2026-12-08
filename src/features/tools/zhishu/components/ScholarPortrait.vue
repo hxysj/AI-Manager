@@ -13,8 +13,31 @@
 </template>
 
 <script setup>
-import portraits from "../scholar-art.svg"
 import kimiIcon from "@/assets/ai-icons/kimi.svg"
+import portraits from "@/assets/zhishu/scholar-art.svg"
 
 defineProps({ provider: { type: String, required: true } })
 </script>
+
+<style scoped lang="less">
+.scholar-portrait {
+  &.academy-portrait {
+    display: block;
+    width: 25px;
+    height: 25px;
+    flex: none;
+    overflow: hidden;
+    border: 1px solid var(--paper-edge);
+    border-radius: 50%;
+    background: radial-gradient(var(--paper), var(--portrait));
+    &.card-portrait {
+      width: 34px;
+      height: 36px;
+      border-radius: 17px 17px 7px 7px;
+    }
+    &.stacked-portrait + .stacked-portrait {
+      margin-left: -6px;
+    }
+  }
+}
+</style>

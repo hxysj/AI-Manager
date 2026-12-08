@@ -1,14 +1,17 @@
 <template>
-  <div class="hall-composer council-actions">
+  <div class="council-actions">
     <template v-if="council.protocol === councilVersion">
       <p
         v-if="councilReview"
+        class="council-note"
         :class="{ 'review-note': councilReview.verdict === 'revise' }"
       >
         {{ councilReview.verdict === "pass" ? "门下审核通过" : "门下退回" }}
         · {{ councilReview.reason }}
       </p>
-      <p v-if="council.stage === 'archived'">{{ archiveStatus }}</p>
+      <p v-if="council.stage === 'archived'" class="council-note">
+        {{ archiveStatus }}
+      </p>
       <label
         v-if="
           !working &&
@@ -17,7 +20,11 @@
         class="ruling-note"
       >
         裁决或修改意见
-        <input v-model.trim="decisionNote" maxlength="2000" />
+        <input
+          v-model.trim="decisionNote"
+          class="ruling-input"
+          maxlength="2000"
+        />
       </label>
       <div v-if="council.stage === 'execution'" class="execution-list">
         <details
@@ -25,7 +32,7 @@
           :key="task.id"
           class="execution-task"
         >
-          <summary>
+          <summary class="task-summary">
             {{ task.title }} ·
             {{ task.kind === "text" ? "文本交付物" : "外部执行" }} ·
             {{
@@ -34,17 +41,18 @@
                 : "待执行"
             }}
           </summary>
-          <p>范围 {{ task.scope }}</p>
-          <p>验收 {{ task.acceptance }}</p>
+          <p class="council-note">范围 {{ task.scope }}</p>
+          <p class="council-note">验收 {{ task.acceptance }}</p>
           <template
             v-if="
               !council.execution.results.some((result) => result.id === task.id)
             "
           >
-            <label v-if="task.kind === 'external'"
+            <label v-if="task.kind === 'external'" class="execution-field"
               >实际交付物或执行日志
               <textarea
                 v-model="executionNotes[task.id]"
+                class="execution-input"
                 rows="2"
                 maxlength="12000"
                 :disabled="working"
@@ -171,7 +179,9 @@
         </div>
       </div>
     </template>
-    <p v-else>旧版议事记录 · {{ councilStages[council.stage] }}</p>
+    <p v-else class="council-note">
+      旧版议事记录 · {{ councilStages[council.stage] }}
+    </p>
   </div>
 </template>
 
@@ -223,66 +233,107 @@ const archiveStatus = computed(() => {
 
 <style scoped lang="less">
 .council-actions {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
   max-height: 230px;
   overflow: auto;
-
-  p {
+  .council-note {
     margin: 0;
+    &.review-note {
+      color: var(--amber);
+    }
   }
-
-  textarea,
-  .ruling-note input {
-    min-width: 0;
-    padding: 6px 9px;
-    border: 1px solid var(--line-strong);
-    border-radius: 8px;
-    background: var(--surface);
-    color: inherit;
-    font: inherit;
-  }
-
-  textarea {
-    resize: vertical;
-  }
-
-  .composer-actions,
-  .council-buttons,
   .ruling-note {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 5px;
+    .ruling-input {
+      min-width: 0;
+      padding: 6px 9px;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      background: var(--surface);
+      color: inherit;
+      font: inherit;
+      flex: 1;
+    }
   }
-
   .composer-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
     justify-content: space-between;
     color: var(--text-2);
     font-size: 13px;
+    .council-buttons {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      .btn {
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--text-2);
+        padding: 6px 11px;
+        border-radius: 8px;
+        font-size: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        white-space: nowrap;
+        transition: 0.15s;
+        &:hover {
+          border-color: var(--blue-border);
+          background: var(--blue-soft);
+          color: var(--blue);
+        }
+        &:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+        &.primary {
+          background: var(--blue);
+          border-color: var(--blue);
+          color: #fff;
+          &:hover {
+            background: var(--blue-hover);
+            border-color: var(--blue-hover);
+            color: #fff;
+          }
+        }
+      }
+    }
   }
-
-  .ruling-note input {
-    flex: 1;
-  }
-
-  .review-note {
-    color: var(--amber);
-  }
-
   .execution-list {
     display: grid;
     gap: 5px;
-
     .execution-task {
       padding: 4px 6px;
       border: 1px solid var(--line);
       border-radius: 5px;
-
-      summary {
+      .task-summary {
         cursor: pointer;
       }
-
-      label {
+      .execution-field {
         display: grid;
+        .execution-input {
+          min-width: 0;
+          padding: 6px 9px;
+          border: 1px solid var(--line-strong);
+          border-radius: 8px;
+          background: var(--surface);
+          color: inherit;
+          font: inherit;
+          resize: vertical;
+        }
       }
     }
   }

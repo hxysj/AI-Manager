@@ -10,7 +10,7 @@
 </template>
 
 <script setup>
-import illustrations from "../council-art.svg"
+import illustrations from "@/assets/zhishu/council-art.svg"
 
 defineProps({ role: { type: String, required: true } })
 </script>
@@ -20,5 +20,10 @@ defineProps({ role: { type: String, required: true } })
   display: block;
   width: 24px;
   height: 25px;
+  &.portrait-fill {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
 }
 </style>
