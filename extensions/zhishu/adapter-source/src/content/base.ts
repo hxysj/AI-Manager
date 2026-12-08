@@ -67,6 +67,8 @@ export interface ContentScriptConfig {
   completeAfterIdle?: boolean
   readTurnResponse?: (userMessage: Element) => string | null
   readTurnThinking?: (userMessage: Element) => string
+  readTurnStability?: (userMessage: Element) => (Element | string)[]
+  deferUnconfirmedCompletion?: boolean
   stopButtonSelectors?: string[]
   stopButtonFilter?: (element: Element) => boolean
   loginDetector: () => boolean | null
@@ -189,6 +191,7 @@ export function createContentScript(config: ContentScriptConfig): void {
   let waitingForResponse = false
   let lastResponseText = ""
   let idleResponseText: string | null = null
+  let idleTurnState: (Element | string)[] = []
   let lastChunkTime = 0
   let activeRequestId: string | undefined
   let activeWorkflowId: string | undefined
@@ -1110,6 +1113,7 @@ export function createContentScript(config: ContentScriptConfig): void {
               "class",
               "style",
               "aria-hidden",
+              "aria-busy",
               "hidden",
               "inert"
             ]
@@ -1118,12 +1122,31 @@ export function createContentScript(config: ContentScriptConfig): void {
     })
   }
 
+  function readTurnStability(): (Element | string)[] {
+    return matchingUserMessageElement
+      ? (config.readTurnStability?.(matchingUserMessageElement) ?? [])
+      : []
+  }
+
+  function idleResponseChanged(
+    text: string | null,
+    state: (Element | string)[]
+  ): boolean {
+    return (
+      text !== idleResponseText ||
+      state.length !== idleTurnState.length ||
+      state.some((value, index) => value !== idleTurnState[index])
+    )
+  }
+
   function updateResponse(currentText = getLatestResponseText()): void {
     if (config.completeAfterIdle) {
       // 只有本轮正文已出现且页面空闲时才开始等待稳定。
       const eligibleText = !isCurrentTurnThinking() ? currentText : null
-      if (eligibleText !== idleResponseText) {
+      const turnState = eligibleText ? readTurnStability() : []
+      if (idleResponseChanged(eligibleText, turnState)) {
         idleResponseText = eligibleText
+        idleTurnState = turnState
         if (responseTimeout !== undefined) clearTimeout(responseTimeout)
         responseTimeout = undefined
         if (eligibleText) scheduleResponseTimeout(finishResponse, doneDelay)
@@ -1171,7 +1194,7 @@ export function createContentScript(config: ContentScriptConfig): void {
       }
       // Reading chunks during generation must not start the no-response timeout
       // while a slow provider still reports that it is working.
-      if (thinking) return
+      if (thinking || config.deferUnconfirmedCompletion) return
       // sawGenerationActivity 只代表「送出去了」（輸入框被清空也算），不代表真的產生過內容，
       // 所以這條路徑必須等滿寬限期才收尾，否則慢的模型會在送出後幾秒就被判定沒有回應。
       if (!sawGenerationActivity || responseTimeout !== undefined) return
@@ -1229,11 +1252,13 @@ export function createContentScript(config: ContentScriptConfig): void {
     const freshText = getLatestResponseText()
     if (
       config.completeAfterIdle &&
-      (!freshText || freshText !== idleResponseText)
+      (!freshText || idleResponseChanged(freshText, readTurnStability()))
     ) {
       updateResponse(freshText)
       return
     }
+    // 静默只触发复读。缺少可验证结束信号的页面由任务上限收尾。
+    if (config.deferUnconfirmedCompletion) return
     if (
       (config.prepareResponse || config.requireStableResponse) &&
       !freshText
@@ -1435,6 +1460,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     matchingUserMessageElement = undefined
     findSubmittedUserMessage = undefined
     idleResponseText = null
+    idleTurnState = []
     activeRequestId = undefined
     activeWorkflowId = undefined
     activePromptText = ""
@@ -1610,7 +1636,18 @@ export function createContentScript(config: ContentScriptConfig): void {
             : sendDispatched
               ? "submission_pending"
               : "prompt_inserting")
-        sendResponse({ state, submission: submissionEvidenceForState(state) })
+        const response = config.deferUnconfirmedCompletion
+          ? getLatestResponseText()
+          : ""
+        const thinking =
+          response && matchingUserMessageElement
+            ? config.readTurnThinking?.(matchingUserMessageElement)
+            : undefined
+        sendResponse({
+          state,
+          submission: submissionEvidenceForState(state),
+          ...(response ? { response, pageUrl: location.href, thinking } : {})
+        })
         return true
       }
       if (

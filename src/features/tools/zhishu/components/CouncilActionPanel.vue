@@ -150,26 +150,16 @@
             按封驳意见修订
           </button>
           <button
-            v-else-if="council.stage === 'execution'"
-            class="btn"
-            type="button"
-            :disabled="!executionComplete"
-            @click="$emit('begin-archive')"
-          >
-            提交复核
-          </button>
-          <button
-            v-else-if="council.stage !== 'archived'"
+            v-else-if="
+              council.stage !== 'archived' &&
+              (council.stage !== 'execution' || executionComplete)
+            "
             class="btn primary"
             type="button"
             :disabled="!connected"
             @click="$emit('continue')"
           >
-            {{
-              council.stage === "review" && !council.artifacts.reviewChecks
-                ? "开始风险和合规复核"
-                : `执行${councilStages[council.stage]}`
-            }}
+            继续议事
           </button>
           <button
             v-if="
@@ -230,7 +220,6 @@ defineEmits([
   "return-decision",
   "reject-decision",
   "approve-decision",
-  "begin-archive",
   "continue",
   "skip-remaining",
   "pause"

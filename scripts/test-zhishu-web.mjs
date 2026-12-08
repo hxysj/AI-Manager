@@ -58,6 +58,7 @@ const sessionStorage = {}
 const localStorage = {}
 const workspaceUrl = "chrome-extension://zhishu/workspace.html"
 const loginStates = new Map()
+const requestSnapshots = new Map()
 const sent = []
 const created = []
 const windows = []
@@ -172,6 +173,8 @@ globalThis.chrome = {
           hasDraft: Boolean(target.hasDraft),
           hasConversation: Boolean(target.hasConversation)
         }
+      } else if (message.action === "QUERY_PROVIDER_REQUEST_STATE") {
+        return requestSnapshots.get(message.requestId)
       } else {
         sent.push({ ...message, tabId })
       }
@@ -673,6 +676,62 @@ try {
   )
   assert.notEqual(resultFor("doubao").data.session.windowId, originalWindow)
   assert.equal(resultFor("doubao").data.session.windowId, reopened.windowId)
+
+  const doubaoSession = resultFor("doubao").data.session
+  const doubaoTab = tabs.find((item) => item.id === doubaoSession.tabId)
+  const nativeSetTimeout = globalThis.setTimeout
+  for (const [id, snapshot] of [
+    ["doubao-latest", { pageUrl: doubaoTab.url, response: "删减后的正文" }],
+    [
+      "doubao-moved",
+      { pageUrl: "https://www.doubao.com/chat/another", response: "其他会话" }
+    ]
+  ]) {
+    let expire
+    // 手动触发任务上限，验证复读和缓存都只能归属本轮。
+    globalThis.setTimeout = (callback, ms, ...args) => {
+      if (ms === 600000) expire = callback
+      return nativeSetTimeout(callback, ms, ...args)
+    }
+    try {
+      ask(id, { ...doubaoSession, provider: "doubao" })
+      await settled(() => sent.some((item) => item.requestId === id))
+    } finally {
+      globalThis.setTimeout = nativeSetTimeout
+    }
+    reply(
+      id,
+      doubaoTab,
+      documentFor(doubaoTab.id),
+      "RESPONSE_CHUNK",
+      "带暂存片段的较长正文"
+    )
+    requestSnapshots.set(id, {
+      ...snapshot,
+      submission: "submitted",
+      thinking: "公开步骤"
+    })
+    assert.equal(typeof expire, "function")
+    expire()
+    await settled(() => resultFor(id))
+    const result = resultFor(id).data
+    assert.equal(result.completionUnconfirmed, true)
+    assert.equal(result.session.pathname, "/chat/fixture")
+    assert.equal(
+      result.text,
+      id === "doubao-latest" ? "删减后的正文" : "带暂存片段的较长正文"
+    )
+    assert.equal(
+      result.thinking,
+      id === "doubao-latest" ? "公开步骤" : undefined
+    )
+    assert.equal(
+      sent.filter(
+        (item) => item.requestId === id && item.action === "SEND_MESSAGE"
+      ).length,
+      1
+    )
+  }
   console.log(
     "智枢网页适配验证通过：勾选打开、连接窗口复用与重建、标签页隔离、流式转发和取消"
   )

@@ -3,6 +3,23 @@
     <header class="page-head">
       <WorkspacePresetToolbar :workspace="workspace" />
       <div class="head-actions">
+        <ElSelect
+          v-model="transcriptStage"
+          aria-label="查看议事阶段"
+          class="council-stage-select"
+          popper-class="zhishu-workspace-preset-popper"
+          fit-input-width
+          :show-arrow="false"
+        >
+          <ElOption value="current" :label="`当前 · ${currentStageLabel}`" />
+          <ElOption
+            v-for="stage in stageOptions"
+            :key="stage.id"
+            :value="stage.id"
+            :label="stage.label"
+            :disabled="stage.disabled"
+          />
+        </ElSelect>
         <button
           class="workspace-btn small"
           type="button"
@@ -27,33 +44,6 @@
       >
         请在编辑组合中移除旧版职位，再添加需要的席位。
       </p>
-      <ol class="council-steps stepper-track" aria-label="议事流程">
-        <li
-          v-for="([id, label], index) in councilSteps"
-          :key="id"
-          class="step-node"
-          :aria-current="
-            id === (council?.stage || 'decree') ? 'step' : undefined
-          "
-          :class="{
-            done:
-              index < activeStep &&
-              (id !== 'execution' || council?.ruling?.verdict !== 'rejected'),
-            active: id === (council?.stage || 'decree'),
-            decision: id === 'review' || id === 'approval'
-          }"
-        >
-          <span class="step-number">{{ index + 1 }}</span>
-          <span class="step-label"
-            >{{ label
-            }}{{
-              id === "execution" && council?.ruling?.verdict === "rejected"
-                ? "（跳过）"
-                : ""
-            }}</span
-          >
-        </li>
-      </ol>
       <div class="council-layout">
         <CouncilHall
           class="council-hall-slot"
@@ -68,12 +58,12 @@
         <section class="right-rail">
           <header class="rail-head">
             <span class="rail-head-title"
-              >📜 实时奏议
+              >📜 {{ transcriptStage === "current" ? "实时奏议" : "历史奏议" }}
               <small class="workspace-pill blue">{{
                 visibleTurns.reduce((n, turn) => n + turn.answers.length, 0)
               }}</small></span
             >
-            <div class="rail-filter" aria-label="奏议范围">
+            <div class="rail-filter" aria-label="奏议官员范围">
               <button
                 type="button"
                 class="filter-chip"
@@ -141,33 +131,39 @@
             </div>
           </details>
           <WorkspaceTranscript class="rail-feed-body" :workspace="workspace">
-            <div v-if="!visibleTurns.length" class="empty-work">
+            <div
+              v-if="
+                !visibleTurns.length &&
+                (transcriptFilter === 'officer' || !hasStageDetails)
+              "
+              class="empty-work"
+            >
               <span class="empty-scroll" aria-hidden="true">📜</span>
               <p>
                 {{
-                  transcriptFilter === "officer" && turns.length
-                    ? "当前官员暂无奏议"
-                    : "尚无奏议记录"
+                  transcriptFilter === "officer"
+                    ? "当前官员在本阶段暂无奏议"
+                    : "本阶段暂无奏议记录"
                 }}
               </p>
             </div>
             <div
-              v-if="
-                transcriptFilter === 'all' &&
-                council?.protocol === councilVersion &&
-                (council.revisions.length || council.ruling)
-              "
+              v-if="transcriptFilter === 'all' && hasStageDetails"
               class="council-records"
             >
-              <details v-if="council.revisions.length" class="council-record">
+              <div v-if="stageDecree" class="council-record">
+                <p>{{ stageDecree.issue }}</p>
+                <p v-if="stageDecree.goal">目标：{{ stageDecree.goal }}</p>
+                <p v-if="stageDecree.constraints">
+                  约束：{{ stageDecree.constraints }}
+                </p>
+              </div>
+              <details v-if="stageRevisions.length" class="council-record">
                 <summary class="record-summary">
-                  历次调整（{{ council.revisions.length }}）
+                  历次调整（{{ stageRevisions.length }}）
                 </summary>
                 <ul>
-                  <li
-                    v-for="(revision, index) in council.revisions"
-                    :key="index"
-                  >
+                  <li v-for="(revision, index) in stageRevisions" :key="index">
                     {{ revision.reason
                     }}{{
                       revision.version
@@ -177,22 +173,20 @@
                   </li>
                 </ul>
               </details>
-              <details v-if="council.ruling" class="council-record">
+              <details v-if="stageRuling" class="council-record">
                 <summary class="record-summary">
                   {{
-                    council.ruling.verdict === "approved"
-                      ? "批准记录与执行交付物"
-                      : "驳回记录"
+                    stageRuling.verdict === "approved" ? "批准记录" : "驳回记录"
                   }}
                 </summary>
                 <p>
-                  {{ new Date(council.ruling.at).toLocaleString()
-                  }}{{ council.ruling.note ? ` · ${council.ruling.note}` : "" }}
+                  {{ new Date(stageRuling.at).toLocaleString()
+                  }}{{ stageRuling.note ? ` · ${stageRuling.note}` : "" }}
                 </p>
-                <article
-                  v-for="result in council.execution.results"
-                  :key="result.id"
-                >
+              </details>
+              <details v-if="stageDeliveries.length" class="council-record">
+                <summary class="record-summary">执行交付物</summary>
+                <article v-for="result in stageDeliveries" :key="result.id">
                   <p>
                     {{
                       council.ruling.tasks.find((task) => task.id === result.id)
@@ -230,7 +224,6 @@
           @return-decision="returnDecision"
           @reject-decision="rejectDecision"
           @approve-decision="approveDecision"
-          @begin-archive="beginArchive"
           @continue="continueCouncil"
           @skip-remaining="skipRemainingCouncilTasks"
           @pause="pauseCouncil"
@@ -242,7 +235,9 @@
 </template>
 
 <script setup>
-import { toRefs } from "vue"
+import { computed, toRefs } from "vue"
+import { ElOption, ElSelect } from "element-plus"
+import "element-plus/es/components/select/style/css"
 import { ExternalLink, Plus } from "lucide-vue-next"
 import {
   councilStages,
@@ -269,6 +264,8 @@ const {
   activePreset,
   scopeMembers,
   activeStep,
+  currentCouncilStage,
+  viewedCouncilStage,
   officerSeats,
   readyModels,
   canSwitchCouncilModel,
@@ -278,6 +275,7 @@ const {
   selectedOfficerId,
   visibleTurns,
   transcriptFilter,
+  transcriptStage,
   memberStatus,
   connected,
   openModels,
@@ -295,11 +293,69 @@ const {
   returnDecision,
   rejectDecision,
   approveDecision,
-  beginArchive,
   continueCouncil,
   skipRemainingCouncilTasks,
   pauseCouncil
 } = toRefs(props.workspace)
+
+const modernCouncil = computed(() =>
+  council.value?.protocol === councilVersion ? council.value : null
+)
+const currentStageLabel = computed(
+  () =>
+    councilStages[council.value?.stage || currentCouncilStage.value] ||
+    currentCouncilStage.value
+)
+const revisionsByStage = computed(() => {
+  const groups = new Map()
+  for (const revision of modernCouncil.value?.revisions || []) {
+    // 旧的退回记录可根据当时是否已有议决书辨别阶段。
+    const stage = revision.stage || (revision.decision ? "approval" : "review")
+    if (!groups.has(stage)) groups.set(stage, [])
+    groups.get(stage).push(revision)
+  }
+  return groups
+})
+const stageRevisions = computed(
+  () => revisionsByStage.value.get(viewedCouncilStage.value) || []
+)
+const stageDecree = computed(() =>
+  viewedCouncilStage.value === "decree" ? modernCouncil.value?.decree : null
+)
+const stageRuling = computed(() =>
+  viewedCouncilStage.value === "approval" ? modernCouncil.value?.ruling : null
+)
+const stageDeliveries = computed(() =>
+  viewedCouncilStage.value === "execution"
+    ? modernCouncil.value?.execution?.results || []
+    : []
+)
+const hasStageDetails = computed(
+  () =>
+    Boolean(stageDecree.value || stageRuling.value) ||
+    stageRevisions.value.length > 0 ||
+    stageDeliveries.value.length > 0
+)
+const stageOptions = computed(() => {
+  const session = modernCouncil.value
+  const recorded = new Set(
+    turns.value.map((turn) => turn.stage).filter(Boolean)
+  )
+  if (session?.decree) recorded.add("decree")
+  if (session?.ruling) recorded.add("approval")
+  if (session?.execution?.results.length) recorded.add("execution")
+  for (const stage of revisionsByStage.value.keys()) recorded.add(stage)
+
+  const stages =
+    council.value && !session ? [...recorded] : councilSteps.map(([id]) => id)
+  return stages
+    .filter((id) => id !== currentCouncilStage.value)
+    .map((id) => ({
+      id,
+      label: councilStages[id] || id,
+      disabled: !recorded.has(id)
+    }))
+})
 </script>
 
 <style scoped lang="less">
@@ -330,6 +386,15 @@ const {
       align-items: center;
       gap: 7px;
       flex-wrap: wrap;
+
+      .council-stage-select {
+        width: 156px;
+
+        :deep(.el-select__wrapper) {
+          min-height: var(--workspace-control-height);
+          border-radius: 7px;
+        }
+      }
     }
   }
   .conversation {
@@ -341,53 +406,6 @@ const {
     flex-direction: column;
     gap: 8px;
     overflow: hidden;
-    .council-steps {
-      flex-shrink: 0;
-      margin: 0;
-      padding: 4px 6px;
-      overflow-x: auto;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: var(--surface-2);
-      list-style: none;
-      display: grid;
-      grid-template-columns: repeat(12, minmax(max-content, 1fr));
-      gap: 3px;
-      .step-node {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 3px;
-        padding: 4px 6px;
-        border-radius: 5px;
-        border: 1px solid transparent;
-        background: var(--surface);
-        color: var(--muted);
-        font-size: 14px;
-        transition: 0.15s;
-        white-space: nowrap;
-        &.done {
-          background: var(--green-bg);
-          color: var(--green);
-          border-color: rgba(31, 147, 102, 0.2);
-        }
-        &.decision {
-          border-style: dashed;
-          border-color: var(--amber);
-        }
-        &.active {
-          background: var(--blue);
-          color: #fff;
-          border-color: var(--blue);
-          box-shadow: 0 2px 6px rgba(57, 120, 216, 0.24);
-          &.decision {
-            background: var(--amber);
-            border-color: var(--amber);
-            color: #fff;
-          }
-        }
-      }
-    }
     .council-layout {
       display: grid;
       gap: 10px;

@@ -51,6 +51,7 @@ function createWorkState(mode, presetId) {
     selected: [],
     comparisonId: "",
     transcriptFilter: "all",
+    transcriptStage: "current",
     selectedOfficerId: "",
     council: null,
     draftCouncilModels: {},
@@ -135,6 +136,7 @@ export function useZhishuWorkspace() {
   const detailTurn = ref(null)
   const archiveFilter = ref("council")
   const transcriptFilter = workField("transcriptFilter")
+  const transcriptStage = workField("transcriptStage")
   const selectedOfficerId = workField("selectedOfficerId")
   const records = ref([])
   const deletingCouncilId = ref("")
@@ -271,10 +273,25 @@ export function useZhishuWorkspace() {
       officerSeats.value.find((seat) => seat.id === selectedOfficerId.value) ||
       officerSeats.value[0]
   )
+  const currentCouncilStage = computed(() => {
+    const session = council.value
+    if (session?.stage === "archived")
+      return session.ruling?.verdict === "rejected" ? "approval" : "archive"
+    return session?.stage || "decree"
+  })
+  const viewedCouncilStage = computed(() =>
+    transcriptStage.value === "current"
+      ? currentCouncilStage.value
+      : transcriptStage.value
+  )
   const visibleTurns = computed(() => {
-    if (mode.value !== "council" || transcriptFilter.value === "all")
-      return turns.value
-    return turns.value.flatMap((turn) => {
+    if (mode.value !== "council") return turns.value
+    // 先按议事阶段取记录，再筛选官员，同一阶段的重试会一起保留。
+    const stageTurns = turns.value.filter(
+      (turn) => turn.stage === viewedCouncilStage.value
+    )
+    if (transcriptFilter.value === "all") return stageTurns
+    return stageTurns.flatMap((turn) => {
       const answers = turn.answers.filter(
         (answer) => answer.role === currentOfficer.value?.role
       )
@@ -315,7 +332,7 @@ export function useZhishuWorkspace() {
       : null
   })
   const executionComplete = computed(() => {
-    const session = council.value
+    const session = workByMode.council.council
     return session?.ruling?.tasks.every((task) =>
       session.execution.results.some((result) => result.id === task.id)
     )
@@ -696,6 +713,7 @@ export function useZhishuWorkspace() {
     executionNotes.value = {}
     selectedOfficerId.value = ""
     transcriptFilter.value = "all"
+    transcriptStage.value = "current"
     comparisonId.value = ""
     if (council.value) {
       presetId.value = council.value.presetId
@@ -1132,6 +1150,12 @@ export function useZhishuWorkspace() {
           if (typeof result.thinking === "string" && result.thinking)
             answer.thinking = result.thinking
           if (answer.text) turn.lastMessageAt = Date.now()
+          if (result.completionUnconfirmed) {
+            answer.status = "error"
+            answer.error =
+              "完成未确认，已保留最近一次读取的正文，请在网页核对。"
+            return
+          }
           answer.status = "done"
           if (result.truncated)
             answer.error = "本地显示已截断，完整回答可在网页查看。"
@@ -1153,63 +1177,88 @@ export function useZhishuWorkspace() {
   }
 
   async function continueCouncil() {
-    const session = council.value
+    const work = workByMode.council
+    const session = work.council
     if (
+      disposed ||
       session?.protocol !== councilVersion ||
-      activeId.value === deletingCouncilId.value ||
+      work.activeId === deletingCouncilId.value ||
       session.paused ||
-      working.value ||
-      !connected.value
+      working.value
     )
       return
-    const scheduled = councilMessages(session)
-    const messages = scheduled.filter(
-      (item) => !session.stageOutputs[item.role]
-    )
-    if (!messages.length) return
-    if (
-      messages.some(
-        ({ binding }) => binding && binding.profile !== profile.value
-      )
-    ) {
-      notice.value = "请切换到本任务使用的 Chrome 配置后继续议事。"
-      return
-    }
-    const work = currentWork.value
+    const roundProfile = profile.value
     workingMode.value = work.mode
     work.notice = ""
     try {
-      const answers = await runRound(
-        work,
-        session.issue,
-        messages,
-        session.stage,
-        session.taskId
-      )
-      for (const [index, answer] of answers.entries()) {
-        if (answer.status !== "done") continue
-        const member = session.members.find((item) => item.role === answer.role)
-        member.binding = { ...answer.binding }
-        try {
-          session.stageOutputs[answer.role] = readCouncilArtifact(
-            session,
-            messages[index],
-            answer.text
-          )
-          answer.document = councilArtifactText(
-            session.stageOutputs[answer.role]
-          )
-        } catch (error) {
-          answer.status = "error"
-          answer.error = String(error?.message || error)
+      // 整段议事跟随已启动的议题，切换侧栏不会改变推进的会话。
+      while (!disposed && !session.paused) {
+        if (session.stage === "execution" && executionComplete.value) {
+          session.artifacts.execution = session.execution.results.slice()
+          session.stage = "archive"
         }
+        if (
+          session.stage === "review" &&
+          session.artifacts.review?.critic?.verdict === "revise"
+        )
+          return
+        const scheduled = councilMessages(session)
+        if (!scheduled.length) return
+
+        const messages = scheduled.filter(
+          (item) => !session.stageOutputs[item.role]
+        )
+        if (messages.length) {
+          if (
+            profile.value !== roundProfile ||
+            messages.some(
+              ({ binding }) => binding && binding.profile !== roundProfile
+            )
+          ) {
+            work.notice = "请切换到本任务使用的 Chrome 配置后继续议事。"
+            return
+          }
+          if (!connected.value) {
+            work.notice = "网页 AI 连接已断开，连接后可继续议事。"
+            return
+          }
+          const answers = await runRound(
+            work,
+            session.issue,
+            messages,
+            session.stage,
+            session.taskId
+          )
+          for (const [index, answer] of answers.entries()) {
+            if (answer.status !== "done") continue
+            const member = session.members.find(
+              (item) => item.role === answer.role
+            )
+            member.binding = { ...answer.binding }
+            try {
+              session.stageOutputs[answer.role] = readCouncilArtifact(
+                session,
+                messages[index],
+                answer.text
+              )
+              answer.document = councilArtifactText(
+                session.stageOutputs[answer.role]
+              )
+            } catch (error) {
+              answer.status = "error"
+              answer.error = String(error?.message || error)
+            }
+          }
+        }
+        if (disposed || session.paused) return
+        if (scheduled.some((item) => !session.stageOutputs[item.role])) {
+          work.notice = "本环节有产物待提交。继续议事时将只联系待提交的官员。"
+          return
+        }
+        advanceCouncil(session, scheduled[0].phase)
+        if (session.stage === "archived") session.archivedAt = Date.now()
+        saveHistory(work)
       }
-      if (scheduled.some((item) => !session.stageOutputs[item.role])) {
-        work.notice = "本环节有产物待提交。再次执行将只联系待提交的官员。"
-        return
-      }
-      advanceCouncil(session, scheduled[0].phase)
-      if (session.stage === "archived") session.archivedAt = Date.now()
     } catch (error) {
       work.notice = String(error?.message || error)
     } finally {
@@ -1251,11 +1300,10 @@ export function useZhishuWorkspace() {
       session.stage = "framing"
       session.stageOutputs = {}
       session.artifacts = { decree: session.decree }
-      notice.value = `已应用第 ${preset.version} 版组合，可以重新立题。`
     }
     session.paused = false
     saveHistory()
-    void refresh()
+    void continueCouncil()
   }
 
   function returnDecision() {
@@ -1270,6 +1318,7 @@ export function useZhishuWorkspace() {
       session.artifacts
     session.revisions.push({
       reason: "退回修改",
+      stage: session.stage,
       note: decisionNote.value,
       deliberation,
       reviewChecks,
@@ -1293,6 +1342,7 @@ export function useZhishuWorkspace() {
     session.stageOutputs = {}
     decisionNote.value = ""
     saveHistory()
+    void continueCouncil()
   }
 
   function approveDecision() {
@@ -1321,6 +1371,7 @@ export function useZhishuWorkspace() {
     session.stage = "execution"
     decisionNote.value = ""
     saveHistory()
+    if (executionComplete.value) void continueCouncil()
   }
 
   function rejectDecision() {
@@ -1361,6 +1412,7 @@ export function useZhishuWorkspace() {
         delivery
       })
       saveHistory()
+      if (executionComplete.value) void continueCouncil()
       return
     }
     session.execution.authorized ??= []
@@ -1385,21 +1437,7 @@ export function useZhishuWorkspace() {
     })
     session.execution.activeId = null
     saveHistory()
-  }
-
-  function beginArchive() {
-    const session = council.value
-    if (
-      session?.stage !== "execution" ||
-      !executionComplete.value ||
-      working.value
-    )
-      return
-    session.artifacts.execution = session.execution.results.map((result) => ({
-      ...result
-    }))
-    session.stage = "archive"
-    saveHistory()
+    if (executionComplete.value) void continueCouncil()
   }
 
   function skipRemainingCouncilTasks() {
@@ -1419,7 +1457,7 @@ export function useZhishuWorkspace() {
       }
     }
     session.execution.activeId = null
-    beginArchive()
+    void continueCouncil()
   }
 
   async function stopAnswer(answer) {
@@ -1434,6 +1472,9 @@ export function useZhishuWorkspace() {
   }
 
   function stopAll() {
+    // 停止等待也停止自动推进，即使最后一份回复恰好同时到达。
+    if (workingMode.value === "council")
+      workByMode.council.council.paused = true
     for (const { answer } of activeRequests.values()) void stopAnswer(answer)
   }
 
@@ -1455,6 +1496,10 @@ export function useZhishuWorkspace() {
         ({ id }) => consultation.selected.includes(id) || !previousIds.has(id)
       )
       .map(({ id }) => id)
+  })
+
+  watch(currentCouncilStage, (stage) => {
+    if (transcriptStage.value === stage) transcriptStage.value = "current"
   })
 
   watch(profile, () => {
@@ -1534,7 +1579,6 @@ export function useZhishuWorkspace() {
     approveDecision,
     archiveFilter,
     archiveRecords,
-    beginArchive,
     canDeleteCouncilHistory,
     canSend,
     canOpenWorkRecord,
@@ -1556,6 +1600,7 @@ export function useZhishuWorkspace() {
     councilRecordCount,
     councilReview,
     councilSeatCount,
+    currentCouncilStage,
     currentOfficer,
     currentPresets,
     decisionNote,
@@ -1630,7 +1675,9 @@ export function useZhishuWorkspace() {
     toggleAdoption,
     toggleCarry,
     transcriptFilter,
+    transcriptStage,
     turns,
+    viewedCouncilStage,
     usingDefaultPreset,
     visibleTurns,
     working

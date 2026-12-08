@@ -59,6 +59,13 @@ try {
         payload: { text }
       }, {}, resolve))
       const done = (id) => events.find((event) => event.action === "RESPONSE_DONE" && event.requestId === id)
+      const snapshot = (id) => {
+        let result
+        listener({
+          action: "QUERY_PROVIDER_REQUEST_STATE", provider: "doubao", requestId: id, workflowId: id
+        }, {}, (data) => { result = data })
+        return result
+      }
       const prompt = "DOUBAO-CHECK\\n\\n  请用中文回答"
       const input = $("textarea")
       const sendButton = $("#flow-end-msg-send")
@@ -144,19 +151,37 @@ try {
         await delay(4300)
         expect(!done("ask"), "等待首段期间不应完成")
         $("main").insertAdjacentHTML("beforeend", turn("receive_message",
-          '<div data-testid="message_text_content"><div>第一段</div>' +
-          '<div data-testid="message_text_content"><div id="middle">第二段</div></div>' +
-          '<div id="ending" aria-hidden="true">DOUBAO-END</div></div><button>复制</button>'))
-        await delay(1000)
-        $("#middle").textContent = "第二段继续更新"
-        await delay(3600)
-        // 属性变更不在当前观察器的配置中，覆盖收尾重读才发现尾段的分支。
-        $("#ending").removeAttribute("aria-hidden")
-        await delay(900)
-        expect(!done("ask"), "收尾重读发现尾段时应重新计时")
+          '<div class="group/thinking-box-root"><div data-thinking-box="content">' +
+          '<div data-thinking-box="title">已完成思考</div>' +
+          '<div id="steps" style="content-visibility:hidden"><p>公开步骤一</p><p>公开步骤二</p></div>' +
+          '</div></div><div data-testid="message_text_content"><div>第一段</div></div>'))
+        await delay(4900)
+        expect(!done("ask") && snapshot("ask")?.response === "第一段",
+          "专家模式停更近五秒时应保留当前正文并继续等待")
+        expect(snapshot("ask")?.thinking === "已完成思考", "折叠后的挂载步骤应被排除")
+        $("#steps").style.contentVisibility = "visible"
+        expect(snapshot("ask")?.thinking === "已完成思考\\n\\n公开步骤一\\n\\n公开步骤二",
+          "展开后的公开步骤应独立读取")
+        $("#steps").style.contentVisibility = "hidden"
+        expect(snapshot("ask")?.thinking === "已完成思考", "再收起后只保留思考标题")
+        const body = $('[data-testid="receive_message"] [data-testid="message_text_content"]')
+        body.insertAdjacentHTML("beforeend",
+          '<div data-testid="message_text_content" id="middle">第二段继续更新</div>' +
+          '<div id="removed">网页随后删除的暂存片段</div>' +
+          '<div data-testid="source_article"><div>正文中的引用段</div></div>')
+        $("main").insertAdjacentHTML("beforeend", turn("receive_message",
+          '<div data-testid="message_text_content"><div>正文中的引用段</div>' +
+          '<div><span>python</span><pre><code class="language-python">if True:\\n    print("海风")</code></pre></div>' +
+          '<div>DOUBAO-END</div><div data-testid="message_action_bar"><button>朗读</button></div></div>') +
+          turn("send_message", '<div data-testid="message_text_content">下一轮问题</div>') +
+          turn("receive_message", '<div data-testid="message_text_content">下一轮回答</div>'))
+        await delay(100)
+        $("#removed").remove()
         await delay(4300)
-        expect(done("ask")?.payload === "第一段\\n\\n第二段继续更新\\n\\nDOUBAO-END",
-          "应回传去重后的完整正文：" + JSON.stringify(done("ask")?.payload))
+        const current = snapshot("ask")
+        expect(!done("ask") && current?.submission === "submitted" &&
+          current.response === '第一段\\n\\n第二段继续更新\\n\\n正文中的引用段\\n\\n正文中的引用段\\n\\n\`\`\`python\\nif True:\\n    print("海风")\\n\`\`\`\\n\\nDOUBAO-END',
+          "到期复读应保留去重、分轮和网页删减后的正文 " + JSON.stringify(current))
         expect(clicks === 1 && editClicks === 0, "发生额外发送")
         $("#result").textContent = "通过"
       })().catch((error) => { $("#result").textContent = error.message })

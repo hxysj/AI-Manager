@@ -243,7 +243,8 @@ function seatPosition(index) {
 }
 .hall.dense .official {
   width: 78px;
-  --seat-radius-y: 34%;
+  --seat-radius-y: 37%;
+  --bubble-offset: -20px;
 }
 .official-portrait {
   width: 58px;
@@ -368,7 +369,7 @@ function seatPosition(index) {
           .official-bubble {
             position: absolute;
             z-index: 3;
-            inset-block-start: 50%;
+            inset-block-start: 60%;
             inset-inline-start: calc(100% + var(--bubble-offset, -10px));
             display: flex;
             align-items: center;
@@ -380,7 +381,7 @@ function seatPosition(index) {
             box-shadow: 0 2px 6px rgba(35, 66, 115, 0.14);
             color: #3978c2;
             pointer-events: none;
-            transform: translateY(-35%);
+            transform: translateY(-30%);
 
             &::before {
               content: "";
@@ -520,6 +521,7 @@ function seatPosition(index) {
   }
   .hall.dense .hall-floor .hall-stage .official {
     --seat-radius-y: 36%;
+    --bubble-offset: -15px;
 
     .official-portrait {
       width: 32px;

@@ -1,6 +1,8 @@
 import { createContentScript, defaultInjectInput } from "./base"
 import { focusWithoutScroll } from "./focusWithoutScroll"
 import { readStructuredComposerText as readStructuredText } from "./composerText"
+import { serializeResponseText } from "./responseSerializer"
+import { distinctSemanticResponseTurns } from "./responseTracking"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const inputRoot = "#input-engine-container"
@@ -21,6 +23,90 @@ const turns =
 const user = '[data-testid="send_message"]'
 const assistant = '[data-testid="receive_message"]'
 const body = '[data-testid="message_text_content"]'
+const thinkingBox = '[class~="group/thinking-box-root"]'
+const thinkingContent = '[data-thinking-box="content"]'
+const thinkingTitle = '[data-thinking-box="title"]'
+const responseUi = [
+  thinkingBox,
+  '[data-testid="message_action_bar"]',
+  ".message-action-bar",
+  ".free-plan-cta",
+  '[data-testid="free_plan_cta"]'
+].join(", ")
+
+function rendered(element: Element): boolean {
+  return (
+    isVisible(element) &&
+    element.checkVisibility?.({
+      checkOpacity: true,
+      checkVisibilityCSS: true
+    }) !== false
+  )
+}
+
+function assistantRows(anchor: Element): Element[] {
+  const userRow = anchor.closest(turns)
+  if (!userRow) return []
+  const rows: Element[] = []
+  // 消息可能分属于不同的 union_message，按消息行顺序限制本轮范围。
+  for (const row of anchor.ownerDocument.querySelectorAll(turns)) {
+    if (
+      !(userRow.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)
+    )
+      continue
+    if (row.matches(user) || row.querySelector(user)) break
+    const response = row.matches(assistant) ? row : row.querySelector(assistant)
+    if (response && rendered(response)) rows.push(response)
+  }
+  return rows
+}
+
+function readResponse(root: Element): string {
+  const copy = root.cloneNode(true) as Element
+  for (const extra of copy.querySelectorAll(responseUi)) extra.remove()
+  // 代码语言取自 code 元素，保留代码框内的原始换行和缩进。
+  for (const code of copy.querySelectorAll("pre > code")) {
+    const pre = code.parentElement
+    const frame = pre?.parentElement
+    const language = Array.from(code.classList).find((name) =>
+      name.startsWith("language-")
+    )
+    if (!pre || !frame || !language) continue
+    for (const label of Array.from(frame.children)) {
+      if (
+        label !== pre &&
+        label.matches("div, span") &&
+        label.textContent?.trim().toLowerCase() ===
+          language.slice(9).toLowerCase()
+      )
+        label.remove()
+    }
+  }
+  return serializeResponseText(copy)
+}
+
+function readThinking(rows: Element[]): string {
+  const parts: string[] = []
+  for (const row of rows) {
+    for (const panel of row.querySelectorAll(
+      `${thinkingBox} ${thinkingContent}`
+    )) {
+      if (!rendered(panel)) continue
+      const title = panel.querySelector<HTMLElement>(thinkingTitle)
+      if (title && rendered(title) && title.innerText.trim())
+        parts.push(title.innerText.trim())
+      const copy = panel.cloneNode(true) as Element
+      const nodes = Array.from(panel.querySelectorAll("*"))
+      Array.from(copy.querySelectorAll("*")).forEach((node, index) => {
+        if (nodes[index].closest(thinkingTitle) || !rendered(nodes[index]))
+          node.remove()
+      })
+      const content = serializeResponseText(copy)
+      if (content) parts.push(content)
+    }
+  }
+  return parts.join("\n\n")
+}
 
 function isEditable(element: Element): boolean {
   return (
@@ -196,22 +282,24 @@ createContentScript({
   responseSelectors: [`${turns} ${assistant}`, `${turns}${assistant}`],
   responseFilter: isVisible,
   responseTracking: "semantic-latest",
-  responseContentRoot: (response) =>
-    Array.from(response.querySelectorAll(`${body}:not(${body} ${body})`))
-      .filter(
-        (element) =>
-          !element.closest(
-            '.message-action-bar, .free-plan-cta, [data-testid="free_plan_cta"], [data-testid*="reasoning"], [data-testid*="thinking"], [data-testid*="source"]'
-          )
+  readTurnResponse: (anchor) => {
+    const roots = assistantRows(anchor).flatMap((row) =>
+      Array.from(row.querySelectorAll(body)).filter(
+        (element) => rendered(element) && !element.closest(responseUi)
       )
-      .map((element) => {
-        const copy = element.cloneNode(true) as Element
-        for (const extra of copy.querySelectorAll(
-          '.message-action-bar, [data-testid="free_plan_cta"], [data-testid*="reasoning"], [data-testid*="thinking"], [data-testid*="source"]'
-        ))
-          extra.remove()
-        return copy
-      }),
+    )
+    return (
+      distinctSemanticResponseTurns(roots)
+        .map(readResponse)
+        .filter(Boolean)
+        .join("\n\n") || null
+    )
+  },
+  readTurnThinking: (anchor) => readThinking(assistantRows(anchor)),
+  readTurnStability: (anchor) => {
+    const rows = assistantRows(anchor)
+    return [...rows, readThinking(rows)]
+  },
   loggedOutDetector: loggedOut,
   loginDetector: () => {
     if (loggedOut()) return false
@@ -233,7 +321,7 @@ createContentScript({
     )
     return composer() && (account || existingChat) ? true : null
   },
-  isThinking: () => {
+  isThinking: (anchor) => {
     const scope = composer()
     if (
       Array.from(scope?.querySelectorAll(sendControls) ?? []).some(isStop) ||
@@ -245,17 +333,16 @@ createContentScript({
     )
       return true
     const latest = Array.from(document.querySelectorAll(turns)).at(-1)
-    return Boolean(
-      latest &&
-      Array.from(latest.querySelectorAll(".render-text-loading")).some(
-        isVisible
-      )
+    const rows = anchor ? assistantRows(anchor) : latest ? [latest] : []
+    return rows.some((row) =>
+      Array.from(row.querySelectorAll(".render-text-loading")).some(isVisible)
     )
   },
   acknowledgeOnRequestStart: true,
   immediateSendAfterInsertion: true,
   sendConfirmationTimeoutMs: 30_000,
   streamWhileThinking: true,
-  requireStableResponse: true,
+  completeAfterIdle: true,
+  deferUnconfirmedCompletion: true,
   doneDelay: 4000
 })

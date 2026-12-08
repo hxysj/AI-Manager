@@ -71,6 +71,14 @@
           "
           :data-collapsed="collapsedAnswers.has(answer.id) ? '' : undefined"
         >
+          <svg
+            v-if="mode === 'consultation' && answer.status === 'running'"
+            class="answer-border-motion"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <rect x="1" y="1" rx="10" pathLength="100" />
+          </svg>
           <header
             :class="mode === 'council' ? 'feed-card-head' : 'answer-head'"
           >
@@ -278,7 +286,7 @@ function toggleAnswer(id) {
       align-content: start;
       .turn-answer {
         min-width: 0;
-        &[aria-busy="true"] {
+        &.feed-card[aria-busy="true"] {
           outline: 1px solid var(--blue);
           outline-offset: -1px;
         }
@@ -409,10 +417,34 @@ function toggleAnswer(id) {
         align-items: stretch;
         .turn-answer {
           &.answer-card {
+            position: relative;
             border-color: var(--paper-line);
             border-radius: 12px;
             background: var(--paper);
             box-shadow: var(--paper-shadow);
+            .answer-border-motion {
+              position: absolute;
+              inset: 0;
+              z-index: 1;
+              width: 100%;
+              height: 100%;
+              pointer-events: none;
+
+              rect {
+                width: calc(100% - 2px);
+                height: calc(100% - 2px);
+                fill: none;
+                stroke: var(--blue);
+                stroke-width: 2px;
+                stroke-linecap: round;
+                stroke-dasharray: 100 100;
+                animation: answer-border-trace 2.6s linear infinite;
+
+                @media (prefers-reduced-motion: reduce) {
+                  animation: none;
+                }
+              }
+            }
             .answer-error,
             .answer-wait {
               margin: 0;
@@ -515,6 +547,15 @@ function toggleAnswer(id) {
         }
       }
     }
+  }
+}
+@keyframes answer-border-trace {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  90%,
+  100% {
+    stroke-dashoffset: 0;
   }
 }
 </style>

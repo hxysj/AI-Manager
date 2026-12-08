@@ -24,7 +24,8 @@ const websites = {
     url: "https://www.doubao.com/chat",
     hosts: ["www.doubao.com"],
     path: /^\/chat(?:\/[^/]+)?\/?$/,
-    newPath: /^\/chat\/?$/
+    newPath: /^\/chat\/?$/,
+    preserveUnconfirmedResponse: true
   },
   kimi: {
     url: "https://www.kimi.com/",
@@ -229,6 +230,94 @@ export function attachZhishuWeb(port) {
     send({ type: "web-result", id, ...result })
   }
 
+  function finishPageResponse(
+    id,
+    entry,
+    page,
+    snapshot,
+    completionUnconfirmed
+  ) {
+    const { pathname, origin } = page
+    const text = snapshot.text.slice(0, maxReplyLength)
+    const thinking =
+      typeof snapshot.thinking === "string"
+        ? snapshot.thinking.slice(0, maxReplyLength)
+        : ""
+    entry.session.pathname = pathname
+    entry.session.origin = origin
+    entry.session.documentId = entry.binding.documentId
+    finish(id, {
+      data: {
+        text,
+        truncated: text.length < snapshot.text.length,
+        ...(thinking ? { thinking } : {}),
+        ...(completionUnconfirmed ? { completionUnconfirmed: true } : {}),
+        session: {
+          sessionId: entry.sessionId,
+          taskId: entry.session.taskId,
+          windowId: entry.session.windowId,
+          tabId: entry.binding.tabId,
+          documentId: entry.binding.documentId,
+          pathname
+        }
+      }
+    })
+  }
+
+  async function expireRequest(id, entry) {
+    if (websites[entry.provider].preserveUnconfirmedResponse) {
+      // 到期时向同一文档复读，保留比流式进度缓存更新的正文。
+      let timer
+      const current = await Promise.race([
+        sendToPage(entry.binding, {
+          action: "QUERY_PROVIDER_REQUEST_STATE",
+          provider: entry.provider,
+          workflowId: id,
+          requestId: id
+        }).catch(() => null),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 1000)
+        })
+      ])
+      clearTimeout(timer)
+      if (pending.get(id) !== entry) return
+      const partial = entry.partialResponse
+      if (
+        current?.submission === "submitted" &&
+        typeof current.response === "string" &&
+        current.response.trim() &&
+        allowedUrl(entry.provider, current.pageUrl)
+      ) {
+        const page = new URL(current.pageUrl)
+        const expected = partial?.page ?? entry.session
+        if (
+          page.pathname !== "/chat" &&
+          page.pathname !== "/chat/" &&
+          (!expected.pathname ||
+            (expected.pathname === page.pathname &&
+              expected.origin === page.origin))
+        ) {
+          stopPage(id, entry)
+          finishPageResponse(
+            id,
+            entry,
+            page,
+            { text: current.response, thinking: current.thinking },
+            true
+          )
+          return
+        }
+      }
+      if (partial) {
+        stopPage(id, entry)
+        finishPageResponse(id, entry, partial.page, partial, true)
+        return
+      }
+    }
+    stopPage(id, entry)
+    finish(id, { error: "等待网页回答超时，请在浏览器核对是否已发送" })
+  }
+
   function stopPage(id, entry) {
     void sendToPage(entry.binding, {
       action: "STOP_GENERATION",
@@ -299,32 +388,22 @@ export function attachZhishuWeb(port) {
     const text = message.payload.slice(0, maxReplyLength)
     const truncated = text.length < message.payload.length
     if (message.action === "RESPONSE_CHUNK") {
+      if (
+        websites[provider].preserveUnconfirmedResponse &&
+        text.trim() &&
+        page.pathname !== "/chat" &&
+        page.pathname !== "/chat/" &&
+        (!entry.partialResponse ||
+          entry.partialResponse.page.pathname === page.pathname)
+      )
+        entry.partialResponse = { page, text: message.payload }
       send({ type: "web-progress", id: requestId, data: { text, truncated } })
     } else if (text.startsWith("[Error:")) {
       finish(requestId, { error: providerError(text) })
     } else if (text.trim()) {
-      const { pathname, origin } = page
-      const thinking =
-        typeof message.thinking === "string"
-          ? message.thinking.slice(0, maxReplyLength)
-          : ""
-      entry.session.pathname = pathname
-      entry.session.origin = origin
-      entry.session.documentId = entry.binding.documentId
-      finish(requestId, {
-        data: {
-          text,
-          truncated,
-          ...(thinking ? { thinking } : {}),
-          session: {
-            sessionId: entry.sessionId,
-            taskId: entry.session.taskId,
-            windowId: entry.session.windowId,
-            tabId: entry.binding.tabId,
-            documentId: entry.binding.documentId,
-            pathname
-          }
-        }
+      finishPageResponse(requestId, entry, page, {
+        text: message.payload,
+        thinking: message.thinking
       })
     } else {
       finish(requestId, { error: "网页已结束生成，适配器没有读到回答" })
@@ -785,8 +864,7 @@ export function attachZhishuWeb(port) {
     }
     const timer = setTimeout(() => {
       const entry = pending.get(id)
-      if (entry) stopPage(id, entry)
-      finish(id, { error: "等待网页回答超时，请在浏览器核对是否已发送" })
+      if (entry) void expireRequest(id, entry)
     }, 600000)
     pending.set(id, { provider, binding, timer, session, sessionId })
     try {
