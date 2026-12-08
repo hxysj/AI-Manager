@@ -1,183 +1,556 @@
-// 官职使用稳定标识，模型、组合和议题各自保留自己的快照。
+// 官职标识用于已保存的组合，核心三席沿用已有标识。
 export const councilRoles = [
   {
     id: "chair",
-    name: "宰相",
-    duty: "主持讨论，分派辩论任务，综合结论",
-    required: true
-  },
-  {
-    id: "planner",
-    name: "中书主议官",
-    duty: "提出备选方案，写出实施步骤",
+    name: "中书令（兼宰相）",
+    duty: "主持提案",
+    detail: "议事调度、方案制定、汇总与成文",
     required: true
   },
   {
     id: "critic",
-    name: "谏议大夫",
-    duty: "提出有依据的反对意见，核查逻辑与风险",
+    name: "侍中",
+    duty: "质疑审核",
+    detail: "事实核查、独立审核与封驳",
     required: true
   },
   {
-    id: "auditor",
-    name: "御史大夫",
-    duty: "核查事实、来源和不确定性",
-    required: false
+    id: "planner",
+    name: "尚书令",
+    duty: "执行统筹",
+    detail: "实施规划、任务统筹与验收",
+    required: true
   },
   {
-    id: "specialist",
-    name: "专业官员",
-    duty: "分析议题中的专项问题并提出建议",
-    required: false
+    id: "engineering",
+    name: "工部尚书",
+    duty: "技术工程",
+    detail: "技术架构、工程实现与技术测试",
+    deputy: "planner"
+  },
+  {
+    id: "product",
+    name: "礼部尚书",
+    duty: "需求产品",
+    detail: "需求分析、产品体验与规范",
+    deputy: "chair"
+  },
+  {
+    id: "resources",
+    name: "户部尚书",
+    duty: "成本资源",
+    detail: "费用、工期、预算与资源",
+    deputy: "planner"
+  },
+  {
+    id: "risk",
+    name: "兵部尚书",
+    duty: "风险安全",
+    detail: "战略、安全、风险与异常恢复",
+    deputy: "critic"
+  },
+  {
+    id: "compliance",
+    name: "刑部尚书",
+    duty: "法律合规",
+    detail: "法律、隐私、版权与平台规则",
+    deputy: "critic"
+  },
+  {
+    id: "organization",
+    name: "吏部尚书",
+    duty: "组织分工",
+    detail: "分工、职责、权限与交接",
+    deputy: "planner"
   }
 ]
 
+export const councilSteps = [
+  ["decree", "皇帝下旨"],
+  ["framing", "中书立题"],
+  ["memorial", "独立奏议"],
+  ["conference", "群臣会商"],
+  ["factcheck", "事实核查"],
+  ["deliberation", "综合定议"],
+  ["review", "门下封驳"],
+  ["planning", "尚书拟策"],
+  ["decision", "议决成文"],
+  ["approval", "皇帝裁决"],
+  ["execution", "尚书执行"],
+  ["archive", "复核归档"]
+]
 export const councilStages = {
-  memorial: "独立奏议",
+  ...Object.fromEntries(councilSteps),
   assignment: "宰相分派",
   debate: "指定辩论",
-  deliberation: "综合定议",
-  review: "门下审核",
-  approval: "等待裁决",
-  approved: "已批准"
+  approved: "已批准",
+  archived: "已归档"
+}
+export const councilVersion = 2
+const rolesById = new Map(councilRoles.map((role) => [role.id, role]))
+
+export function memberName(role, version = councilVersion) {
+  if (version !== councilVersion) {
+    return (
+      {
+        chair: "宰相",
+        planner: "中书主议官",
+        critic: "谏议大夫",
+        auditor: "御史大夫",
+        specialist: "专业官员"
+      }[role] || role
+    )
+  }
+  return rolesById.get(role)?.name || role
 }
 
-function parseModelJson(text) {
-  const fenced = text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  try {
-    return JSON.parse(fenced?.[1] || text)
-  } catch {
-    throw new Error("模型没有返回要求的 JSON。请确认网页回答后重试本环节。")
-  }
+export function assignDuties(members) {
+  const present = new Set(members.map((member) => member.role))
+  return councilRoles.flatMap((role) => {
+    const owner = present.has(role.id) ? role.id : role.deputy
+    return present.has(owner)
+      ? [{ id: role.id, name: role.duty, detail: role.detail, owner }]
+      : []
+  })
 }
 
-export function readAssignments(text, members) {
-  const plan = parseModelJson(text)
-  const roles = new Set(members.map((member) => member.role))
-  if (
-    !Array.isArray(plan?.tasks) ||
-    plan.tasks.length < 2 ||
-    plan.tasks.length >= roles.size
-  ) {
-    throw new Error("宰相必须为至少两名不同官员分派有效的辩论任务。")
-  }
-  const assigned = new Set()
-  for (const task of plan.tasks) {
-    if (
-      !task ||
-      !roles.has(task.role) ||
-      task.role === "chair" ||
-      assigned.has(task.role) ||
-      !roles.has(task.respondTo) ||
-      task.role === task.respondTo ||
-      typeof task.question !== "string" ||
-      !task.question.trim() ||
-      task.question.length > 1600
-    ) {
-      throw new Error("辩论任务含有无效官职、回应对象或讨论问题。")
-    }
-    assigned.add(task.role)
-  }
-  if (!assigned.has("critic"))
-    throw new Error("辩论必须包含谏议大夫的质疑任务。")
-  return plan.tasks.map(({ role, respondTo, question }) => ({
-    role,
-    respondTo,
-    question: question.trim()
-  }))
-}
-
-export function readReview(text) {
-  const result = parseModelJson(text)
-  if (
-    !["pass", "revise"].includes(result?.verdict) ||
-    typeof result.reason !== "string" ||
-    !result.reason.trim()
-  ) {
-    throw new Error("审核结果缺少通过、退回或审核理由。")
-  }
-  return { verdict: result.verdict, reason: result.reason.slice(0, 6000) }
+export function validCouncilRoster(members) {
+  return (
+    members.length >= 3 &&
+    members.length <= councilRoles.length &&
+    new Set(members.map((member) => member.role)).size === members.length &&
+    members.every((member) => rolesById.has(member.role) && member.provider) &&
+    assignDuties(members).length === councilRoles.length
+  )
 }
 
 function excerpt(text, limit) {
   return text.length > limit
-    ? `${text.slice(0, limit)}\n（节选，原文见议事记录）`
+    ? `${text.slice(0, limit)}\n（节选，完整内容见议事记录）`
     : text
 }
 
-export function memberName(role) {
-  return councilRoles.find((item) => item.id === role)?.name || role
+function summarize(value, limit) {
+  return value ? excerpt(JSON.stringify(value), limit) : ""
+}
+
+const artifactFields = {
+  framing: ["brief", "constraints"],
+  memorial: ["position", "evidence", "uncertainty"],
+  conference: ["arguments", "objections", "comparison"],
+  factcheck: ["summary"],
+  deliberation: [
+    "proposal",
+    "alternatives",
+    "rationale",
+    "disagreements",
+    "limitations"
+  ],
+  reviewChecks: ["assessment", "mitigation"],
+  review: ["reason"],
+  planning: ["sequence", "resources"],
+  decision: ["document", "limitations"],
+  execution: ["delivery", "log", "limitations"],
+  archive: ["acceptance", "openIssues"]
+}
+
+const instructions = {
+  framing:
+    "提交 brief、constraints 和 tasks。tasks 按发言顺序逐一安排所有在席官员，含 role、respondTo（另一名在席官员）、question 和 output。只针对用户旨意分配任务。",
+  memorial:
+    "独立提交 position、evidence、uncertainty。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）、finding（结论或不适用理由）。",
+  conference:
+    "提交 arguments、objections、comparison，回应中书令指定的官员和问题。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）和 finding。",
+  factcheck:
+    "提交 summary 和 facts。facts 每项包含 claim、status（verified、unverified 或 not_applicable）、source（用户提供的原文证据摘录）和 note。没有可引用的原文证据时用 unverified。",
+  deliberation:
+    "提交 proposal、alternatives、rationale、disagreements 和 limitations。保留争议及待核实事实，按取舍形成候选方案。",
+  reviewChecks:
+    "提交 assessment 和 mitigation。逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对侍中负责的专项分析。",
+  review:
+    "进行独立门下审核。核对事实、风险、合规、异议与候选方案，结合专项复核。提交 verdict（pass 或 revise）和 reason。需要修改时指出具体问题。",
+  planning:
+    "提交 sequence、resources 和 tasks（1～12 项）。每项包含 title、scope、acceptance、kind，kind 为 text（可以产出实际文本交付物）或 external（需使用外部工具或环境）。",
+  decision:
+    "提交 document（完整 Markdown 议决书）和 limitations（待验证事实、专业能力缺口及未解决风险）。议决书应包含方案、异议、证据、风险、审核意见、实施计划和验收标准。",
+  execution:
+    "只执行下列用户授权的文本任务。提交 delivery（实际文本交付物）、log（实际完成的内容）和 limitations（限制与未完成内容）。禁止声称已操作外部系统。",
+  archive:
+    "逐项对照批准时的 scope、acceptance 和实际交付物。提交 acceptance、openIssues、verdict（pass 或 incomplete）和 tasks。tasks 每项含 id、status（accepted、unverified、skipped）和 note。只有用户登记跳过的项目才可标记 skipped。"
 }
 
 export function councilMessages(session) {
-  const issue = `<议题>\n${excerpt(session.issue, 6000)}\n</议题>`
-  const transcript = (record, limit) =>
-    Object.entries(record || {})
-      .map(
-        ([role, text]) =>
-          `${memberName(role)}（${role}）\n${excerpt(text, limit)}`
+  const { stage, members, decree, duties, artifacts, execution } = session
+  const task = artifacts.framing?.chair.tasks
+  const issue = `<用户旨意>\n${excerpt(decree.issue, 5000)}\n目标：${decree.goal || "由中书令明确"}\n约束：${decree.constraints || "用户未另列"}\n</用户旨意>`
+  const make = (role, phase, inputs = []) => {
+    const member = members.find((item) => item.role === role)
+    const responsibility = duties.filter((item) => item.owner === role)
+    return {
+      ...member,
+      phase,
+      text: [
+        `你是${memberName(role)}。${instructions[phase]} 只输出合法 JSON 对象，文本字段使用字符串。`,
+        issue,
+        ...inputs,
+        responsibility
+          .map((item) => `${item.id} ${item.name}（${item.detail}）`)
+          .join("\n")
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    }
+  }
+  const roster = members
+    .map((item) => `${item.role} ${memberName(item.role)}`)
+    .join("、")
+  if (stage === "framing")
+    return [
+      make("chair", stage, [
+        `在席：${roster}`,
+        summarize(session.revisionNotes, 2000)
+      ])
+    ]
+  if (stage === "memorial")
+    return task.map((item) =>
+      make(item.role, stage, [
+        summarize({ question: item.question, output: item.output }, 2400)
+      ])
+    )
+  if (stage === "conference")
+    return task.map((item) =>
+      make(item.role, stage, [
+        summarize(item, 2400),
+        summarize(artifacts.memorial[item.respondTo], 5400)
+      ])
+    )
+  if (stage === "factcheck")
+    return [make("critic", stage, [summarize(artifacts.conference, 12000)])]
+  if (stage === "deliberation")
+    return [
+      make("chair", stage, [
+        summarize(artifacts.conference, 9300),
+        summarize(artifacts.factcheck, 3500),
+        summarize(session.revisionNotes, 2200)
+      ])
+    ]
+  if (stage === "review") {
+    const proposal = summarize(artifacts.deliberation, 6000)
+    if (artifacts.reviewChecks)
+      return [
+        make("critic", stage, [
+          proposal,
+          summarize(artifacts.factcheck, 3000),
+          summarize(artifacts.reviewChecks, 6500)
+        ])
+      ]
+    const owners = new Map()
+    for (const id of ["risk", "compliance"]) {
+      const duty = duties.find((item) => item.id === id)
+      for (const role of duty.owner === "critic"
+        ? ["critic", "planner"]
+        : [duty.owner]) {
+        const label =
+          role === "planner" && duty.owner === "critic"
+            ? `交叉复核侍中的${duty.name}`
+            : `专项复核${duty.name}`
+        owners.set(role, [...(owners.get(role) || []), label])
+      }
+    }
+    return Array.from(owners, ([role, labels]) =>
+      make(role, "reviewChecks", [
+        labels.join("、"),
+        proposal,
+        summarize(artifacts.conference, 6000)
+      ])
+    )
+  }
+  if (stage === "planning")
+    return [
+      make("planner", stage, [
+        summarize(artifacts.deliberation, 8500),
+        summarize(artifacts.review, 4300)
+      ])
+    ]
+  if (stage === "decision")
+    return [
+      make("chair", stage, [
+        summarize(artifacts.deliberation, 4200),
+        summarize(artifacts.factcheck, 2600),
+        summarize(artifacts.review, 2000),
+        summarize(artifacts.planning, 6500)
+      ])
+    ]
+  if (
+    stage === "execution" &&
+    session.ruling?.verdict === "approved" &&
+    execution.activeId
+  ) {
+    const authorized = session.ruling.tasks.find(
+      (item) => item.id === execution.activeId && item.kind === "text"
+    )
+    if (
+      authorized &&
+      execution.authorized?.some((item) => item.id === authorized.id)
+    )
+      return [make("planner", stage, [summarize(authorized, 6500)])]
+  }
+  if (stage === "archive" && session.ruling?.verdict === "approved") {
+    const responsible = new Set(["critic", "planner"])
+    if (execution.results.some((item) => item.status === "delivered")) {
+      responsible.add(duties.find((item) => item.id === "engineering").owner)
+    }
+    return Array.from(responsible, (role) =>
+      make(role, stage, [
+        summarize(session.ruling.tasks, 7200),
+        summarize(execution.results, 9000)
+      ])
+    )
+  }
+  return []
+}
+
+export function readCouncilArtifact(session, message, text) {
+  const phase = message.phase
+  const raw = text.trim()
+  const fence = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  let data
+  try {
+    data = JSON.parse(fence?.[1] || raw)
+  } catch {
+    throw new Error("回复缺少可读取的 JSON 产物，请重试该官员的任务。")
+  }
+  const valid = (value) => typeof value === "string" && Boolean(value.trim())
+  const requiredText = (object, fields) => {
+    if (!object || fields.some((key) => !valid(object[key])))
+      throw new Error(`必填产物不完整（${fields.join("、")}）`)
+    return Object.fromEntries(fields.map((key) => [key, object[key].trim()]))
+  }
+  const artifact = requiredText(data, artifactFields[phase])
+  if (phase === "framing") {
+    const roles = new Set(session.members.map((member) => member.role))
+    if (
+      !Array.isArray(data.tasks) ||
+      data.tasks.length !== roles.size ||
+      new Set(data.tasks.map((item) => item?.role)).size !== roles.size
+    ) {
+      throw new Error("任务安排必须逐一覆盖所有在席官员。")
+    }
+    artifact.tasks = data.tasks.map((item) => {
+      if (
+        !item ||
+        !roles.has(item.role) ||
+        !roles.has(item.respondTo) ||
+        item.role === item.respondTo
       )
-      .join("\n\n")
-  const chair = session.members.find((item) => item.role === "chair")
-  const reviewer =
-    session.members.find((item) => item.role === "auditor") ||
-    session.members.find((item) => item.role === "critic")
-  if (session.stage === "memorial") {
-    return session.members.map((member) => {
-      const role = councilRoles.find((item) => item.id === member.role)
+        throw new Error("任务安排的发言官员或回应对象无效。")
       return {
-        ...member,
-        text: `你作为${role.name}独立奏议。职责是${role.duty}。只针对本次议题形成你的观点。列出依据、风险和待验证事项。\n\n${issue}`
+        role: item.role,
+        respondTo: item.respondTo,
+        ...requiredText(item, ["question", "output"])
       }
     })
   }
-  if (session.stage === "assignment") {
-    const roles = session.members
-      .map((item) => `${item.role}（${memberName(item.role)}）`)
-      .join("、")
-    return [
-      {
-        ...chair,
-        text: [
-          "你是宰相。根据独立奏议为至少两名不同官员分别指定要回应的一位官员及一个具体问题。必须分派 critic，不派发给 chair。",
-          `可用官职为 ${roles}。只输出 JSON，格式为 {"tasks":[{"role":"critic","respondTo":"planner","question":"需要讨论的问题"}]}。`,
-          issue,
-          `<独立奏议>\n${transcript(session.memorials, 2000)}\n</独立奏议>`
-        ].join("\n\n")
+  if (["memorial", "conference"].includes(phase)) {
+    const ids = session.duties
+      .filter((item) => item.owner === message.role)
+      .map((item) => item.id)
+    if (
+      !Array.isArray(data.duties) ||
+      data.duties.length !== ids.length ||
+      new Set(data.duties.map((item) => item?.id)).size !== ids.length
+    )
+      throw new Error("报告缺少分配给该官员的职能产物。")
+    artifact.duties = data.duties.map((item) => {
+      if (
+        !item ||
+        !ids.includes(item.id) ||
+        !["addressed", "not_applicable"].includes(item.status)
+      )
+        throw new Error("职能状态无效，请说明处理结论或不适用理由。")
+      return {
+        id: item.id,
+        status: item.status,
+        ...requiredText(item, ["finding"])
       }
-    ]
+    })
   }
-  if (session.stage === "debate") {
-    return session.tasks.map((task) => ({
-      ...session.members.find((item) => item.role === task.role),
-      text: `你是${memberName(task.role)}。以下是宰相分派的具体辩论任务。请给出论点、证据、异议和待核实事项。\n\n${issue}\n\n回应${memberName(task.respondTo)}：\n${excerpt(session.memorials[task.respondTo], 6000)}\n\n<讨论任务>\n${task.question}\n</讨论任务>`
-    }))
-  }
-  if (session.stage === "deliberation") {
-    return [
-      {
-        ...chair,
-        text: [
-          "你是宰相。请形成 Markdown《政事堂议决书》，包括议题、建议方案、备选方案、依据、风险、异议、不确定项和执行步骤。独立核实不了的内容请写明未验证。",
-          issue,
-          `<独立奏议>\n${transcript(session.memorials, 1300)}\n</独立奏议>`,
-          `<指定辩论>\n${transcript(session.debates, 1400)}\n</指定辩论>`,
-          session.review
-            ? `<上次退回理由>\n${excerpt(session.review.reason, 2500)}\n</上次退回理由>`
-            : ""
-        ]
-          .filter(Boolean)
-          .join("\n\n")
+  if (phase === "factcheck") {
+    if (
+      !Array.isArray(data.facts) ||
+      !data.facts.length ||
+      data.facts.length > 24
+    )
+      throw new Error("提交至少一条事实核查记录，或注明不适用及理由。")
+    const supplied = Object.values(session.decree).filter(
+      (item) => typeof item === "string"
+    )
+    artifact.facts = data.facts.map((item) => {
+      const fields = requiredText(item, ["claim", "note"])
+      if (!["verified", "unverified", "not_applicable"].includes(item.status))
+        throw new Error("事实核查状态无效。")
+      const source = typeof item.source === "string" ? item.source.trim() : ""
+      const supported = source && supplied.some((text) => text.includes(source))
+      return {
+        ...fields,
+        source,
+        status:
+          item.status === "verified" && !supported ? "unverified" : item.status
       }
-    ]
+    })
   }
-  if (session.stage === "review") {
-    return [
-      {
-        ...reviewer,
-        text: `你是${memberName(reviewer.role)}，负责门下审核。核查议决书是否保留异议、说明证据、区分未验证信息，并提供可执行步骤。未经独立核实的事实应标记未验证。只输出 JSON，格式为 {"verdict":"pass或revise","reason":"具体审核理由"}。\n\n${issue}\n\n<议决书>\n${excerpt(session.decision, 14000)}\n</议决书>`
+  if (phase === "planning") {
+    if (
+      !Array.isArray(data.tasks) ||
+      !data.tasks.length ||
+      data.tasks.length > 12
+    )
+      throw new Error("实施计划需要 1～12 个有范围和验收标准的任务。")
+    artifact.tasks = data.tasks.map((item, index) => {
+      if (!["text", "external"].includes(item?.kind))
+        throw new Error("实施任务的执行方式无效。")
+      return {
+        id: String(index + 1),
+        kind: item.kind,
+        ...requiredText(item, ["title", "scope", "acceptance"])
       }
-    ]
+    })
   }
-  return []
+  if (["review", "archive"].includes(phase)) {
+    if (
+      !(
+        phase === "review" ? ["pass", "revise"] : ["pass", "incomplete"]
+      ).includes(data.verdict)
+    )
+      throw new Error("缺少有效的审核或验收结论。")
+    artifact.verdict = data.verdict
+  }
+  if (phase === "archive") {
+    const results = new Map(
+      session.execution.results.map((item) => [item.id, item])
+    )
+    if (
+      !Array.isArray(data.tasks) ||
+      data.tasks.length !== results.size ||
+      new Set(data.tasks.map((item) => item?.id)).size !== results.size
+    ) {
+      throw new Error("验收报告必须逐项覆盖已登记的执行结果。")
+    }
+    artifact.tasks = data.tasks.map((item) => {
+      const recorded = results.get(item?.id)
+      if (
+        !recorded ||
+        !["accepted", "unverified", "skipped"].includes(item.status) ||
+        (recorded.status === "skipped") !== (item.status === "skipped")
+      ) {
+        throw new Error("验收项编号或状态与实际执行记录不符。")
+      }
+      return {
+        id: item.id,
+        status: item.status,
+        ...requiredText(item, ["note"])
+      }
+    })
+    if (artifact.tasks.some((item) => item.status === "unverified"))
+      artifact.verdict = "incomplete"
+  }
+  return artifact
+}
+
+const artifactLabels = {
+  brief: "议题说明",
+  constraints: "需求与约束",
+  position: "初步观点",
+  evidence: "依据",
+  uncertainty: "待核实事项",
+  arguments: "专业论证",
+  objections: "质疑记录",
+  comparison: "方案比较",
+  summary: "核查结论",
+  proposal: "候选方案",
+  alternatives: "备选方案",
+  rationale: "取舍依据",
+  disagreements: "争议清单",
+  limitations: "待核实与能力限制",
+  assessment: "复核意见",
+  mitigation: "应对措施",
+  reason: "审核理由",
+  sequence: "实施路径",
+  resources: "资源安排",
+  delivery: "交付物",
+  log: "执行日志",
+  acceptance: "验收结论",
+  openIssues: "待处理事项"
+}
+
+export function councilArtifactText(artifact) {
+  // 展示议事产物时使用中文字段名，原始回复仍作为议事记录保存。
+  const sections = artifact.document ? [artifact.document] : []
+  for (const [key, label] of Object.entries(artifactLabels)) {
+    if (artifact[key]) sections.push(`**${label}**\n\n${artifact[key]}`)
+  }
+  if (artifact.duties)
+    sections.push(
+      `**职能结论**\n\n${artifact.duties
+        .map(
+          (item) =>
+            `- ${rolesById.get(item.id).duty}${item.status === "not_applicable" ? "（不适用）" : ""} · ${item.finding}`
+        )
+        .join("\n")}`
+    )
+  if (artifact.facts)
+    sections.push(
+      `**事实核查**\n\n${artifact.facts
+        .map((item) => {
+          const status = {
+            verified: "用户原文佐证",
+            unverified: "未验证",
+            not_applicable: "不适用"
+          }[item.status]
+          return `- ${item.claim}（${status}） · ${item.note}${item.source ? `\n\n  证据摘录 ${item.source}` : ""}`
+        })
+        .join("\n")}`
+    )
+  if (artifact.tasks)
+    sections.push(
+      `**任务清单**\n\n${artifact.tasks
+        .map((item) => {
+          if (item.role)
+            return `- ${memberName(item.role)}回应${memberName(item.respondTo)} · ${item.question} · 产物 ${item.output}`
+          if (item.title)
+            return `- ${item.title} · ${item.scope} · 验收 ${item.acceptance}`
+          const status = {
+            accepted: "通过",
+            unverified: "未验证",
+            skipped: "已跳过"
+          }[item.status]
+          return `- 任务 ${item.id}（${status}） · ${item.note}`
+        })
+        .join("\n")}`
+    )
+  return sections.join("\n\n")
+}
+
+export function advanceCouncil(session, phase) {
+  // 每个环节先完整提交产物，再推进状态。历轮原文由会话记录保留。
+  session.artifacts[phase] = session.stageOutputs
+  session.stageOutputs = {}
+  if (phase === "reviewChecks") return
+  if (
+    phase === "review" &&
+    session.artifacts.review.critic.verdict === "revise"
+  )
+    return
+  if (phase === "execution") {
+    const { activeId, results } = session.execution
+    results.push({
+      id: activeId,
+      status: "delivered",
+      ...session.artifacts.execution.planner
+    })
+    session.execution.activeId = null
+    return
+  }
+  const index = councilSteps.findIndex(([id]) => id === phase)
+  if (index >= 0) session.stage = councilSteps[index + 1]?.[0] || "archived"
 }

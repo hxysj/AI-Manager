@@ -48,10 +48,10 @@
         </button>
         <button
           type="button"
-          :disabled="refreshing || working"
-          @click="refresh"
+          aria-haspopup="dialog"
+          @click="openConnectionStatus"
         >
-          <RefreshCw :size="15" aria-hidden="true" />刷新连接
+          网页 AI 连接状态
         </button>
       </div>
     </header>
@@ -142,24 +142,41 @@
             :class="{ chosen: selected.includes(member.id) }"
           >
             <label class="model-choice">
+              <CouncilCostume v-if="member.role" :role="member.role" />
               <input
                 v-if="mode === 'consultation'"
                 v-model="selected"
                 type="checkbox"
                 :aria-label="`选择 ${modelName(member.provider)}`"
                 :value="member.id"
-                :disabled="working"
+                :disabled="working || !isModelReady(member.provider)"
               />
               <span
-                >{{ member.role ? `${memberName(member.role)} · ` : ""
+                >{{
+                  member.role
+                    ? `${memberName(member.role, council ? council.protocol || 1 : councilVersion)} · `
+                    : ""
                 }}{{ modelName(member.provider) }}</span
               >
             </label>
+            <div
+              v-if="mode === 'council' && rosterDuties.length"
+              class="duty-summary"
+            >
+              <span
+                v-for="duty in rosterDuties.filter(
+                  (item) => item.owner === member.role
+                )"
+                :key="duty.id"
+                :title="duty.detail"
+              >
+                {{ duty.id === member.role ? "本职" : "兼任" }} ·
+                {{ duty.name }}
+              </span>
+            </div>
             <div class="model-access">
-              <span :class="{ online: states[member.id]?.status === 'ready' }">
-                {{
-                  connected ? statusLabel(states[member.id]?.status) : "待连接"
-                }}
+              <span :class="{ online: memberStatus(member) === 'ready' }">
+                {{ statusLabel(memberStatus(member)) }}
               </span>
               <button
                 type="button"
@@ -175,6 +192,18 @@
         </section>
 
         <p v-if="notice" class="work-notice" role="status">{{ notice }}</p>
+        <p
+          v-else-if="
+            mode === 'council' &&
+            !council &&
+            activePreset &&
+            !validCouncilRoster(scopeMembers)
+          "
+          class="work-notice"
+          role="status"
+        >
+          请编辑这个组织，重新分配旧版专项职位后开始议事。
+        </p>
         <div
           class="transcript"
           :aria-label="mode === 'council' ? '议事记录' : '咨询记录'"
@@ -182,6 +211,54 @@
           <div v-if="!turns.length" class="empty-work">
             <PanelTop :size="29" aria-hidden="true" />
             <p>{{ emptyMessage }}</p>
+          </div>
+          <div
+            v-if="
+              council?.protocol === councilVersion &&
+              (council.revisions.length || council.ruling)
+            "
+            class="council-records"
+          >
+            <details v-if="council.revisions.length" class="council-record">
+              <summary>历次调整（{{ council.revisions.length }}）</summary>
+              <ul>
+                <li v-for="(revision, index) in council.revisions" :key="index">
+                  {{ revision.reason
+                  }}{{
+                    revision.version ? ` · 组织第 ${revision.version} 版` : ""
+                  }}{{ revision.note ? ` · ${revision.note}` : "" }}
+                </li>
+              </ul>
+            </details>
+            <details v-if="council.ruling" class="council-record">
+              <summary>
+                {{
+                  council.ruling.verdict === "approved"
+                    ? "批准记录与执行交付物"
+                    : "驳回记录"
+                }}
+              </summary>
+              <p>
+                {{ new Date(council.ruling.at).toLocaleString()
+                }}{{ council.ruling.note ? ` · ${council.ruling.note}` : "" }}
+              </p>
+              <article
+                v-for="result in council.execution.results"
+                :key="result.id"
+              >
+                <p>
+                  {{
+                    council.ruling.tasks.find((task) => task.id === result.id)
+                      ?.title
+                  }}
+                  · {{ result.status === "skipped" ? "已跳过" : "已提交" }}
+                </p>
+                <div
+                  v-if="result.delivery"
+                  v-html="renderMarkdown(result.delivery)"
+                />
+              </article>
+            </details>
           </div>
           <article v-for="turn in turns" :key="turn.id" class="question-round">
             <p class="question-text">
@@ -199,7 +276,10 @@
               >
                 <header class="answer-title">
                   <span
-                    >{{ answer.role ? `${memberName(answer.role)} · ` : ""
+                    >{{
+                      answer.role
+                        ? `${memberName(answer.role, council ? council.protocol || 1 : councilVersion)} · `
+                        : ""
                     }}{{ modelName(answer.provider) }}</span
                   >
                   <span class="answer-state">{{
@@ -209,7 +289,7 @@
                 <div
                   v-if="answer.text"
                   class="answer-text"
-                  v-html="renderMarkdown(answer.text)"
+                  v-html="renderMarkdown(answer.document || answer.text)"
                 />
                 <p v-else-if="answer.status === 'running'" class="answer-wait">
                   正在等待网页回答…
@@ -240,7 +320,11 @@
                   <button
                     v-if="answer.binding?.sessionId && mode === 'consultation'"
                     type="button"
-                    :disabled="working || !connected"
+                    :disabled="
+                      working ||
+                      !connected ||
+                      profile !== answer.binding.profile
+                    "
                     @click="prepareFollowup(answer)"
                   >
                     追问
@@ -259,59 +343,225 @@
         </div>
 
         <div v-if="council" class="question-form council-actions">
-          <p
-            v-if="council.review"
-            :class="{ 'review-note': council.review.verdict === 'revise' }"
-          >
-            {{ council.review.verdict === "pass" ? "审核通过" : "审核退回" }} ·
-            {{ council.review.reason }}
-          </p>
-          <p v-if="council.stage === 'approved'">
-            议决书已批准 · {{ new Date(council.approvedAt).toLocaleString() }}
-          </p>
-          <div class="composer-actions">
-            <span>{{ councilStages[council.stage] }}</span>
-            <button
-              v-if="working"
-              class="primary-action"
-              type="button"
-              @click="stopAll"
+          <template v-if="council.protocol === councilVersion">
+            <ol class="council-steps" aria-label="议事流程">
+              <li
+                v-for="([id, label], index) in councilSteps"
+                :key="id"
+                :aria-current="id === council.stage ? 'step' : undefined"
+                :class="{
+                  completed:
+                    index < activeStep &&
+                    (id !== 'execution' ||
+                      council.ruling?.verdict !== 'rejected'),
+                  current: id === council.stage
+                }"
+              >
+                {{ label
+                }}{{
+                  id === "execution" && council.ruling?.verdict === "rejected"
+                    ? "（跳过）"
+                    : ""
+                }}
+              </li>
+            </ol>
+            <p
+              v-if="councilReview"
+              :class="{ 'review-note': councilReview.verdict === 'revise' }"
             >
-              停止等待
-            </button>
-            <button
-              v-else-if="council.stage === 'approval'"
-              type="button"
-              @click="returnDecision"
-            >
-              退回修改
-            </button>
-            <button
+              {{
+                councilReview.verdict === "pass" ? "门下审核通过" : "门下退回"
+              }}
+              · {{ councilReview.reason }}
+            </p>
+            <p v-if="council.stage === 'archived'">{{ archiveStatus }}</p>
+            <label
               v-if="
                 !working &&
-                council.stage === 'approval' &&
-                council.review?.verdict === 'pass'
+                (council.stage === 'approval' ||
+                  councilReview?.verdict === 'revise')
               "
-              class="primary-action"
-              type="button"
-              @click="approveDecision"
+              class="ruling-note"
             >
-              批准议决书
-            </button>
-            <button
-              v-else-if="
-                !working && !['approval', 'approved'].includes(council.stage)
-              "
-              class="primary-action"
-              type="button"
-              :disabled="!connected"
-              @click="continueCouncil"
-            >
-              执行{{ councilStages[council.stage] }}
-            </button>
-          </div>
+              裁决或修改意见
+              <input v-model.trim="decisionNote" maxlength="2000" />
+            </label>
+            <div v-if="council.stage === 'execution'" class="execution-list">
+              <details
+                v-for="task in council.ruling.tasks"
+                :key="task.id"
+                class="execution-task"
+              >
+                <summary>
+                  {{ task.title }} ·
+                  {{ task.kind === "text" ? "文本交付物" : "外部执行" }} ·
+                  {{
+                    council.execution.results.some(
+                      (result) => result.id === task.id
+                    )
+                      ? "已登记"
+                      : "待执行"
+                  }}
+                </summary>
+                <p>范围 {{ task.scope }}</p>
+                <p>验收 {{ task.acceptance }}</p>
+                <template
+                  v-if="
+                    !council.execution.results.some(
+                      (result) => result.id === task.id
+                    )
+                  "
+                >
+                  <label v-if="task.kind === 'external'"
+                    >实际交付物或执行日志
+                    <textarea
+                      v-model="executionNotes[task.id]"
+                      rows="2"
+                      maxlength="12000"
+                      :disabled="working"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    :disabled="
+                      working ||
+                      (task.kind === 'text'
+                        ? !connected
+                        : !executionNotes[task.id]?.trim())
+                    "
+                    @click="executeCouncilTask(task)"
+                  >
+                    {{
+                      task.kind === "text" ? "授权并执行此项" : "提交执行记录"
+                    }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="working"
+                    @click="skipCouncilTask(task)"
+                  >
+                    不执行此项
+                  </button>
+                </template>
+              </details>
+            </div>
+            <div class="composer-actions">
+              <span>{{
+                council.paused ? "议事已暂停" : councilStages[council.stage]
+              }}</span>
+              <div class="council-buttons">
+                <button v-if="working" type="button" @click="stopAll">
+                  停止等待
+                </button>
+                <template v-else-if="council.paused">
+                  <button type="button" @click="editPreset(council.presetId)">
+                    编辑本次组织
+                  </button>
+                  <button
+                    v-if="pendingRoster"
+                    type="button"
+                    class="primary-action"
+                    @click="resumeCouncil(true)"
+                  >
+                    应用第 {{ pendingRoster.version }} 版并恢复
+                  </button>
+                  <button type="button" @click="resumeCouncil(false)">
+                    恢复议事
+                  </button>
+                </template>
+                <template v-else-if="council.stage === 'approval'">
+                  <button type="button" @click="returnDecision">
+                    退回修改
+                  </button>
+                  <button type="button" @click="rejectDecision">
+                    驳回并归档
+                  </button>
+                  <button
+                    v-if="councilReview?.verdict === 'pass'"
+                    class="primary-action"
+                    type="button"
+                    @click="approveDecision"
+                  >
+                    批准议决书
+                  </button>
+                </template>
+                <button
+                  v-else-if="
+                    council.stage === 'review' &&
+                    councilReview?.verdict === 'revise'
+                  "
+                  type="button"
+                  @click="returnDecision"
+                >
+                  按封驳意见修订
+                </button>
+                <button
+                  v-else-if="council.stage === 'execution'"
+                  type="button"
+                  :disabled="!executionComplete"
+                  @click="beginArchive"
+                >
+                  提交复核
+                </button>
+                <button
+                  v-else-if="council.stage !== 'archived'"
+                  class="primary-action"
+                  type="button"
+                  :disabled="!connected"
+                  @click="continueCouncil"
+                >
+                  {{
+                    council.stage === "review" &&
+                    !council.artifacts.reviewChecks
+                      ? "开始风险和合规复核"
+                      : `执行${councilStages[council.stage]}`
+                  }}
+                </button>
+                <button
+                  v-if="
+                    !working &&
+                    council.stage === 'execution' &&
+                    !executionComplete
+                  "
+                  type="button"
+                  @click="skipRemainingCouncilTasks"
+                >
+                  跳过待执行项
+                </button>
+                <button
+                  v-if="
+                    !working &&
+                    !council.paused &&
+                    activeStep > 0 &&
+                    activeStep < 9
+                  "
+                  type="button"
+                  @click="pauseCouncil"
+                >
+                  暂停调整
+                </button>
+              </div>
+            </div>
+          </template>
+          <p v-else>旧版议事记录 · {{ councilStages[council.stage] }}</p>
         </div>
         <form v-else class="question-form" @submit.prevent="sendQuestion">
+          <div v-if="mode === 'council'" class="decree-fields">
+            <label
+              >目标
+              <input
+                v-model.trim="decreeGoal"
+                maxlength="1200"
+                placeholder="期望达成的结果"
+            /></label>
+            <label
+              >约束
+              <input
+                v-model.trim="decreeConstraints"
+                maxlength="1200"
+                placeholder="范围、时间、资源等"
+            /></label>
+          </div>
           <div v-if="followup" class="followup-title">
             <span>追问 {{ modelName(followup.provider) }}</span>
             <button type="button" @click="followup = null">
@@ -351,7 +601,7 @@
             >
               <Send :size="15" aria-hidden="true" />{{
                 mode === "council"
-                  ? "开始独立奏议"
+                  ? "下旨立题"
                   : followup
                     ? "发送追问"
                     : "发送问题"
@@ -362,13 +612,84 @@
       </main>
     </div>
     <ElDialog
+      v-model="connectionStatusOpen"
+      title="网页 AI 连接状态"
+      width="480px"
+      append-to-body
+    >
+      <div class="connection-status">
+        <div class="connection-status-header">
+          <div>
+            <span>{{ activeProfile?.name || "尚未选择 Chrome 配置" }}</span>
+            <span class="connection-summary" aria-live="polite">
+              {{
+                connected
+                  ? `${onlineModelCount}/${models.length} 个模型就绪`
+                  : "智枢扩展未连接"
+              }}
+            </span>
+          </div>
+          <button
+            type="button"
+            :disabled="refreshing || opening"
+            @click="refresh"
+          >
+            <RefreshCw :size="14" aria-hidden="true" />{{
+              refreshing ? "正在检查…" : "刷新状态"
+            }}
+          </button>
+        </div>
+        <p class="connection-hint">连接状态取自智枢专用的 Chrome 窗口。</p>
+        <ul class="connection-status-list">
+          <li
+            v-for="model in models"
+            :key="model.id"
+            class="connection-status-row"
+          >
+            <label class="connection-choice">
+              <input
+                v-model="connectionProviders"
+                type="checkbox"
+                :value="model.id"
+                :disabled="opening"
+              />
+              {{ model.name }}
+            </label>
+            <span
+              class="connection-state"
+              :class="{ ready: isModelReady(model.id) }"
+            >
+              {{ statusLabel(modelStatus(model.id)) }}
+            </span>
+          </li>
+        </ul>
+        <footer class="connection-actions">
+          <button
+            type="button"
+            :disabled="!connected || opening || !connectionProviders.length"
+            @click="openConnectionPages"
+          >
+            <ExternalLink :size="14" aria-hidden="true" />打开所选网页
+          </button>
+        </footer>
+        <p v-if="connectionStatusError" role="alert">
+          {{ connectionStatusError }}
+        </p>
+      </div>
+    </ElDialog>
+    <ElDialog
       :model-value="Boolean(presetDraft)"
       title="编辑组织"
       width="520px"
       append-to-body
       @close="presetDraft = null"
     >
-      <form v-if="presetDraft" class="preset-form" @submit.prevent="savePreset">
+      <form
+        v-if="presetDraft"
+        class="preset-form"
+        :inert="savingPreset"
+        @submit.prevent="savePreset"
+      >
         <label for="zhishu-organization-name"
           >组织名称<input
             id="zhishu-organization-name"
@@ -376,12 +697,63 @@
             required
             maxlength="64"
         /></label>
+        <div class="model-picker">
+          <div v-for="model in models" :key="model.id" class="picker-row">
+            <label v-if="mode === 'consultation'" class="preset-choice">
+              <input
+                v-model="presetDraft.providers"
+                type="checkbox"
+                :value="model.id"
+                :disabled="
+                  !isModelReady(model.id) &&
+                  !presetDraft.providers.includes(model.id)
+                "
+              />
+              {{ model.name }}
+            </label>
+            <span v-else>{{ model.name }}</span>
+            <span :class="{ 'picker-ready': isModelReady(model.id) }">{{
+              statusLabel(modelStatus(model.id))
+            }}</span>
+            <button
+              v-if="!isModelReady(model.id)"
+              type="button"
+              :disabled="!connected || opening"
+              @click="openModelPage(model.id)"
+            >
+              打开网页
+            </button>
+          </div>
+          <button
+            type="button"
+            :disabled="refreshing || opening"
+            @click="refresh"
+          >
+            刷新模型状态
+          </button>
+        </div>
         <template v-if="mode === 'council'">
           <div class="roster-header">
-            <span>官员 · {{ presetDraft.members.length }}/5</span>
+            <label>
+              人数
+              <select
+                aria-label="官员人数"
+                :value="presetDraft.members.length"
+                @change="setOfficerCount(Number($event.target.value))"
+              >
+                <option
+                  v-for="count in [3, 4, 5, 6, 7, 8, 9]"
+                  :key="count"
+                  :value="count"
+                >
+                  {{ count }} 人
+                </option>
+              </select>
+            </label>
+            <span>职能覆盖 {{ draftDuties.length }}/9</span>
             <button
               type="button"
-              :disabled="presetDraft.members.length >= 5"
+              :disabled="presetDraft.members.length >= 9"
               @click="addOfficer"
             >
               添加官员
@@ -392,6 +764,7 @@
             :key="member.id"
             class="roster-row"
           >
+            <CouncilCostume :role="member.role" />
             <select
               v-model="member.role"
               :aria-label="`第 ${index + 1} 名官员的职位`"
@@ -412,43 +785,56 @@
               required
             >
               <option value="" disabled>选择模型</option>
-              <option v-for="model in models" :key="model.id" :value="model.id">
-                {{ model.name }}
+              <option
+                v-for="model in models"
+                :key="model.id"
+                :value="model.id"
+                :disabled="!isModelReady(model.id)"
+              >
+                {{ model.name }} · {{ statusLabel(modelStatus(model.id)) }}
               </option>
             </select>
             <button
               type="button"
               :aria-label="`移除第 ${index + 1} 名官员`"
-              :disabled="presetDraft.members.length <= 3"
+              :disabled="
+                presetDraft.members.length <= 3 ||
+                councilRoles.some(
+                  (role) => role.id === member.role && role.required
+                )
+              "
               @click="presetDraft.members.splice(index, 1)"
             >
               移除
             </button>
+            <div class="roster-duties">
+              <span
+                v-for="duty in draftDuties.filter(
+                  (item) => item.owner === member.role
+                )"
+                :key="duty.id"
+              >
+                {{ duty.id === member.role ? "本职" : "兼任" }} ·
+                {{ duty.name }}
+              </span>
+            </div>
           </div>
           <p class="roster-hint">
-            可安排 3–5
-            名官员，三个核心官职各一名。同一模型担任多个职位时，每个席位使用独立网页。
+            可安排 3–9
+            名官员，缺席的六部职责自动由三省兼任。每个席位使用独立会话。
           </p>
         </template>
-        <label
-          v-else
-          v-for="model in models"
-          :key="model.id"
-          class="preset-choice"
-        >
-          <input
-            v-model="presetDraft.providers"
-            type="checkbox"
-            :value="model.id"
-          />{{ model.name }}
-        </label>
         <p v-if="presetError" role="alert">{{ presetError }}</p>
         <footer>
-          <button v-if="presetDraft.id" type="button" @click="deletePreset">
+          <button
+            v-if="presetDraft.id && !council"
+            type="button"
+            @click="deletePreset"
+          >
             删除组织
           </button>
           <button
-            v-if="presetDraft.id"
+            v-if="presetDraft.id && !council"
             type="button"
             @click="
               presetDraft = {
@@ -460,7 +846,9 @@
           >
             复制组织
           </button>
-          <button type="submit">保存组织</button>
+          <button type="submit" :disabled="savingPreset">
+            {{ savingPreset ? "正在核对模型状态…" : "保存组织" }}
+          </button>
         </footer>
       </form>
     </ElDialog>
@@ -484,13 +872,20 @@ import { micromark } from "micromark"
 import { gfm, gfmHtml } from "micromark-extension-gfm"
 import { subscribeReady } from "@/api/request"
 import {
+  advanceCouncil,
+  assignDuties,
+  councilArtifactText,
   councilMessages,
   councilRoles,
   councilStages,
+  councilSteps,
+  councilVersion,
   memberName,
-  readAssignments,
-  readReview
+  readCouncilArtifact,
+  validCouncilRoster
 } from "./council"
+import { loadCouncilRecords, saveCouncilRecord } from "./council-records"
+import CouncilCostume from "./CouncilCostume.vue"
 
 const models = [
   { id: "chatgpt", name: "ChatGPT" },
@@ -507,6 +902,10 @@ const profiles = ref([])
 const onlineProfiles = ref([])
 const profile = ref("")
 const states = ref({})
+const modelStates = ref({})
+const connectionStatusOpen = ref(false)
+const connectionStatusError = ref("")
+const connectionProviders = ref([])
 const openedTabs = new Map()
 const selected = ref([])
 const activeId = ref(crypto.randomUUID())
@@ -516,7 +915,12 @@ const presets = ref([])
 const presetId = ref("")
 const presetDraft = ref(null)
 const presetError = ref("")
+const savingPreset = ref(false)
 const council = ref(null)
+const decreeGoal = ref("")
+const decreeConstraints = ref("")
+const decisionNote = ref("")
+const executionNotes = ref({})
 const turns = ref([])
 const question = ref("")
 const followup = ref(null)
@@ -536,6 +940,9 @@ const activeProfile = computed(() =>
   profiles.value.find((item) => item.id === profile.value)
 )
 const connected = computed(() => onlineProfiles.value.includes(profile.value))
+const onlineModelCount = computed(
+  () => models.filter((model) => isModelReady(model.id)).length
+)
 const history = computed(() =>
   records.value.filter((item) => (item.mode || "consultation") === mode.value)
 )
@@ -556,13 +963,48 @@ const scopeMembers = computed(() => {
     provider
   }))
 })
+const rosterDuties = computed(() =>
+  council.value ? council.value.duties || [] : assignDuties(scopeMembers.value)
+)
+const draftDuties = computed(() =>
+  assignDuties(presetDraft.value?.members || [])
+)
+const councilReview = computed(() => council.value?.artifacts?.review?.critic)
+const activeStep = computed(() =>
+  council.value?.stage === "archived"
+    ? councilSteps.length
+    : councilSteps.findIndex(([id]) => id === council.value?.stage)
+)
+const pendingRoster = computed(() => {
+  const session = council.value
+  if (!session?.paused) return null
+  const preset = currentPresets.value.find(
+    (item) => item.id === session.presetId
+  )
+  return preset?.version > session.presetVersion &&
+    validCouncilRoster(preset.members)
+    ? preset
+    : null
+})
+const executionComplete = computed(() => {
+  const session = council.value
+  return session?.ruling?.tasks.every((task) =>
+    session.execution.results.some((result) => result.id === task.id)
+  )
+})
+const archiveStatus = computed(() => {
+  const session = council.value
+  if (session?.ruling?.verdict === "rejected") return "议题已驳回并归档。"
+  const review = Object.values(session?.artifacts?.archive || {})
+  if (review.some((item) => item.verdict === "incomplete"))
+    return "已归档。复核报告列出了待补验收项。"
+  return "已完成复核归档。"
+})
 const selectedMembers = computed(() =>
   scopeMembers.value.filter((member) => selected.value.includes(member.id))
 )
 const readyMembers = computed(() =>
-  selectedMembers.value.filter(
-    (member) => states.value[member.id]?.status === "ready"
-  )
+  selectedMembers.value.filter((member) => isModelReady(member.provider))
 )
 const canSend = computed(
   () =>
@@ -571,10 +1013,12 @@ const canSend = computed(
     !opening.value &&
     Boolean(question.value.trim()) &&
     (mode.value === "council"
-      ? scopeMembers.value.length >= 3
+      ? validCouncilRoster(scopeMembers.value) &&
+        scopeMembers.value.every((member) => isModelReady(member.provider))
       : followup.value
         ? followup.value.binding.profile === profile.value
-        : selectedMembers.value.length > 0)
+        : selectedMembers.value.length > 0 &&
+          readyMembers.value.length === selectedMembers.value.length)
 )
 const emptyMessage = computed(() => {
   if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
@@ -598,11 +1042,50 @@ function statusLabel(status) {
   return (
     {
       ready: "就绪",
+      disconnected: "扩展未连接",
       closed: "网页未打开",
       checking: "检查中",
       "login-required": "请在网页登录",
       unavailable: "网页不可用"
     }[status] || "待探测"
+  )
+}
+
+function modelStatus(provider) {
+  return connected.value ? modelStates.value[provider] : "disconnected"
+}
+
+function isModelReady(provider) {
+  return modelStatus(provider) === "ready"
+}
+
+function memberStatus(member) {
+  if (connected.value && member.binding) return states.value[member.id]?.status
+  return modelStatus(member.provider)
+}
+
+async function fetchModelStates(profileId, providers) {
+  if (!providers.length) return {}
+  const result = await browser("web-status", {
+    profile: profileId,
+    availabilityOnly: true,
+    members: providers.map((provider) => ({ id: provider, provider }))
+  })
+  return Object.fromEntries(result.map((item) => [item.provider, item.status]))
+}
+
+function openConnectionStatus() {
+  connectionStatusError.value = ""
+  connectionProviders.value = []
+  connectionStatusOpen.value = true
+  void refresh()
+}
+
+function openConnectionPages() {
+  // 连接窗口只打开本次勾选的站点，不给组织席位分配标签页。
+  return openModels(
+    connectionProviders.value.map((provider) => ({ id: provider, provider })),
+    false
   )
 }
 
@@ -643,28 +1126,54 @@ async function refresh() {
     if (!available.some((item) => item.id === profile.value)) {
       profile.value = online[0] || available[0]?.id || ""
     }
-    if (!connected.value || !scopeMembers.value.length) {
+    if (!connected.value) {
       states.value = {}
+      modelStates.value = {}
+      selected.value = []
+      connectionStatusError.value = ""
       return
     }
     const current = profile.value
     const members = scopeMembers.value
-    const result = await browser("web-status", {
-      profile: current,
-      members: members.map(({ id, provider, binding }) => ({
-        id,
-        provider,
-        tabId: binding?.tabId || openedTabs.get(id) || states.value[id]?.tabId,
-        sessionId: binding?.sessionId
-      }))
-    })
-    if (disposed || current !== profile.value || members !== scopeMembers.value)
-      return
-    states.value = Object.fromEntries(
-      result.map((item) => [item.memberId, item])
-    )
+    const providers =
+      presetDraft.value || connectionStatusOpen.value
+        ? models.map((model) => model.id)
+        : [...new Set(members.map((member) => member.provider))]
+    const [result, availability] = await Promise.all([
+      members.length
+        ? browser("web-status", {
+            profile: current,
+            members: members.map(({ id, provider, binding }) => ({
+              id,
+              provider,
+              tabId:
+                binding?.tabId || openedTabs.get(id) || states.value[id]?.tabId,
+              sessionId: binding?.sessionId
+            }))
+          })
+        : [],
+      fetchModelStates(current, providers)
+    ])
+    if (disposed || current !== profile.value) return
+    modelStates.value = availability
+    connectionStatusError.value = ""
+    if (members === scopeMembers.value) {
+      states.value = Object.fromEntries(
+        result.map((item) => [item.memberId, item])
+      )
+      selected.value = selectedMembers.value
+        .filter((member) => isModelReady(member.provider))
+        .map((member) => member.id)
+    }
   } catch (error) {
-    if (!disposed) notice.value = String(error?.message || error)
+    if (!disposed) {
+      modelStates.value = {}
+      states.value = {}
+      selected.value = []
+      if (connectionStatusOpen.value)
+        connectionStatusError.value = String(error?.message || error)
+      else notice.value = String(error?.message || error)
+    }
   } finally {
     refreshing.value = false
     if (refreshQueued) {
@@ -691,7 +1200,12 @@ async function connectProfile() {
   }
 }
 
-async function openModels(members) {
+function openModelPage(provider) {
+  // 状态列表只有模型标识，打开网页时明确传入扩展使用的 provider。
+  return openModels([{ id: provider, provider }], false)
+}
+
+async function openModels(members, trackSeats = true) {
   if (opening.value || !connected.value) return
   opening.value = true
   notice.value = ""
@@ -710,17 +1224,25 @@ async function openModels(members) {
         profile: profile.value,
         provider: member.provider,
         sessionId: member.binding?.sessionId,
-        tabId: reserved.get(member.id),
-        excludeTabIds: [...reserved]
-          .filter(([id, tab]) => id !== member.id && tab)
-          .map(([, tab]) => tab)
+        tabId: trackSeats ? reserved.get(member.id) : undefined,
+        excludeTabIds: trackSeats
+          ? [...reserved]
+              .filter(([id, tab]) => id !== member.id && tab)
+              .map(([, tab]) => tab)
+          : []
       })
-      reserved.set(member.id, tabId)
-      openedTabs.set(member.id, tabId)
+      if (trackSeats) {
+        reserved.set(member.id, tabId)
+        openedTabs.set(member.id, tabId)
+      }
     }
     await refresh()
   } catch (error) {
-    notice.value = String(error?.message || error)
+    if (connectionStatusOpen.value)
+      connectionStatusError.value = String(error?.message || error)
+    else if (presetDraft.value)
+      presetError.value = String(error?.message || error)
+    else notice.value = String(error?.message || error)
   } finally {
     opening.value = false
   }
@@ -732,6 +1254,10 @@ function newSession() {
   question.value = ""
   followup.value = null
   council.value = null
+  decreeGoal.value = ""
+  decreeConstraints.value = ""
+  decisionNote.value = ""
+  executionNotes.value = {}
   selected.value = []
   notice.value = ""
   composer.value?.focus()
@@ -741,6 +1267,8 @@ function selectSession(item) {
   activeId.value = item.id
   turns.value = JSON.parse(JSON.stringify(item.turns))
   council.value = item.council ? JSON.parse(JSON.stringify(item.council)) : null
+  decisionNote.value = ""
+  executionNotes.value = {}
   if (council.value) {
     presetId.value = council.value.presetId
     choosePreset()
@@ -753,30 +1281,45 @@ function selectSession(item) {
 }
 
 function saveHistory() {
-  if (!turns.value.length) return
+  if (!turns.value.length && !council.value) return
   const id = activeId.value
-  const title = turns.value[0].question.slice(0, 48)
-  const current = {
-    id,
-    title,
-    mode: mode.value,
-    turns: turns.value.slice(-20),
-    council: council.value
-  }
+  const title = (council.value?.issue || turns.value[0].question).slice(0, 48)
+  const previousVersion =
+    records.value.find((item) => item.id === id)?.storageVersion || 0
+  const current = JSON.parse(
+    JSON.stringify({
+      id,
+      title,
+      mode: mode.value,
+      turns: council.value ? turns.value : turns.value.slice(-20),
+      council: council.value,
+      updatedAt: Date.now(),
+      storageVersion: previousVersion + 1
+    })
+  )
+  let consultationCount = 0
   const retained = [
     current,
     ...records.value.filter((item) => item.id !== id)
-  ].slice(0, 20)
-  records.value = JSON.parse(JSON.stringify(retained))
+  ].filter((item) => item.council || ++consultationCount <= 20)
+  records.value = retained
+  if (current.council?.protocol === councilVersion) {
+    void saveCouncilRecord(current, previousVersion).catch((error) => {
+      if (!disposed && activeId.value === id)
+        notice.value =
+          error?.message || "史馆保存失败，本次议事仍可在页面查看。"
+    })
+    return
+  }
   try {
-    let saved = JSON.stringify(records.value)
-    while (saved.length > 1500000 && records.value.length > 1) {
-      records.value = records.value.slice(0, -1)
-      saved = JSON.stringify(records.value)
-    }
-    localStorage.setItem(historyKey, saved)
+    localStorage.setItem(
+      historyKey,
+      JSON.stringify(
+        retained.filter((item) => item.council?.protocol !== councilVersion)
+      )
+    )
   } catch {
-    notice.value = "无法保存本地记录，本轮回答仍可复制。"
+    notice.value = "本地记录保存失败，本次议事仍可在页面查看。"
   }
 }
 
@@ -803,15 +1346,20 @@ function editPreset(id) {
     name: existing?.name || "",
     members: (
       existing?.members ||
-      councilRoles
-        .filter((role) => role.required)
-        .map((role) => ({
-          role: role.id,
-          provider: ""
-        }))
-    ).map((member) => ({ ...member, id: crypto.randomUUID() })),
+      councilRoles.slice(0, 5).map((role) => ({
+        role: role.id,
+        provider: ""
+      }))
+    ).map((member) => ({
+      ...member,
+      role: councilRoles.some((role) => role.id === member.role)
+        ? member.role
+        : "",
+      id: crypto.randomUUID()
+    })),
     providers: existing?.providers?.slice() || []
   }
+  void refresh()
 }
 
 function addOfficer() {
@@ -819,8 +1367,26 @@ function addOfficer() {
   const next = councilRoles.find(
     (role) => !members.some((member) => member.role === role.id)
   )
-  if (members.length < 5 && next) {
+  if (members.length < councilRoles.length && next) {
     members.push({ id: crypto.randomUUID(), role: next.id, provider: "" })
+  }
+}
+
+function setOfficerCount(count) {
+  const members = presetDraft.value.members
+  while (members.length < count) {
+    const previous = members.length
+    addOfficer()
+    if (members.length === previous) break
+  }
+  while (members.length > count) {
+    // 缩编优先移除最后一个专项席位，已有核心官员设置始终保留。
+    const index = members.findLastIndex(
+      (member) =>
+        !councilRoles.some((role) => role.id === member.role && role.required)
+    )
+    if (index === -1) break
+    members.splice(index, 1)
   }
 }
 
@@ -836,33 +1402,22 @@ function persistPresets(next) {
   }
 }
 
-function savePreset() {
+async function savePreset() {
   const draft = presetDraft.value
-  if (!draft?.name) return
+  if (!draft?.name || savingPreset.value) return
   const members = draft.members.map(({ role, provider }) => ({
     role,
     provider
   }))
   if (mode.value === "council") {
-    const roles = new Set(members.map((member) => member.role))
     if (
-      members.length < 3 ||
-      members.length > 5 ||
-      councilRoles.some((role) => role.required && !roles.has(role.id))
-    ) {
-      presetError.value =
-        "请安排 3–5 名官员，并保留宰相、中书主议官和谏议大夫。"
-      return
-    }
-    if (
-      roles.size !== members.length ||
+      !validCouncilRoster(members) ||
       members.some(
-        (member) =>
-          !councilRoles.some((role) => role.id === member.role) ||
-          !models.some((model) => model.id === member.provider)
+        (member) => !models.some((model) => model.id === member.provider)
       )
     ) {
-      presetError.value = "每个席位需要一个有效模型和一个不同的职位。"
+      presetError.value =
+        "请为 3–9 个不同职位绑定模型，并保留中书令、侍中、尚书令。"
       return
     }
   } else if (!draft.providers.length) {
@@ -870,6 +1425,53 @@ function savePreset() {
     return
   }
   const previous = currentPresets.value.find((item) => item.id === draft.id)
+  // 保存前只复核新绑定，已有离线席位仍可被编辑或移除。
+  const changed =
+    mode.value === "council"
+      ? members
+          .filter(
+            (member) =>
+              !previous?.members.some(
+                (item) =>
+                  item.role === member.role && item.provider === member.provider
+              )
+          )
+          .map((member) => member.provider)
+      : draft.providers.filter(
+          (provider) => !previous?.providers.includes(provider)
+        )
+  const changedProviders = [...new Set(changed)]
+  if (changedProviders.length) {
+    if (!connected.value) {
+      presetError.value = "请连接智枢扩展后添加在线模型。"
+      return
+    }
+    savingPreset.value = true
+    try {
+      const profileId = profile.value
+      const availability = await fetchModelStates(profileId, changedProviders)
+      if (
+        draft !== presetDraft.value ||
+        profileId !== profile.value ||
+        disposed
+      )
+        return
+      modelStates.value = { ...modelStates.value, ...availability }
+      const offline = changedProviders.filter(
+        (provider) => availability[provider] !== "ready"
+      )
+      if (offline.length) {
+        presetError.value = `请先让这些模型就绪再保存：${offline.map(modelName).join("、")}。`
+        return
+      }
+    } catch (error) {
+      if (draft === presetDraft.value)
+        presetError.value = String(error?.message || error)
+      return
+    } finally {
+      savingPreset.value = false
+    }
+  }
   const item = {
     id: draft.id || crypto.randomUUID(),
     name: draft.name,
@@ -885,8 +1487,12 @@ function savePreset() {
       ...presets.value.filter((existing) => existing.id !== item.id)
     ])
   ) {
-    presetId.value = item.id
-    choosePreset()
+    if (council.value?.paused) {
+      notice.value = `组织第 ${item.version} 版已保存，确认应用后将重新立题。`
+    } else {
+      presetId.value = item.id
+      choosePreset()
+    }
   }
 }
 
@@ -919,6 +1525,7 @@ function prepareFollowup(answer) {
     notice.value = "请切换到本任务使用的 Chrome 配置后追问。"
     return
   }
+  if (!connected.value) return
   followup.value = answer
   notice.value = ""
   composer.value?.focus()
@@ -929,16 +1536,29 @@ async function sendQuestion() {
   const text = question.value
   if (mode.value === "council") {
     const preset = activePreset.value
+    if (!preset || !validCouncilRoster(preset.members)) return
+    const decree = {
+      issue: text.trim(),
+      goal: decreeGoal.value,
+      constraints: decreeConstraints.value
+    }
     council.value = {
+      protocol: councilVersion,
       issue: text,
+      decree,
       taskId: crypto.randomUUID(),
       presetId: preset.id,
       presetVersion: preset.version,
       members: preset.members.map((member) => ({ ...member, binding: null })),
-      stage: "memorial",
-      stageOutputs: {}
+      duties: assignDuties(preset.members),
+      stage: "framing",
+      stageOutputs: {},
+      artifacts: { decree },
+      revisions: [],
+      execution: { results: [] }
     }
     question.value = ""
+    saveHistory()
     await continueCouncil()
     return
   }
@@ -962,7 +1582,12 @@ async function sendQuestion() {
   }
 }
 
-async function runRound(title, messages, stage, taskId = messages[0]?.binding?.taskId || crypto.randomUUID()) {
+async function runRound(
+  title,
+  messages,
+  stage,
+  taskId = messages[0]?.binding?.taskId || crypto.randomUUID()
+) {
   const profileId = profile.value
   const answers = messages.map(({ provider, role, binding }) => ({
     id: crypto.randomUUID(),
@@ -1014,15 +1639,16 @@ function finishRound() {
 
 async function continueCouncil() {
   const session = council.value
-  if (!session || working.value || !connected.value) return
-  const messages = councilMessages(session).filter(
-    (item) => !session.stageOutputs[item.role]
+  if (
+    session?.protocol !== councilVersion ||
+    session.paused ||
+    working.value ||
+    !connected.value
   )
-  if (!messages.length) return
-  if (messages.some(({ binding }) => binding && !binding.sessionId)) {
-    notice.value = "此议事记录来自旧版，请新建议题以使用独立会话。"
     return
-  }
+  const scheduled = councilMessages(session)
+  const messages = scheduled.filter((item) => !session.stageOutputs[item.role])
+  if (!messages.length) return
   if (
     messages.some(({ binding }) => binding && binding.profile !== profile.value)
   ) {
@@ -1032,61 +1658,237 @@ async function continueCouncil() {
   working.value = true
   notice.value = ""
   try {
-    session.taskId ??= crypto.randomUUID()
-    const answers = await runRound(session.issue, messages, session.stage, session.taskId)
-    for (const answer of answers) {
+    const answers = await runRound(
+      session.issue,
+      messages,
+      session.stage,
+      session.taskId
+    )
+    for (const [index, answer] of answers.entries()) {
       if (answer.status !== "done") continue
       const member = session.members.find((item) => item.role === answer.role)
       member.binding = { ...answer.binding }
-      session.stageOutputs[answer.role] = answer.text
+      try {
+        session.stageOutputs[answer.role] = readCouncilArtifact(
+          session,
+          messages[index],
+          answer.text
+        )
+        answer.document = councilArtifactText(session.stageOutputs[answer.role])
+      } catch (error) {
+        answer.status = "error"
+        answer.error = String(error?.message || error)
+      }
     }
-    if (answers.some((answer) => answer.status !== "done")) {
-      notice.value = "本环节仍有官员未完成。核对网页后可重试未完成的任务。"
+    if (scheduled.some((item) => !session.stageOutputs[item.role])) {
+      notice.value = "本环节有产物待提交。再次执行将只联系待提交的官员。"
       return
     }
-    if (session.stage === "memorial") {
-      session.memorials = session.stageOutputs
-      session.stage = "assignment"
-    } else if (session.stage === "assignment") {
-      session.tasks = readAssignments(
-        session.stageOutputs.chair,
-        session.members
-      )
-      session.stage = "debate"
-    } else if (session.stage === "debate") {
-      session.debates = session.stageOutputs
-      session.stage = "deliberation"
-    } else if (session.stage === "deliberation") {
-      session.decision = session.stageOutputs.chair
-      session.stage = "review"
-    } else if (session.stage === "review") {
-      session.review = readReview(Object.values(session.stageOutputs)[0])
-      session.stage = "approval"
-    }
-    session.stageOutputs = {}
+    advanceCouncil(session, scheduled[0].phase)
+    if (session.stage === "archived") session.archivedAt = Date.now()
   } catch (error) {
-    session.stageOutputs = {}
     notice.value = String(error?.message || error)
   } finally {
     finishRound()
   }
 }
 
+function pauseCouncil() {
+  const session = council.value
+  if (!session || working.value) return
+  session.paused = true
+  saveHistory()
+}
+
+function resumeCouncil(applyVersion) {
+  const session = council.value
+  if (!session?.paused || working.value) return
+  if (applyVersion) {
+    const preset = pendingRoster.value
+    if (!preset) return
+    session.revisions.push({
+      reason: "调整官员组织",
+      version: session.presetVersion,
+      stage: session.stage,
+      members: session.members,
+      duties: session.duties,
+      artifacts: session.artifacts,
+      pending: session.stageOutputs
+    })
+    session.presetVersion = preset.version
+    session.members = preset.members.map((member) => ({
+      ...member,
+      binding: null
+    }))
+    session.duties = assignDuties(session.members)
+    session.stage = "framing"
+    session.stageOutputs = {}
+    session.artifacts = { decree: session.decree }
+    notice.value = `已应用第 ${preset.version} 版组织，可以重新立题。`
+  }
+  session.paused = false
+  saveHistory()
+  void refresh()
+}
+
 function returnDecision() {
-  if (council.value?.stage !== "approval") return
-  council.value.stage = "deliberation"
+  const session = council.value
+  if (
+    !session ||
+    working.value ||
+    !["approval", "review"].includes(session.stage)
+  )
+    return
+  const { deliberation, reviewChecks, review, planning, decision } =
+    session.artifacts
+  session.revisions.push({
+    reason: "退回修改",
+    note: decisionNote.value,
+    deliberation,
+    reviewChecks,
+    review,
+    planning,
+    decision
+  })
+  session.revisionNotes = {
+    user: decisionNote.value,
+    reviewer: review?.critic?.reason
+  }
+  for (const key of [
+    "deliberation",
+    "reviewChecks",
+    "review",
+    "planning",
+    "decision"
+  ])
+    delete session.artifacts[key]
+  session.stage = "deliberation"
+  session.stageOutputs = {}
+  decisionNote.value = ""
   saveHistory()
 }
 
 function approveDecision() {
+  const session = council.value
   if (
-    council.value?.stage !== "approval" ||
-    council.value.review?.verdict !== "pass"
+    session?.stage !== "approval" ||
+    councilReview.value?.verdict !== "pass" ||
+    working.value
   )
     return
-  council.value.stage = "approved"
-  council.value.approvedAt = Date.now()
+  session.ruling = {
+    verdict: "approved",
+    at: Date.now(),
+    note: decisionNote.value,
+    version: session.presetVersion,
+    decision: session.artifacts.decision.chair,
+    tasks: session.artifacts.planning.planner.tasks.map((task) => ({ ...task }))
+  }
+  session.artifacts.approval = {
+    verdict: session.ruling.verdict,
+    at: session.ruling.at,
+    note: session.ruling.note
+  }
+  session.stage = "execution"
+  decisionNote.value = ""
   saveHistory()
+}
+
+function rejectDecision() {
+  const session = council.value
+  if (session?.stage !== "approval" || working.value) return
+  session.ruling = {
+    verdict: "rejected",
+    at: Date.now(),
+    note: decisionNote.value,
+    decision: session.artifacts.decision.chair
+  }
+  session.artifacts.approval = session.ruling
+  session.artifacts.archive = { reason: "用户驳回议决书，议事结束" }
+  session.archivedAt = Date.now()
+  session.stage = "archived"
+  decisionNote.value = ""
+  saveHistory()
+}
+
+async function executeCouncilTask(task) {
+  const session = council.value
+  if (
+    session?.stage !== "execution" ||
+    session.ruling?.verdict !== "approved" ||
+    working.value ||
+    !session.ruling.tasks.includes(task) ||
+    session.execution.results.some((result) => result.id === task.id)
+  )
+    return
+  if (task.kind === "external") {
+    const delivery = executionNotes.value[task.id]?.trim()
+    if (!delivery) return
+    session.execution.results.push({
+      id: task.id,
+      status: "delivered",
+      by: "user",
+      at: Date.now(),
+      delivery
+    })
+    saveHistory()
+    return
+  }
+  session.execution.authorized ??= []
+  session.execution.authorized.push({ id: task.id, at: Date.now() })
+  session.execution.activeId = task.id
+  await continueCouncil()
+}
+
+function skipCouncilTask(task) {
+  const session = council.value
+  if (
+    session?.stage !== "execution" ||
+    working.value ||
+    session.execution.results.some((result) => result.id === task.id)
+  )
+    return
+  session.execution.results.push({
+    id: task.id,
+    status: "skipped",
+    by: "user",
+    at: Date.now()
+  })
+  session.execution.activeId = null
+  saveHistory()
+}
+
+function beginArchive() {
+  const session = council.value
+  if (
+    session?.stage !== "execution" ||
+    !executionComplete.value ||
+    working.value
+  )
+    return
+  session.artifacts.execution = session.execution.results.map((result) => ({
+    ...result
+  }))
+  session.stage = "archive"
+  saveHistory()
+}
+
+function skipRemainingCouncilTasks() {
+  const session = council.value
+  if (session?.stage !== "execution" || working.value) return
+  const recorded = new Set(session.execution.results.map((result) => result.id))
+  for (const task of session.ruling.tasks) {
+    if (!recorded.has(task.id)) {
+      session.execution.results.push({
+        id: task.id,
+        status: "skipped",
+        by: "user",
+        at: Date.now()
+      })
+    }
+  }
+  session.execution.activeId = null
+  beginArchive()
 }
 
 async function stopAnswer(answer) {
@@ -1113,6 +1915,8 @@ async function copyAnswer(text) {
 }
 
 watch(profile, () => {
+  modelStates.value = {}
+  connectionProviders.value = []
   choosePreset()
 })
 
@@ -1125,6 +1929,18 @@ onMounted(async () => {
   } catch {
     notice.value = "无法读取本地记录。"
   }
+  void loadCouncilRecords()
+    .then((saved) => {
+      if (disposed) return
+      const existingIds = new Set(records.value.map((item) => item.id))
+      records.value = [
+        ...records.value,
+        ...saved.filter((item) => !existingIds.has(item.id))
+      ].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    })
+    .catch(() => {
+      if (!disposed) notice.value = "史馆读取失败，请重试打开智枢。"
+    })
   try {
     unlisten = await subscribeReady(
       "zhishu:web-progress",
@@ -1139,7 +1955,8 @@ onMounted(async () => {
     }
     void refresh()
     interval = setInterval(() => {
-      if (!working.value && !document.hidden) void refresh()
+      if ((!working.value || connectionStatusOpen.value) && !document.hidden)
+        void refresh()
     }, 4500)
   } catch (error) {
     notice.value = String(error?.message || error)
@@ -1302,6 +2119,13 @@ onBeforeUnmount(() => {
           .model-choice input {
             accent-color: var(--color-primary-solid);
           }
+          .duty-summary {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 2px 6px;
+            color: var(--color-text-muted);
+            font-size: 11px;
+          }
           .model-access {
             min-height: 20px;
             justify-content: space-between;
@@ -1354,6 +2178,28 @@ onBeforeUnmount(() => {
           justify-items: center;
           color: var(--color-text-muted);
           font-size: 13px;
+        }
+        .council-records {
+          display: grid;
+          gap: 4px;
+          margin-bottom: 10px;
+          .council-record {
+            padding: 4px 7px;
+            border: 1px solid var(--color-line);
+            border-radius: 4px;
+            background: var(--color-panel-soft);
+            summary {
+              cursor: pointer;
+            }
+            p {
+              margin: 4px 0;
+              overflow-wrap: anywhere;
+            }
+            article {
+              padding-top: 3px;
+              border-top: 1px solid var(--color-line);
+            }
+          }
         }
         .question-round {
           padding-bottom: 13px;
@@ -1456,8 +2302,28 @@ onBeforeUnmount(() => {
           background: var(--color-primary-solid);
           color: white;
         }
+        .decree-fields {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 6px;
+          label {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+          }
+          input {
+            min-width: 0;
+            flex: 1;
+            padding: 3px 6px;
+            border: 1px solid var(--color-line);
+            border-radius: 5px;
+            background: var(--color-panel);
+          }
+        }
       }
       .council-actions {
+        max-height: 45%;
+        overflow: auto;
         p {
           margin: 0;
           overflow-wrap: anywhere;
@@ -1465,8 +2331,150 @@ onBeforeUnmount(() => {
         .review-note {
           color: var(--color-warning);
         }
+        .council-steps {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 3px 5px;
+          padding: 0;
+          margin: 0;
+          list-style: none;
+          li {
+            padding: 2px 4px;
+            border-radius: 4px;
+            color: var(--color-text-muted);
+            font-size: 11px;
+          }
+          .completed {
+            color: var(--color-success);
+          }
+          .current {
+            color: var(--color-primary);
+            background: var(--color-primary-soft);
+          }
+        }
+        .ruling-note {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          input {
+            min-width: 0;
+            flex: 1;
+            padding: 3px 6px;
+            border: 1px solid var(--color-line);
+            border-radius: 5px;
+            background: var(--color-panel);
+          }
+        }
+        .execution-list {
+          display: grid;
+          gap: 4px;
+          .execution-task {
+            padding: 4px 6px;
+            border: 1px solid var(--color-line);
+            border-radius: 4px;
+            background: var(--color-panel);
+            summary {
+              cursor: pointer;
+            }
+            label {
+              display: grid;
+              margin: 4px 0;
+            }
+            button {
+              margin: 4px 4px 0 0;
+            }
+          }
+        }
+        .composer-actions {
+          align-items: flex-start;
+          .council-buttons {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            justify-content: flex-end;
+          }
+        }
       }
     }
+  }
+}
+
+.connection-status {
+  display: grid;
+  gap: 8px;
+  color: var(--color-text);
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 7px;
+    border: 1px solid var(--color-line);
+    border-radius: 5px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    font: inherit;
+    cursor: pointer;
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+  .connection-status-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    .connection-summary {
+      display: block;
+      color: var(--color-text-muted);
+      font-size: 12px;
+    }
+  }
+  .connection-hint {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+  .connection-status-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--color-line);
+
+    .connection-status-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(90px, 1fr);
+      align-items: center;
+      gap: 8px;
+      min-height: 36px;
+      border-bottom: 1px solid var(--color-line);
+
+      .connection-choice {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+
+        input {
+          margin: 0;
+        }
+      }
+      .connection-state {
+        color: var(--color-text-muted);
+        font-size: 12px;
+        &.ready {
+          color: var(--color-success);
+        }
+      }
+    }
+  }
+  .connection-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+  p {
+    margin: 0;
+    color: var(--color-danger);
   }
 }
 
@@ -1483,15 +2491,58 @@ onBeforeUnmount(() => {
   .preset-choice {
     display: flex;
   }
+  .model-picker {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+    margin-bottom: 4px;
+
+    .picker-row {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 3px 6px;
+      color: var(--color-text-muted);
+      font-size: 12px;
+
+      .preset-choice,
+      span:first-child {
+        color: var(--color-text);
+      }
+      .picker-ready {
+        color: var(--color-success);
+      }
+      button {
+        min-height: 23px;
+      }
+    }
+    > button {
+      justify-self: start;
+      grid-column: 1 / -1;
+    }
+  }
   .roster-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    label {
+      display: flex;
+    }
   }
   .roster-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr) auto;
+    align-items: center;
     gap: 6px;
+    .roster-duties {
+      display: flex;
+      flex-wrap: wrap;
+      grid-column: 1 / -1;
+      gap: 3px 7px;
+      color: var(--color-text-muted);
+      font-size: 12px;
+    }
   }
   .roster-hint {
     color: var(--color-text-muted);

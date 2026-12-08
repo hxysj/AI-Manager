@@ -32,6 +32,7 @@ const maxReplyLength = 28000
 // 桌面桥接重连时，仍按原来的标签页和对话地址识别当前浏览器任务。
 const taskSessions = new Map()
 const taskWindows = new Map()
+let connectionOpening = Promise.resolve()
 
 function allowedUrl(provider, url) {
   try {
@@ -46,6 +47,65 @@ function allowedUrl(provider, url) {
   } catch {
     return false
   }
+}
+
+async function getConnectionWindow() {
+  const { zhishuConnection } =
+    await chrome.storage.session.get("zhishuConnection")
+  if (!zhishuConnection) return null
+  const { windowId, providers } = zhishuConnection
+  const window = await chrome.windows
+    .get(windowId, { populate: true })
+    .catch(() => null)
+  if (!window) return null
+  return {
+    windowId,
+    tabs: window.tabs
+      .filter((tab) => providers[tab.id])
+      .map((tab) => ({ tab, provider: providers[tab.id] }))
+  }
+}
+
+async function openConnectionTab(provider, { tabId, excludeTabIds }) {
+  const connection = await getConnectionWindow()
+  const candidates =
+    connection?.tabs.filter((page) => page.provider === provider) || []
+  const excluded = Array.isArray(excludeTabIds) ? excludeTabIds.slice(0, 9) : []
+  const existing = tabId
+    ? candidates.find(({ tab }) => tab.id === tabId)
+    : candidates.find(({ tab }) => !excluded.includes(tab.id))
+  if (existing) {
+    await chrome.windows.update(connection.windowId, { focused: true })
+    await chrome.tabs.update(existing.tab.id, { active: true })
+    return { tabId: existing.tab.id }
+  }
+
+  const url = websites[provider].url
+  let windowId = connection?.windowId
+  let tab
+  if (connection) {
+    tab = await chrome.tabs.create({ windowId, url, active: true })
+  } else {
+    const window = await chrome.windows.create({ url, focused: true })
+    if (!Number.isInteger(window?.id)) throw new Error("无法创建智枢连接窗口")
+    windowId = window.id
+    const tabs = window.tabs?.length
+      ? window.tabs
+      : await chrome.tabs.query({ windowId, index: 0 })
+    tab = tabs[0]
+  }
+  if (!Number.isInteger(tab?.id)) throw new Error("无法在智枢连接窗口打开网页")
+
+  // 按窗口和标签页双重登记，手动打开或移入的标签页不会被智枢探测。
+  const providers = Object.fromEntries(
+    (connection?.tabs || []).map((page) => [page.tab.id, page.provider])
+  )
+  providers[tab.id] = provider
+  await chrome.storage.session.set({
+    zhishuConnection: { windowId, providers }
+  })
+  if (connection) await chrome.windows.update(windowId, { focused: true })
+  return { tabId: tab.id }
 }
 
 function providerError(text) {
@@ -129,6 +189,7 @@ export function attachZhishuWeb(port) {
       if (
         !binding ||
         binding.provider !== provider ||
+        binding.windowId !== sender.tab?.windowId ||
         binding.documentId !== sender.documentId
       )
         return
@@ -226,6 +287,8 @@ export function attachZhishuWeb(port) {
   async function probe(provider, tab) {
     if (tab.status !== "complete" || tab.discarded)
       return { provider, tabId: tab.id, status: "checking" }
+    if (!allowedUrl(provider, tab.url))
+      return { provider, tabId: tab.id, status: "unavailable" }
     const target = { tabId: tab.id, frameIds: [0] }
     const [frame] = await chrome.scripting.executeScript({
       target,
@@ -236,6 +299,7 @@ export function attachZhishuWeb(port) {
     const binding = {
       provider,
       tabId: tab.id,
+      windowId: tab.windowId,
       documentId: frame.documentId,
       status: "checking"
     }
@@ -346,47 +410,67 @@ export function attachZhishuWeb(port) {
 
   async function execute({ id, method, params }) {
     if (method === "web-status") {
-      // 只检测桌面端所选组织里的站点，优先保留已绑定的席位。
       const scope = Array.isArray(params?.members)
-        ? params.members.slice(0, providerIds.length)
+        ? params.members.slice(0, 9)
         : []
       const allowed = scope.filter((member) =>
         providerIds.includes(member?.provider)
       )
       if (!allowed.length) return []
-      const tabs = await chrome.tabs.query({})
-      const controlledTabs = new Set(
-        Array.from(taskSessions.values(), (item) => item.tabId)
-      )
+      const tabs = (await getConnectionWindow())?.tabs || []
+      if (params.availabilityOnly) {
+        return Promise.all(
+          allowed.map(async ({ id: memberId, provider }) => {
+            const results = await Promise.all(
+              tabs
+                .filter((page) => page.provider === provider)
+                .map(({ tab }) => check(provider, tab))
+            )
+            const status =
+              ["ready", "login-required", "checking", "unavailable"].find(
+                (value) => results.some((item) => item.status === value)
+              ) || "closed"
+            return { memberId, provider, status }
+          })
+        )
+      }
+      // 已开始的任务按会话编号检查自己的标签页，未绑定的席位使用连接窗口。
       const used = new Set()
       const assigned = allowed.map((member) => {
-        const session = taskSessions.get(member.sessionId)
-        const tab = tabs.find(
-          (item) =>
-            item.id === member.tabId &&
-            allowedUrl(member.provider, item.url) &&
-            (!controlledTabs.has(item.id) ||
-              (session?.tabId === item.id &&
-                session.windowId === item.windowId)) &&
-            !used.has(item.id)
-        )
+        const tab =
+          !member.sessionId &&
+          tabs.find(
+            (page) =>
+              page.tab.id === member.tabId &&
+              page.provider === member.provider &&
+              !used.has(page.tab.id)
+          )?.tab
         if (tab) used.add(tab.id)
         return { member, tab }
       })
       const ordered = tabs.sort(
-        (a, b) =>
+        ({ tab: a }, { tab: b }) =>
           Number(b.active) - Number(a.active) ||
           (b.lastAccessed || 0) - (a.lastAccessed || 0)
       )
       return Promise.all(
         assigned.map(async ({ member, tab }) => {
-          if (!tab && !member.tabId) {
+          if (member.sessionId) {
+            const session = taskSessions.get(member.sessionId)
+            if (
+              session?.provider === member.provider &&
+              session.tabId === member.tabId
+            ) {
+              const current = await chrome.tabs
+                .get(session.tabId)
+                .catch(() => null)
+              if (current?.windowId === session.windowId) tab = current
+            }
+          } else if (!tab && !member.tabId) {
             tab = ordered.find(
-              (item) =>
-                !used.has(item.id) &&
-                !controlledTabs.has(item.id) &&
-                allowedUrl(member.provider, item.url)
-            )
+              (page) =>
+                !used.has(page.tab.id) && page.provider === member.provider
+            )?.tab
             if (tab) used.add(tab.id)
           }
           const state = tab
@@ -435,36 +519,12 @@ export function attachZhishuWeb(port) {
         await chrome.tabs.update(tab.id, { active: true })
         return { tabId: tab.id }
       }
-      const tabs = await chrome.tabs.query({})
-      const controlledTabs = new Set(
-        Array.from(taskSessions.values(), (item) => item.tabId)
+      // 并行打开多个站点时，只创建一个连接窗口。
+      const opening = connectionOpening.then(() =>
+        openConnectionTab(provider, params)
       )
-      const excluded = new Set(
-        Array.isArray(params.excludeTabIds)
-          ? params.excludeTabIds.slice(0, providerIds.length)
-          : []
-      )
-      const tab =
-        tabs.find(
-          (item) =>
-            item.id === params.tabId &&
-            !controlledTabs.has(item.id) &&
-            allowedUrl(provider, item.url)
-        ) ||
-        (!params.tabId &&
-          tabs.find(
-            (item) =>
-              !excluded.has(item.id) &&
-              !controlledTabs.has(item.id) &&
-              allowedUrl(provider, item.url)
-          ))
-      if (tab) {
-        await chrome.windows.update(tab.windowId, { focused: true })
-        await chrome.tabs.update(tab.id, { active: true })
-        return { tabId: tab.id }
-      }
-      const created = await chrome.tabs.create({ url: websites[provider].url })
-      return { tabId: created.id }
+      connectionOpening = opening.catch(() => {})
+      return opening
     }
     if (method !== "web-send") throw new Error("未知智枢操作")
     const text = typeof params.text === "string" ? params.text : ""

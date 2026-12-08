@@ -704,11 +704,11 @@ async fn extension_directory(app: &AppHandle, target: Target) -> Result<PathBuf,
     let context = app.state::<AppState>().assistant_context().await;
     // 保留安装包内的资源地址，供旧版已加载的 Chrome 扩展继续使用。
     let (source, resource) = match target {
-        Target::Simo => ("extensions/simo", "browser-extension"),
-        Target::Zhishu => ("extensions/zhishu", "zhishu-extension"),
+        Target::Simo => ("simo", "browser-extension"),
+        Target::Zhishu => ("zhishu", "zhishu-extension"),
     };
     let installed = if cfg!(debug_assertions) {
-        context.workspace_root.join(source)
+        context.workspace_root.join("extensions").join(source)
     } else {
         context.resource_dir.join(resource)
     };
@@ -730,7 +730,7 @@ async fn install_extension(
 
     let marker = format!("ai-manager-install-{}", Uuid::new_v4());
     let mut target = url::Url::from_file_path(directory.join("manifest.json"))
-        .map_err(|_| error("SIMO 的扩展目录无法转换为浏览器地址"))?;
+        .map_err(|_| error("扩展目录无法转换为浏览器地址"))?;
     target.set_fragment(Some(&marker));
     // 由 Chrome 在指定配置的现有窗口打开安装标签，必要时再创建窗口。
     command.arg(target.as_str()).spawn()?;
@@ -773,7 +773,7 @@ async fn install_extension(
         (_, "EXTENSIONS_PAGE") => Err(error("无法从 Chrome 安装窗口读取扩展管理页")),
         (_, "DEVELOPER_MODE_BLOCKED" | "LOAD_BLOCKED") => Err(error("所选 Chrome 配置不允许加载本地扩展，请检查其管理策略")),
         (_, "FOLDER_DIALOG") => Err(error("未识别到 Chrome 的扩展目录选择器")),
-        (_, "FOLDER_PATH") => Err(error("已找到 Chrome 扩展目录选择器，但未能提交目录")),
+        (_, "FOLDER_PATH") => Err(error(&format!("Chrome 无法提交扩展目录。请在加载已解压的扩展程序时选择 {}", directory.display()))),
         (_, "INSTALL_NOT_CONFIRMED") => Err(error("Chrome 尚未确认扩展已安装，请检查扩展页提示")),
         _ => Err(error("Windows 无法执行 Chrome 扩展安装")),
     }

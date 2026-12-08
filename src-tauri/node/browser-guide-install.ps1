@@ -15,6 +15,7 @@ try {
     } elseif ($Directory -match '^\\\\\?\\[A-Za-z]:\\') {
         $Directory = $Directory.Substring(4)
     }
+    $Directory = (Get-Item -LiteralPath $Directory -ErrorAction Stop).FullName
 
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
     Add-Type -TypeDefinition @'

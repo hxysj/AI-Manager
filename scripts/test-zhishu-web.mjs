@@ -53,9 +53,13 @@ const unrelatedDoubao = {
 }
 const tabs = [tab, secondTab, otherProvider, deepseek, doubao, unrelatedDoubao]
 for (const personalTab of tabs) personalTab.windowId = 1
+const unownedTabs = new Set(tabs.map((item) => item.id))
+const sessionStorage = {}
+const loginStates = new Map()
 const sent = []
 const created = []
 const windows = []
+const closedWindows = new Set()
 const focused = []
 let redirectNext
 let unblockProbe
@@ -78,17 +82,33 @@ function createTab({ url, active, windowId }) {
 
 globalThis.chrome = {
   runtime: { onMessage: runtimeMessages },
+  storage: {
+    session: {
+      get: async (key) => ({ [key]: structuredClone(sessionStorage[key]) }),
+      set: async (items) =>
+        Object.assign(sessionStorage, structuredClone(items))
+    }
+  },
   windows: {
     create: async ({ url, focused }) => {
       const id = 2 + windows.length
       windows.push({ id, focused })
       return { id, tabs: [createTab({ url, active: true, windowId: id })] }
     },
+    get: async (id, { populate }) => {
+      assert.equal(populate, true)
+      if (closedWindows.has(id)) throw new Error("窗口已关闭")
+      assert.ok(windows.some((window) => window.id === id))
+      return { id, tabs: tabs.filter((item) => item.windowId === id) }
+    },
     update: async () => {}
   },
   tabs: {
     ...tabEvents,
-    query: async () => tabs,
+    query: async ({ windowId }) => {
+      assert.ok(Number.isInteger(windowId), "不得扫描整个 Chrome 配置")
+      return tabs.filter((item) => item.windowId === windowId)
+    },
     get: async (id) => tabs.find((item) => item.id === id),
     create: async (options) => createTab(options),
     update: async (id) => {
@@ -103,7 +123,9 @@ globalThis.chrome = {
           {
             action: "STATUS_REPORT",
             provider: message.provider,
-            payload: { loggedIn: true }
+            payload: {
+              loggedIn: loginStates.has(tabId) ? loginStates.get(tabId) : true
+            }
           },
           { tab: target, frameId: 0, documentId, url: target.url }
         )
@@ -119,15 +141,9 @@ globalThis.chrome = {
         await new Promise((resolve) => {
           unblockProbe = resolve
         })
-      assert.notEqual(
-        target.tabId,
-        otherProvider.id,
-        "组织中未配置的站点不得注入适配器"
-      )
-      assert.notEqual(
-        target.tabId,
-        unrelatedDoubao.id,
-        "豆包非会话页面不得注入适配器"
+      assert.ok(
+        !unownedTabs.has(target.tabId),
+        "智枢不得探测用户自己打开的标签页"
       )
       return [
         {
@@ -149,6 +165,8 @@ const settled = async (predicate) => {
 }
 const resultFor = (id) =>
   output.find((value) => value.type === "web-result" && value.id === id)
+const open = (id, provider, options) =>
+  bridge.handle({ id, method: "web-open", params: { provider, ...options } })
 const ask = (id, params = {}) =>
   bridge.handle({
     id,
@@ -179,9 +197,52 @@ try {
     { id: "planner", provider: "grok" }
   ]
   bridge.handle({
+    id: "without-window",
+    method: "web-status",
+    params: { members: scope, availabilityOnly: true }
+  })
+  await settled(() => resultFor("without-window"))
+  assert.ok(
+    resultFor("without-window").data.every((item) => item.status === "closed")
+  )
+  assert.equal(windows.length, 0)
+  open("open-chatgpt", "chatgpt")
+  open("open-deepseek", "deepseek")
+  open("open-doubao", "doubao")
+  await settled(() => resultFor("open-doubao"))
+  const [connectionChat, connectionDeepseek, connectionDoubao] = created
+  assert.equal(windows.length, 1)
+  const connectionWindow = windows[0].id
+  assert.equal(windows[0].focused, true)
+  assert.ok(created.every((item) => item.windowId === connectionWindow))
+  assert.equal(created.length, 3, "只打开请求的站点")
+  assert.notEqual(connectionWindow, tab.windowId)
+  assert.equal(resultFor("open-chatgpt").data.tabId, connectionChat.id)
+  assert.equal(resultFor("open-deepseek").data.tabId, connectionDeepseek.id)
+
+  open("reuse", "chatgpt")
+  await settled(() => resultFor("reuse"))
+  assert.equal(resultFor("reuse").data.tabId, connectionChat.id)
+  assert.deepEqual(focused.splice(0), [connectionChat.id])
+  open("ignore-personal", "chatgpt", { tabId: tab.id })
+  await settled(() => resultFor("ignore-personal"))
+  const connectionChatTwo = created.at(-1)
+  assert.equal(resultFor("ignore-personal").data.tabId, connectionChatTwo.id)
+  assert.equal(connectionChatTwo.windowId, connectionWindow)
+  assert.notEqual(connectionChatTwo.id, tab.id)
+  // 即使手动将其他站点移入连接窗口，也不会自动纳入检测。
+  otherProvider.windowId = connectionWindow
+  bridge.handle({
     id: "status",
     method: "web-status",
-    params: { members: scope }
+    params: {
+      members: [
+        { ...scope[0], tabId: connectionChat.id },
+        scope[1],
+        scope[2],
+        { id: "manual", provider: "claude", tabId: otherProvider.id }
+      ]
+    }
   })
   await settled(() => resultFor("status"))
   assert.deepEqual(
@@ -191,11 +252,36 @@ try {
       item.tabId
     ]),
     [
-      ["chair", "ready", tab.id],
-      ["critic", "ready", secondTab.id],
-      ["planner", "closed", undefined]
+      ["chair", "ready", connectionChat.id],
+      ["critic", "ready", connectionChatTwo.id],
+      ["planner", "closed", undefined],
+      ["manual", "closed", undefined]
     ]
   )
+
+  // 同一站点只汇总智枢登记的页面，个人窗口中的登录状态不参与。
+  loginStates.set(connectionChat.id, false)
+  loginStates.set(connectionDeepseek.id, null)
+  loginStates.set(connectionDoubao.id, false)
+  bridge.handle({
+    id: "availability",
+    method: "web-status",
+    params: {
+      availabilityOnly: true,
+      members: ["chatgpt", "deepseek", "doubao", "grok"].map((provider) => ({
+        id: provider,
+        provider
+      }))
+    }
+  })
+  await settled(() => resultFor("availability"))
+  assert.deepEqual(resultFor("availability").data, [
+    { memberId: "chatgpt", provider: "chatgpt", status: "ready" },
+    { memberId: "deepseek", provider: "deepseek", status: "checking" },
+    { memberId: "doubao", provider: "doubao", status: "login-required" },
+    { memberId: "grok", provider: "grok", status: "closed" }
+  ])
+  loginStates.clear()
 
   // 已有网页只用于状态检测，任务入口不可指定任意用户标签页。
   ask("wrong-conversation", { tabId: tab.id })
@@ -203,17 +289,19 @@ try {
   assert.match(resultFor("wrong-conversation").error, /找不到本任务/)
   assert.equal(sent.length, 0)
 
+  const connectionTabCount = created.length
   ask("question", { taskId: "group-1", startNew: true, tabId: tab.id })
   ask("second", { taskId: "group-1", startNew: true })
   await settled(() => sent.some((message) => message.requestId === "question"))
   await settled(() => sent.some((message) => message.requestId === "second"))
-  const [task, otherTask] = created
+  const [task, otherTask] = created.slice(connectionTabCount)
   assert.equal(sent[0].tabId, task.id)
   assert.equal(sent[1].tabId, otherTask.id)
   assert.ok(sent[0].payload.requireEmptyThread)
-  assert.equal(windows.length, 1)
-  assert.equal(windows[0].focused, false)
+  assert.equal(windows.length, 2)
+  assert.equal(windows[1].focused, false)
   assert.equal(task.windowId, otherTask.windowId)
+  assert.notEqual(task.windowId, connectionWindow)
   assert.notEqual(task.windowId, tab.windowId)
   assert.equal(tab.url, "https://chatgpt.com/c/one")
   reply(
@@ -312,12 +400,43 @@ try {
     ...scope,
     { id: "fourth", provider: "gemini" },
     { id: "fifth", provider: "deepseek" },
-    { id: "sixth", provider: "doubao" }
+    { id: "sixth", provider: "doubao" },
+    { id: "seventh", provider: "grok" },
+    { id: "eighth", provider: "grok" },
+    { id: "ninth", provider: "grok" }
   ]
   bridge.handle({ id: "six", method: "web-status", params: { members } })
   await settled(() => resultFor("six"))
-  assert.equal(resultFor("six").data.length, 6)
-  assert.equal(resultFor("six").data[5].tabId, doubao.id)
+  assert.equal(resultFor("six").data.length, 9)
+  assert.equal(resultFor("six").data.at(-1).memberId, "ninth")
+  assert.equal(resultFor("six").data[5].tabId, connectionDoubao.id)
+  connectionChat.windowId = tab.windowId
+  connectionChatTwo.windowId = tab.windowId
+  unownedTabs.add(connectionChat.id).add(connectionChatTwo.id)
+  bridge.handle({
+    id: "connection-tab-moved",
+    method: "web-status",
+    params: { members: [scope[0]], availabilityOnly: true }
+  })
+  await settled(() => resultFor("connection-tab-moved"))
+  assert.equal(resultFor("connection-tab-moved").data[0].status, "closed")
+
+  closedWindows.add(connectionWindow)
+  const otherSession = resultFor("second").data.session
+  const member = { ...scope[1], ...otherSession }
+  bridge.handle({
+    id: "task-status",
+    method: "web-status",
+    params: { members: [member] }
+  })
+  await settled(() => resultFor("task-status"))
+  assert.equal(resultFor("task-status").data[0].tabId, otherTask.id)
+  open("reopen-connection", "grok")
+  await settled(() => resultFor("reopen-connection"))
+  const reopened = created.at(-1)
+  assert.equal(resultFor("reopen-connection").data.tabId, reopened.id)
+  assert.notEqual(reopened.windowId, connectionWindow)
+  assert.equal(reopened.url, "https://grok.com/")
   const prompt = "  第一行\n\n    带缩进的第三行  "
   for (const [provider, pathname] of [
     ["deepseek", "/a/chat/s/fixture"],
@@ -354,7 +473,7 @@ try {
   )
   assert.notEqual(resultFor("doubao").data.session.windowId, originalWindow)
   console.log(
-    "智枢网页适配验证通过：独立任务窗口、会话隔离、个人标签页、流式转发和取消"
+    "智枢网页适配验证通过：勾选打开、连接窗口复用与重建、标签页隔离、流式转发和取消"
   )
 } finally {
   bridge.close()
