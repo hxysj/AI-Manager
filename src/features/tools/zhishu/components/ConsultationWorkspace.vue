@@ -33,50 +33,7 @@
       </div>
     </header>
     <div class="conversation intel-shell">
-      <section class="intel-toolbar" aria-label="组合成员网页">
-        <div class="combo-strip">
-          <div
-            v-for="member in scopeMembers"
-            :key="member.id"
-            class="model-chip"
-            :class="{ selected: selected.includes(member.id) }"
-          >
-            <label class="model-choice">
-              <input
-                v-model="selected"
-                class="model-choice-input"
-                type="checkbox"
-                :aria-label="`选择 ${modelName(member.provider)}`"
-                :value="member.id"
-                :disabled="working || opening || !isModelReady(member.provider)"
-              />
-              <ScholarPortrait
-                class="academy-portrait"
-                :provider="member.provider"
-              />
-              <span class="model-name">{{ modelName(member.provider) }}</span>
-              <span class="scholar-alias">{{
-                scholarName(member.provider)
-              }}</span>
-              <span
-                class="model-status workspace-connection-state"
-                :data-connection-state="memberStatus(member)"
-              >
-                {{ statusLabel(memberStatus(member)) }}
-              </span>
-            </label>
-            <button
-              class="model-open"
-              type="button"
-              :aria-label="`打开 ${modelName(member.provider)} 网页`"
-              title="打开网页"
-              :disabled="!connected || working || opening"
-              @click="openModels([member])"
-            >
-              <ExternalLink :size="14" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
+      <section class="intel-toolbar" aria-label="策问查看选项">
         <div class="workspace-row academy-view-controls">
           <button
             class="workspace-btn small"
@@ -188,12 +145,11 @@
 
 <script setup>
 import { toRefs } from "vue"
-import { ArrowUpRight, ExternalLink, Plus, Scale } from "lucide-vue-next"
-import { answerLabel, modelName, scholarName, statusLabel } from "../models"
+import { ArrowUpRight, Plus, Scale } from "lucide-vue-next"
+import { answerLabel, modelName } from "../models"
 import WorkspacePresetToolbar from "./WorkspacePresetToolbar.vue"
 import WorkspaceTranscript from "./WorkspaceTranscript.vue"
 import WorkspaceComposer from "./WorkspaceComposer.vue"
-import ScholarPortrait from "./ScholarPortrait.vue"
 import ConsultationHistoryDialog from "./ConsultationHistoryDialog.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
@@ -207,12 +163,7 @@ const {
   question,
   presentConsultation,
   newSession,
-  scopeMembers,
   selected,
-  isModelReady,
-  memberStatus,
-  connected,
-  openModels,
   historyOpen,
   answerColumns,
   notice,
@@ -314,78 +265,6 @@ const promptExamples = [
       flex-wrap: wrap;
       flex-shrink: 0;
       border-color: var(--paper-line);
-      .combo-strip {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        flex-wrap: wrap;
-        min-width: 0;
-        .model-chip {
-          display: inline-flex;
-          align-items: stretch;
-          border: 1px solid var(--line);
-          border-radius: 8px;
-          background: var(--paper);
-          font-size: 13px;
-          border-color: var(--paper-line);
-          &:hover,
-          &.selected {
-            border-color: var(--blue-border);
-          }
-          &.selected {
-            background: var(--paper);
-            border-color: var(--paper-edge);
-            box-shadow: var(--paper-shadow);
-          }
-          .model-choice {
-            display: inline-flex;
-            min-height: 34px;
-            align-items: center;
-            gap: 6px;
-            padding: 3px 9px;
-            box-sizing: border-box;
-            white-space: nowrap;
-            cursor: pointer;
-            &:has(.model-choice-input:disabled) {
-              cursor: default;
-            }
-            .model-name {
-              color: var(--ink);
-            }
-            .model-status {
-              font-size: 11px;
-              padding: 0 6px;
-              border-radius: 10px;
-              background: var(--connection-bg, var(--surface-3));
-            }
-            .model-choice-input {
-              margin: 0;
-              accent-color: var(--seal);
-            }
-            .scholar-alias {
-              color: var(--ink-soft);
-              font-size: 11px;
-            }
-          }
-          .model-open {
-            display: grid;
-            width: 30px;
-            place-items: center;
-            padding: 0;
-            border: 0;
-            border-left: 1px solid var(--line);
-            border-radius: 0 7px 7px 0;
-            background: transparent;
-            color: var(--ink-soft);
-            cursor: pointer;
-            border-left-color: var(--paper-line);
-            &:hover:not(:disabled) {
-              background: var(--blue-soft);
-              color: var(--blue);
-            }
-          }
-        }
-      }
       :root[data-theme="dark"] & {
         background: linear-gradient(var(--paper-soft), var(--paper-band));
       }

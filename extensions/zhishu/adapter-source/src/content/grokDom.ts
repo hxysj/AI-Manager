@@ -1,3 +1,5 @@
+import { isVisible } from "./webChatDom"
+
 interface ClosestCapableElement {
   disabled?: boolean
   readOnly?: boolean
@@ -48,6 +50,7 @@ const responseMarkdown = '[data-response-markdown="true"]'
 const legacyMarkdown = ".response-content-markdown"
 const responseUi =
   '.thinking-container, [data-testid="conversation-trace-slot"]'
+export const GROK_ASSISTANT_SELECTOR = `${assistantMessage}, .message-bubble.assistant`
 export const GROK_RESPONSE_SELECTORS = [
   assistantMessage,
   `${assistantMessage} ${responseMarkdown}`,
@@ -84,8 +87,6 @@ export function isGrokSendControl(element: ClosestCapableElement): boolean {
 }
 
 export function isGrokStopControl(element: ClosestCapableElement): boolean {
-  const testId = element.getAttribute("data-testid")
-  if (testId === "chat-stop" || testId === "chat-stop-button") return true
   if (element.closest('[data-testid="chat-input"]')) return true
   const form = element.closest("form") as QueryCapableContainer | null
   return Boolean(
@@ -103,12 +104,11 @@ export function isGrokGenerationActive<T>(
 ): boolean {
   if (stopControls.some(isVisible)) return true
 
-  // Historical reasoning containers remain mounted in long conversations. Only the latest
-  // visible assistant turn can describe the generation state of the request being awaited.
-  const currentTurn = Array.from(assistantTurns).reverse().find(isVisible)
-  if (!currentTurn) return false
-  const signals = readAssistantSignals(currentTurn)
-  return signals.streaming || signals.thinkingTexts.some(isActiveThinkingText)
+  return assistantTurns.some((turn) => {
+    if (!isVisible(turn)) return false
+    const signals = readAssistantSignals(turn)
+    return signals.streaming || signals.thinkingTexts.some(isActiveThinkingText)
+  })
 }
 
 export function updateGrokTextControl(
@@ -162,19 +162,20 @@ function normalizedComposerText(value: string): string {
   return (result + value.slice(end).replace(/\s+/g, " ")).trim()
 }
 
-function grokMarkdownRoot(response: Element): Element | undefined {
-  for (const selector of [responseMarkdown, legacyMarkdown]) {
-    const body = Array.from(response.querySelectorAll(selector)).find(
-      (element) => !element.closest(responseUi)
-    )
-    if (body) return body
-  }
-}
-
-export function grokResponseContentRoot(response: Element): Element {
+export function grokResponseContentRoots(response: Element): Element[] {
   if (response.matches(`${responseMarkdown}, ${legacyMarkdown}`))
-    return response
-  return grokMarkdownRoot(response) ?? response
+    return [response]
+
+  for (const selector of [responseMarkdown, legacyMarkdown]) {
+    const roots = Array.from(response.querySelectorAll(selector)).filter(
+      (element) =>
+        isVisible(element) &&
+        element.checkVisibility?.({ checkOpacity: true }) !== false &&
+        !element.closest(responseUi)
+    )
+    if (roots.length) return roots
+  }
+  return response.closest(GROK_TRANSCRIPT) ? [] : [response]
 }
 
 export function isGrokAssistantResponseCandidate(response: Element): boolean {
@@ -188,11 +189,9 @@ export function isGrokAssistantResponseCandidate(response: Element): boolean {
     return false
   // 新版助手轮次可能先挂载仅包含标题和思考状态的空壳。
   if (response.closest(GROK_TRANSCRIPT)) {
-    if (response.matches(assistantMessage))
-      return Boolean(grokMarkdownRoot(response))
-    return Boolean(
-      response.closest(`${assistantMessage}, .message-bubble.assistant`)
-    )
+    if (response.matches(GROK_ASSISTANT_SELECTOR))
+      return grokResponseContentRoots(response).length > 0
+    return Boolean(response.closest(GROK_ASSISTANT_SELECTOR))
   }
   return true
 }

@@ -8,7 +8,7 @@ export function readGrokUserMessageText(message: Element): string {
   const content = body ?? (message.cloneNode(true) as Element)
   if (!body) {
     for (const extra of content.querySelectorAll(
-      'h2[data-no-copy], [data-testid="user-message-actions"]'
+      '[data-no-copy], [data-testid="user-message-actions"]'
     ))
       extra.remove()
   }

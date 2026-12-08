@@ -78,51 +78,18 @@
       :model-value="Boolean(previewRecord)"
       title="议事记录"
       class="zhishu-archive-preview"
-      width="min(800px, calc(100vw - 24px))"
-      append-to-body
+      width="min(1200px, calc(100vw - 32px))"
+      append-to=".zhishu-workspace"
       align-center
       destroy-on-close
       @update:model-value="!$event && (previewRecordId = '')"
     >
-      <div v-if="previewRecord" class="archive-preview">
-        <header class="preview-overview">
-          <p>{{ previewRecord.council?.issue || previewRecord.title }}</p>
-          <span v-if="previewRecord.council">
-            {{ councilStages[previewRecord.council.stage] || "议事记录" }}
-          </span>
-        </header>
-        <p v-if="!previewRecord.turns.length" class="preview-empty">
-          暂无奏议记录
-        </p>
-        <section
-          v-for="(turn, index) in previewRecord.turns"
-          :key="turn.id"
-          class="preview-turn"
-        >
-          <h3>{{ councilStages[turn.stage] || `第 ${index + 1} 轮` }}</h3>
-          <article
-            v-for="answer in turn.answers"
-            :key="answer.id"
-            class="preview-answer"
-          >
-            <p class="preview-author">
-              <template v-if="answer.role">
-                {{
-                  memberName(answer.role, previewRecord.council?.protocol || 1)
-                }}
-                ·
-              </template>
-              {{ modelName(answer.provider) }}
-            </p>
-            <MarkdownContent
-              v-if="answer.document || answer.text"
-              :text="answer.document || answer.text"
-              disable-external-content
-            />
-            <p v-if="answer.error" class="preview-error">{{ answer.error }}</p>
-          </article>
-        </section>
-      </div>
+      <CouncilWorkspace
+        v-if="previewRecord"
+        :key="previewRecord.id"
+        :workspace="previewWorkspace"
+        read-only
+      />
       <template #footer>
         <ElButton @click="previewRecordId = ''">关闭</ElButton>
         <ElButton
@@ -144,11 +111,10 @@ import { ElButton, ElDialog, ElMessageBox } from "element-plus"
 import "element-plus/es/components/button/style/css"
 import "element-plus/es/components/dialog/style/css"
 import "element-plus/es/components/message-box/style/css"
-import MarkdownContent from "@/components/MarkdownContent.vue"
 import { createMessage } from "@/utils/message"
-import { councilStages, memberName } from "../council"
-import { modelName } from "../models"
+import { councilStages } from "../council"
 import ConsultationHistory from "./ConsultationHistory.vue"
+import CouncilWorkspace from "./CouncilWorkspace.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
 const {
@@ -161,6 +127,7 @@ const {
   linking,
   canDeleteCouncilHistory,
   canOpenWorkRecord,
+  createCouncilRecordView,
   openWorkRecord,
   deleteConsultation,
   deleteCouncilHistory,
@@ -172,6 +139,7 @@ const previewRecordId = ref("")
 const previewRecord = computed(() =>
   archiveRecords.value.find((item) => item.id === previewRecordId.value)
 )
+const previewWorkspace = createCouncilRecordView.value(previewRecord)
 
 function restorePreviewRecord() {
   const item = previewRecord.value
@@ -329,60 +297,23 @@ async function confirmDeleteCouncil(item) {
 
 <style lang="less">
 .zhishu-archive-preview.el-dialog {
+  --el-dialog-bg-color: var(--surface);
+  display: flex;
+  height: min(800px, calc(100dvh - 32px));
+  flex-direction: column;
+
+  .el-dialog__header,
+  .el-dialog__footer {
+    flex: none;
+  }
   .el-dialog__body {
-    max-height: 65dvh;
-    overflow: auto;
-    overscroll-behavior: contain;
-
-    .archive-preview {
-      color: var(--color-text);
-
-      .preview-overview {
-        padding: 10px 12px;
-        border: 1px solid var(--color-line);
-        border-radius: 8px;
-        background: var(--color-panel-soft);
-
-        p {
-          margin: 0 0 4px;
-          white-space: pre-wrap;
-          overflow-wrap: anywhere;
-        }
-        span {
-          color: var(--color-text-muted);
-          font-size: 13px;
-        }
-      }
-      .preview-empty {
-        color: var(--color-text-muted);
-      }
-      .preview-turn {
-        margin-top: 16px;
-
-        h3 {
-          margin: 0 0 6px;
-          color: var(--color-text-muted);
-          font: inherit;
-        }
-        .preview-answer {
-          padding: 8px 0;
-          border-top: 1px solid var(--color-line);
-
-          .preview-author,
-          .preview-error {
-            margin: 0 0 4px;
-            overflow-wrap: anywhere;
-          }
-          .preview-author {
-            color: var(--color-text-muted);
-            font-size: 13px;
-          }
-          .preview-error {
-            color: var(--color-danger);
-          }
-        }
-      }
-    }
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    padding: 0;
+    overflow: hidden;
+    border-block: 1px solid var(--line);
+    color: var(--text);
   }
 }
 </style>

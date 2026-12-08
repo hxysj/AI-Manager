@@ -38,7 +38,7 @@ try {
       <textarea aria-label="Ask Grok anything"></textarea>
       <button type="submit" data-testid="chat-submit">发送</button>
     </form>
-    <main data-testid="chat-transcript-scroller" role="log" aria-busy="false">
+    <main data-testid="chat-transcript-scroller" role="log" data-transcript-renderer="plane" aria-busy="false">
       <div id="response-old-user"><div data-testid="user-message">
         <h2 data-no-copy="true">你</h2><div data-bubble-text>请只回复 GROK-CHECK-4837</div>
       </div></div>
@@ -46,7 +46,7 @@ try {
         <h2>Grok</h2><div data-response-markdown="true"><p>历史正文</p></div>
       </div></div>
     </main>
-    <aside><div class="response-content-markdown">侧栏内容</div></aside>
+    <aside><div class="response-content-markdown">侧栏内容</div><button data-testid="chat-stop">其他区域的停止键</button></aside>
     <output id="result"></output>
     <script>
       let listener
@@ -110,20 +110,28 @@ try {
           event.action === "RESPONSE_CHUNK"), "标题和思考区不能成为首段正文")
 
         const answer = $("#response-current-answer [data-testid=assistant-message]")
+        answer.setAttribute("data-streaming", "true")
         answer.insertAdjacentHTML("beforeend", '<div data-response-markdown="true"><p>春</p></div>')
-        await delay(3500)
+        list.insertAdjacentHTML("beforeend",
+          '<div data-testid="assistant-message"><div data-response-markdown="true"><p>秋</p></div></div>')
+        await delay(8200)
+        expect(!done("modern"), "同轮前一个助手气泡仍在流式更新时应继续等待")
         const body = answer.querySelector(':scope > [data-response-markdown="true"]')
-        body.outerHTML = '<div data-response-markdown="true"><p>春</p><p>夏</p><p>秋</p><p>GROK-END-4837</p></div>'
+        body.outerHTML = '<div data-response-markdown="true" aria-hidden="true">隐藏副本</div>' +
+          '<div data-response-markdown="true"><p>春</p><div data-response-markdown="true"><p>夏</p></div></div>'
+        $("#response-current-answer").nextElementSibling.insertAdjacentHTML("beforeend",
+          '<div data-response-markdown="true"><p>GROK-END-4837</p></div>')
+        answer.removeAttribute("data-streaming")
         list.insertAdjacentHTML("beforeend",
           '<div data-testid="user-message"><div data-bubble-text>下一轮问题</div></div>' +
-          '<div data-testid="assistant-message"><div data-response-markdown="true">下一轮回复</div></div>')
+          '<div data-testid="assistant-message" data-is-streaming="true"><div data-response-markdown="true">下一轮回复</div></div>')
         list.insertAdjacentHTML("afterend",
           '<div role="status" aria-live="polite" data-visually-hidden>Grok 已完成回复</div>')
         await delay(5000)
         expect(!done("modern"), "全局完成提示不能跳过正文稳定期")
         await delay(3400)
         expect(done("modern")?.payload === "春\\n\\n夏\\n\\n秋\\n\\nGROK-END-4837",
-          "应从新正文根回传四段 " + JSON.stringify(done("modern")?.payload))
+          "应按本轮正文根顺序回传四段 " + JSON.stringify(done("modern")?.payload))
         expect(clicks === 1, "本轮只能发送一次")
 
         await send("unconfirmed", "网页没有挂载气泡的样本")
@@ -147,7 +155,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=28000",
+      "--virtual-time-budget=33000",
       pathToFileURL(html).href
     ],
     { windowsHide: true, timeout: 45000 }

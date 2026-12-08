@@ -65,7 +65,7 @@
           :class="
             mode === 'council' ? 'feed-card' : 'workspace-panel answer-card'
           "
-          :aria-busy="answer.status === 'running'"
+          :aria-busy="!readOnly && answer.status === 'running'"
           :data-adopted="
             mode === 'consultation' && answer.adopted ? '' : undefined
           "
@@ -104,7 +104,11 @@
               class="workspace-pill answer-status"
               :class="answer.status"
             >
-              {{ answerLabel(answer.status) }}
+              {{
+                readOnly && answer.status === "running"
+                  ? "待完成"
+                  : answerLabel(answer.status)
+              }}
             </span>
             <button
               v-if="mode === 'council'"
@@ -128,7 +132,10 @@
             :text="answer.document || answer.text"
             disable-external-content
           />
-          <p v-else-if="answer.status === 'running'" class="answer-wait">
+          <p
+            v-else-if="!readOnly && answer.status === 'running'"
+            class="answer-wait"
+          >
             <span
               v-if="mode === 'consultation'"
               class="academy-skeleton"
@@ -146,7 +153,11 @@
             {{ answer.error.replace(/^系统调用失败[：:]\s*/, "") }}
           </p>
           <footer
-            v-if="answer.text || answer.binding || answer.status === 'running'"
+            v-if="
+              readOnly
+                ? answer.text || answer.thinking
+                : answer.text || answer.binding || answer.status === 'running'
+            "
             class="answer-foot"
           >
             <button
@@ -166,7 +177,7 @@
               复制
             </button>
             <button
-              v-if="answer.binding?.sessionId"
+              v-if="!readOnly && answer.binding?.sessionId"
               class="workspace-btn small"
               type="button"
               @click="openAnswerSession(answer)"
@@ -186,7 +197,7 @@
               单独追问
             </button>
             <button
-              v-if="answer.status === 'running'"
+              v-if="!readOnly && answer.status === 'running'"
               class="workspace-btn small"
               type="button"
               @click="stopAnswer(answer)"
@@ -236,7 +247,10 @@ import MarkdownContent from "@/components/MarkdownContent.vue"
 import ScholarPortrait from "./ScholarPortrait.vue"
 import AcademyAnswerPreview from "./AcademyAnswerPreview.vue"
 
-const props = defineProps({ workspace: { type: Object, required: true } })
+const props = defineProps({
+  workspace: { type: Object, required: true },
+  readOnly: Boolean
+})
 const {
   mode,
   visibleTurns,

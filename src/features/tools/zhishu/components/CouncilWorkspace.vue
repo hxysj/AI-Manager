@@ -1,26 +1,68 @@
 <template>
-  <main class="council-page">
+  <main class="council-page" :class="{ 'record-preview': readOnly }">
     <header class="page-head">
-      <WorkspacePresetToolbar :workspace="workspace" />
+      <WorkspacePresetToolbar v-if="!readOnly" :workspace="workspace" />
+      <span
+        v-else
+        class="record-preview-title"
+        :title="council?.issue || question"
+      >
+        {{ council?.issue || question }}
+      </span>
       <div class="head-actions">
         <ElSelect
           v-model="transcriptStage"
           aria-label="查看议事阶段"
           class="council-stage-select"
-          popper-class="zhishu-workspace-preset-popper"
-          fit-input-width
+          popper-class="zhishu-council-stage-popper"
+          placement="bottom-end"
+          :offset="8"
           :show-arrow="false"
         >
-          <ElOption value="current" :label="`当前 · ${currentStageLabel}`" />
+          <template #prefix>
+            <span
+              class="stage-trigger-dot"
+              :class="{ historical: transcriptStage !== 'current' }"
+              aria-hidden="true"
+            />
+          </template>
           <ElOption
-            v-for="stage in stageOptions"
-            :key="stage.id"
-            :value="stage.id"
-            :label="stage.label"
-            :disabled="stage.disabled"
-          />
+            value="current"
+            :label="`当前 · ${currentStageLabel}`"
+            class="stage-current"
+          >
+            <span class="stage-option">
+              <span class="stage-marker" aria-hidden="true" />
+              <span class="stage-option-name">{{ currentStageLabel }}</span>
+              <span class="stage-current-tag">当前</span>
+            </span>
+          </ElOption>
+          <ElOptionGroup
+            v-for="group in stageGroups"
+            :key="group.label"
+            :label="group.label"
+          >
+            <ElOption
+              v-for="stage in group.stages"
+              :key="stage.id"
+              :value="stage.id"
+              :label="stage.label"
+              :disabled="group.disabled"
+            >
+              <span class="stage-option">
+                <span class="stage-marker" aria-hidden="true" />
+                <span class="stage-option-name">{{ stage.label }}</span>
+                <Check
+                  v-if="transcriptStage === stage.id"
+                  :size="15"
+                  aria-hidden="true"
+                />
+              </span>
+            </ElOption>
+          </ElOptionGroup>
         </ElSelect>
         <button
+          v-if="!readOnly"
           class="workspace-btn small"
           type="button"
           :disabled="working || opening"
@@ -31,9 +73,12 @@
       </div>
     </header>
     <div class="conversation council-content">
-      <p v-if="notice" class="workspace-notice" role="status">{{ notice }}</p>
+      <p v-if="!readOnly && notice" class="workspace-notice" role="status">
+        {{ notice }}
+      </p>
       <p
         v-else-if="
+          !readOnly &&
           !council &&
           !usingDefaultPreset &&
           activePreset &&
@@ -51,14 +96,19 @@
           :active-seat="currentOfficer?.id"
           :topic="council?.issue || question"
           :ready-models="readyModels"
-          :can-switch-model="canSwitchCouncilModel"
+          :can-switch-model="!readOnly && canSwitchCouncilModel"
           @select="selectedOfficerId = $event"
           @change-model="changeCouncilModel"
         />
         <section class="right-rail">
           <header class="rail-head">
             <span class="rail-head-title"
-              >📜 {{ transcriptStage === "current" ? "实时奏议" : "历史奏议" }}
+              >📜
+              {{
+                !readOnly && transcriptStage === "current"
+                  ? "实时奏议"
+                  : "历史奏议"
+              }}
               <small class="workspace-pill blue">{{
                 visibleTurns.reduce((n, turn) => n + turn.answers.length, 0)
               }}</small></span
@@ -96,11 +146,12 @@
               <span class="off-title">
                 {{ currentOfficer.name }}
                 <small class="off-model">
-                  绑定模型：{{ currentOfficer.model }} ·
+                  绑定模型：{{ currentOfficer.model }}
                   <span
+                    v-if="!readOnly"
                     class="workspace-connection-state"
                     :data-connection-state="memberStatus(currentOfficer)"
-                    >{{ currentOfficer.status }}</span
+                    >· {{ currentOfficer.status }}</span
                   >
                 </small>
               </span>
@@ -119,6 +170,7 @@
                 {{ duty.name }}</span
               >
               <button
+                v-if="!readOnly"
                 class="workspace-btn small"
                 type="button"
                 title="打开网页"
@@ -130,7 +182,11 @@
               </button>
             </div>
           </details>
-          <WorkspaceTranscript class="rail-feed-body" :workspace="workspace">
+          <WorkspaceTranscript
+            class="rail-feed-body"
+            :workspace="workspace"
+            :read-only="readOnly"
+          >
             <div
               v-if="
                 !visibleTurns.length &&
@@ -205,7 +261,7 @@
           </WorkspaceTranscript>
         </section>
         <CouncilActionPanel
-          v-if="council"
+          v-if="!readOnly && council"
           class="council-actions-slot"
           v-model:decision-note="decisionNote"
           v-model:execution-notes="executionNotes"
@@ -228,7 +284,7 @@
           @skip-remaining="skipRemainingCouncilTasks"
           @pause="pauseCouncil"
         />
-        <WorkspaceComposer v-else :workspace="workspace" />
+        <WorkspaceComposer v-else-if="!readOnly" :workspace="workspace" />
       </div>
     </div>
   </main>
@@ -236,9 +292,9 @@
 
 <script setup>
 import { computed, toRefs } from "vue"
-import { ElOption, ElSelect } from "element-plus"
+import { ElOption, ElOptionGroup, ElSelect } from "element-plus"
 import "element-plus/es/components/select/style/css"
-import { ExternalLink, Plus } from "lucide-vue-next"
+import { Check, ExternalLink, Plus } from "lucide-vue-next"
 import {
   councilStages,
   councilSteps,
@@ -253,7 +309,10 @@ import CouncilHall from "./CouncilHall.vue"
 import CouncilCostume from "./CouncilCostume.vue"
 import CouncilActionPanel from "./CouncilActionPanel.vue"
 
-const props = defineProps({ workspace: { type: Object, required: true } })
+const props = defineProps({
+  workspace: { type: Object, required: true },
+  readOnly: Boolean
+})
 const {
   working,
   opening,
@@ -336,7 +395,7 @@ const hasStageDetails = computed(
     stageRevisions.value.length > 0 ||
     stageDeliveries.value.length > 0
 )
-const stageOptions = computed(() => {
+const stageGroups = computed(() => {
   const session = modernCouncil.value
   const recorded = new Set(
     turns.value.map((turn) => turn.stage).filter(Boolean)
@@ -348,18 +407,35 @@ const stageOptions = computed(() => {
 
   const stages =
     council.value && !session ? [...recorded] : councilSteps.map(([id]) => id)
-  return stages
-    .filter((id) => id !== currentCouncilStage.value)
-    .map((id) => ({
-      id,
-      label: councilStages[id] || id,
-      disabled: !recorded.has(id)
-    }))
+  const history = []
+  const empty = []
+  // 同一套选项沿用原有阶段顺序，可查看和待产出记录分开呈现。
+  for (const id of stages) {
+    if (id === currentCouncilStage.value) continue
+    const group = recorded.has(id) ? history : empty
+    group.push({ id, label: councilStages[id] || id })
+  }
+  return [
+    { label: "历史记录", stages: history, disabled: false },
+    { label: "暂无记录", stages: empty, disabled: true }
+  ].filter((group) => group.stages.length)
 })
 </script>
 
 <style scoped lang="less">
 .council-page {
+  &.record-preview {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+
+    .conversation .council-layout {
+      grid-template-areas: "hall feed";
+      grid-template-rows: minmax(0, 1fr);
+    }
+  }
   .page-head {
     box-sizing: border-box;
     min-height: 50px;
@@ -368,12 +444,19 @@ const stageOptions = computed(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px;
     background: var(--surface);
     flex-wrap: wrap;
     flex-shrink: 0;
     > :last-child {
       margin-inline-start: auto;
+    }
+    .record-preview-title {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .workspace-btn {
       box-sizing: border-box;
@@ -384,15 +467,42 @@ const stageOptions = computed(() => {
     .head-actions {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       flex-wrap: wrap;
 
       .council-stage-select {
-        width: 156px;
+        width: 154px;
+        --el-fill-color-blank: var(--surface);
+        --el-border-color: var(--line-strong);
+        --el-border-color-hover: var(--blue);
+        --el-text-color-regular: var(--text);
+        --el-text-color-placeholder: var(--text-2);
+        --el-color-primary: var(--blue);
 
         :deep(.el-select__wrapper) {
           min-height: var(--workspace-control-height);
-          border-radius: 7px;
+          gap: 4px;
+          padding-inline: 6px;
+          border-radius: 8px;
+
+          .el-select__placeholder {
+            color: var(--text);
+          }
+          .el-select__input {
+            outline: none;
+          }
+        }
+        .stage-trigger-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: var(--blue);
+          box-shadow: 0 0 0 3px var(--blue-soft);
+
+          &.historical {
+            background: var(--muted);
+            box-shadow: 0 0 0 3px var(--surface-3);
+          }
         }
       }
     }
@@ -572,6 +682,100 @@ const stageOptions = computed(() => {
             text-align: center;
             .empty-scroll {
               font-size: 24px;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+</style>
+
+<style lang="less">
+.zhishu-council-stage-popper.el-popper {
+  --el-bg-color-overlay: var(--color-panel);
+  --el-border-color-light: var(--color-line);
+  --el-color-primary: var(--color-primary);
+  width: min(252px, calc(100vw - 24px));
+  border-radius: 11px;
+  box-shadow: var(--shadow-panel);
+
+  .el-select-dropdown {
+    .el-select-dropdown__wrap {
+      max-height: min(360px, 64dvh);
+
+      .el-select-dropdown__list {
+        padding: 6px;
+
+        .el-select-group__wrap {
+          margin-top: 6px;
+          border-top: 1px solid var(--color-line);
+
+          .el-select-group__title {
+            padding: 7px 9px 3px;
+            color: var(--color-text-muted);
+            font-size: 12px;
+            line-height: 1.4;
+          }
+        }
+        .el-select-dropdown__item {
+          height: 34px;
+          padding: 0 9px;
+          border-radius: 6px;
+          color: var(--color-text);
+          line-height: 34px;
+
+          .stage-option {
+            display: flex;
+            min-width: 0;
+            align-items: center;
+            gap: 9px;
+
+            .stage-marker {
+              width: 7px;
+              height: 7px;
+              flex: none;
+              border: 1px solid currentColor;
+              border-radius: 50%;
+              color: var(--color-primary);
+            }
+            .stage-option-name {
+              min-width: 0;
+              flex: 1;
+              overflow: hidden;
+              text-overflow: ellipsis;
+            }
+            .stage-current-tag {
+              padding: 1px 7px;
+              border-radius: 5px;
+              background: var(--color-primary-soft);
+              color: var(--color-primary);
+              font-size: 12px;
+              line-height: 1.6;
+            }
+          }
+          &.stage-current {
+            height: 38px;
+            background: var(--color-panel-soft);
+            line-height: 38px;
+
+            .stage-marker {
+              background: currentColor;
+            }
+          }
+          &.is-hovering:not(.is-disabled) {
+            background: var(--color-panel-soft);
+          }
+          &.is-selected,
+          &.is-selected.is-hovering {
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+          &.is-disabled {
+            color: var(--color-text-muted);
+
+            .stage-marker {
+              color: var(--color-line-strong);
             }
           }
         }

@@ -52,7 +52,7 @@
       />
       <div class="composer-actions">
         <div
-          v-if="mode === 'consultation'"
+          v-if="mode === 'consultation' && followup"
           class="workspace-row academy-composer-selection"
         >
           <div class="workspace-row academy-mini-portraits" aria-hidden="true">
@@ -63,12 +63,99 @@
               :provider="provider"
             />
           </div>
-          <span>{{
-            followup
-              ? `追问 ${modelName(followup.provider)}`
-              : `已点卯 ${selected.length} 位学士`
-          }}</span>
+          <span>追问 {{ modelName(followup.provider) }}</span>
         </div>
+        <ElPopover
+          v-else-if="mode === 'consultation'"
+          v-model:visible="scholarPickerOpen"
+          trigger="click"
+          placement="top-start"
+          :append-to="
+            scholarPickerTrigger?.closest('.zhishu-workspace') || undefined
+          "
+          popper-class="zhishu-scholar-picker"
+          width="min(380px, calc(100vw - 24px))"
+          role="dialog"
+          title="选择学士"
+          :show-arrow="false"
+          @show="scholarPickerList?.focus()"
+          @after-leave="restoreScholarPickerFocus"
+        >
+          <template #reference>
+            <button
+              ref="scholarPickerTrigger"
+              type="button"
+              class="workspace-btn small academy-composer-selection"
+              aria-haspopup="dialog"
+              :aria-expanded="scholarPickerOpen"
+              @keydown.esc.stop="closeScholarPicker"
+            >
+              <span
+                class="workspace-row academy-mini-portraits"
+                aria-hidden="true"
+              >
+                <ScholarPortrait
+                  v-for="provider in composingProviders"
+                  :key="provider"
+                  class="academy-portrait stacked-portrait"
+                  :provider="provider"
+                />
+              </span>
+              <span>已点卯 {{ selected.length }} 位学士</span>
+              <ChevronDown :size="14" aria-hidden="true" />
+            </button>
+          </template>
+          <div
+            ref="scholarPickerList"
+            class="scholar-picker-list"
+            tabindex="-1"
+            @keydown.esc.stop="closeScholarPicker"
+          >
+            <p v-if="!scopeMembers.length" class="scholar-picker-empty">
+              当前组合暂无可选学士
+            </p>
+            <div
+              v-for="member in scopeMembers"
+              :key="member.id"
+              class="scholar-picker-row"
+            >
+              <label class="scholar-choice">
+                <input
+                  v-model="selected"
+                  type="checkbox"
+                  :aria-label="`选择 ${modelName(member.provider)}`"
+                  :value="member.id"
+                  :disabled="
+                    working || opening || !isModelReady(member.provider)
+                  "
+                />
+                <ScholarPortrait
+                  class="academy-portrait"
+                  :provider="member.provider"
+                />
+                <span class="scholar-choice-name">
+                  {{ modelName(member.provider) }}
+                  <small>{{ scholarName(member.provider) }}</small>
+                </span>
+                <span
+                  class="workspace-pill workspace-connection-state"
+                  :data-connection-state="memberStatus(member)"
+                  >{{ statusLabel(memberStatus(member)) }}</span
+                >
+              </label>
+              <button
+                type="button"
+                class="workspace-btn small scholar-open"
+                :aria-label="`打开 ${modelName(member.provider)} 网页`"
+                title="打开网页"
+                :disabled="!connected || working || opening"
+                @click="openModels([member])"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </ElPopover>
         <button
           v-if="working"
           class="workspace-btn primary"
@@ -93,9 +180,11 @@
 </template>
 
 <script setup>
-import { toRefs } from "vue"
-import { Send } from "lucide-vue-next"
-import { modelName } from "../models"
+import { ref, toRefs } from "vue"
+import { ElPopover } from "element-plus"
+import "element-plus/es/components/popover/style/css"
+import { ChevronDown, ExternalLink, Send } from "lucide-vue-next"
+import { modelName, scholarName, statusLabel } from "../models"
 import ScholarPortrait from "./ScholarPortrait.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
@@ -111,9 +200,33 @@ const {
   sendOnEnter,
   composingProviders,
   selected,
+  scopeMembers,
+  isModelReady,
+  memberStatus,
+  connected,
+  opening,
+  openModels,
   stopAll,
   canSend
 } = toRefs(props.workspace)
+
+const scholarPickerOpen = ref(false)
+const scholarPickerList = ref(null)
+const scholarPickerTrigger = ref(null)
+let returnScholarPickerFocus = false
+
+function closeScholarPicker() {
+  if (!scholarPickerOpen.value) return
+  returnScholarPickerFocus = true
+  scholarPickerOpen.value = false
+}
+
+function restoreScholarPickerFocus() {
+  // 等菜单关闭后解除焦点约束，再返回多选按钮。
+  if (!returnScholarPickerFocus) return
+  returnScholarPickerFocus = false
+  scholarPickerTrigger.value?.focus()
+}
 </script>
 
 <style scoped lang="less">
@@ -205,6 +318,9 @@ const {
         margin-left: auto;
       }
       .academy-composer-selection {
+        max-width: 100%;
+        white-space: nowrap;
+
         .academy-mini-portraits {
           gap: 0;
         }
@@ -239,6 +355,86 @@ const {
   }
   :root[data-theme="dark"] & {
     background: linear-gradient(var(--paper-band), var(--paper-soft));
+  }
+}
+</style>
+
+<style lang="less">
+.zhishu-scholar-picker.el-popover {
+  --el-bg-color-overlay: var(--surface);
+  --el-border-color-light: var(--line-strong);
+  padding: 8px;
+  border-radius: 10px;
+
+  .el-popover__title {
+    margin: 0 0 4px;
+    padding: 3px 6px;
+    color: var(--text);
+  }
+  .scholar-picker-list {
+    max-height: min(340px, 60dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    outline: none;
+
+    .scholar-picker-empty {
+      margin: 0;
+      padding: 8px 6px;
+      color: var(--muted);
+    }
+    .scholar-picker-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 4px;
+      border-radius: 7px;
+
+      &:hover,
+      &:focus-within {
+        background: var(--surface-3);
+      }
+      .scholar-choice {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 2px;
+        cursor: pointer;
+
+        &:has(input:disabled) {
+          cursor: default;
+        }
+        input {
+          flex: none;
+          margin: 0;
+          accent-color: var(--blue);
+        }
+        .scholar-portrait {
+          --paper: var(--surface);
+          --paper-edge: var(--line-strong);
+          --portrait: var(--surface-3);
+        }
+        .scholar-choice-name {
+          display: grid;
+          min-width: 0;
+          flex: 1;
+          color: var(--text);
+          overflow-wrap: anywhere;
+
+          small {
+            color: var(--text-2);
+            font-size: 12px;
+          }
+        }
+        .workspace-pill {
+          font-size: 12px;
+        }
+      }
+      .scholar-open {
+        flex: none;
+      }
+    }
   }
 }
 </style>

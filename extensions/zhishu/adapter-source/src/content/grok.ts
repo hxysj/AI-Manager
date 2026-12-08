@@ -2,6 +2,7 @@ import { createContentScript } from "./base"
 import { focusWithoutScroll } from "./focusWithoutScroll"
 import {
   GROK_ANCHOR_RESPONSES_AFTER_MATCHING_USER_MESSAGE,
+  GROK_ASSISTANT_SELECTOR,
   GROK_INPUT_SELECTORS,
   GROK_LOGGED_OUT_SELECTORS,
   GROK_REQUIRE_MATCHING_USER_MESSAGE_FOR_GENERATION_SIGNALS,
@@ -15,21 +16,25 @@ import {
   isGrokSendControl,
   grokComposerMatches,
   readGrokComposerText,
-  grokResponseContentRoot,
+  grokResponseContentRoots,
   isGrokAssistantResponseCandidate,
   grokSessionReady,
   updateGrokTextControl
 } from "./grokDom"
 import { readGrokUserMessageText } from "./grokUserMessage"
+import { extractResponseContent } from "./responseSerializer"
+import {
+  distinctSemanticResponseTurns,
+  responsesFollowingAnchor
+} from "./responseTracking"
+import { isVisible as hasVisibleBox } from "./webChatDom"
+
+const userMessage = '[data-testid="user-message"]'
 
 function isVisible(element: Element): boolean {
-  if (!(element instanceof HTMLElement)) return true
-  const style = window.getComputedStyle(element)
   return (
-    style.display !== "none" &&
-    style.visibility !== "hidden" &&
-    !(style.opacity !== "" && Number(style.opacity) === 0) &&
-    element.getClientRects().length > 0
+    hasVisibleBox(element) &&
+    element.checkVisibility?.({ checkOpacity: true }) !== false
   )
 }
 
@@ -48,13 +53,40 @@ function inConversation(element: Element): boolean {
   )
 }
 
-function grokGenerationActive(): boolean {
+function turnElements(anchor: Element, selector: string): Element[] {
+  const transcript = anchor.closest(GROK_TRANSCRIPT)
+  const scope = transcript ?? document
+  // 只看本轮用户气泡之后、下一条用户消息之前的可见节点。
+  const nextUser = responsesFollowingAnchor<Element>(
+    Array.from(scope.querySelectorAll(userMessage)).filter(
+      (element) =>
+        element.closest(GROK_TRANSCRIPT) === transcript && isVisible(element)
+    ),
+    anchor
+  )[0]
+  return responsesFollowingAnchor<Element>(
+    Array.from(scope.querySelectorAll(selector)),
+    anchor
+  ).filter(
+    (element) =>
+      isVisible(element) &&
+      element.closest(GROK_TRANSCRIPT) === transcript &&
+      (!nextUser ||
+        Boolean(
+          element.compareDocumentPosition(nextUser) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+        ))
+  )
+}
+
+function grokGenerationActive(anchor?: Element): boolean {
   return isGrokGenerationActive(
     queryAll(GROK_STOP_SELECTORS).filter(isGrokStopControl),
-    queryAll([
-      '[data-testid="assistant-message"]',
-      ".message-bubble.assistant"
-    ]).filter(inConversation),
+    anchor
+      ? turnElements(anchor, GROK_ASSISTANT_SELECTOR)
+      : queryAll([GROK_ASSISTANT_SELECTOR])
+          .filter((turn) => inConversation(turn) && isVisible(turn))
+          .slice(-1),
     isVisible,
     (turn) => {
       const streamingCandidates = [
@@ -100,7 +132,7 @@ createContentScript({
   ],
   sendButtonFilter: isGrokSendControl,
 
-  userMessageSelectors: ['[data-testid="user-message"]'],
+  userMessageSelectors: [userMessage],
   // Retry sends the exact same prompt again. Count matching turns so a React remount of the
   // failed turn cannot masquerade as confirmation for the new attempt.
   userMessageTracking: "semantic-count",
@@ -111,16 +143,28 @@ createContentScript({
     GROK_REQUIRE_SAME_COMPOSER_FOR_CLEAR_CONFIRMATION,
 
   responseSelectors: GROK_RESPONSE_SELECTORS,
-  // Grok sometimes reuses/remounts its newest assistant bubble. Compare the ordered turn
-  // count and latest text instead of relying on Element identity from before the send. A
-  // matching new user turn is required before Stop/Thinking/response signals can belong to
-  // this request, because a stopped attempt may continue updating the DOM during Retry.
+  // Grok 可能替换助手气泡。确认本轮用户消息后，每次按当前 DOM 读取正文。
   responseTracking: "semantic-latest",
   requireMatchingUserMessageForGenerationSignals:
     GROK_REQUIRE_MATCHING_USER_MESSAGE_FOR_GENERATION_SIGNALS,
   anchorSemanticResponsesAfterMatchingUserMessage:
     GROK_ANCHOR_RESPONSES_AFTER_MATCHING_USER_MESSAGE,
-  responseContentRoot: grokResponseContentRoot,
+  responseContentRoot: grokResponseContentRoots,
+  readTurnResponse: (anchor) => {
+    const responses = turnElements(
+      anchor,
+      GROK_RESPONSE_SELECTORS.join(", ")
+    ).filter(isGrokAssistantResponseCandidate)
+    const roots = distinctSemanticResponseTurns(responses).flatMap(
+      grokResponseContentRoots
+    )
+    return (
+      distinctSemanticResponseTurns(roots)
+        .map((root) => extractResponseContent(root))
+        .filter(Boolean)
+        .join("\n\n") || null
+    )
+  },
   responseFilter: (element) =>
     isVisible(element) &&
     inConversation(element) &&
@@ -206,7 +250,8 @@ createContentScript({
   // Round 5 of roundtable carries 4 rounds × 4 speakers of history — generation can
   // have natural multi-second pauses. Long doneDelay prevents premature finalization.
   doneDelay: 8000,
-  requireStableResponse: true,
+  completeAfterIdle: true,
+  streamWhileThinking: true,
   logSubmissionDiagnostics: true,
   chunkDebounce: 600
 })

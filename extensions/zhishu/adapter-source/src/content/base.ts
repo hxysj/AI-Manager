@@ -1114,6 +1114,8 @@ export function createContentScript(config: ContentScriptConfig): void {
               "style",
               "aria-hidden",
               "aria-busy",
+              "data-streaming",
+              "data-is-streaming",
               "hidden",
               "inert"
             ]

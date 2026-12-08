@@ -5,6 +5,7 @@ import {
   onMounted,
   reactive,
   ref,
+  toRefs,
   watch
 } from "vue"
 import { invoke } from "@tauri-apps/api/core"
@@ -63,6 +64,73 @@ function createWorkState(mode, presetId) {
     followup: null,
     notice: ""
   })
+}
+
+function createCouncilView(work, { members, duties, memberStatus, isRunning }) {
+  // 圆桌和奏议筛选共用数据结构，只有实时议事使用连接和发言状态。
+  const officerSeats = computed(() => {
+    const { council, turns } = work.value
+    const round = isRunning?.() ? turns.at(-1) : undefined
+    const speaking = new Set(
+      round?.answers
+        .filter((answer) => answer.status === "running")
+        .map((answer) => answer.role)
+    )
+    const activity = councilActivityLabels[round?.stage] || "处理中"
+    return members.value.map((member) => {
+      const isSpeaking = speaking.has(member.role)
+      return {
+        ...member,
+        name: memberName(
+          member.role,
+          council ? council.protocol || 1 : councilVersion
+        ),
+        model: modelName(member.provider),
+        status: memberStatus ? statusLabel(memberStatus(member)) : "历史记录",
+        speaking: isSpeaking,
+        activity: isSpeaking ? activity : "空闲中",
+        duties: duties.value.filter((duty) => duty.owner === member.role)
+      }
+    })
+  })
+  const currentOfficer = computed(
+    () =>
+      officerSeats.value.find(
+        (seat) => seat.id === work.value.selectedOfficerId
+      ) || officerSeats.value[0]
+  )
+  const currentCouncilStage = computed(() => {
+    const session = work.value.council
+    if (session?.stage === "archived")
+      return session.ruling?.verdict === "rejected" ? "approval" : "archive"
+    return session?.stage || "decree"
+  })
+  const viewedCouncilStage = computed(() =>
+    work.value.transcriptStage === "current"
+      ? currentCouncilStage.value
+      : work.value.transcriptStage
+  )
+  const visibleTurns = computed(() => {
+    const { mode, turns, transcriptFilter } = work.value
+    if (mode !== "council") return turns
+    const stageTurns = turns.filter(
+      (turn) => turn.stage === viewedCouncilStage.value
+    )
+    if (transcriptFilter === "all") return stageTurns
+    return stageTurns.flatMap((turn) => {
+      const answers = turn.answers.filter(
+        (answer) => answer.role === currentOfficer.value?.role
+      )
+      return answers.length ? [{ ...turn, answers }] : []
+    })
+  })
+  return {
+    officerSeats,
+    currentOfficer,
+    currentCouncilStage,
+    viewedCouncilStage,
+    visibleTurns
+  }
 }
 
 export function useZhishuWorkspace() {
@@ -242,61 +310,17 @@ export function useZhishuWorkspace() {
       ? council.value.duties || []
       : assignDuties(scopeMembers.value)
   )
-  const officerSeats = computed(() => {
-    // 只使用当前正在运行的一轮，避免历史记录里的等待状态点亮席位。
-    const round =
-      workingMode.value === "council" ? turns.value.at(-1) : undefined
-    const speaking = new Set(
-      round?.answers
-        .filter((answer) => answer.status === "running")
-        .map((answer) => answer.role)
-    )
-    const activity = councilActivityLabels[round?.stage] || "处理中"
-    return scopeMembers.value.map((member) => {
-      const isSpeaking = speaking.has(member.role)
-      return {
-        ...member,
-        name: memberName(
-          member.role,
-          council.value ? council.value.protocol || 1 : councilVersion
-        ),
-        model: modelName(member.provider),
-        status: statusLabel(memberStatus(member)),
-        speaking: isSpeaking,
-        activity: isSpeaking ? activity : "空闲中",
-        duties: rosterDuties.value.filter((duty) => duty.owner === member.role)
-      }
-    })
-  })
-  const currentOfficer = computed(
-    () =>
-      officerSeats.value.find((seat) => seat.id === selectedOfficerId.value) ||
-      officerSeats.value[0]
-  )
-  const currentCouncilStage = computed(() => {
-    const session = council.value
-    if (session?.stage === "archived")
-      return session.ruling?.verdict === "rejected" ? "approval" : "archive"
-    return session?.stage || "decree"
-  })
-  const viewedCouncilStage = computed(() =>
-    transcriptStage.value === "current"
-      ? currentCouncilStage.value
-      : transcriptStage.value
-  )
-  const visibleTurns = computed(() => {
-    if (mode.value !== "council") return turns.value
-    // 先按议事阶段取记录，再筛选官员，同一阶段的重试会一起保留。
-    const stageTurns = turns.value.filter(
-      (turn) => turn.stage === viewedCouncilStage.value
-    )
-    if (transcriptFilter.value === "all") return stageTurns
-    return stageTurns.flatMap((turn) => {
-      const answers = turn.answers.filter(
-        (answer) => answer.role === currentOfficer.value?.role
-      )
-      return answers.length ? [{ ...turn, answers }] : []
-    })
+  const {
+    officerSeats,
+    currentOfficer,
+    currentCouncilStage,
+    viewedCouncilStage,
+    visibleTurns
+  } = createCouncilView(currentWork, {
+    members: scopeMembers,
+    duties: rosterDuties,
+    memberStatus,
+    isRunning: () => workingMode.value === "council"
   })
   const consultationRecords = computed(() =>
     records.value.filter((item) => !item.council)
@@ -472,6 +496,43 @@ export function useZhishuWorkspace() {
     openWorkspacePage(item.mode || (item.council ? "council" : "consultation"))
     // 打开正在运行的记录时回到实时页面，避免用旧快照覆盖任务。
     if (workingMode.value !== mode.value) selectSession(item)
+  }
+
+  function createCouncilRecordView(record) {
+    // 弹框只持有查看状态，议题本身直接读取史馆快照。
+    const work = ref({
+      mode: "council",
+      council: computed(() => record.value?.council || null),
+      turns: computed(() => record.value?.turns || []),
+      question: computed(() => record.value?.title || ""),
+      transcriptStage: "current",
+      transcriptFilter: "all",
+      selectedOfficerId: ""
+    })
+    const view = createCouncilView(work, {
+      members: computed(() =>
+        (work.value.council?.members || []).map((member) => ({
+          ...member,
+          id: member.role
+        }))
+      ),
+      duties: computed(() => work.value.council?.duties || [])
+    })
+    watch(
+      () => record.value?.id,
+      () => {
+        work.value.transcriptStage = "current"
+        work.value.transcriptFilter = "all"
+        work.value.selectedOfficerId = ""
+      }
+    )
+    return reactive({
+      ...toRefs(work.value),
+      ...view,
+      readyModels: [],
+      copyAnswer,
+      detailTurn
+    })
   }
 
   function openConsultation(item) {
@@ -1600,6 +1661,7 @@ export function useZhishuWorkspace() {
     councilRecordCount,
     councilReview,
     councilSeatCount,
+    createCouncilRecordView,
     currentCouncilStage,
     currentOfficer,
     currentPresets,
