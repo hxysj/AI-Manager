@@ -364,18 +364,12 @@ try {
 
   connectionChat.url = "https://chatgpt.com/c/older"
   connectionChat.hasDraft = true
-  ask("preserve-draft", { startNew: true, tabId: connectionChat.id })
-  await settled(() => resultFor("preserve-draft"))
-  assert.match(resultFor("preserve-draft").error, /已有草稿/)
-  assert.equal(connectionChat.url, "https://chatgpt.com/c/older")
-  assert.deepEqual(navigated, [])
-  connectionChat.hasDraft = false
-
   redirectNext = "https://chatgpt.com/c/old-thread"
   ask("redirect", { startNew: true, tabId: connectionChat.id })
   await settled(() => resultFor("redirect"))
   assert.match(resultFor("redirect").error, /已有对话/)
   assert.ok(!sent.some((message) => message.requestId === "redirect"))
+  assert.deepEqual(navigated, [connectionChat.id])
 
   const connectionTabCount = created.length
   ask("question", { taskId: "group-1", startNew: true, tabId: tab.id })

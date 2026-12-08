@@ -163,8 +163,6 @@ createContentScript({
       )
       return
     }
-    if (readGrokComposerText(el).trim())
-      throw new Error("live editor contains different text")
     const selection = window.getSelection()
     if (!selection || typeof document.execCommand !== "function") {
       throw new Error("native contenteditable insertion unavailable")
@@ -174,10 +172,7 @@ createContentScript({
     selection.removeAllRanges()
     selection.addRange(range)
     const accepted = document.execCommand("insertText", false, text)
-    // ProseMirror can reconcile the browser's native edit asynchronously.
-    // Reading after one microtask alone mistakenly treats an in-progress edit
-    // as a different draft, causing the subsequent safe retry to be blocked.
-    // Never edit a second time here: the first insertion may have landed.
+    // 等待 ProseMirror 完成替换，并核对输入框中的实际内容。
     const deadline = Date.now() + 4_000
     while (true) {
       if (!isActive())

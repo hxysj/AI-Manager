@@ -61,7 +61,6 @@ createContentScript({
   ],
   requireVisibleInput: true,
   inputFilter: isUsableClaudeComposer,
-  preserveExistingDraft: true,
   readInputText: readComposerText,
   inputMatchesPrompt: composerMatchesPrompt,
   sendConfirmation: "single-activation",
@@ -142,7 +141,7 @@ createContentScript({
     )
     await Promise.resolve()
 
-    if (!matches(editor.textContent ?? "", text)) {
+    if (!composerMatchesPrompt(editor, text)) {
       editor.focus()
       range.selectNodeContents(editor)
       selection?.removeAllRanges()
@@ -158,7 +157,7 @@ createContentScript({
       await Promise.resolve()
     }
 
-    if (!matches(editor.textContent ?? "", text)) {
+    if (!composerMatchesPrompt(editor, text)) {
       editor.replaceChildren()
       const paragraph = document.createElement("p")
       paragraph.textContent = text
@@ -176,7 +175,3 @@ createContentScript({
   doneDelay: 5000,
   chunkDebounce: 500
 })
-
-function matches(actual: string, expected: string): boolean {
-  return actual.replace(/\s+/g, "") === expected.replace(/\s+/g, "")
-}

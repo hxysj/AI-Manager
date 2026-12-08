@@ -18,7 +18,6 @@ export async function injectGeminiInput(
 ): Promise<void> {
   assertCurrentEditor(input, isActive)
   if (geminiComposerMatches(input, text)) return
-  assertNoDifferentDraft(input)
   const editor = input as HTMLElement
   focusWithoutScroll(editor)
 
@@ -27,7 +26,6 @@ export async function injectGeminiInput(
   await nextTask()
   assertCurrentEditor(input, isActive)
   if (geminiComposerMatches(input, text)) return
-  assertNoDifferentDraft(input)
   assertEditorFocused(editor)
   selectEditorContents(editor)
   assertEditorFocused(editor)
@@ -66,12 +64,6 @@ export function geminiComposerMatches(
     normalizeLineEndings(readStructuredComposerText(input)) ===
     normalizeLineEndings(expected)
   )
-}
-
-function assertNoDifferentDraft(input: Element): void {
-  // 保留用户输入的空白。单个空段落的占位换行已由读取函数转换为空值。
-  if (readStructuredComposerText(input))
-    throw new Error("live editor contains a different draft")
 }
 
 function assertEditorFocused(editor: HTMLElement): void {

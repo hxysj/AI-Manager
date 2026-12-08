@@ -55,7 +55,6 @@ function chatGptLoginStatus(): boolean | null {
 
 createContentScript({
   provider: "chatgpt",
-  preserveExistingDraft: true,
   readInputText: readStructuredComposerText,
   inputMatchesPrompt: (input, text) => {
     const expected = text.replace(/\r\n?/g, "\n")

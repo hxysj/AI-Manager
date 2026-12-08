@@ -111,25 +111,19 @@ try {
         $('[role="dialog"]').remove()
         expect(status() === true, "关闭弹窗后应恢复就绪")
 
-        input.value = "已有草稿"
-        await send("draft", prompt)
-        await delay(10)
-        expect(input.value === "已有草稿" && done("draft")?.payload.includes("error.existing_draft"),
-          "原草稿应保留并返回冲突")
-
         input.value = ""
         await send("disabled", prompt)
         await delay(1100)
         expect(done("disabled")?.payload.includes("error.send_action_unavailable") &&
           clicks === 0 && uploadClicks === 0, "发送键禁用时不应点击附件")
 
-        input.value = ""
+        input.value = "已有草稿"
         $("main ._9663006").textContent = prompt
         canEnableSend = true
         await send("send", prompt)
         await delay(700)
         expect(clicks === 1 && uploadClicks === 0 && deliveredText === prompt,
-          "唯一发送键应接收精确文本并仅点击一次")
+          "应完整替换草稿，并且只点击一次发送键")
         expect(!accepted(), "侧栏消息、历史气泡重挂载或停止信号造成假提交")
 
         $("main").insertAdjacentHTML("beforeend",

@@ -518,7 +518,6 @@ export function attachZhishuWeb(port) {
     if (!composer?.ok) throw new Error("网页输入框尚未就绪，请检查浏览器")
     if (composer.busy) throw new Error("此网页已有回答正在生成")
     if (state.fresh && !composer.hasConversation) return state
-    if (composer.hasDraft) throw new Error("网页里已有草稿，请处理草稿后重试")
 
     const tab = await chrome.tabs.get(session.tabId)
     if (tab.windowId !== session.windowId || tab.url !== state.url)

@@ -125,6 +125,8 @@ export function readGrokComposerText(input: Element): string {
 export function grokComposerMatches(input: Element, expected: string): boolean {
   const normalizeEndings = (value: string) => value.replace(/\r\n?/g, "\n")
   const visual = normalizeEndings(readGrokComposerText(input))
+  if (input.tagName === "TEXTAREA" || input.tagName === "INPUT")
+    return visual === normalizeEndings(expected)
   const raw = normalizeEndings(input.textContent ?? "")
   return (
     normalizedComposerText(visual) === normalizedComposerText(expected) ||

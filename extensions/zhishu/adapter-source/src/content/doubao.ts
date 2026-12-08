@@ -93,7 +93,13 @@ function injectPrompt(element: Element, text: string): void {
   ) {
     throw new Error("豆包编辑器未获得焦点")
   }
-  // 让 ProseMirror 处理一次纯文本粘贴，再由公共层逐字核对编辑器内容。
+  // 选中整个输入框，让 ProseMirror 用一次纯文本粘贴替换原草稿。
+  const selection = window.getSelection()
+  if (!selection) throw new Error("豆包编辑器无法选中文本")
+  const range = document.createRange()
+  range.selectNodeContents(editor)
+  selection.removeAllRanges()
+  selection.addRange(range)
   const clipboard = new DataTransfer()
   clipboard.setData("text/plain", text)
   editor.dispatchEvent(
@@ -112,7 +118,6 @@ createContentScript({
   inputFilter: usableEditor,
   readInputText: readStructuredText,
   injectInput: injectPrompt,
-  preserveExistingDraft: true,
   sendConfirmation: "single-activation",
   requireMatchingUserMessageForGenerationSignals: true,
   anchorSemanticResponsesAfterMatchingUserMessage: true,

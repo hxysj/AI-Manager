@@ -72,6 +72,7 @@ try {
       const done = () => events.find((event) => event.action === "RESPONSE_DONE")
       let clicks = 0
       let editClicks = 0
+      let sentText
       $("#edit-form").addEventListener("submit", (event) => {
         event.preventDefault()
         editClicks++
@@ -83,6 +84,7 @@ try {
       $("#composer").addEventListener("submit", (event) => {
         event.preventDefault()
         clicks++
+        sentText = $("#editor").textContent
         $("#old-user").replaceWith($("#old-user").cloneNode(true))
         $("#editor").replaceChildren()
         $("#composer").insertAdjacentHTML("beforeend", '<button id="stop" type="button" aria-label="停止">停止</button>')
@@ -99,9 +101,13 @@ try {
         listener({ action: "CHECK_STATUS" }, {}, () => {})
         expect(latestStatus() === true, "关闭模态窗口后应恢复就绪")
 
+        $("#editor").textContent = "已有草稿"
         expect((await send("test")).ok, "问题未写入主输入框")
         await delay(1400)
         expect(clicks === 1 && editClicks === 0, "主表单未恰好提交一次")
+        expect(sentText === "请回复 本轮标记", "主输入框的草稿没有被完整替换")
+        expect($("#edit-form [contenteditable]").textContent === "旧消息草稿",
+          "不应改动历史消息的编辑框")
         expect(!events.some((event) =>
           event.action === "PROVIDER_REQUEST_STATE" && event.payload.state === "submission_accepted"
         ), "旧用户气泡重挂载后被误认为本轮提交")

@@ -118,7 +118,6 @@ createContentScript({
   inputSelectors: inputs,
   requireVisibleInput: true,
   inputFilter: usableInput,
-  preserveExistingDraft: true,
   sendConfirmation: "single-activation",
   requireMatchingUserMessageForGenerationSignals: true,
   anchorSemanticResponsesAfterMatchingUserMessage: true,

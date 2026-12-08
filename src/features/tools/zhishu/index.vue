@@ -164,25 +164,28 @@
                   type="checkbox"
                   :aria-label="`选择 ${modelName(member.provider)}`"
                   :value="member.id"
-                  :disabled="working || !isModelReady(member.provider)"
+                  :disabled="
+                    working || opening || !isModelReady(member.provider)
+                  "
                 />
-                <span>{{ modelName(member.provider) }}</span>
-              </label>
-              <div class="model-access">
-                <span :class="{ online: memberStatus(member) === 'ready' }">
+                <span class="model-name">{{ modelName(member.provider) }}</span>
+                <span
+                  class="model-status"
+                  :class="{ online: memberStatus(member) === 'ready' }"
+                >
                   {{ statusLabel(memberStatus(member)) }}
                 </span>
-                <button
-                  class="btn small"
-                  type="button"
-                  :aria-label="`打开 ${modelName(member.provider)} 网页`"
-                  title="打开网页"
-                  :disabled="!connected || working || opening"
-                  @click="openModels([member])"
-                >
-                  <ExternalLink :size="13" aria-hidden="true" />
-                </button>
-              </div>
+              </label>
+              <button
+                class="model-open"
+                type="button"
+                :aria-label="`打开 ${modelName(member.provider)} 网页`"
+                title="打开网页"
+                :disabled="!connected || working || opening"
+                @click="openModels([member])"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />
+              </button>
             </div>
           </div>
           <div class="view-toggle" aria-label="切换并列列数">
@@ -440,7 +443,7 @@
                             : ""
                         }}{{ modelName(answer.provider) }}</span
                       >
-                      <span class="pill blue">{{
+                      <span class="pill answer-status" :class="answer.status">{{
                         answerLabel(answer.status)
                       }}</span>
                     </header>
@@ -458,8 +461,12 @@
                     >
                       正在等待网页回答…
                     </p>
-                    <p v-if="answer.error" class="answer-error">
-                      {{ answer.error }}
+                    <p
+                      v-if="answer.error"
+                      class="answer-error"
+                      :class="{ failed: answer.status === 'error' }"
+                    >
+                      {{ answer.error.replace(/^系统调用失败[：:]\s*/, "") }}
                     </p>
                     <footer
                       v-if="
@@ -490,6 +497,7 @@
                           answer.binding?.sessionId && mode === 'consultation'
                         "
                         class="btn small"
+                        :aria-pressed="followup?.id === answer.id"
                         type="button"
                         :disabled="
                           working ||
@@ -720,9 +728,11 @@
               /></label>
             </div>
             <div v-if="followup" class="followup-title">
-              <span>追问 {{ modelName(followup.provider) }}</span>
-              <button type="button" @click="followup = null">
-                改为向所选模型提问
+              <span class="pill blue"
+                >追问 {{ modelName(followup.provider) }}</span
+              >
+              <button class="btn small" type="button" @click="cancelFollowup">
+                取消追问
               </button>
             </div>
             <textarea
@@ -732,18 +742,18 @@
               :maxlength="mode === 'council' ? 6000 : 24000"
               aria-label="咨询问题"
               :placeholder="
-                mode === 'council' ? '输入待议事项' : '输入一个问题'
+                mode === 'council'
+                  ? '输入待议事项'
+                  : followup
+                    ? `向 ${modelName(followup.provider)} 追问`
+                    : '输入一个问题'
               "
-              @keydown.ctrl.enter.prevent="sendQuestion"
+              @keydown.enter="sendOnEnter"
             />
             <div class="composer-actions">
-              <span>{{
-                mode === "council"
-                  ? "官员分别在各自的网页会话中作答"
-                  : followup
-                    ? "沿用所选回答的网页会话"
-                    : `已勾选 ${selected.length} 人，${readyMembers.length} 人就绪 · Ctrl + Enter 发送`
-              }}</span>
+              <span v-if="mode === 'consultation' && !followup">
+                已勾选 {{ selected.length }} 人
+              </span>
               <button
                 v-if="working"
                 class="btn primary"
@@ -1955,9 +1965,22 @@ function prepareFollowup(answer) {
     return
   }
   if (!connected.value) return
-  followup.value = answer
+  followup.value = followup.value?.id === answer.id ? null : answer
   notice.value = ""
   composer.value?.focus()
+}
+
+function cancelFollowup() {
+  followup.value = null
+  composer.value?.focus()
+}
+
+function sendOnEnter(event) {
+  // 输入法确认候选词和 Shift+Enter 都交给输入框处理。
+  if (event.shiftKey || event.isComposing || event.currentTarget.composing)
+    return
+  event.preventDefault()
+  void sendQuestion()
 }
 
 async function sendQuestion() {

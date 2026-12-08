@@ -52,7 +52,6 @@ export interface ContentScriptConfig {
   sendConfirmation?: "heuristic" | "matching-user-message" | "single-activation"
   readInputText?: (element: Element) => string
   inputMatchesPrompt?: (element: Element, text: string) => boolean
-  preserveExistingDraft?: boolean
   requireSameComposerForClearConfirmation?: boolean
   responseSelectors: string[]
   responseFilter?: (element: Element) => boolean
@@ -157,7 +156,6 @@ export function createContentScript(config: ContentScriptConfig): void {
     responseContentRoot = (response) => response,
     userMessageTracking = "element-identity",
     sendConfirmation = "heuristic",
-    preserveExistingDraft = false,
     loginDetector,
     loggedOutDetector = () => false,
     loginLossDelay = 0,
@@ -214,7 +212,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     ((input: Element, text: string): boolean => {
       const actual = readInputText(input)
       const normalize =
-        sendConfirmation === "heuristic" && !preserveExistingDraft
+        sendConfirmation === "heuristic"
           ? (value: string) => value.replace(/\s+/g, "")
           : (value: string) => value.replace(/\r\n?/g, "\n")
       return normalize(actual) === normalize(text)
@@ -409,25 +407,11 @@ export function createContentScript(config: ContentScriptConfig): void {
       finishWithError(reason, requestId, workflowId, generation)
       throw new Error(reason)
     }
-    if (
-      (preserveExistingDraft || sendConfirmation === "matching-user-message") &&
-      readInputText(input).trim() &&
-      !inputTextMatches(input, text)
-    ) {
-      reportRequestState("existing_draft", "not_submitted")
-      const reason = encodeError("error.existing_draft", { provider })
-      finishWithError(reason, requestId, workflowId, generation)
-      throw new Error(reason)
-    }
-
     const injectionStartedAt = Date.now()
     try {
       if (!isActiveRequest(requestId, generation))
         throw new Error("request cancelled before input injection")
-      if (
-        (sendConfirmation === "heuristic" && !preserveExistingDraft) ||
-        !inputTextMatches(input, text)
-      ) {
+      if (sendConfirmation === "heuristic" || !inputTextMatches(input, text)) {
         await injectInput(input, text, () =>
           isActiveRequest(requestId, generation)
         )
@@ -438,20 +422,11 @@ export function createContentScript(config: ContentScriptConfig): void {
       assertInputLanded(input, text)
       reportRequestState("prompt_inserted", "not_submitted")
     } catch (error) {
-      // 写入前已有的草稿和写入后校验失败是两种情况，两者都保留输入框内容。
-      const hasUnverifiedInput =
-        (preserveExistingDraft ||
-          sendConfirmation === "matching-user-message") &&
-        readInputText(input).trim() !== "" &&
-        !inputTextMatches(input, text)
       const detail = errorMessage(error)
       const code =
-        detail === "live editor contains a different draft" ||
-        detail === "live editor contains different text"
-          ? "error.existing_draft"
-          : hasUnverifiedInput
-            ? "error.input_readback_mismatch"
-            : "error.input_injection_failed"
+        readInputText(input).trim() && !inputTextMatches(input, text)
+          ? "error.input_readback_mismatch"
+          : "error.input_injection_failed"
       finishWithError(
         encodeError(code, { provider, detail }),
         requestId,
@@ -661,9 +636,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         path: "enter-key",
         detail,
         errorKey:
-          (preserveExistingDraft || sendConfirmation !== "heuristic") &&
           detail === "live editor contains different text"
-            ? "error.existing_draft"
+            ? "error.input_readback_mismatch"
             : sendConfirmation === "single-activation" &&
                 detail ===
                   "verified editor no longer contains the requested prompt"
@@ -1213,13 +1187,9 @@ export function createContentScript(config: ContentScriptConfig): void {
       (requestId !== undefined || workflowId !== undefined)
         ? { requestId, workflowId, dispatched: sendDispatched, reason }
         : undefined
-    const failureState: ProviderRequestState = reason.includes(
-      "error.existing_draft"
-    )
-      ? "existing_draft"
-      : sendDispatched
-        ? "uncertain_submission"
-        : "recoverable_failure"
+    const failureState: ProviderRequestState = sendDispatched
+      ? "uncertain_submission"
+      : "recoverable_failure"
     reportRequestState(
       failureState,
       sendDispatched ? "uncertain" : "not_submitted",
@@ -1438,7 +1408,6 @@ export function createContentScript(config: ContentScriptConfig): void {
       sendResponse({
         ok: Boolean(input),
         busy: waitingForResponse || Boolean(stopButton),
-        hasDraft: Boolean(input && readInputText(input).trim()),
         hasConversation: Boolean(conversationError(location.pathname, true))
       })
       return false

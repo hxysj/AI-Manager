@@ -31,7 +31,6 @@ createContentScript({
     isVisibleGeminiElement(element) && isUsableGeminiComposerInput(element),
   readInputText: readStructuredComposerText,
   inputMatchesPrompt: geminiComposerMatches,
-  preserveExistingDraft: true,
   sendConfirmation: "single-activation",
   userMessageSelectors: GEMINI_USER_MESSAGE_SELECTORS,
   userMessageTracking: "semantic-count",
