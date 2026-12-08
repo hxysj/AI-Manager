@@ -121,7 +121,8 @@
     font-size: 13px;
   }
 
-  .dot {
+  .dot,
+  :deep(.connection-status .dot) {
     width: 7px;
     height: 7px;
     border-radius: 50%;
@@ -130,11 +131,13 @@
     margin-right: 5px;
   }
 
-  .dot.warn {
+  .dot.warn,
+  :deep(.connection-status .dot.warn) {
     background: var(--amber);
   }
 
-  .dot.off {
+  .dot.off,
+  :deep(.connection-status .dot.off) {
     background: var(--red);
   }
 
@@ -176,7 +179,9 @@
     background: var(--surface);
   }
 
-  .btn {
+  .btn,
+  :deep(.connection-status .btn),
+  :deep(.council-actions .btn) {
     border: 1px solid var(--line);
     background: var(--surface);
     color: var(--text-2);
@@ -190,79 +195,102 @@
     transition: 0.15s;
   }
 
-  .btn:hover {
+  .btn:hover,
+  :deep(.connection-status .btn:hover),
+  :deep(.council-actions .btn:hover) {
     border-color: var(--blue-border);
     background: var(--blue-soft);
     color: var(--blue);
   }
 
-  .btn:disabled {
+  .btn:disabled,
+  :deep(.connection-status .btn:disabled),
+  :deep(.council-actions .btn:disabled) {
     opacity: 0.5;
     cursor: not-allowed;
   }
 
-  .btn.primary {
+  .btn.primary,
+  :deep(.connection-status .btn.primary),
+  :deep(.council-actions .btn.primary) {
     background: var(--blue);
     border-color: var(--blue);
     color: #fff;
   }
 
-  .btn.primary:hover {
+  .btn.primary:hover,
+  :deep(.connection-status .btn.primary:hover),
+  :deep(.council-actions .btn.primary:hover) {
     background: var(--blue-hover);
     border-color: var(--blue-hover);
     color: #fff;
   }
 
-  .btn.ok {
+  .btn.ok,
+  :deep(.connection-status .btn.ok),
+  :deep(.council-actions .btn.ok) {
     background: var(--green);
     border-color: var(--green);
     color: #fff;
   }
 
-  .btn.ok:hover {
+  .btn.ok:hover,
+  :deep(.connection-status .btn.ok:hover),
+  :deep(.council-actions .btn.ok:hover) {
     filter: brightness(0.94);
     color: #fff;
   }
 
-  .btn.warn {
+  .btn.warn,
+  :deep(.connection-status .btn.warn),
+  :deep(.council-actions .btn.warn) {
     background: var(--amber-bg);
     border-color: rgba(184, 118, 25, 0.35);
     color: var(--amber);
   }
 
-  .btn.warn:hover {
+  .btn.warn:hover,
+  :deep(.connection-status .btn.warn:hover),
+  :deep(.council-actions .btn.warn:hover) {
     background: var(--amber);
     color: #fff;
   }
 
-  .btn.small {
+  .btn.small,
+  :deep(.connection-status .btn.small),
+  :deep(.council-actions .btn.small) {
     padding: 4px 9px;
     font-size: 13px;
     border-radius: 7px;
   }
 
-  .row {
+  .row,
+  :deep(.connection-status .row) {
     display: flex;
     align-items: center;
     gap: 8px;
   }
 
-  .spread {
+  .spread,
+  :deep(.connection-status .spread) {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
   }
 
-  .muted {
+  .muted,
+  :deep(.connection-status .muted) {
     color: var(--muted);
   }
 
-  .tiny {
+  .tiny,
+  :deep(.connection-status .tiny) {
     font-size: 12px;
   }
 
-  .pill {
+  .pill,
+  :deep(.connection-status .pill) {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -274,22 +302,26 @@
     white-space: nowrap;
   }
 
-  .pill.ok {
+  .pill.ok,
+  :deep(.connection-status .pill.ok) {
     background: var(--green-bg);
     color: var(--green);
   }
 
-  .pill.warn {
+  .pill.warn,
+  :deep(.connection-status .pill.warn) {
     background: var(--amber-bg);
     color: var(--amber);
   }
 
-  .pill.blue {
+  .pill.blue,
+  :deep(.connection-status .pill.blue) {
     background: var(--blue-soft);
     color: var(--blue);
   }
 
-  .connection-state {
+  .connection-state,
+  :deep(.connection-status .connection-state) {
     color: var(--connection-tone, var(--text-2));
 
     &[data-connection-state="ready"] {
@@ -307,12 +339,14 @@
       --connection-bg: var(--red-bg);
     }
 
-    &.pill {
+    &.pill,
+  :deep(.connection-status   &.pill) {
       background: var(--connection-bg, var(--surface-3));
     }
   }
 
-  .panel {
+  .panel,
+  :deep(.connection-status .panel) {
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: var(--radius);
@@ -844,7 +878,8 @@
     background: var(--surface);
   }
 
-  .model-avatar {
+  .model-avatar,
+  :deep(.connection-status .model-avatar) {
     width: 28px;
     height: 28px;
     border-radius: 8px;
@@ -891,23 +926,27 @@
     flex-shrink: 0;
   }
 
-  .stats {
+  .stats,
+  :deep(.connection-status .stats) {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 10px;
     margin-bottom: 12px;
   }
 
-  .stat {
+  .stat,
+  :deep(.connection-status .stat) {
     padding: 12px 14px;
   }
 
-  .stat .value {
+  .stat .value,
+  :deep(.connection-status .stat .value) {
     font-size: 24px;
     margin-top: 2px;
   }
 
-  .bridge-strip {
+  .bridge-strip,
+  :deep(.connection-status .bridge-strip) {
     padding: 13px 16px;
     display: flex;
     align-items: center;
@@ -917,7 +956,8 @@
     flex-wrap: wrap;
   }
 
-  .bridge-symbol {
+  .bridge-symbol,
+  :deep(.connection-status .bridge-symbol) {
     width: 38px;
     height: 38px;
     border-radius: 10px;
@@ -928,24 +968,28 @@
     font-size: 22px;
   }
 
-  .site-grid {
+  .site-grid,
+  :deep(.connection-status .site-grid) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
 
-  .site-card {
+  .site-card,
+  :deep(.connection-status .site-card) {
     padding: 12px 14px;
   }
 
-  .site-state-grid {
+  .site-state-grid,
+  :deep(.connection-status .site-state-grid) {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
     margin: 10px 0 8px;
   }
 
-  .site-state {
+  .site-state,
+  :deep(.connection-status .site-state) {
     background: var(--surface-2);
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -954,35 +998,42 @@
     gap: 3px;
   }
 
-  .site-state span {
+  .site-state span,
+  :deep(.connection-status .site-state span) {
     font-size: 12px;
     color: var(--muted);
   }
 
-  .site-state b {
+  .site-state b,
+  :deep(.connection-status .site-state b) {
     font-size: 13px;
   }
 
-  .state-good {
+  .state-good,
+  :deep(.connection-status .state-good) {
     color: var(--green);
   }
 
-  .state-warn {
+  .state-warn,
+  :deep(.connection-status .state-warn) {
     color: var(--amber);
   }
 
-  .state-bad {
+  .state-bad,
+  :deep(.connection-status .state-bad) {
     color: var(--red);
   }
 
-  .site-actions {
+  .site-actions,
+  :deep(.connection-status .site-actions) {
     display: flex;
     gap: 6px;
     border-top: 1px solid var(--line);
     padding-top: 9px;
   }
 
-  .site-actions .btn {
+  .site-actions .btn,
+  :deep(.connection-status .site-actions .btn) {
     flex: 1;
     justify-content: center;
   }
@@ -1039,6 +1090,7 @@
       flex-wrap: wrap;
     }
     .btn,
+  :deep(.connection-status   .btn),
     .org-select {
       box-sizing: border-box;
       height: 26px;
@@ -1051,6 +1103,7 @@
   }
 
   .connection-tools select,
+  :deep(.connection-status .connection-tools select),
   .org-select {
     max-width: 180px;
     padding: 4px 8px;
@@ -1211,9 +1264,7 @@
     }
     .decree-fields,
     .composer-actions,
-    .followup-title,
-    .council-buttons,
-    .ruling-note {
+    .followup-title {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
@@ -1224,51 +1275,26 @@
       font-size: 13px;
       color: var(--text-2);
 
-      > .btn:only-child {
+      > .btn:only-child,
+  :deep(.connection-status     > .btn:only-child) {
         margin-left: auto;
       }
     }
-    .decree-fields label,
-    .ruling-note {
+    .decree-fields label {
       display: flex;
       align-items: center;
       gap: 5px;
       flex: 1;
     }
-    .decree-fields input,
-    .ruling-note input {
+    .decree-fields input {
       flex: 1;
-    }
-    .review-note {
-      color: var(--amber);
     }
   }
   .hall-composer .composer-card {
     display: contents;
   }
-  .council-actions {
-    max-height: 230px;
-    overflow: auto;
-    p {
-      margin: 0;
-    }
-    .execution-list {
-      display: grid;
-      gap: 5px;
-    }
-    .execution-list .execution-task {
-      padding: 4px 6px;
-      border: 1px solid var(--line);
-      border-radius: 5px;
-      summary {
-        cursor: pointer;
-      }
-      label {
-        display: grid;
-      }
-    }
-  }
-  .work-notice {
+  .work-notice,
+  :deep(.connection-status .work-notice) {
     margin: 0;
     padding: 7px 9px;
     background: var(--amber-bg);
@@ -1276,20 +1302,25 @@
     overflow-wrap: anywhere;
   }
 
-  .site-grid {
-    .site-card {
+  .site-grid,
+  :deep(.connection-status .site-grid) {
+    .site-card,
+  :deep(.connection-status   .site-card) {
       min-width: 0;
-      .site-domain {
+      .site-domain,
+  :deep(.connection-status     .site-domain) {
         display: block;
         overflow-wrap: anywhere;
       }
       .connection-choice,
-      .site-actions {
+      .site-actions,
+  :deep(.connection-status     .site-actions) {
         flex-wrap: wrap;
       }
     }
   }
-  .connection-actions {
+  .connection-actions,
+  :deep(.connection-status .connection-actions) {
     display: flex;
     justify-content: flex-end;
     margin-top: 12px;
@@ -1381,7 +1412,8 @@
   .zhishu-workspace {
     .answers.cols-2,
     .answers.cols-3,
-    .site-grid {
+    .site-grid,
+  :deep(.connection-status   .site-grid) {
       grid-template-columns: 1fr;
     }
   }

@@ -86,7 +86,7 @@
 
 <script setup>
 import CouncilCostume from "./CouncilCostume.vue"
-import illustrations from "./council-art.svg"
+import illustrations from "../council-art.svg"
 
 const props = defineProps({
   seats: { type: Array, required: true },

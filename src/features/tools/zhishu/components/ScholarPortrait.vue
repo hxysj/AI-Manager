@@ -13,7 +13,7 @@
 </template>
 
 <script setup>
-import portraits from "./scholar-art.svg"
+import portraits from "../scholar-art.svg"
 import kimiIcon from "@/assets/ai-icons/kimi.svg"
 
 defineProps({ provider: { type: String, required: true } })

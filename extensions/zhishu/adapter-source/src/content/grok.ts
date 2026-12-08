@@ -6,7 +6,9 @@ import {
   GROK_LOGGED_OUT_SELECTORS,
   GROK_REQUIRE_MATCHING_USER_MESSAGE_FOR_GENERATION_SIGNALS,
   GROK_REQUIRE_SAME_COMPOSER_FOR_CLEAR_CONFIRMATION,
+  GROK_RESPONSE_SELECTORS,
   GROK_STOP_SELECTORS,
+  GROK_TRANSCRIPT,
   isGrokComposerInput,
   isGrokGenerationActive,
   isGrokStopControl,
@@ -35,13 +37,24 @@ function queryAll(selectors: readonly string[]): Element[] {
   return Array.from(document.querySelectorAll(selectors.join(", ")))
 }
 
+function inConversation(element: Element): boolean {
+  // 新版主会话有独立滚动区，老布局继续使用原来的消息候选。
+  const transcripts = queryAll([GROK_TRANSCRIPT])
+  return (
+    !transcripts.length ||
+    transcripts.some(
+      (transcript) => isVisible(transcript) && transcript.contains(element)
+    )
+  )
+}
+
 function grokGenerationActive(): boolean {
   return isGrokGenerationActive(
     queryAll(GROK_STOP_SELECTORS).filter(isGrokStopControl),
     queryAll([
       '[data-testid="assistant-message"]',
       ".message-bubble.assistant"
-    ]),
+    ]).filter(inConversation),
     isVisible,
     (turn) => {
       const streamingCandidates = [
@@ -91,19 +104,13 @@ createContentScript({
   // Retry sends the exact same prompt again. Count matching turns so a React remount of the
   // failed turn cannot masquerade as confirmation for the new attempt.
   userMessageTracking: "semantic-count",
+  userMessageFilter: (element) => isVisible(element) && inConversation(element),
   userMessageText: readGrokUserMessageText,
   sendConfirmation: "matching-user-message",
   requireSameComposerForClearConfirmation:
     GROK_REQUIRE_SAME_COMPOSER_FOR_CLEAR_CONFIRMATION,
 
-  responseSelectors: [
-    // Grok marks assistant bubbles with data-testid (most stable)
-    '[data-testid="assistant-message"]',
-    '[data-testid="assistant-message"] .response-content-markdown',
-    // Fallbacks
-    ".response-content-markdown",
-    ".message-bubble.assistant"
-  ],
+  responseSelectors: GROK_RESPONSE_SELECTORS,
   // Grok sometimes reuses/remounts its newest assistant bubble. Compare the ordered turn
   // count and latest text instead of relying on Element identity from before the send. A
   // matching new user turn is required before Stop/Thinking/response signals can belong to
@@ -114,7 +121,10 @@ createContentScript({
   anchorSemanticResponsesAfterMatchingUserMessage:
     GROK_ANCHOR_RESPONSES_AFTER_MATCHING_USER_MESSAGE,
   responseContentRoot: grokResponseContentRoot,
-  responseFilter: isGrokAssistantResponseCandidate,
+  responseFilter: (element) =>
+    isVisible(element) &&
+    inConversation(element) &&
+    isGrokAssistantResponseCandidate(element),
 
   stopButtonSelectors: GROK_STOP_SELECTORS,
   stopButtonFilter: isGrokStopControl,
@@ -196,5 +206,7 @@ createContentScript({
   // Round 5 of roundtable carries 4 rounds × 4 speakers of history — generation can
   // have natural multi-second pauses. Long doneDelay prevents premature finalization.
   doneDelay: 8000,
+  requireStableResponse: true,
+  logSubmissionDiagnostics: true,
   chunkDebounce: 600
 })

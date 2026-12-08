@@ -10,7 +10,7 @@
 </template>
 
 <script setup>
-import illustrations from "./council-art.svg"
+import illustrations from "../council-art.svg"
 
 defineProps({ role: { type: String, required: true } })
 </script>

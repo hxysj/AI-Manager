@@ -763,193 +763,30 @@
               </article>
             </div>
           </section>
-          <div v-if="council" class="hall-composer council-actions">
-            <template v-if="council.protocol === councilVersion">
-              <p
-                v-if="councilReview"
-                :class="{ 'review-note': councilReview.verdict === 'revise' }"
-              >
-                {{
-                  councilReview.verdict === "pass" ? "门下审核通过" : "门下退回"
-                }}
-                · {{ councilReview.reason }}
-              </p>
-              <p v-if="council.stage === 'archived'">{{ archiveStatus }}</p>
-              <label
-                v-if="
-                  !working &&
-                  (council.stage === 'approval' ||
-                    councilReview?.verdict === 'revise')
-                "
-                class="ruling-note"
-              >
-                裁决或修改意见
-                <input v-model.trim="decisionNote" maxlength="2000" />
-              </label>
-              <div v-if="council.stage === 'execution'" class="execution-list">
-                <details
-                  v-for="task in council.ruling.tasks"
-                  :key="task.id"
-                  class="execution-task"
-                >
-                  <summary>
-                    {{ task.title }} ·
-                    {{ task.kind === "text" ? "文本交付物" : "外部执行" }} ·
-                    {{
-                      council.execution.results.some(
-                        (result) => result.id === task.id
-                      )
-                        ? "已登记"
-                        : "待执行"
-                    }}
-                  </summary>
-                  <p>范围 {{ task.scope }}</p>
-                  <p>验收 {{ task.acceptance }}</p>
-                  <template
-                    v-if="
-                      !council.execution.results.some(
-                        (result) => result.id === task.id
-                      )
-                    "
-                  >
-                    <label v-if="task.kind === 'external'"
-                      >实际交付物或执行日志
-                      <textarea
-                        v-model="executionNotes[task.id]"
-                        rows="2"
-                        maxlength="12000"
-                        :disabled="working"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      :disabled="
-                        working ||
-                        (task.kind === 'text'
-                          ? !connected
-                          : !executionNotes[task.id]?.trim())
-                      "
-                      @click="executeCouncilTask(task)"
-                    >
-                      {{
-                        task.kind === "text" ? "授权并执行此项" : "提交执行记录"
-                      }}
-                    </button>
-                    <button
-                      type="button"
-                      :disabled="working"
-                      @click="skipCouncilTask(task)"
-                    >
-                      不执行此项
-                    </button>
-                  </template>
-                </details>
-              </div>
-              <div class="composer-actions">
-                <span>{{
-                  council.paused ? "议事已暂停" : councilStages[council.stage]
-                }}</span>
-                <div class="council-buttons">
-                  <button v-if="working" type="button" @click="stopAll">
-                    停止等待
-                  </button>
-                  <template v-else-if="council.paused">
-                    <button
-                      type="button"
-                      @click="
-                        editPreset(council.pendingPresetId || council.presetId)
-                      "
-                    >
-                      编辑本次组合
-                    </button>
-                    <button
-                      v-if="pendingRoster"
-                      type="button"
-                      class="btn primary"
-                      @click="resumeCouncil(true)"
-                    >
-                      应用第 {{ pendingRoster.version }} 版并恢复
-                    </button>
-                    <button type="button" @click="resumeCouncil(false)">
-                      恢复议事
-                    </button>
-                  </template>
-                  <template v-else-if="council.stage === 'approval'">
-                    <button type="button" @click="returnDecision">
-                      退回修改
-                    </button>
-                    <button type="button" @click="rejectDecision">
-                      驳回并归档
-                    </button>
-                    <button
-                      v-if="councilReview?.verdict === 'pass'"
-                      class="btn primary"
-                      type="button"
-                      @click="approveDecision"
-                    >
-                      批准议决书
-                    </button>
-                  </template>
-                  <button
-                    v-else-if="
-                      council.stage === 'review' &&
-                      councilReview?.verdict === 'revise'
-                    "
-                    type="button"
-                    @click="returnDecision"
-                  >
-                    按封驳意见修订
-                  </button>
-                  <button
-                    v-else-if="council.stage === 'execution'"
-                    type="button"
-                    :disabled="!executionComplete"
-                    @click="beginArchive"
-                  >
-                    提交复核
-                  </button>
-                  <button
-                    v-else-if="council.stage !== 'archived'"
-                    class="btn primary"
-                    type="button"
-                    :disabled="!connected"
-                    @click="continueCouncil"
-                  >
-                    {{
-                      council.stage === "review" &&
-                      !council.artifacts.reviewChecks
-                        ? "开始风险和合规复核"
-                        : `执行${councilStages[council.stage]}`
-                    }}
-                  </button>
-                  <button
-                    v-if="
-                      !working &&
-                      council.stage === 'execution' &&
-                      !executionComplete
-                    "
-                    type="button"
-                    @click="skipRemainingCouncilTasks"
-                  >
-                    跳过待执行项
-                  </button>
-                  <button
-                    v-if="
-                      !working &&
-                      !council.paused &&
-                      activeStep > 0 &&
-                      activeStep < 9
-                    "
-                    type="button"
-                    @click="pauseCouncil"
-                  >
-                    暂停调整
-                  </button>
-                </div>
-              </div>
-            </template>
-            <p v-else>旧版议事记录 · {{ councilStages[council.stage] }}</p>
-          </div>
+          <CouncilActionPanel
+            v-if="council"
+            v-model:decision-note="decisionNote"
+            v-model:execution-notes="executionNotes"
+            :council="council"
+            :council-review="councilReview"
+            :active-step="activeStep"
+            :pending-roster="pendingRoster"
+            :execution-complete="executionComplete"
+            :working="working"
+            :connected="connected"
+            @execute-task="executeCouncilTask"
+            @skip-task="skipCouncilTask"
+            @stop="stopAll"
+            @edit-preset="editPreset"
+            @resume="resumeCouncil"
+            @return-decision="returnDecision"
+            @reject-decision="rejectDecision"
+            @approve-decision="approveDecision"
+            @begin-archive="beginArchive"
+            @continue="continueCouncil"
+            @skip-remaining="skipRemainingCouncilTasks"
+            @pause="pauseCouncil"
+          />
           <form
             v-else
             :class="
@@ -1060,149 +897,35 @@
           </form>
         </div>
       </div>
-      <section
+      <ConnectionStatusPanel
         v-else-if="page === 'connections'"
-        class="content connection-status"
-        aria-label="网页 AI 连接状态"
-      >
-        <div class="stats">
-          <div class="panel stat">
-            <div class="tiny muted">接入网站</div>
-            <div class="value">{{ models.length }}</div>
-          </div>
-          <div class="panel stat">
-            <div class="tiny muted">登录可用</div>
-            <div class="value state-good">{{ onlineModelCount }}</div>
-          </div>
-          <div class="panel stat">
-            <div class="tiny muted">需要处理</div>
-            <div class="value state-warn">
-              {{ models.length - onlineModelCount }}
-            </div>
-          </div>
-        </div>
-        <div class="panel bridge-strip">
-          <div class="row">
-            <div class="bridge-symbol" aria-hidden="true">◉</div>
-            <span>统一 Chrome 浏览器通道</span>
-          </div>
-          <div class="row connection-tools">
-            <select
-              id="zhishu-profile"
-              v-model="profile"
-              aria-label="Chrome 配置"
-              :disabled="linking || opening"
-            >
-              <option value="" disabled>选择浏览器配置</option>
-              <option v-for="item in profiles" :key="item.id" :value="item.id">
-                {{ item.name || item.id }}
-              </option>
-            </select>
-            <span v-if="connected" class="pill ok"
-              ><i class="dot" />桥接已连接</span
-            >
-            <button
-              v-else
-              class="btn small"
-              type="button"
-              :disabled="!profile || linking"
-              @click="connectProfile"
-            >
-              {{
-                linking
-                  ? "正在连接…"
-                  : activeProfile?.installed
-                    ? "配对智枢扩展"
-                    : "安装智枢扩展"
-              }}
-            </button>
-          </div>
-        </div>
-        <p v-if="notice" class="work-notice" role="status">{{ notice }}</p>
-        <div class="site-grid">
-          <article
-            v-for="model in models"
-            :key="model.id"
-            class="panel site-card"
-          >
-            <div class="spread">
-              <label class="row connection-choice">
-                <span class="model-avatar" aria-hidden="true">{{
-                  model.name[0]
-                }}</span>
-                <span
-                  >{{ model.name
-                  }}<small class="site-domain muted">{{
-                    model.site
-                  }}</small></span
-                >
-                <input
-                  v-model="connectionProviders"
-                  type="checkbox"
-                  :value="model.id"
-                  :disabled="opening"
-                  :aria-label="`选择 ${model.name}`"
-                />
-              </label>
-              <span
-                class="pill connection-state"
-                :data-connection-state="modelStatus(model.id)"
-                >{{ statusLabel(modelStatus(model.id)) }}</span
-              >
-            </div>
-            <div class="site-state-grid">
-              <div class="site-state">
-                <span>浏览器通道</span>
-                <div :class="connected ? 'state-good' : 'state-bad'">
-                  {{ connected ? "Chrome 已连接" : "扩展未连接" }}
-                </div>
-              </div>
-              <div class="site-state">
-                <span>网站账号</span>
-                <div
-                  class="connection-state"
-                  :data-connection-state="modelStatus(model.id)"
-                >
-                  {{ statusLabel(modelStatus(model.id)) }}
-                </div>
-              </div>
-            </div>
-            <div class="site-actions">
-              <button
-                type="button"
-                class="btn small"
-                :disabled="!connected || opening"
-                @click="openModelPage(model.id)"
-              >
-                打开网站
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                :disabled="!connected || refreshing || opening"
-                @click="refresh(model.id)"
-              >
-                检测状态
-              </button>
-            </div>
-          </article>
-        </div>
-        <footer class="connection-actions">
-          <button
-            type="button"
-            class="btn primary"
-            :disabled="!connected || opening || !connectionProviders.length"
-            @click="openConnectionPages(connectionProviders)"
-          >
-            <ExternalLink :size="14" aria-hidden="true" />打开所选网页
-          </button>
-        </footer>
-      </section>
+        v-model:profile="profile"
+        v-model:providers="connectionProviders"
+        :profiles="profiles"
+        :model-states="modelStates"
+        :online-model-count="onlineModelCount"
+        :notice="notice"
+        :connected="connected"
+        :linking="linking"
+        :opening="opening"
+        :refreshing="refreshing"
+        @connect="connectProfile"
+        @open-model="openModelPage"
+        @check-model="refresh"
+        @open-selected="openConnectionPages"
+      />
       <section
         v-else-if="page === 'archive'"
         class="content"
         aria-label="史馆记录"
       >
+        <p
+          v-if="archiveFilter === 'consultation' && historyError"
+          class="work-notice"
+          role="alert"
+        >
+          {{ historyError }}
+        </p>
         <ConsultationHistory
           v-if="archiveFilter === 'consultation'"
           :records="consultationRecords"
@@ -1280,269 +1003,26 @@
         </ul>
       </section>
     </main>
-    <ElDialog
+    <ConsultationHistoryDialog
       v-model="historyOpen"
-      title="策问历史"
-      class="zhishu-history-dialog"
-      width="min(560px, calc(100vw - 24px))"
-      append-to-body
-      align-center
-      destroy-on-close
-    >
-      <p v-if="historyError" class="history-error" role="alert">
-        {{ historyError }}
-      </p>
-      <ConsultationHistory
-        :records="consultationRecords"
-        :active-id="activeId"
-        @select="openConsultation"
-        @delete="deleteConsultation"
-      />
-    </ElDialog>
-    <ElDialog
-      :model-value="Boolean(detailTurn)"
-      title="本轮策问详情"
-      class="zhishu-answer-dialog"
-      width="min(1200px, calc(100vw - 32px))"
-      append-to-body
-      align-center
-      destroy-on-close
-      @close="detailTurn = null"
-    >
-      <div v-if="detailTurn" class="round-details">
-        <p class="round-details-question">{{ detailTurn.question }}</p>
-        <div
-          class="round-details-grid"
-          :style="{ '--reply-count': detailTurn.answers.length }"
-        >
-          <section
-            v-for="answer in detailTurn.answers"
-            :key="answer.id"
-            class="round-details-card"
-          >
-            <header>
-              <ScholarPortrait :provider="answer.provider" />
-              <span>{{ modelName(answer.provider) }}</span>
-              <small>{{ scholarName(answer.provider) }}</small>
-            </header>
-            <div
-              class="round-details-content"
-              role="region"
-              tabindex="0"
-              :aria-label="`${modelName(answer.provider)} 的完整回答`"
-            >
-              <MarkdownContent
-                v-if="answer.text"
-                :text="answer.document || answer.text"
-                disable-external-content
-              />
-              <p v-if="answer.error" class="round-details-error">
-                {{ answer.error.replace(/^系统调用失败[：:]\s*/, "") }}
-              </p>
-              <p v-else-if="!answer.text">{{ answerLabel(answer.status) }}</p>
-            </div>
-          </section>
-        </div>
-      </div>
-    </ElDialog>
-    <ElDialog
-      :model-value="Boolean(presetDraft)"
-      :title="presetDraft?.id ? '编辑组合' : '新建组合'"
-      class="zhishu-organization-dialog"
-      width="min(620px, calc(100vw - 24px))"
-      append-to-body
-      align-center
-      @close="presetDraft = null"
-    >
-      <form
-        v-if="presetDraft"
-        id="zhishu-organization-form"
-        class="preset-form"
-        :inert="savingPreset"
-        @submit.prevent="savePreset"
-      >
-        <label class="org-name-row">
-          <span>组合名称</span>
-          <input
-            v-model.trim="presetDraft.name"
-            placeholder="输入组合名称"
-            required
-            maxlength="64"
-          />
-        </label>
-        <template v-if="mode === 'council'">
-          <div class="roster-header">
-            <label>
-              人数
-              <select
-                aria-label="官员人数"
-                :value="presetDraft.members.length"
-                @change="setOfficerCount(Number($event.target.value))"
-              >
-                <option
-                  v-for="count in [3, 4, 5, 6, 7, 8, 9]"
-                  :key="count"
-                  :value="count"
-                >
-                  {{ count }} 人
-                </option>
-              </select>
-            </label>
-            <span
-              >职能覆盖
-              <span class="coverage">{{ draftDuties.length }}/9</span></span
-            >
-            <button
-              type="button"
-              :disabled="presetDraft.members.length >= 9"
-              @click="addOfficer"
-            >
-              添加官员
-            </button>
-          </div>
-          <div class="roster-rows">
-            <div
-              v-for="member in presetDraft.members"
-              :key="member.role"
-              class="roster-row"
-            >
-              <span class="roster-avatar"
-                ><CouncilCostume :role="member.role"
-              /></span>
-              <span class="roster-role">{{ memberName(member.role) }}</span>
-              <select
-                :value="isModelReady(member.provider) ? member.provider : ''"
-                :aria-label="`${memberName(member.role)}的模型`"
-                @change="member.provider = $event.target.value"
-              >
-                <option value="" disabled>
-                  {{
-                    member.provider
-                      ? `${modelName(member.provider)}暂不可用`
-                      : "选择就绪模型"
-                  }}
-                </option>
-                <option
-                  v-for="model in readyModels"
-                  :key="model.id"
-                  :value="model.id"
-                >
-                  {{ model.name }}
-                </option>
-              </select>
-              <button
-                type="button"
-                :aria-label="`移除 ${memberName(member.role)}`"
-                :disabled="
-                  presetDraft.members.length <= 3 ||
-                  councilRoles.some(
-                    (role) => role.id === member.role && role.required
-                  )
-                "
-                @click="
-                  presetDraft.members.splice(
-                    presetDraft.members.indexOf(member),
-                    1
-                  )
-                "
-              >
-                移除
-              </button>
-              <div class="roster-duties">
-                <span
-                  v-for="duty in draftDuties.filter(
-                    (item) => item.owner === member.role
-                  )"
-                  :key="duty.id"
-                  :class="{ primary: duty.id === member.role }"
-                >
-                  {{ duty.id === member.role ? "本职" : "兼任" }} ·
-                  {{ duty.name }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </template>
-        <div v-else class="model-picker">
-          <label v-for="model in readyModels" :key="model.id">
-            <input
-              v-model="presetDraft.providers"
-              :value="model.id"
-              type="checkbox"
-            />{{ model.name }}
-          </label>
-          <button
-            v-for="provider in presetDraft.providers.filter(
-              (id) => !isModelReady(id)
-            )"
-            :key="provider"
-            type="button"
-            @click="
-              presetDraft.providers = presetDraft.providers.filter(
-                (id) => id !== provider
-              )
-            "
-          >
-            移除 {{ modelName(provider) }}
-          </button>
-        </div>
-        <p v-if="!readyModels.length" class="model-hint">
-          请在通政司打开网页并完成登录，再来绑定模型。
-        </p>
-        <p v-if="presetError" role="alert">{{ presetError }}</p>
-      </form>
-      <template v-if="presetDraft" #footer>
-        <div class="preset-footer">
-          <div class="preset-foot-note">
-            {{
-              mode === "council"
-                ? "缺席的六部职能由三省兼任"
-                : "选择要加入组合的模型"
-            }}
-          </div>
-          <div class="preset-foot-actions">
-            <button
-              v-if="presetDraft.id"
-              class="delete-preset"
-              type="button"
-              :disabled="savingPreset"
-              @click="deletePreset"
-            >
-              删除组合
-            </button>
-            <button
-              v-if="presetDraft.id && !council"
-              type="button"
-              :disabled="savingPreset"
-              @click="
-                presetDraft = {
-                  ...presetDraft,
-                  id: '',
-                  name: `${presetDraft.name} 副本`
-                }
-              "
-            >
-              复制
-            </button>
-            <button
-              type="button"
-              :disabled="savingPreset"
-              @click="presetDraft = null"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
-              form="zhishu-organization-form"
-              class="save"
-              :disabled="savingPreset"
-            >
-              {{ savingPreset ? "正在核对…" : "保存组合" }}
-            </button>
-          </div>
-        </div>
-      </template>
-    </ElDialog>
+      :records="consultationRecords"
+      :active-id="activeId"
+      :error="historyError"
+      :disabled="working || opening || linking"
+      @select="openConsultation"
+      @delete="deleteConsultation"
+    />
+    <RoundDetailsDialog v-model="detailTurn" />
+    <PresetEditorDialog
+      v-model="presetDraft"
+      :mode="mode"
+      :ready-models="readyModels"
+      :error="presetError"
+      :saving="savingPreset"
+      :allow-copy="!council"
+      @save="savePreset"
+      @delete="deletePreset"
+    />
   </section>
 </template>
 
@@ -1560,8 +1040,6 @@ import {
   Scale,
   Send
 } from "lucide-vue-next"
-import { ElDialog } from "element-plus"
-import "element-plus/es/components/dialog/style/css"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 import { subscribeReady } from "@/api/request"
 import {
@@ -1578,31 +1056,24 @@ import {
   validCouncilRoster
 } from "./council"
 import { loadCouncilRecords, saveCouncilRecord } from "./council-records"
-import CouncilCostume from "./CouncilCostume.vue"
-import CouncilHall from "./CouncilHall.vue"
-import ScholarPortrait from "./ScholarPortrait.vue"
-import AcademyAnswerPreview from "./AcademyAnswerPreview.vue"
-import ConsultationHistory from "./ConsultationHistory.vue"
+import CouncilCostume from "./components/CouncilCostume.vue"
+import CouncilHall from "./components/CouncilHall.vue"
+import CouncilActionPanel from "./components/CouncilActionPanel.vue"
+import ConnectionStatusPanel from "./components/ConnectionStatusPanel.vue"
+import ScholarPortrait from "./components/ScholarPortrait.vue"
+import AcademyAnswerPreview from "./components/AcademyAnswerPreview.vue"
+import ConsultationHistory from "./components/ConsultationHistory.vue"
+import ConsultationHistoryDialog from "./components/ConsultationHistoryDialog.vue"
+import RoundDetailsDialog from "./components/RoundDetailsDialog.vue"
+import PresetEditorDialog from "./components/PresetEditorDialog.vue"
+import {
+  answerLabel,
+  modelName,
+  models,
+  scholarName,
+  statusLabel
+} from "./models"
 
-const models = [
-  { id: "chatgpt", name: "ChatGPT", site: "chatgpt.com", scholar: "翰林学士" },
-  { id: "claude", name: "Claude", site: "claude.ai", scholar: "经史学士" },
-  {
-    id: "gemini",
-    name: "Gemini",
-    site: "gemini.google.com",
-    scholar: "博物学士"
-  },
-  { id: "grok", name: "Grok", site: "grok.com", scholar: "典籍学士" },
-  {
-    id: "deepseek",
-    name: "DeepSeek",
-    site: "chat.deepseek.com",
-    scholar: "算学博士"
-  },
-  { id: "doubao", name: "豆包", site: "www.doubao.com", scholar: "词章学士" },
-  { id: "kimi", name: "Kimi", site: "www.kimi.com", scholar: "校书学士" }
-]
 const promptExamples = [
   {
     label: "架构选型比勘",
@@ -1811,9 +1282,6 @@ const adoptedAnswers = computed(() =>
 const composingProviders = computed(() =>
   followup.value ? [followup.value.provider] : selected.value
 )
-const draftDuties = computed(() =>
-  assignDuties(presetDraft.value?.members || [])
-)
 const councilReview = computed(() => council.value?.artifacts?.review?.critic)
 const activeStep = computed(() =>
   council.value?.stage === "archived"
@@ -1838,14 +1306,6 @@ const executionComplete = computed(() => {
   return session?.ruling?.tasks.every((task) =>
     session.execution.results.some((result) => result.id === task.id)
   )
-})
-const archiveStatus = computed(() => {
-  const session = council.value
-  if (session?.ruling?.verdict === "rejected") return "议题已驳回并归档。"
-  const review = Object.values(session?.artifacts?.archive || {})
-  if (review.some((item) => item.verdict === "incomplete"))
-    return "已归档。复核报告列出了待补验收项。"
-  return "已完成复核归档。"
 })
 const selectedMembers = computed(() =>
   scopeMembers.value.filter((member) => selected.value.includes(member.id))
@@ -1880,27 +1340,6 @@ function browser(action, params) {
     channel: `zhishu:${action}`,
     payload: params
   })
-}
-
-function modelName(id) {
-  return models.find((model) => model.id === id)?.name || id
-}
-
-function scholarName(provider) {
-  return models.find((model) => model.id === provider)?.scholar || "学士"
-}
-
-function statusLabel(status) {
-  return (
-    {
-      ready: "就绪",
-      disconnected: "扩展未连接",
-      closed: "网页未打开",
-      checking: "检查中",
-      "login-required": "请在网页登录",
-      unavailable: "网页不可用"
-    }[status] || "待探测"
-  )
 }
 
 function modelStatus(provider) {
@@ -1969,7 +1408,7 @@ function openConsultation(item) {
 function draftQuestion(text) {
   followup.value = null
   question.value = text
-  if (!historyOpen.value) composer.value?.focus()
+  composer.value?.focus()
 }
 
 function toggleAdoption(answer) {
@@ -2021,14 +1460,6 @@ function openConnectionPreset() {
       ? preset.members.map((member) => member.provider)
       : preset.providers
   return openConnectionPages(providers)
-}
-
-function answerLabel(status) {
-  return (
-    { running: "生成中", done: "已完成", error: "失败", interrupted: "已中断" }[
-      status
-    ] || ""
-  )
 }
 
 async function refresh(provider) {
@@ -2184,7 +1615,7 @@ function newSession() {
   transcriptFilter.value = "all"
   comparisonId.value = ""
   notice.value = ""
-  composer.value?.focus()
+  if (!historyOpen.value) composer.value?.focus()
 }
 
 function selectSession(item) {
@@ -2274,9 +1705,8 @@ function deleteConsultation(id) {
     records.value = retained
     historyError.value = ""
     if (activeId.value === id) newSession()
-  } catch (error) {
-    if (historyOpen.value) historyError.value = "无法删除本地策问记录。"
-    else notice.value = "无法删除本地策问记录。"
+  } catch {
+    historyError.value = "无法删除本地策问记录。"
   }
 }
 
@@ -2311,34 +1741,6 @@ function editPreset(id) {
     providers: existing?.providers?.slice() || []
   }
   void refresh()
-}
-
-function addOfficer() {
-  const members = presetDraft.value.members
-  const next = councilRoles.find(
-    (role) => !members.some((member) => member.role === role.id)
-  )
-  if (members.length < councilRoles.length && next) {
-    members.push({ role: next.id, provider: "" })
-  }
-}
-
-function setOfficerCount(count) {
-  const members = presetDraft.value.members
-  while (members.length < count) {
-    const previous = members.length
-    addOfficer()
-    if (members.length === previous) break
-  }
-  while (members.length > count) {
-    // 缩编优先移除最后一个专项席位，已有核心官员设置始终保留。
-    const index = members.findLastIndex(
-      (member) =>
-        !councilRoles.some((role) => role.id === member.role && role.required)
-    )
-    if (index === -1) break
-    members.splice(index, 1)
-  }
 }
 
 function persistPresets(next) {
@@ -2988,273 +2390,3 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less" src="./workspace.less"></style>
 <style scoped lang="less" src="./academy.less"></style>
-
-<style lang="less">
-.zhishu-history-dialog.el-dialog {
-  .el-dialog__body {
-    max-height: 64dvh;
-    overflow: auto;
-
-    .history-error {
-      margin: 0 0 8px;
-      color: var(--color-danger);
-    }
-  }
-}
-
-.zhishu-answer-dialog.el-dialog {
-  max-height: calc(100dvh - 32px);
-
-  .el-dialog__body {
-    min-width: 0;
-
-    .round-details {
-      .round-details-question {
-        max-height: 15dvh;
-        margin: 0 0 12px;
-        overflow: auto;
-        color: var(--color-text);
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-      }
-
-      .round-details-grid {
-        display: grid;
-        height: min(59dvh, 620px);
-        grid-template-columns: repeat(
-          var(--reply-count),
-          minmax(min(280px, 100%), 1fr)
-        );
-        gap: 10px;
-        overflow-x: auto;
-
-        .round-details-card {
-          display: flex;
-          min-width: 0;
-          min-height: 0;
-          flex-direction: column;
-          overflow: hidden;
-          border: 1px solid var(--color-line);
-          border-radius: 8px;
-
-          header {
-            display: flex;
-            flex: none;
-            align-items: center;
-            gap: 7px;
-            padding: 7px 10px;
-            border-bottom: 1px solid var(--color-line);
-            background: var(--color-panel-soft);
-            color: var(--color-text);
-
-            .scholar-portrait {
-              width: 30px;
-              height: 32px;
-              flex: none;
-              border: 1px solid var(--color-line);
-              border-radius: 8px;
-            }
-
-            small {
-              color: var(--color-text-muted);
-            }
-          }
-
-          .round-details-content {
-            min-height: 0;
-            flex: 1;
-            padding: 10px 12px;
-            overflow: auto;
-            overscroll-behavior: contain;
-            color: var(--color-text);
-
-            .round-details-error {
-              color: var(--color-danger);
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-.zhishu-organization-dialog.el-dialog {
-  --el-dialog-padding-primary: 0px;
-  --el-dialog-bg-color: #fff;
-  --el-dialog-title-font-size: 18px;
-  --el-dialog-border-radius: 14px;
-  --el-text-color-primary: #1e293b;
-  display: flex;
-  max-height: calc(100dvh - 24px);
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid #e5e9f0;
-  box-shadow: 0 12px 32px #0f172a1f;
-  color-scheme: light;
-
-  .el-dialog__header {
-    padding: 14px 42px 14px 20px;
-    border-bottom: 1px solid #e5e9f0;
-
-    .el-dialog__headerbtn {
-      width: 44px;
-      height: 48px;
-    }
-  }
-  .el-dialog__body {
-    min-height: 0;
-    padding: 15px 20px;
-    overflow: auto;
-    color: #475569;
-    font-size: 15px;
-
-    .preset-form {
-      display: grid;
-      gap: 14px;
-
-      .org-name-row,
-      .roster-header,
-      .roster-header label {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      .org-name-row input {
-        flex: 1;
-      }
-      .roster-header {
-        justify-content: space-between;
-        flex-wrap: wrap;
-
-        .coverage {
-          color: #1f9366;
-        }
-      }
-      .roster-rows {
-        display: grid;
-        gap: 12px;
-
-        .roster-row {
-          display: grid;
-          grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) auto;
-          align-items: center;
-          gap: 5px 8px;
-
-          .roster-avatar {
-            display: grid;
-            width: 34px;
-            height: 34px;
-            place-items: center;
-            overflow: hidden;
-            border: 1px solid #dbc49c;
-            border-radius: 8px;
-            background: radial-gradient(circle at 50% 35%, #fffdf8, #f1e4ce);
-
-            svg {
-              width: 100%;
-              height: 100%;
-            }
-          }
-          .roster-role {
-            color: #1e293b;
-          }
-          .roster-duties {
-            display: flex;
-            grid-column: 2 / -1;
-            flex-wrap: wrap;
-            gap: 3px 9px;
-            color: #64748b;
-            font-size: 13px;
-
-            .primary {
-              color: #3978d8;
-            }
-          }
-        }
-      }
-      .model-picker {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 6px;
-
-        label {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          padding: 5px 9px;
-          border: 1px solid #e5e9f0;
-          border-radius: 7px;
-        }
-      }
-      p {
-        margin: 0;
-        color: #b42318;
-
-        &.model-hint {
-          color: #64748b;
-        }
-      }
-    }
-  }
-  .el-dialog__footer {
-    padding: 10px 20px;
-    border-top: 1px solid #e5e9f0;
-    background: #fff;
-
-    .preset-footer,
-    .preset-foot-actions {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 7px;
-    }
-    .preset-footer {
-      justify-content: space-between;
-
-      .delete-preset {
-        color: #b42318;
-      }
-
-      .preset-foot-note {
-        color: #64748b;
-        font-size: 13px;
-      }
-    }
-  }
-  input:not([type="checkbox"]),
-  select,
-  .preset-form button,
-  .preset-footer button {
-    min-width: 0;
-    min-height: 30px;
-    padding: 4px 8px;
-    border: 1px solid #d4dce8;
-    border-radius: 7px;
-    background: #fff;
-    color: #1e293b;
-    font: inherit;
-  }
-  .preset-form button,
-  .preset-footer button {
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-      border-color: #cde0ff;
-      background: #eef4ff;
-    }
-    &:disabled {
-      opacity: 0.5;
-      cursor: default;
-    }
-    &.save {
-      border-color: #3978d8;
-      background: #3978d8;
-      color: #fff;
-
-      &:hover:not(:disabled) {
-        background: #2d67c2;
-      }
-    }
-  }
-}
-</style>

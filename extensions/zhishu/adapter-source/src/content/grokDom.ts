@@ -41,6 +41,19 @@ export const GROK_STOP_SELECTORS = [
 export const GROK_REQUIRE_SAME_COMPOSER_FOR_CLEAR_CONFIRMATION = true
 export const GROK_REQUIRE_MATCHING_USER_MESSAGE_FOR_GENERATION_SIGNALS = true
 export const GROK_ANCHOR_RESPONSES_AFTER_MATCHING_USER_MESSAGE = true
+export const GROK_TRANSCRIPT =
+  '[data-testid="chat-transcript-scroller"][role="log"]'
+const assistantMessage = '[data-testid="assistant-message"]'
+const responseMarkdown = '[data-response-markdown="true"]'
+const legacyMarkdown = ".response-content-markdown"
+const responseUi =
+  '.thinking-container, [data-testid="conversation-trace-slot"]'
+export const GROK_RESPONSE_SELECTORS = [
+  assistantMessage,
+  `${assistantMessage} ${responseMarkdown}`,
+  legacyMarkdown,
+  ".message-bubble.assistant"
+]
 
 export function isGrokComposerInput(element: ClosestCapableElement): boolean {
   if (
@@ -149,17 +162,39 @@ function normalizedComposerText(value: string): string {
   return (result + value.slice(end).replace(/\s+/g, " ")).trim()
 }
 
+function grokMarkdownRoot(response: Element): Element | undefined {
+  for (const selector of [responseMarkdown, legacyMarkdown]) {
+    const body = Array.from(response.querySelectorAll(selector)).find(
+      (element) => !element.closest(responseUi)
+    )
+    if (body) return body
+  }
+}
+
 export function grokResponseContentRoot(response: Element): Element {
-  if (response.matches?.(".response-content-markdown")) return response
-  return response.querySelector?.(".response-content-markdown") ?? response
+  if (response.matches(`${responseMarkdown}, ${legacyMarkdown}`))
+    return response
+  return grokMarkdownRoot(response) ?? response
 }
 
 export function isGrokAssistantResponseCandidate(response: Element): boolean {
   // Both user and assistant bubbles use response-content-markdown. A fallback
   // match inside the newly accepted user bubble is still the prompt, not a reply.
-  return !response.closest(
-    '[data-testid="user-message"], [data-message-author-role="user"], .message-bubble.user'
+  if (
+    response.closest(
+      `[data-testid="user-message"], [data-message-author-role="user"], .message-bubble.user, ${responseUi}`
+    )
   )
+    return false
+  // 新版助手轮次可能先挂载仅包含标题和思考状态的空壳。
+  if (response.closest(GROK_TRANSCRIPT)) {
+    if (response.matches(assistantMessage))
+      return Boolean(grokMarkdownRoot(response))
+    return Boolean(
+      response.closest(`${assistantMessage}, .message-bubble.assistant`)
+    )
+  }
+  return true
 }
 
 export function grokSessionReady(

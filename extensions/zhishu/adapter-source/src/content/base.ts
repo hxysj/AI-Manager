@@ -85,6 +85,7 @@ export interface ContentScriptConfig {
   immediateSendAfterInsertion?: boolean
   // Longer background-tab acknowledgement window; does not repeat a click.
   sendConfirmationTimeoutMs?: number
+  logSubmissionDiagnostics?: boolean
   // Release the delivery reply port after synchronous request reservation.
   // Slow background editor work reports its outcome through scoped events.
   acknowledgeOnRequestStart?: boolean
@@ -466,15 +467,30 @@ export function createContentScript(config: ContentScriptConfig): void {
         const confirmationTimeout =
           config.sendConfirmationTimeoutMs ??
           STRICT_SEND_CONFIRMATION_TIMEOUT_MS
+        const confirmationStartedAt = Date.now()
         scheduleForRequest(
           () => {
             if (sendStarted()) return
-            if (findSubmittedUserMessage) {
+            if (findSubmittedUserMessage || config.logSubmissionDiagnostics) {
+              const messages = queryUserMessages()
               console.debug("智枢网页提交确认超时", {
                 provider,
                 plannedMs: confirmationTimeout,
-                observedMs: Date.now() - responseWaitStartedAt,
-                userMessageCount: queryUserMessages().length
+                observedMs:
+                  Date.now() -
+                  (findSubmittedUserMessage
+                    ? responseWaitStartedAt
+                    : confirmationStartedAt),
+                userMessageCount: messages.length,
+                ...(config.logSubmissionDiagnostics
+                  ? {
+                      baselineMatchingCount: matchingUserMessageBaselineCount,
+                      matchingCount: matchingPromptCount(
+                        messages.map(userMessageText),
+                        text
+                      )
+                    }
+                  : {})
               })
             }
             finishWithError(
@@ -687,7 +703,17 @@ export function createContentScript(config: ContentScriptConfig): void {
     if (errorKey) return { ok: false, path: "button-click", errorKey }
     if (sendConfirmation !== "heuristic") {
       if (sendStarted()) return { ok: true, path: "button-click" }
-      if (queryInput() !== input || !inputTextMatches(input, text)) {
+      const editorRemounted = queryInput() !== input
+      if (editorRemounted || !inputTextMatches(input, text)) {
+        if (config.logSubmissionDiagnostics) {
+          // 记录失败阶段，不把草稿或消息正文写入诊断。
+          console.debug("智枢网页发送前复查失败", {
+            provider,
+            reason: editorRemounted
+              ? "editor_remounted"
+              : "editor_text_mismatch"
+          })
+        }
         return {
           ok: false,
           path: "button-click",
