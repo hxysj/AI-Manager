@@ -41,65 +41,102 @@
       </button>
     </aside>
 
-    <main class="main" :aria-label="activePage.label">
+    <main
+      class="main"
+      :class="{ academy: page === 'consultation' }"
+      :aria-label="activePage.label"
+    >
       <header v-if="page !== 'execution'" class="page-head">
         <div v-if="isWorkPage" class="row preset-toolbar">
-          <select
-            id="zhishu-preset"
-            class="org-select"
-            v-model="presetId"
-            :aria-label="mode === 'consultation' ? '咨询组合' : '官员组合'"
-            :disabled="working || opening || Boolean(council)"
-            @change="choosePreset"
+          <span
+            v-if="mode === 'consultation'"
+            class="academy-seal"
+            aria-hidden="true"
+            >贤</span
           >
-            <option :value="defaultPresetId">默认组</option>
-            <option
-              v-for="preset in currentPresets"
-              :key="preset.id"
-              :value="preset.id"
+          <div class="row preset-group">
+            <select
+              id="zhishu-preset"
+              class="org-select"
+              v-model="presetId"
+              :aria-label="mode === 'consultation' ? '咨询组合' : '官员组合'"
+              :disabled="working || opening || Boolean(council)"
+              @change="choosePreset"
             >
-              {{ preset.name }}
-            </option>
-          </select>
-          <button
-            class="btn small"
-            type="button"
-            :disabled="working || opening || Boolean(council)"
-            @click="editPreset()"
-          >
-            新建组合
-          </button>
-          <button
-            v-if="presetId !== defaultPresetId && activePreset && !council"
-            class="btn small"
-            type="button"
-            :disabled="working || opening"
-            @click="editPreset(presetId)"
-          >
-            编辑组合
-          </button>
-          <button
-            v-if="scopeMembers.length"
-            class="btn small"
-            type="button"
-            :disabled="!connected || working || opening"
-            @click="openModels(scopeMembers)"
-          >
-            打开组合网页
-          </button>
-          <span v-if="mode === 'council'" class="pill ok">
-            职能 {{ rosterDuties.length }}/9
-          </span>
+              <option :value="defaultPresetId">默认组</option>
+              <option
+                v-for="preset in currentPresets"
+                :key="preset.id"
+                :value="preset.id"
+              >
+                {{ preset.name }}
+              </option>
+            </select>
+            <button
+              class="btn small"
+              type="button"
+              :disabled="working || opening || Boolean(council)"
+              @click="editPreset()"
+            >
+              新建组合
+            </button>
+            <button
+              v-if="presetId !== defaultPresetId && activePreset && !council"
+              class="btn small"
+              type="button"
+              :disabled="working || opening"
+              @click="editPreset(presetId)"
+            >
+              编辑组合
+            </button>
+            <button
+              v-if="scopeMembers.length"
+              class="btn small"
+              type="button"
+              :disabled="!connected || working || opening"
+              @click="openModels(scopeMembers)"
+            >
+              打开组合网页
+            </button>
+            <span v-if="mode === 'council'" class="pill ok">
+              职能 {{ rosterDuties.length }}/9
+            </span>
+          </div>
         </div>
         <div v-if="isWorkPage" class="head-actions">
+          <template v-if="mode === 'consultation'">
+            <button
+              class="btn small"
+              type="button"
+              :aria-pressed="Boolean(comparedTurn)"
+              :disabled="!turns.length"
+              @click="comparisonId = comparedTurn ? '' : turns.at(-1).id"
+            >
+              <Scale :size="14" aria-hidden="true" />策论比勘
+            </button>
+            <button
+              class="btn small"
+              type="button"
+              :disabled="
+                working ||
+                opening ||
+                linking ||
+                (!question.trim() && !turns.length)
+              "
+              @click="presentConsultation"
+            >
+              转呈政事堂<ArrowUpRight :size="14" aria-hidden="true" />
+            </button>
+          </template>
           <button
             type="button"
             class="btn small"
+            :class="{ 'academy-primary': mode === 'consultation' }"
             :disabled="working || opening"
             @click="newSession"
           >
             <Plus :size="15" aria-hidden="true" />{{
-              mode === "council" ? "新议题" : "新咨询"
+              mode === "council" ? "新议题" : "新策问"
             }}
           </button>
         </div>
@@ -114,7 +151,7 @@
               <option value="" disabled>选择已保存的组合</option>
               <option v-for="item in presets" :key="item.id" :value="item.id">
                 {{ item.name }} ·
-                {{ item.mode === "council" ? "政事堂" : "情报阁" }}
+                {{ item.mode === "council" ? "政事堂" : "集贤院" }}
               </option>
             </select>
             <button
@@ -165,7 +202,7 @@
         :class="mode === 'council' ? 'council-content' : 'intel-shell'"
       >
         <section
-          v-if="mode === 'consultation' && scopeMembers.length"
+          v-if="mode === 'consultation'"
           class="intel-toolbar"
           aria-label="组合成员网页"
         >
@@ -186,7 +223,11 @@
                     working || opening || !isModelReady(member.provider)
                   "
                 />
+                <ScholarPortrait :provider="member.provider" />
                 <span class="model-name">{{ modelName(member.provider) }}</span>
+                <span class="scholar-alias">{{
+                  scholarName(member.provider)
+                }}</span>
                 <span
                   class="model-status"
                   :class="{ online: memberStatus(member) === 'ready' }"
@@ -206,16 +247,46 @@
               </button>
             </div>
           </div>
-          <div class="view-toggle" aria-label="切换并列列数">
-            <button
-              v-for="columns in [1, 2, 3]"
-              :key="columns"
-              type="button"
-              :aria-pressed="answerColumns === columns"
-              @click="answerColumns = columns"
+          <div class="row academy-view-controls">
+            <select
+              v-if="consultationRecords.length"
+              class="org-select"
+              aria-label="切换历史策问"
+              :value="activeId"
+              :disabled="working || opening"
+              @change="
+                selectSession(
+                  consultationRecords.find(
+                    (item) => item.id === $event.target.value
+                  )
+                )
+              "
             >
-              {{ columns }}列
-            </button>
+              <option
+                :value="activeId"
+                v-if="!consultationRecords.some((item) => item.id === activeId)"
+              >
+                当前策问
+              </option>
+              <option
+                v-for="item in consultationRecords"
+                :key="item.id"
+                :value="item.id"
+              >
+                {{ item.title }}
+              </option>
+            </select>
+            <div class="view-toggle" role="group" aria-label="切换并列列数">
+              <button
+                v-for="columns in [1, 2, 3]"
+                :key="columns"
+                type="button"
+                :aria-pressed="answerColumns === columns"
+                @click="answerColumns = columns"
+              >
+                {{ columns }}列
+              </button>
+            </div>
           </div>
         </section>
         <p v-if="notice" class="work-notice" role="status">{{ notice }}</p>
@@ -348,14 +419,32 @@
               :class="mode === 'council' ? 'rail-feed-body' : 'intel-scroll'"
               :aria-label="mode === 'council' ? '议事记录' : '咨询记录'"
             >
-              <div v-if="!visibleTurns.length" class="empty-work">
+              <div
+                v-if="!visibleTurns.length && mode === 'consultation'"
+                class="academy-empty"
+              >
+                <span class="academy-seal" aria-hidden="true">贤</span>
+                <p class="academy-empty-title">同题策问</p>
+                <p v-if="!selected.length">{{ emptyMessage }}</p>
+                <div class="row academy-prompts">
+                  <button
+                    v-for="example in promptExamples"
+                    :key="example.label"
+                    class="btn small"
+                    type="button"
+                    @click="draftQuestion(example.text)"
+                  >
+                    {{ example.label }}
+                  </button>
+                </div>
+              </div>
+              <div v-else-if="!visibleTurns.length" class="empty-work">
                 <span
                   v-if="mode === 'council'"
                   class="empty-scroll"
                   aria-hidden="true"
                   >📜</span
                 >
-                <PanelTop v-else :size="29" aria-hidden="true" />
                 <p>
                   {{
                     transcriptFilter === "officer" && turns.length
@@ -366,6 +455,53 @@
                   }}
                 </p>
               </div>
+              <section
+                v-if="mode === 'consultation' && comparedTurn"
+                class="academy-compare"
+              >
+                <header class="spread">
+                  <div class="row">
+                    <span class="academy-seal" aria-hidden="true">勘</span
+                    >策论比勘
+                  </div>
+                  <button
+                    class="btn small"
+                    type="button"
+                    @click="comparisonId = ''"
+                  >
+                    收起
+                  </button>
+                </header>
+                <p>{{ comparedTurn.question }}</p>
+                <div class="academy-matrix">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">模型</th>
+                        <th scope="col">回答节选</th>
+                        <th scope="col">采纳</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="answer in comparedTurn.answers"
+                        :key="answer.id"
+                      >
+                        <th scope="row">{{ modelName(answer.provider) }}</th>
+                        <td>
+                          {{
+                            answer.text
+                              ? answer.text.slice(0, 140) +
+                                (answer.text.length > 140 ? "…" : "")
+                              : answerLabel(answer.status)
+                          }}
+                        </td>
+                        <td>{{ answer.adopted ? "已采纳" : "未采纳" }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
               <div
                 v-if="
                   transcriptFilter === 'all' &&
@@ -425,11 +561,45 @@
                 </details>
               </div>
               <article
-                v-for="turn in visibleTurns"
+                v-for="(turn, index) in visibleTurns"
                 :key="turn.id"
                 class="question-round"
               >
-                <p class="turn-q">
+                <header v-if="mode === 'consultation'" class="academy-decree">
+                  <span class="academy-seal" aria-hidden="true">问</span>
+                  <div class="academy-question">
+                    <p>{{ turn.question }}</p>
+                    <small
+                      >第 {{ index + 1 }} 轮 ·
+                      {{ turn.answers.length }} 位学士</small
+                    >
+                  </div>
+                  <div class="row academy-decree-actions">
+                    <button
+                      class="btn small"
+                      type="button"
+                      @click="copyAnswer(turn.question)"
+                    >
+                      复制
+                    </button>
+                    <button
+                      class="btn small"
+                      type="button"
+                      :disabled="working"
+                      @click="draftQuestion(turn.question)"
+                    >
+                      再问
+                    </button>
+                    <button
+                      class="btn small"
+                      type="button"
+                      @click="comparisonId = turn.id"
+                    >
+                      比勘
+                    </button>
+                  </div>
+                </header>
+                <p v-else class="turn-q">
                   {{
                     turn.stage
                       ? `${councilStages[turn.stage]} · ${turn.question}`
@@ -451,6 +621,9 @@
                       mode === 'council' ? 'feed-card' : 'panel answer-card'
                     "
                     :aria-busy="answer.status === 'running'"
+                    :data-adopted="
+                      mode === 'consultation' && answer.adopted ? '' : undefined
+                    "
                   >
                     <span
                       v-if="answer.status === 'running'"
@@ -462,7 +635,14 @@
                         mode === 'council' ? 'feed-card-head' : 'answer-head'
                       "
                     >
-                      <span
+                      <div v-if="mode === 'consultation'" class="scholar-brand">
+                        <ScholarPortrait :provider="answer.provider" />
+                        <span>{{ modelName(answer.provider) }}</span>
+                        <span class="scholar-alias">{{
+                          scholarName(answer.provider)
+                        }}</span>
+                      </div>
+                      <span v-else
                         >{{
                           answer.role
                             ? `${memberName(answer.role, council ? council.protocol || 1 : councilVersion)} · `
@@ -477,8 +657,14 @@
                         {{ answerLabel(answer.status) }}
                       </span>
                     </header>
+                    <AcademyAnswerPreview
+                      v-if="mode === 'consultation' && answer.text"
+                      class="answer-text answer-body"
+                      :text="answer.document || answer.text"
+                      @open-details="detailTurn = turn"
+                    />
                     <MarkdownContent
-                      v-if="answer.text"
+                      v-else-if="answer.text"
                       class="answer-text"
                       :class="
                         mode === 'council' ? 'feed-card-body' : 'answer-body'
@@ -490,6 +676,13 @@
                       v-else-if="answer.status === 'running'"
                       class="answer-wait"
                     >
+                      <span
+                        v-if="mode === 'consultation'"
+                        class="academy-skeleton"
+                        aria-hidden="true"
+                      >
+                        <i /><i /><i />
+                      </span>
                       正在等待网页回答…
                     </p>
                     <p
@@ -537,7 +730,7 @@
                         "
                         @click="prepareFollowup(answer)"
                       >
-                        追问
+                        单独追问
                       </button>
                       <button
                         v-if="answer.status === 'running'"
@@ -545,8 +738,36 @@
                         type="button"
                         @click="stopAnswer(answer)"
                       >
-                        停止
+                        {{ mode === "consultation" ? "止笔" : "停止" }}
                       </button>
+                      <div
+                        v-if="
+                          mode === 'consultation' &&
+                          answer.status === 'done' &&
+                          answer.text
+                        "
+                        class="row academy-adoption"
+                      >
+                        <button
+                          v-if="answer.adopted"
+                          class="btn small"
+                          type="button"
+                          :aria-pressed="Boolean(answer.carryNext)"
+                          :disabled="working"
+                          @click="toggleCarry(answer)"
+                        >
+                          {{ answer.carryNext ? "已携至下问" : "携至下问" }}
+                        </button>
+                        <button
+                          class="btn small"
+                          type="button"
+                          :aria-pressed="Boolean(answer.adopted)"
+                          :disabled="working"
+                          @click="toggleAdoption(answer)"
+                        >
+                          {{ answer.adopted ? "朱批采纳" : "采纳" }}
+                        </button>
+                      </div>
                     </footer>
                   </section>
                 </div>
@@ -763,55 +984,89 @@
                   placeholder="范围、时间、资源等"
               /></label>
             </div>
-            <div v-if="followup" class="followup-title">
-              <span class="pill blue"
-                >追问 {{ modelName(followup.provider) }}</span
+            <div class="composer-card">
+              <div
+                v-if="mode === 'consultation' && adoptedAnswers.length"
+                class="academy-carry"
               >
-              <button class="btn small" type="button" @click="cancelFollowup">
-                取消追问
-              </button>
-            </div>
-            <textarea
-              ref="composer"
-              v-model="question"
-              rows="2"
-              :maxlength="mode === 'council' ? 6000 : 24000"
-              aria-label="咨询问题"
-              :placeholder="
-                mode === 'council'
-                  ? '输入待议事项'
-                  : followup
-                    ? `向 ${modelName(followup.provider)} 追问`
-                    : '输入一个问题'
-              "
-              @keydown.enter="sendOnEnter"
-            />
-            <div class="composer-actions">
-              <span v-if="mode === 'consultation' && !followup">
-                已勾选 {{ selected.length }} 人
-              </span>
-              <button
-                v-if="working"
-                class="btn primary"
-                type="button"
-                @click="stopAll"
-              >
-                停止等待
-              </button>
-              <button
-                v-else
-                class="btn primary"
-                type="submit"
-                :disabled="!canSend"
-              >
-                <Send :size="15" aria-hidden="true" />{{
-                  mode === "council"
-                    ? "下旨立题"
+                <span>下问携带</span>
+                <button
+                  v-for="answer in adoptedAnswers"
+                  :key="answer.id"
+                  class="btn small"
+                  type="button"
+                  :aria-pressed="Boolean(answer.carryNext)"
+                  :title="(answer.document || answer.text).slice(0, 160)"
+                  :disabled="working"
+                  @click="toggleCarry(answer)"
+                >
+                  {{ modelName(answer.provider) }}
+                </button>
+              </div>
+              <div v-if="followup" class="followup-title">
+                <span class="pill blue"
+                  >追问 {{ modelName(followup.provider) }}</span
+                >
+                <button class="btn small" type="button" @click="cancelFollowup">
+                  取消追问
+                </button>
+              </div>
+              <textarea
+                ref="composer"
+                v-model="question"
+                rows="2"
+                :maxlength="mode === 'council' ? 6000 : 24000"
+                aria-label="咨询问题"
+                :placeholder="
+                  mode === 'council'
+                    ? '输入待议事项'
                     : followup
-                      ? "发送追问"
-                      : "发送问题"
-                }}
-              </button>
+                      ? `向 ${modelName(followup.provider)} 追问`
+                      : '请输入策问议题'
+                "
+                @keydown.enter="sendOnEnter"
+              />
+              <div class="composer-actions">
+                <div
+                  v-if="mode === 'consultation'"
+                  class="row academy-composer-selection"
+                >
+                  <div class="row academy-mini-portraits" aria-hidden="true">
+                    <ScholarPortrait
+                      v-for="provider in composingProviders"
+                      :key="provider"
+                      :provider="provider"
+                    />
+                  </div>
+                  <span>{{
+                    followup
+                      ? `追问 ${modelName(followup.provider)}`
+                      : `已点卯 ${selected.length} 位学士`
+                  }}</span>
+                </div>
+                <button
+                  v-if="working"
+                  class="btn primary"
+                  type="button"
+                  @click="stopAll"
+                >
+                  停止等待
+                </button>
+                <button
+                  v-else
+                  class="btn primary"
+                  type="submit"
+                  :disabled="!canSend"
+                >
+                  <Send :size="15" aria-hidden="true" />{{
+                    mode === "council"
+                      ? "下旨立题"
+                      : followup
+                        ? "发送追问"
+                        : "发题策问"
+                  }}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -1028,6 +1283,52 @@
       </section>
     </main>
     <ElDialog
+      :model-value="Boolean(detailTurn)"
+      title="本轮策问详情"
+      class="zhishu-answer-dialog"
+      width="min(1200px, calc(100vw - 32px))"
+      append-to-body
+      align-center
+      destroy-on-close
+      @close="detailTurn = null"
+    >
+      <div v-if="detailTurn" class="round-details">
+        <p class="round-details-question">{{ detailTurn.question }}</p>
+        <div
+          class="round-details-grid"
+          :style="{ '--reply-count': detailTurn.answers.length }"
+        >
+          <section
+            v-for="answer in detailTurn.answers"
+            :key="answer.id"
+            class="round-details-card"
+          >
+            <header>
+              <ScholarPortrait :provider="answer.provider" />
+              <span>{{ modelName(answer.provider) }}</span>
+              <small>{{ scholarName(answer.provider) }}</small>
+            </header>
+            <div
+              class="round-details-content"
+              role="region"
+              tabindex="0"
+              :aria-label="`${modelName(answer.provider)} 的完整回答`"
+            >
+              <MarkdownContent
+                v-if="answer.text"
+                :text="answer.document || answer.text"
+                disable-external-content
+              />
+              <p v-if="answer.error" class="round-details-error">
+                {{ answer.error.replace(/^系统调用失败[：:]\s*/, "") }}
+              </p>
+              <p v-else-if="!answer.text">{{ answerLabel(answer.status) }}</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </ElDialog>
+    <ElDialog
       :model-value="Boolean(presetDraft)"
       :title="presetDraft?.id ? '编辑组合' : '新建组合'"
       class="zhishu-organization-dialog"
@@ -1232,12 +1533,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { invoke } from "@tauri-apps/api/core"
 import {
   Archive,
+  ArrowUpRight,
   ChevronRight,
   ClipboardList,
   ExternalLink,
-  PanelTop,
   Plus,
   RefreshCw,
+  Scale,
   Send
 } from "lucide-vue-next"
 import { ElDialog } from "element-plus"
@@ -1260,19 +1562,42 @@ import {
 import { loadCouncilRecords, saveCouncilRecord } from "./council-records"
 import CouncilCostume from "./CouncilCostume.vue"
 import CouncilHall from "./CouncilHall.vue"
+import ScholarPortrait from "./ScholarPortrait.vue"
+import AcademyAnswerPreview from "./AcademyAnswerPreview.vue"
 
 const models = [
-  { id: "chatgpt", name: "ChatGPT", mark: "G", site: "chatgpt.com" },
-  { id: "claude", name: "Claude", mark: "C", site: "claude.ai" },
-  { id: "gemini", name: "Gemini", mark: "✦", site: "gemini.google.com" },
-  { id: "grok", name: "Grok", mark: "G", site: "grok.com" },
-  { id: "deepseek", name: "DeepSeek", mark: "D", site: "chat.deepseek.com" },
-  { id: "doubao", name: "豆包", mark: "豆", site: "www.doubao.com" }
+  { id: "chatgpt", name: "ChatGPT", site: "chatgpt.com", scholar: "翰林学士" },
+  { id: "claude", name: "Claude", site: "claude.ai", scholar: "经史学士" },
+  {
+    id: "gemini",
+    name: "Gemini",
+    site: "gemini.google.com",
+    scholar: "博物学士"
+  },
+  { id: "grok", name: "Grok", site: "grok.com", scholar: "典籍学士" },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    site: "chat.deepseek.com",
+    scholar: "算学博士"
+  },
+  { id: "doubao", name: "豆包", site: "www.doubao.com", scholar: "词章学士" }
+]
+const promptExamples = [
+  {
+    label: "架构选型比勘",
+    text: "对比三种主流前端状态管理方案在桌面端应用中的取舍"
+  },
+  { label: "风控要点策问", text: "梳理浏览器扩展接入第三方 AI 网页时的风险点" },
+  {
+    label: "迭代排期拟策",
+    text: "给出一份两周内可交付的多模型协作 MVP 迭代计划"
+  }
 ]
 const pages = [
   {
     id: "consultation",
-    label: "情报阁",
+    label: "集贤院",
     group: "工作模式",
     icon: "▤"
   },
@@ -1320,6 +1645,8 @@ const activeId = ref(crypto.randomUUID())
 const mode = ref("consultation")
 const page = ref("consultation")
 const answerColumns = ref(3)
+const comparisonId = ref("")
+const detailTurn = ref(null)
 const archiveFilter = ref("council")
 const transcriptFilter = ref("all")
 const selectedOfficerId = ref("")
@@ -1448,6 +1775,20 @@ const visibleTurns = computed(() => {
     return answers.length ? [{ ...turn, answers }] : []
   })
 })
+const consultationRecords = computed(() =>
+  records.value.filter((item) => !item.council)
+)
+const comparedTurn = computed(() =>
+  turns.value.find((turn) => turn.id === comparisonId.value)
+)
+const adoptedAnswers = computed(() =>
+  turns.value.flatMap((turn) =>
+    turn.answers.filter((answer) => answer.adopted && answer.text)
+  )
+)
+const composingProviders = computed(() =>
+  followup.value ? [followup.value.provider] : selected.value
+)
 const draftDuties = computed(() =>
   assignDuties(presetDraft.value?.members || [])
 )
@@ -1521,6 +1862,10 @@ function modelName(id) {
   return models.find((model) => model.id === id)?.name || id
 }
 
+function scholarName(provider) {
+  return models.find((model) => model.id === provider)?.scholar || "学士"
+}
+
 function statusLabel(status) {
   return (
     {
@@ -1587,6 +1932,36 @@ function openWorkRecord(item) {
   selectSession(item)
 }
 
+function draftQuestion(text) {
+  followup.value = null
+  question.value = text
+  composer.value?.focus()
+}
+
+function toggleAdoption(answer) {
+  answer.adopted = !answer.adopted
+  answer.carryNext = answer.adopted
+  saveHistory()
+}
+
+function toggleCarry(answer) {
+  answer.carryNext = !answer.carryNext
+  saveHistory()
+}
+
+function presentConsultation() {
+  const issue = question.value.trim() || turns.value.at(-1)?.question
+  if (!issue) return
+  const references = adoptedAnswers.value
+    .map(
+      (answer) => `${modelName(answer.provider)}：${answer.text.slice(0, 300)}`
+    )
+    .join("\n")
+  openWorkspacePage("council")
+  question.value = issue.slice(0, 6000)
+  decreeGoal.value = references.slice(0, 1200)
+}
+
 function executionTaskStatus(item, task) {
   const result = item.council.execution.results.find(
     (record) => record.id === task.id
@@ -1615,7 +1990,11 @@ function openConnectionPreset() {
 }
 
 function answerLabel(status) {
-  return { done: "已完成", error: "失败", interrupted: "已中断" }[status] || ""
+  return (
+    { running: "生成中", done: "已完成", error: "失败", interrupted: "已中断" }[
+      status
+    ] || ""
+  )
 }
 
 async function refresh(provider) {
@@ -1768,6 +2147,7 @@ function newSession() {
     : []
   selectedOfficerId.value = ""
   transcriptFilter.value = "all"
+  comparisonId.value = ""
   notice.value = ""
   composer.value?.focus()
 }
@@ -1780,13 +2160,17 @@ function selectSession(item) {
   executionNotes.value = {}
   selectedOfficerId.value = ""
   transcriptFilter.value = "all"
+  comparisonId.value = ""
   if (council.value) {
     presetId.value = council.value.presetId
     choosePreset()
   } else {
-    selected.value = usingDefaultPreset.value
-      ? activePreset.value.providers.slice()
-      : []
+    presetId.value = currentPresets.value.some(
+      (preset) => preset.id === item.presetId
+    )
+      ? item.presetId
+      : defaultPresetId
+    choosePreset()
   }
   question.value = ""
   followup.value = null
@@ -1804,6 +2188,7 @@ function saveHistory() {
       id,
       title,
       mode: mode.value,
+      presetId: presetId.value,
       turns: council.value ? turns.value : turns.value.slice(-20),
       council: council.value,
       updatedAt: Date.now(),
@@ -2079,15 +2464,29 @@ async function sendQuestion() {
     await continueCouncil()
     return
   }
+  // 只携带勾选的回答节选，并保留本次问题及网页字数上限。
+  const references = adoptedAnswers.value
+    .filter((answer) => answer.carryNext)
+    .map(
+      (answer) =>
+        `【${modelName(answer.provider)}】\n${answer.text.slice(0, 1200)}`
+    )
+    .join("\n\n")
+  const referenceHeading = "\n\n以下为用户采纳的观点节选，仅作为参考：\n"
+  const referenceSpace = 24000 - text.length - referenceHeading.length
+  const prompt =
+    references && referenceSpace > 0
+      ? text + referenceHeading + references.slice(0, referenceSpace)
+      : text
   const messages = followup.value
     ? [
         {
           provider: followup.value.provider,
-          text,
+          text: prompt,
           binding: followup.value.binding
         }
       ]
-    : selectedMembers.value.map(({ provider }) => ({ provider, text }))
+    : selectedMembers.value.map(({ provider }) => ({ provider, text: prompt }))
   notice.value = ""
   working.value = true
   question.value = ""
@@ -2505,8 +2904,85 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="less" src="./workspace.less"></style>
+<style scoped lang="less" src="./academy.less"></style>
 
 <style lang="less">
+.zhishu-answer-dialog.el-dialog {
+  max-height: calc(100dvh - 32px);
+
+  .el-dialog__body {
+    min-width: 0;
+
+    .round-details {
+      .round-details-question {
+        max-height: 15dvh;
+        margin: 0 0 12px;
+        overflow: auto;
+        color: var(--color-text);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .round-details-grid {
+        display: grid;
+        height: min(59dvh, 620px);
+        grid-template-columns: repeat(
+          var(--reply-count),
+          minmax(min(280px, 100%), 1fr)
+        );
+        gap: 10px;
+        overflow-x: auto;
+
+        .round-details-card {
+          display: flex;
+          min-width: 0;
+          min-height: 0;
+          flex-direction: column;
+          overflow: hidden;
+          border: 1px solid var(--color-line);
+          border-radius: 8px;
+
+          header {
+            display: flex;
+            flex: none;
+            align-items: center;
+            gap: 7px;
+            padding: 7px 10px;
+            border-bottom: 1px solid var(--color-line);
+            background: var(--color-panel-soft);
+            color: var(--color-text);
+
+            .scholar-portrait {
+              width: 30px;
+              height: 32px;
+              flex: none;
+              border: 1px solid var(--color-line);
+              border-radius: 8px;
+            }
+
+            small {
+              color: var(--color-text-muted);
+            }
+          }
+
+          .round-details-content {
+            min-height: 0;
+            flex: 1;
+            padding: 10px 12px;
+            overflow: auto;
+            overscroll-behavior: contain;
+            color: var(--color-text);
+
+            .round-details-error {
+              color: var(--color-danger);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 .zhishu-organization-dialog.el-dialog {
   --el-dialog-padding-primary: 0px;
   --el-dialog-bg-color: #fff;
