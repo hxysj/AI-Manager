@@ -10,7 +10,6 @@
           :title="item.label"
           :aria-label="item.label"
           :aria-current="page === item.id ? 'page' : undefined"
-          :disabled="working || opening || linking"
           @click="openWorkspacePage(item.id)"
         >
           <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
@@ -30,7 +29,6 @@
         class="nav-bottom"
         type="button"
         aria-label="网页 AI 连接状态"
-        :disabled="working || opening || linking"
         @click="openWorkspacePage('connections')"
       >
         <span class="connection-mini"
@@ -99,9 +97,6 @@ const workspace = useZhishuWorkspace()
 const {
   pages,
   page,
-  working,
-  opening,
-  linking,
   openWorkspacePage,
   councilSeatCount,
   councilRecordCount,
@@ -236,13 +231,6 @@ const {
             background: var(--red);
           }
         }
-      }
-    }
-    .nav-item,
-    .nav-bottom {
-      &:disabled {
-        opacity: 0.5;
-        cursor: default;
       }
     }
   }

@@ -85,11 +85,12 @@
           council.paused ? "议事已暂停" : councilStages[council.stage]
         }}</span>
         <div class="council-buttons">
-          <button v-if="working" type="button" @click="$emit('stop')">
+          <button v-if="working" class="btn" type="button" @click="$emit('stop')">
             停止等待
           </button>
           <template v-else-if="council.paused">
             <button
+              class="btn"
               type="button"
               @click="
                 $emit(
@@ -108,15 +109,20 @@
             >
               应用第 {{ pendingRoster.version }} 版并恢复
             </button>
-            <button type="button" @click="$emit('resume', false)">
+            <button
+              class="btn"
+              :class="{ primary: !pendingRoster }"
+              type="button"
+              @click="$emit('resume', false)"
+            >
               恢复议事
             </button>
           </template>
           <template v-else-if="council.stage === 'approval'">
-            <button type="button" @click="$emit('return-decision')">
+            <button class="btn" type="button" @click="$emit('return-decision')">
               退回修改
             </button>
-            <button type="button" @click="$emit('reject-decision')">
+            <button class="btn" type="button" @click="$emit('reject-decision')">
               驳回并归档
             </button>
             <button
@@ -132,6 +138,7 @@
             v-else-if="
               council.stage === 'review' && councilReview?.verdict === 'revise'
             "
+            class="btn"
             type="button"
             @click="$emit('return-decision')"
           >
@@ -139,6 +146,7 @@
           </button>
           <button
             v-else-if="council.stage === 'execution'"
+            class="btn"
             type="button"
             :disabled="!executionComplete"
             @click="$emit('begin-archive')"
@@ -162,6 +170,7 @@
             v-if="
               !working && council.stage === 'execution' && !executionComplete
             "
+            class="btn"
             type="button"
             @click="$emit('skip-remaining')"
           >
@@ -171,6 +180,7 @@
             v-if="
               !working && !council.paused && activeStep > 0 && activeStep < 9
             "
+            class="btn"
             type="button"
             @click="$emit('pause')"
           >

@@ -207,6 +207,35 @@ assert.ok(
   !validCouncilRoster(securityRoster.filter((item) => item.role !== "chair"))
 )
 
+// 网页回复可以混排说明和结构化产物，花括号与引号也可以出现在文本字段中。
+const review = { verdict: "pass", reason: '已核对 "方案 {甲}" 和路径 \\A' }
+const reviewJson = JSON.stringify(review, null, 2)
+const reviewMessage = { phase: "review" }
+for (const reply of [
+  `审核说明\n\n\`\`\`json\n${reviewJson}\n\`\`\`\n\n补充说明`,
+  `审核说明\n\n\`\`\`\n${reviewJson}\n\`\`\`\n\n补充说明`,
+  `审核说明\n\n${reviewJson}\n\n补充说明`
+]) {
+  assert.deepEqual(readCouncilArtifact({}, reviewMessage, reply), review)
+}
+assert.throws(
+  () => readCouncilArtifact({}, reviewMessage, "审核通过，理由见上文。"),
+  /回复缺少可读取的 JSON 产物/
+)
+assert.throws(
+  () => readCouncilArtifact({}, reviewMessage, `审核说明\n${reviewJson.slice(0, -1)}`),
+  /回复缺少可读取的 JSON 产物/
+)
+assert.throws(
+  () =>
+    readCouncilArtifact(
+      {},
+      reviewMessage,
+      '审核说明\n```json\n{"reason":"待审核"}\n```\n补充说明'
+    ),
+  /缺少有效的审核或验收结论/
+)
+
 // 旧回复中的约束数组和 speaker 可转换成原议事流程使用的字段。
 const oldSession = {
   stage: "framing",
@@ -250,10 +279,31 @@ assert.deepEqual(
 )
 assert.ok(councilMessages(oldSession)[0].text.includes("已写立题正文"))
 assert.ok(councilMessages(oldSession)[0].text.includes("约束一\n约束二"))
+
+// 读取历史记录时，因 JSON 包装被拒绝的立题可用原回复恢复。
+const recoveredSession = { ...oldSession, stage: "framing", artifacts: {} }
+const { tasks: recoveredTasks } = oldSession.artifacts.framing.chair
+const recoveredAnswer = {
+  role: "chair",
+  status: "error",
+  error: "回复缺少可读取的 JSON 产物，请重试该官员的任务。",
+  text: `# 立题正文\n\n\`\`\`json\n${JSON.stringify({ tasks: recoveredTasks })}\n\`\`\`\n\n补充正文`
+}
+restoreCouncilFraming(recoveredSession, [
+  { stage: "framing", answers: [recoveredAnswer] }
+])
+assert.equal(recoveredSession.stage, "memorial")
+assert.equal(recoveredAnswer.status, "done")
+assert.equal(
+  recoveredSession.artifacts.framing.chair.document,
+  "# 立题正文\n\n补充正文"
+)
+assert.ok(councilMessages(recoveredSession)[0].text.includes("补充正文"))
+
 oldSession.artifacts.framing.chair.document = "字".repeat(24000)
 const longMessage = councilMessages(oldSession)[0].text
 assert.equal(longMessage.length, 24000)
 assert.ok(longMessage.endsWith("（节选，完整内容见议事记录）\n</中书立题正文>"))
 console.log(
-  "政事堂回归通过：正文与分派分开读取、旧回复恢复、原议事顺序与授权门槛"
+  "政事堂回归通过：混排回复提取、旧回复恢复、议事顺序与授权门槛"
 )

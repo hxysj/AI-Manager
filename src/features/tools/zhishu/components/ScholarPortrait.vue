@@ -3,10 +3,10 @@
     <image
       v-if="provider === 'kimi'"
       :href="kimiIcon"
-      x="20"
-      y="23"
-      width="60"
-      height="60"
+      x="10"
+      y="13"
+      width="80"
+      height="80"
     />
     <use v-else :href="`${portraits}#${provider}`" />
   </svg>

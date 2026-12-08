@@ -45,6 +45,7 @@
           <button
             type="button"
             class="workspace-panel record-card record-open"
+            :disabled="!canOpenWorkRecord(item)"
             @click="openWorkRecord(item)"
           >
             <span class="record-title"
@@ -80,6 +81,7 @@ const {
   working,
   opening,
   linking,
+  canOpenWorkRecord,
   openWorkRecord,
   deleteConsultation,
   archiveRecords
@@ -130,6 +132,10 @@ const {
           align-items: center;
           text-align: left;
           cursor: pointer;
+          &:disabled {
+            opacity: 0.5;
+            cursor: default;
+          }
         }
         .record-title {
           flex: 1;

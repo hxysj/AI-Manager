@@ -25,6 +25,7 @@
             <button
               class="record-action"
               type="button"
+              :disabled="!canOpenWorkRecord(item)"
               @click="openWorkRecord(item)"
             >
               {{ item.council.stage === "execution" ? "进入执行" : "查看议事"
@@ -52,9 +53,12 @@ import { toRefs } from "vue"
 import { ChevronRight, ClipboardList } from "lucide-vue-next"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
-const { executionRecords, openWorkRecord, executionTaskStatus } = toRefs(
-  props.workspace
-)
+const {
+  executionRecords,
+  canOpenWorkRecord,
+  openWorkRecord,
+  executionTaskStatus
+} = toRefs(props.workspace)
 </script>
 
 <style scoped lang="less">

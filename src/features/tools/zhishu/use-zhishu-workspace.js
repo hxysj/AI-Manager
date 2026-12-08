@@ -25,6 +25,28 @@ import {
 import { loadCouncilRecords, saveCouncilRecord } from "./council-records"
 import { modelName, models, statusLabel } from "./models"
 
+function createWorkState(mode, presetId) {
+  // 两个工作模式分别保留草稿、历史记录和当前议题。
+  return reactive({
+    mode,
+    presetId,
+    activeId: crypto.randomUUID(),
+    selected: [],
+    comparisonId: "",
+    transcriptFilter: "all",
+    selectedOfficerId: "",
+    council: null,
+    draftCouncilModels: {},
+    consultationReferences: "",
+    decisionNote: "",
+    executionNotes: {},
+    turns: [],
+    question: "",
+    followup: null,
+    notice: ""
+  })
+}
+
 export function useZhishuWorkspace() {
   const pages = [
     {
@@ -72,37 +94,51 @@ export function useZhishuWorkspace() {
   const connectionProviders = ref([])
   const connectionPresetId = ref("")
   const openedTabs = new Map()
-  const selected = ref([])
-  const activeId = ref(crypto.randomUUID())
   const historyOpen = ref(false)
   const historyError = ref("")
   const mode = ref("consultation")
   const page = ref("consultation")
+  const workByMode = {
+    consultation: createWorkState("consultation", defaultPresetId),
+    council: createWorkState("council", defaultPresetId)
+  }
+  const currentWork = computed(() => workByMode[mode.value])
+  // 页面读写当前模式，异步任务保留启动时的会话状态。
+  const workField = (key) =>
+    computed({
+      get: () => currentWork.value[key],
+      set: (value) => {
+        currentWork.value[key] = value
+      }
+    })
+  const selected = workField("selected")
+  const activeId = workField("activeId")
   const answerColumns = ref(3)
-  const comparisonId = ref("")
+  const comparisonId = workField("comparisonId")
   const detailTurn = ref(null)
   const archiveFilter = ref("council")
-  const transcriptFilter = ref("all")
-  const selectedOfficerId = ref("")
+  const transcriptFilter = workField("transcriptFilter")
+  const selectedOfficerId = workField("selectedOfficerId")
   const records = ref([])
   const presets = ref([])
-  const presetId = ref(defaultPresetId)
+  const presetId = workField("presetId")
   const presetDraft = ref(null)
   const presetError = ref("")
   const savingPreset = ref(false)
-  const council = ref(null)
-  const draftCouncilModels = ref({})
-  const consultationReferences = ref("")
-  const decisionNote = ref("")
-  const executionNotes = ref({})
-  const turns = ref([])
-  const question = ref("")
-  const followup = ref(null)
+  const council = workField("council")
+  const draftCouncilModels = workField("draftCouncilModels")
+  const consultationReferences = workField("consultationReferences")
+  const decisionNote = workField("decisionNote")
+  const executionNotes = workField("executionNotes")
+  const turns = workField("turns")
+  const question = workField("question")
+  const followup = workField("followup")
   const composer = ref(null)
-  const notice = ref("")
+  const notice = workField("notice")
   const refreshing = ref(false)
   const linking = ref(false)
-  const working = ref(false)
+  const workingMode = ref("")
+  const working = computed(() => Boolean(workingMode.value))
   const opening = ref(false)
   const activeRequests = new Map()
   let unlisten
@@ -370,20 +406,29 @@ export function useZhishuWorkspace() {
   }
 
   function openWorkspacePage(next) {
-    if (working.value || opening.value || linking.value) return
-    if (page.value !== next) notice.value = ""
     page.value = next
     if (isWorkPage.value && mode.value !== next) {
       mode.value = next
-      presetId.value = defaultPresetId
-      newSession()
+      states.value = {}
     }
     if (next === "connections" || isWorkPage.value) void refresh()
   }
 
+  function canOpenWorkRecord(item) {
+    const recordMode = item.mode || (item.council ? "council" : "consultation")
+    return (
+      !opening.value &&
+      !linking.value &&
+      (recordMode !== workingMode.value ||
+        item.id === workByMode[recordMode].activeId)
+    )
+  }
+
   function openWorkRecord(item) {
+    if (!canOpenWorkRecord(item)) return
     openWorkspacePage(item.mode || (item.council ? "council" : "consultation"))
-    selectSession(item)
+    // 打开正在运行的记录时回到实时页面，避免用旧快照覆盖任务。
+    if (workingMode.value !== mode.value) selectSession(item)
   }
 
   function openConsultation(item) {
@@ -424,6 +469,8 @@ export function useZhishuWorkspace() {
       )
       .join("\n")
     openWorkspacePage("council")
+    presetId.value = defaultPresetId
+    newSession()
     question.value = issue.slice(0, 6000)
     // 转呈时把已采纳的回答节选一并交给政事堂。
     consultationReferences.value = references.slice(0, 1200)
@@ -643,23 +690,23 @@ export function useZhishuWorkspace() {
       restoreCouncilFraming(council.value, turns.value)
   }
 
-  function saveHistory() {
-    if (!turns.value.length && !council.value) return
-    const id = activeId.value
-    const title = (council.value?.issue || turns.value[0].question).slice(0, 48)
+  function saveHistory(work = currentWork.value) {
+    const { activeId: id, turns, council, mode, presetId } = work
+    if (!turns.length && !council) return
+    const title = (council?.issue || turns[0].question).slice(0, 48)
     const previous = records.value.find((item) => item.id === id)
     const previousVersion = previous?.storageVersion || 0
     const current = JSON.parse(
       JSON.stringify({
         id,
         title,
-        mode: mode.value,
-        presetId: presetId.value,
-        turns: council.value ? turns.value : turns.value.slice(-20),
-        council: council.value,
-        lastMessageAt: council.value
+        mode,
+        presetId,
+        turns: council ? turns : turns.slice(-20),
+        council,
+        lastMessageAt: council
           ? undefined
-          : (turns.value.at(-1)?.lastMessageAt ??
+          : (turns.at(-1)?.lastMessageAt ??
             previous?.lastMessageAt ??
             previous?.updatedAt),
         updatedAt: Date.now(),
@@ -674,8 +721,8 @@ export function useZhishuWorkspace() {
     records.value = retained
     if (current.council?.protocol === councilVersion) {
       void saveCouncilRecord(current, previousVersion).catch((error) => {
-        if (!disposed && activeId.value === id)
-          notice.value =
+        if (!disposed && work.activeId === id)
+          work.notice =
             error?.message || "史馆保存失败，本次议事仍可在页面查看。"
       })
       return
@@ -683,7 +730,7 @@ export function useZhishuWorkspace() {
     try {
       persistConsultationHistory(retained)
     } catch {
-      notice.value = "本地记录保存失败，本次议事仍可在页面查看。"
+      work.notice = "本地记录保存失败，本次议事仍可在页面查看。"
     }
   }
 
@@ -969,18 +1016,20 @@ export function useZhishuWorkspace() {
           provider,
           text: prompt
         }))
-    notice.value = ""
-    working.value = true
+    const work = currentWork.value
+    work.notice = ""
+    workingMode.value = work.mode
     question.value = ""
     followup.value = null
     try {
-      await runRound(text, messages)
+      await runRound(work, text, messages)
     } finally {
-      finishRound()
+      finishRound(work)
     }
   }
 
   async function runRound(
+    work,
     title,
     messages,
     stage,
@@ -996,14 +1045,14 @@ export function useZhishuWorkspace() {
       status: "running",
       binding: binding ? { ...binding } : null
     }))
-    turns.value.push({
+    work.turns.push({
       id: crypto.randomUUID(),
       question: title,
       stage,
       answers,
       lastMessageAt: Date.now()
     })
-    const turn = turns.value.at(-1)
+    const turn = work.turns.at(-1)
     await Promise.all(
       turn.answers.map(async (answer, index) => {
         activeRequests.set(answer.id, { answer, profile: profileId, turn })
@@ -1012,7 +1061,7 @@ export function useZhishuWorkspace() {
           const result = await browser("web-send", {
             ...answer.binding,
             profile: profileId,
-            mode: mode.value,
+            mode: work.mode,
             role: answer.role,
             taskId,
             startNew: !answer.binding,
@@ -1040,9 +1089,9 @@ export function useZhishuWorkspace() {
     return turn.answers
   }
 
-  function finishRound() {
-    working.value = false
-    saveHistory()
+  function finishRound(work) {
+    workingMode.value = ""
+    saveHistory(work)
     if (!disposed) void refresh()
   }
 
@@ -1068,10 +1117,12 @@ export function useZhishuWorkspace() {
       notice.value = "请切换到本任务使用的 Chrome 配置后继续议事。"
       return
     }
-    working.value = true
-    notice.value = ""
+    const work = currentWork.value
+    workingMode.value = work.mode
+    work.notice = ""
     try {
       const answers = await runRound(
+        work,
         session.issue,
         messages,
         session.stage,
@@ -1096,15 +1147,15 @@ export function useZhishuWorkspace() {
         }
       }
       if (scheduled.some((item) => !session.stageOutputs[item.role])) {
-        notice.value = "本环节有产物待提交。再次执行将只联系待提交的官员。"
+        work.notice = "本环节有产物待提交。再次执行将只联系待提交的官员。"
         return
       }
       advanceCouncil(session, scheduled[0].phase)
       if (session.stage === "archived") session.archivedAt = Date.now()
     } catch (error) {
-      notice.value = String(error?.message || error)
+      work.notice = String(error?.message || error)
     } finally {
-      finishRound()
+      finishRound(work)
     }
   }
 
@@ -1337,11 +1388,14 @@ export function useZhishuWorkspace() {
   }
 
   watch(readyModels, (current, previous) => {
-    if (mode.value !== "consultation" || !usingDefaultPreset.value) return
+    const consultation = workByMode.consultation
+    if (consultation.presetId !== defaultPresetId) return
     // 默认组选中刚就绪的模型，保留用户对仍在线模型的勾选选择。
     const previousIds = new Set(previous.map((model) => model.id))
-    selected.value = current
-      .filter(({ id }) => selected.value.includes(id) || !previousIds.has(id))
+    consultation.selected = current
+      .filter(
+        ({ id }) => consultation.selected.includes(id) || !previousIds.has(id)
+      )
       .map(({ id }) => id)
   })
 
@@ -1424,6 +1478,7 @@ export function useZhishuWorkspace() {
     archiveRecords,
     beginArchive,
     canSend,
+    canOpenWorkRecord,
     canSwitchCouncilModel,
     cancelFollowup,
     changeCouncilModel,

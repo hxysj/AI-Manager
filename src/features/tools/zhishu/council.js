@@ -193,7 +193,7 @@ export function councilMessages(session) {
         `你是${memberName(role)}。${instructions[phase]}${
           phase === "framing"
             ? ""
-            : " 只输出合法 JSON 对象，文本字段使用字符串。"
+            : " 将产物字段放在同一个 JSON 对象中，文本字段使用字符串。"
         }`,
         issue,
         ...inputs,
@@ -363,21 +363,55 @@ export function restoreCouncilFraming(session, turns) {
   }
 }
 
+function findCouncilJson(raw) {
+  // 跳过其他语言的代码块，从混排回复中找最后一份独立产物。
+  const blocks =
+    /^[ \t]*(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)(?:^[ \t]*\1[ \t]*(?=\r?$)|(?![\s\S]))|^[ \t]*\{/gm
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}]/g
+  let payload
+  for (let block; (block = blocks.exec(raw)); ) {
+    const [, fence, language, content] = block
+    let json = content
+    if (fence) {
+      const label = language.trim().toLowerCase()
+      if (label ? label !== "json" : !json.trimStart().startsWith("{")) continue
+    } else {
+      const start = blocks.lastIndex - 1
+      tokens.lastIndex = start + 1
+      // 字符串里的花括号属于正文，不参与对象边界计算。
+      let depth = 1
+      for (let token; depth && (token = tokens.exec(raw)); ) {
+        if (token[0] === "{") depth += 1
+        if (token[0] === "}") depth -= 1
+      }
+      blocks.lastIndex = depth ? raw.length : tokens.lastIndex
+      json = raw.slice(start, blocks.lastIndex)
+    }
+    payload = { json, start: block.index, end: blocks.lastIndex }
+  }
+  return payload
+}
+
 export function readCouncilArtifact(session, message, text) {
   const phase = message.phase
   const raw = text.trim()
-  const splitAt =
-    phase === "framing"
-      ? [...raw.matchAll(/\n```json\b/gi)].at(-1)?.index ?? -1
-      : -1
-  const assignment = splitAt >= 0 ? raw.slice(splitAt).trim() : raw
-  const fence = assignment.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  const fence = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
   let data
+  let payload
   try {
-    data = JSON.parse(fence?.[1] || assignment)
+    data = JSON.parse(fence?.[1] ?? raw)
   } catch {
-    throw new Error("回复缺少可读取的 JSON 产物，请重试该官员的任务。")
+    payload = findCouncilJson(raw)
+    if (payload) {
+      try {
+        data = JSON.parse(payload.json)
+      } catch {
+        // 不从语法有误或未写完的对象中推断缺失字段。
+      }
+    }
   }
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw new Error("回复缺少可读取的 JSON 产物，请重试该官员的任务。")
   const valid = (value) => typeof value === "string" && Boolean(value.trim())
   const requiredText = (object, fields) => {
     if (!object || fields.some((key) => !valid(object[key])))
@@ -385,8 +419,12 @@ export function readCouncilArtifact(session, message, text) {
     return Object.fromEntries(fields.map((key) => [key, object[key].trim()]))
   }
   if (phase === "framing") {
+    const document = payload
+      ? [raw.slice(0, payload.start).trim(), raw.slice(payload.end).trim()]
+          .filter(Boolean)
+          .join("\n\n")
+      : ""
     // 兼容旧回复把约束写成数组、把官员 ID 放在 speaker 的格式。
-    const document = splitAt >= 0 ? raw.slice(0, splitAt).trim() : ""
     const constraints = Array.isArray(data?.constraints)
       ? data.constraints
           .filter(valid)

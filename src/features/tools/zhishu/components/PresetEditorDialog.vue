@@ -15,37 +15,36 @@
       :inert="saving"
       @submit.prevent="$emit('save')"
     >
-      <label class="org-name-row">
-        <span>组合名称</span>
-        <input
-          v-model.trim="draft.name"
-          placeholder="输入组合名称"
-          required
-          maxlength="64"
-        />
-      </label>
-      <template v-if="mode === 'council'">
-        <div class="roster-header">
-          <label>
-            人数
-            <select
+      <div class="preset-header">
+        <label class="org-name-row">
+          <span>组合名称</span>
+          <input
+            v-model.trim="draft.name"
+            placeholder="输入组合名称"
+            required
+            maxlength="64"
+          />
+        </label>
+        <template v-if="mode === 'council'">
+          <div class="roster-count">
+            <span>人数</span>
+            <ElSelect
+              class="roster-count-select"
               aria-label="官员人数"
-              :value="draft.members.length"
-              @change="setOfficerCount(Number($event.target.value))"
+              :model-value="draft.members.length"
+              popper-class="zhishu-roster-select-popper"
+              fit-input-width
+              :show-arrow="false"
+              @change="setOfficerCount"
             >
-              <option
+              <ElOption
                 v-for="count in [3, 4, 5, 6, 7, 8, 9]"
                 :key="count"
+                :label="`${count} 人`"
                 :value="count"
-              >
-                {{ count }} 人
-              </option>
-            </select>
-          </label>
-          <span
-            >职能覆盖
-            <span class="coverage">{{ draftDuties.length }}/9</span></span
-          >
+              />
+            </ElSelect>
+          </div>
           <button
             type="button"
             :disabled="draft.members.length >= 9"
@@ -53,7 +52,9 @@
           >
             添加官员
           </button>
-        </div>
+        </template>
+      </div>
+      <template v-if="mode === 'council'">
         <div class="roster-rows">
           <div
             v-for="member in draft.members"
@@ -63,27 +64,54 @@
             <span class="roster-avatar"
               ><CouncilCostume :role="member.role"
             /></span>
-            <span class="roster-role">{{ memberName(member.role) }}</span>
-            <select
-              :value="isModelReady(member.provider) ? member.provider : ''"
-              :aria-label="`${memberName(member.role)}的模型`"
-              @change="member.provider = $event.target.value"
+            <ElTooltip
+              effect="light"
+              placement="top-start"
+              popper-class="zhishu-roster-duties-popper"
+              :trigger="['hover', 'focus']"
+              :enterable="false"
+              :show-after="120"
+              :hide-after="0"
             >
-              <option value="" disabled>
-                {{
-                  member.provider
-                    ? `${modelName(member.provider)}暂不可用`
-                    : "选择就绪模型"
-                }}
-              </option>
-              <option
+              <span class="roster-role" tabindex="0">{{
+                memberName(member.role)
+              }}</span>
+              <template #content>
+                <div class="roster-duties">
+                  <span
+                    v-for="duty in draftDuties.filter(
+                      (item) => item.owner === member.role
+                    )"
+                    :key="duty.id"
+                    :class="{ primary: duty.id === member.role }"
+                  >
+                    {{ duty.id === member.role ? "本职" : "兼任" }} ·
+                    {{ duty.name }}
+                  </span>
+                </div>
+              </template>
+            </ElTooltip>
+            <ElSelect
+              v-model="member.provider"
+              class="roster-model"
+              :aria-label="`${memberName(member.role)}的模型`"
+              placeholder="选择就绪模型"
+              popper-class="zhishu-roster-select-popper"
+              fit-input-width
+              :show-arrow="false"
+            >
+              <ElOption
+                v-if="member.provider && !isModelReady(member.provider)"
+                :label="modelName(member.provider)"
+                :value="member.provider"
+              />
+              <ElOption
                 v-for="model in readyModels"
                 :key="model.id"
+                :label="model.name"
                 :value="model.id"
-              >
-                {{ model.name }}
-              </option>
-            </select>
+              />
+            </ElSelect>
             <button
               type="button"
               :aria-label="`移除 ${memberName(member.role)}`"
@@ -97,18 +125,6 @@
             >
               移除
             </button>
-            <div class="roster-duties">
-              <span
-                v-for="duty in draftDuties.filter(
-                  (item) => item.owner === member.role
-                )"
-                :key="duty.id"
-                :class="{ primary: duty.id === member.role }"
-              >
-                {{ duty.id === member.role ? "本职" : "兼任" }} ·
-                {{ duty.name }}
-              </span>
-            </div>
           </div>
         </div>
       </template>
@@ -187,8 +203,10 @@
 </template>
 
 <script setup>
-import { ElDialog } from "element-plus"
+import { ElDialog, ElOption, ElSelect, ElTooltip } from "element-plus"
 import "element-plus/es/components/dialog/style/css"
+import "element-plus/es/components/select/style/css"
+import "element-plus/es/components/tooltip/style/css"
 import { computed } from "vue"
 import { assignDuties, councilRoles, memberName } from "../council"
 import { modelName } from "../models"
@@ -280,22 +298,57 @@ function setOfficerCount(count) {
       display: grid;
       gap: 14px;
 
-      .org-name-row,
-      .roster-header,
-      .roster-header label {
+      .preset-header {
         display: flex;
         align-items: center;
-        gap: 10px;
-      }
-      .org-name-row input {
-        flex: 1;
-      }
-      .roster-header {
-        justify-content: space-between;
-        flex-wrap: wrap;
+        gap: 8px;
+        white-space: nowrap;
 
-        .coverage {
-          color: #1f9366;
+        .org-name-row,
+        .roster-count {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .org-name-row {
+          flex: 1;
+          min-width: 0;
+
+          input {
+            flex: 1;
+          }
+        }
+        .roster-count,
+        button {
+          flex: none;
+        }
+        .roster-count {
+          .roster-count-select {
+            width: 76px;
+
+            .el-select__wrapper {
+              padding-inline: 8px;
+            }
+          }
+        }
+      }
+      .roster-count-select,
+      .roster-model {
+        min-width: 0;
+        --el-fill-color-blank: #fff;
+        --el-border-color: #d4dce8;
+        --el-border-color-hover: #a4b6cd;
+        --el-text-color-regular: #1e293b;
+        --el-text-color-placeholder: #64748b;
+        --el-select-input-focus-border-color: #3978d8;
+
+        .el-select__wrapper {
+          min-height: 30px;
+          border-radius: 7px;
+
+          .el-select__input {
+            outline: none;
+          }
         }
       }
       .roster-rows {
@@ -306,7 +359,7 @@ function setOfficerCount(count) {
           display: grid;
           grid-template-columns: 34px minmax(0, 1fr) minmax(0, 1fr) auto;
           align-items: center;
-          gap: 5px 8px;
+          gap: 8px;
 
           .roster-avatar {
             display: grid;
@@ -324,18 +377,14 @@ function setOfficerCount(count) {
             }
           }
           .roster-role {
+            justify-self: start;
             color: #1e293b;
-          }
-          .roster-duties {
-            display: flex;
-            grid-column: 2 / -1;
-            flex-wrap: wrap;
-            gap: 3px 9px;
-            color: #64748b;
-            font-size: 13px;
+            border-radius: 3px;
+            cursor: help;
 
-            .primary {
-              color: #3978d8;
+            &:focus-visible {
+              outline: 2px solid #3978d8;
+              outline-offset: 2px;
             }
           }
         }
@@ -389,8 +438,7 @@ function setOfficerCount(count) {
       }
     }
   }
-  input:not([type="checkbox"]),
-  select,
+  .org-name-row input,
   .preset-form button,
   .preset-footer button {
     min-width: 0;
@@ -422,6 +470,51 @@ function setOfficerCount(count) {
       &:hover:not(:disabled) {
         background: #2d67c2;
       }
+    }
+  }
+}
+
+.zhishu-roster-select-popper.el-popper,
+.zhishu-roster-duties-popper.el-popper {
+  --el-bg-color-overlay: #fff;
+  --el-border-color-light: #e5e9f0;
+  --el-text-color-regular: #1e293b;
+  border-radius: 8px;
+  box-shadow: 0 8px 22px #0f172a1f;
+}
+
+.zhishu-roster-select-popper.el-popper {
+  --el-color-primary: #3978d8;
+  .el-select-dropdown {
+    .el-select-dropdown__item {
+      height: 30px;
+      margin: 0 4px;
+      padding: 0 8px;
+      border-radius: 5px;
+      line-height: 30px;
+
+      &.is-hovering {
+        background: #f3f6fa;
+      }
+      &.is-selected {
+        background: #eef4ff;
+      }
+    }
+  }
+}
+
+.zhishu-roster-duties-popper.el-popper {
+  padding: 7px 10px;
+
+  .roster-duties {
+    display: grid;
+    gap: 3px;
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.5;
+
+    .primary {
+      color: #3978d8;
     }
   }
 }
