@@ -64,12 +64,15 @@ export interface ContentScriptConfig {
   // response-local display controls have revealed the complete answer.
   prepareResponse?: (response: Element) => boolean
   requireStableResponse?: boolean
+  completeAfterIdle?: boolean
+  readTurnResponse?: (userMessage: Element) => string | null
+  readTurnThinking?: (userMessage: Element) => string
   stopButtonSelectors?: string[]
   stopButtonFilter?: (element: Element) => boolean
   loginDetector: () => boolean | null
   loggedOutDetector?: () => boolean
   loginLossDelay?: number
-  isThinking?: () => boolean
+  isThinking?: (userMessage?: Element) => boolean
   // Some providers keep their busy/Stop signal active throughout answer streaming.
   // Allow chunks while that signal still prevents premature completion.
   streamWhileThinking?: boolean
@@ -185,6 +188,7 @@ export function createContentScript(config: ContentScriptConfig): void {
   let findSubmittedUserMessage: (() => Element | null) | undefined
   let waitingForResponse = false
   let lastResponseText = ""
+  let idleResponseText: string | null = null
   let lastChunkTime = 0
   let activeRequestId: string | undefined
   let activeWorkflowId: string | undefined
@@ -991,10 +995,11 @@ export function createContentScript(config: ContentScriptConfig): void {
   function isCurrentTurnThinking(): boolean {
     if (sendConfirmation === "single-activation" && !sendDispatched)
       return false
+    const confirmed = hasNewMatchingUserMessage()
     return generationSignalBelongsToCurrentTurn(
-      isThinking(),
+      isThinking(confirmed ? matchingUserMessageElement : undefined),
       requireMatchingUserMessageForGenerationSignals,
-      hasNewMatchingUserMessage()
+      confirmed
     )
   }
 
@@ -1003,6 +1008,10 @@ export function createContentScript(config: ContentScriptConfig): void {
     const currentTurnConfirmed =
       !requireMatchingUserMessageForGenerationSignals ||
       hasNewMatchingUserMessage()
+    if (config.readTurnResponse)
+      return currentTurnConfirmed && matchingUserMessageElement
+        ? config.readTurnResponse(matchingUserMessageElement)
+        : null
     if (responseTracking === "semantic-latest") {
       return currentSemanticResponseText(
         querySemanticResponses(),
@@ -1094,11 +1103,32 @@ export function createContentScript(config: ContentScriptConfig): void {
     responseObserver.observe(document.body, {
       childList: true,
       subtree: true,
-      characterData: true
+      characterData: true,
+      ...(config.completeAfterIdle
+        ? {
+            attributeFilter: [
+              "class",
+              "style",
+              "aria-hidden",
+              "hidden",
+              "inert"
+            ]
+          }
+        : {})
     })
   }
 
   function updateResponse(currentText = getLatestResponseText()): void {
+    if (config.completeAfterIdle) {
+      // 只有本轮正文已出现且页面空闲时才开始等待稳定。
+      const eligibleText = !isCurrentTurnThinking() ? currentText : null
+      if (eligibleText !== idleResponseText) {
+        idleResponseText = eligibleText
+        if (responseTimeout !== undefined) clearTimeout(responseTimeout)
+        responseTimeout = undefined
+        if (eligibleText) scheduleResponseTimeout(finishResponse, doneDelay)
+      }
+    }
     if (!currentText || currentText === lastResponseText) return
     sawGenerationActivity = true
     reportRequestState("generating", "submitted")
@@ -1114,8 +1144,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         payload: currentText
       })
     }
-    if (responseTimeout !== undefined) clearTimeout(responseTimeout)
-    scheduleResponseTimeout(checkIfDone, doneDelay)
+    if (!config.completeAfterIdle)
+      scheduleResponseTimeout(checkIfDone, doneDelay)
   }
 
   function startResponsePolling(): void {
@@ -1134,8 +1164,9 @@ export function createContentScript(config: ContentScriptConfig): void {
         if (!streamWhileThinking) return
       }
       const currentText = getLatestResponseText()
+      if (config.completeAfterIdle) updateResponse(currentText)
       if (currentText) {
-        updateResponse(currentText)
+        if (!config.completeAfterIdle) updateResponse(currentText)
         return
       }
       // Reading chunks during generation must not start the no-response timeout
@@ -1150,7 +1181,7 @@ export function createContentScript(config: ContentScriptConfig): void {
           if (isCurrentTurnThinking()) return
           const finalText = getLatestResponseText()
           if (finalText) {
-            if (config.requireStableResponse) {
+            if (config.requireStableResponse || config.completeAfterIdle) {
               updateResponse(finalText)
               return
             }
@@ -1190,11 +1221,19 @@ export function createContentScript(config: ContentScriptConfig): void {
   function finishResponse(generation = responseGeneration): void {
     if (!isCurrentResponseGeneration(generation)) return
     if (isCurrentTurnThinking()) {
-      checkIfDone(generation)
+      if (config.completeAfterIdle) updateResponse(null)
+      else checkIfDone(generation)
       return
     }
     // Must re-read before resetResponseState(): the baseline filter keys off waitingForResponse.
     const freshText = getLatestResponseText()
+    if (
+      config.completeAfterIdle &&
+      (!freshText || freshText !== idleResponseText)
+    ) {
+      updateResponse(freshText)
+      return
+    }
     if (
       (config.prepareResponse || config.requireStableResponse) &&
       !freshText
@@ -1217,11 +1256,14 @@ export function createContentScript(config: ContentScriptConfig): void {
     // can remove status labels or hidden previews, making that answer shorter
     // than an earlier cached rendering without losing substantive content.
     const text =
-      config.prepareResponse && freshText
+      (config.prepareResponse || config.completeAfterIdle) && freshText
         ? freshText
         : longerResponseText(lastResponseText, freshText)
     const requestId = activeRequestId
     const workflowId = activeWorkflowId
+    const thinking = matchingUserMessageElement
+      ? config.readTurnThinking?.(matchingUserMessageElement)
+      : undefined
     if (requestId && workflowId) {
       recentCompletedRequest = {
         requestId,
@@ -1238,7 +1280,8 @@ export function createContentScript(config: ContentScriptConfig): void {
       provider,
       requestId,
       workflowId,
-      payload: text
+      payload: text,
+      ...(thinking ? { thinking } : {})
     })
   }
 
@@ -1391,6 +1434,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     sawMatchingUserMessage = false
     matchingUserMessageElement = undefined
     findSubmittedUserMessage = undefined
+    idleResponseText = null
     activeRequestId = undefined
     activeWorkflowId = undefined
     activePromptText = ""

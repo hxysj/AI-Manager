@@ -304,6 +304,10 @@ export function attachZhishuWeb(port) {
       finish(requestId, { error: providerError(text) })
     } else if (text.trim()) {
       const { pathname, origin } = page
+      const thinking =
+        typeof message.thinking === "string"
+          ? message.thinking.slice(0, maxReplyLength)
+          : ""
       entry.session.pathname = pathname
       entry.session.origin = origin
       entry.session.documentId = entry.binding.documentId
@@ -311,6 +315,7 @@ export function attachZhishuWeb(port) {
         data: {
           text,
           truncated,
+          ...(thinking ? { thinking } : {}),
           session: {
             sessionId: entry.sessionId,
             taskId: entry.session.taskId,

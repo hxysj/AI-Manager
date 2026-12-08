@@ -22,8 +22,25 @@ import {
   restoreCouncilFraming,
   validCouncilRoster
 } from "./council"
-import { loadCouncilRecords, saveCouncilRecord } from "./council-records"
+import {
+  deleteCouncilRecord,
+  loadCouncilRecords,
+  saveCouncilRecord
+} from "./council-records"
 import { modelName, models, statusLabel } from "./models"
+
+const councilActivityLabels = {
+  framing: "讲解中",
+  memorial: "奏议中",
+  conference: "讨论中",
+  factcheck: "核查中",
+  deliberation: "汇总中",
+  review: "审核中",
+  planning: "拟策中",
+  decision: "成文中",
+  execution: "执行中",
+  archive: "复核中"
+}
 
 function createWorkState(mode, presetId) {
   // 两个工作模式分别保留草稿、历史记录和当前议题。
@@ -120,6 +137,7 @@ export function useZhishuWorkspace() {
   const transcriptFilter = workField("transcriptFilter")
   const selectedOfficerId = workField("selectedOfficerId")
   const records = ref([])
+  const deletingCouncilId = ref("")
   const presets = ref([])
   const presetId = workField("presetId")
   const presetDraft = ref(null)
@@ -223,23 +241,30 @@ export function useZhishuWorkspace() {
       : assignDuties(scopeMembers.value)
   )
   const officerSeats = computed(() => {
+    // 只使用当前正在运行的一轮，避免历史记录里的等待状态点亮席位。
+    const round =
+      workingMode.value === "council" ? turns.value.at(-1) : undefined
     const speaking = new Set(
-      turns.value
-        .at(-1)
-        ?.answers.filter((answer) => answer.status === "running")
+      round?.answers
+        .filter((answer) => answer.status === "running")
         .map((answer) => answer.role)
     )
-    return scopeMembers.value.map((member) => ({
-      ...member,
-      name: memberName(
-        member.role,
-        council.value ? council.value.protocol || 1 : councilVersion
-      ),
-      model: modelName(member.provider),
-      status: statusLabel(memberStatus(member)),
-      speaking: speaking.has(member.role),
-      duties: rosterDuties.value.filter((duty) => duty.owner === member.role)
-    }))
+    const activity = councilActivityLabels[round?.stage] || "处理中"
+    return scopeMembers.value.map((member) => {
+      const isSpeaking = speaking.has(member.role)
+      return {
+        ...member,
+        name: memberName(
+          member.role,
+          council.value ? council.value.protocol || 1 : councilVersion
+        ),
+        model: modelName(member.provider),
+        status: statusLabel(memberStatus(member)),
+        speaking: isSpeaking,
+        activity: isSpeaking ? activity : "空闲中",
+        duties: rosterDuties.value.filter((duty) => duty.owner === member.role)
+      }
+    })
   })
   const currentOfficer = computed(
     () =>
@@ -417,6 +442,7 @@ export function useZhishuWorkspace() {
   function canOpenWorkRecord(item) {
     const recordMode = item.mode || (item.council ? "council" : "consultation")
     return (
+      item.id !== deletingCouncilId.value &&
       !opening.value &&
       !linking.value &&
       (recordMode !== workingMode.value ||
@@ -639,24 +665,23 @@ export function useZhishuWorkspace() {
     }
   }
 
+  function resetWork(work) {
+    // 史馆可重置当前议题，保留另一工作模式的会话。
+    if (
+      work.council &&
+      !presets.value.some(
+        (item) => item.mode === work.mode && item.id === work.presetId
+      )
+    ) {
+      work.presetId = defaultPresetId
+    }
+    Object.assign(work, createWorkState(work.mode, work.presetId))
+    if (work.presetId === defaultPresetId)
+      work.selected = readyModels.value.map((model) => model.id)
+  }
+
   function newSession() {
-    activeId.value = crypto.randomUUID()
-    turns.value = []
-    question.value = ""
-    followup.value = null
-    if (council.value && !activePreset.value) presetId.value = defaultPresetId
-    council.value = null
-    draftCouncilModels.value = {}
-    consultationReferences.value = ""
-    decisionNote.value = ""
-    executionNotes.value = {}
-    selected.value = usingDefaultPreset.value
-      ? activePreset.value.providers.slice()
-      : []
-    selectedOfficerId.value = ""
-    transcriptFilter.value = "all"
-    comparisonId.value = ""
-    notice.value = ""
+    resetWork(currentWork.value)
     if (!historyOpen.value) void nextTick(() => composer.value?.focus())
   }
 
@@ -692,7 +717,7 @@ export function useZhishuWorkspace() {
 
   function saveHistory(work = currentWork.value) {
     const { activeId: id, turns, council, mode, presetId } = work
-    if (!turns.length && !council) return
+    if (id === deletingCouncilId.value || (!turns.length && !council)) return
     const title = (council?.issue || turns[0].question).slice(0, 48)
     const previous = records.value.find((item) => item.id === id)
     const previousVersion = previous?.storageVersion || 0
@@ -741,6 +766,36 @@ export function useZhishuWorkspace() {
         items.filter((item) => item.council?.protocol !== councilVersion)
       )
     )
+  }
+
+  function canDeleteCouncilHistory(item) {
+    return (
+      Boolean(item.council) &&
+      !deletingCouncilId.value &&
+      (workingMode.value !== "council" ||
+        item.id !== workByMode.council.activeId)
+    )
+  }
+
+  async function deleteCouncilHistory(id) {
+    const item = records.value.find((record) => record.id === id)
+    if (!item || !canDeleteCouncilHistory(item)) return
+    deletingCouncilId.value = id
+    try {
+      const storedInDatabase = item.council.protocol === councilVersion
+      if (storedInDatabase) {
+        await deleteCouncilRecord(id, item.storageVersion || 0)
+      } else {
+        // 旧版记录与咨询共用存储，只从最新保存的列表移除目标。
+        const saved = JSON.parse(localStorage.getItem(historyKey) || "[]")
+        persistConsultationHistory(saved.filter((record) => record.id !== id))
+      }
+      records.value = records.value.filter((record) => record.id !== id)
+      const work = workByMode.council
+      if (work.activeId === id) resetWork(work)
+    } finally {
+      deletingCouncilId.value = ""
+    }
   }
 
   function deleteConsultation(id) {
@@ -1074,6 +1129,8 @@ export function useZhishuWorkspace() {
             throw new Error("网页未返回任务会话，请重新加载智枢扩展")
           answer.binding = { ...result.session, profile: profileId }
           answer.text = result.text
+          if (typeof result.thinking === "string" && result.thinking)
+            answer.thinking = result.thinking
           if (answer.text) turn.lastMessageAt = Date.now()
           answer.status = "done"
           if (result.truncated)
@@ -1099,6 +1156,7 @@ export function useZhishuWorkspace() {
     const session = council.value
     if (
       session?.protocol !== councilVersion ||
+      activeId.value === deletingCouncilId.value ||
       session.paused ||
       working.value ||
       !connected.value
@@ -1477,6 +1535,7 @@ export function useZhishuWorkspace() {
     archiveFilter,
     archiveRecords,
     beginArchive,
+    canDeleteCouncilHistory,
     canSend,
     canOpenWorkRecord,
     canSwitchCouncilModel,
@@ -1502,6 +1561,7 @@ export function useZhishuWorkspace() {
     decisionNote,
     defaultPresetId,
     deleteConsultation,
+    deleteCouncilHistory,
     deletePreset,
     detailTurn,
     draftQuestion,

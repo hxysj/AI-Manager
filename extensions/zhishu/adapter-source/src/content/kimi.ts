@@ -1,6 +1,8 @@
 import { createContentScript } from "./base"
 import { readStructuredComposerText } from "./composerText"
 import { focusWithoutScroll } from "./focusWithoutScroll"
+import { serializeResponseText } from "./responseSerializer"
+import { distinctSemanticResponseTurns } from "./responseTracking"
 import { isUsableControl, isVisible } from "./webChatDom"
 
 const sessionPath = /^\/chat\/(?!history\/?$)[^/]+\/?$/
@@ -16,7 +18,9 @@ const assistant = `${list} > .chat-content-item-assistant`
 const answer =
   ".segment-assistant .segment-content-box .toolcall-rollup__tail-in .markdown-container > .markdown"
 const running =
-  ".thinking-container .is-running, .toolcall-title-container.is-running.is-thinking-title"
+  ".thinking-container .is-running, .toolcall-title-container.is-running"
+const thinkingPanels =
+  ".thinking-container > .toolcall-title-container.is-thinking-title + .process-resize-host.toolcall-content"
 const loginModal = ".login-modal-next-mask > .login-desktop-cn"
 const account =
   'aside .user-info-container.user-area__main[aria-haspopup="menu"] button.user-profile-trigger'
@@ -78,20 +82,52 @@ function primaryControl(): Element | undefined {
   if (controls.length === 1) return controls[0]
 }
 
-function isThinking(): boolean {
+function assistantRows(userMessage: Element): Element[] {
+  const rows: Element[] = []
+  for (
+    let row = userMessage.nextElementSibling;
+    row && !row.matches(user);
+    row = row.nextElementSibling
+  ) {
+    if (row.matches(assistant) && isVisible(row)) rows.push(row)
+  }
+  return rows
+}
+
+function isThinking(userMessage?: Element): boolean {
   const action = primaryControl()
   if (!action || action.matches(".loading, .stop")) return true
   // 一次导航可能先卸载主操作，再挂载新会话的操作区。
   if (!action.querySelector(":scope > svg.send-icon")) return true
-  const last = Array.from(
-    document.querySelectorAll(`${userSelector}, ${assistant}`)
-  )
-    .filter(isVisible)
-    .at(-1)
+  const anchor = userMessage ?? userRows().at(-1)
   return Boolean(
-    last?.matches(assistant) &&
-    Array.from(last.querySelectorAll(running)).some(isVisible)
+    anchor &&
+    assistantRows(anchor).some((row) =>
+      Array.from(row.querySelectorAll(running)).some(isVisible)
+    )
   )
+}
+
+function finalAnswerRoot(response: Element): Element {
+  const copy = response.cloneNode(true) as Element
+  // 代码语言由 code 的属性提供，去掉代码框外重复的语言标签。
+  for (const code of copy.querySelectorAll("pre > code")) {
+    const language = Array.from(code.classList).find((name) =>
+      name.startsWith("language-")
+    )
+    const pre = code.parentElement
+    const frame = pre?.parentElement
+    if (!language || !frame || frame === copy) continue
+    for (const label of Array.from(frame.children)) {
+      if (label === pre || !label.matches("span, div")) continue
+      if (
+        label.textContent?.trim().toLowerCase() ===
+        language.slice(9).toLowerCase()
+      )
+        label.remove()
+    }
+  }
+  return copy
 }
 
 function exactText(actual: string, expected: string): boolean {
@@ -259,26 +295,29 @@ createContentScript({
   anchorSemanticResponsesAfterMatchingUserMessage: true,
   responseSelectors: [`${assistant} ${answer}`],
   responseFilter: isVisible,
-  responseContentRoot: (response) => {
-    const copy = response.cloneNode(true) as Element
-    // 代码框的语言标签由 pre 内的 code 属性提供，避免重复读取外部标签。
-    for (const code of copy.querySelectorAll("pre > code")) {
-      const language = Array.from(code.classList).find((name) =>
-        name.startsWith("language-")
+  readTurnResponse: (anchor) => {
+    // 过程里的 Markdown 也可能有末段标记，仅从已验证的正文区取值。
+    const roots = assistantRows(anchor).flatMap((row) =>
+      Array.from(row.querySelectorAll(answer)).filter(
+        (root) => isVisible(root) && !root.closest(".thinking-container")
       )
-      const pre = code.parentElement
-      const frame = pre?.parentElement
-      if (!language || !frame || frame === copy) continue
-      for (const label of Array.from(frame.children)) {
-        if (label === pre || !label.matches("span, div")) continue
-        if (
-          label.textContent?.trim().toLowerCase() ===
-          language.slice(9).toLowerCase()
-        )
-          label.remove()
-      }
-    }
-    return copy
+    )
+    return (
+      distinctSemanticResponseTurns(roots)
+        .map((root) => serializeResponseText(finalAnswerRoot(root)))
+        .filter(Boolean)
+        .join("\n\n") || null
+    )
+  },
+  readTurnThinking: (anchor) => {
+    // 仅提取网页已经挂载的公开思考内容，避免把工具运行标题写进正文。
+    const roots = assistantRows(anchor).flatMap((row) =>
+      Array.from(row.querySelectorAll(`${thinkingPanels} .markdown`))
+    )
+    return distinctSemanticResponseTurns(roots)
+      .map((root) => serializeResponseText(root))
+      .filter(Boolean)
+      .join("\n\n")
   },
   responseTracking: "semantic-latest",
   loggedOutDetector: loggedOut,
@@ -301,7 +340,7 @@ createContentScript({
   },
   isThinking,
   streamWhileThinking: true,
-  requireStableResponse: true,
+  completeAfterIdle: true,
   acknowledgeOnRequestStart: true,
   immediateSendAfterInsertion: true,
   sendConfirmationTimeoutMs: 30_000,

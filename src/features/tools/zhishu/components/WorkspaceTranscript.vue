@@ -132,6 +132,14 @@
             class="answer-foot"
           >
             <button
+              v-if="answer.thinking"
+              class="workspace-btn small"
+              type="button"
+              @click="detailTurn = turn"
+            >
+              查看思考过程
+            </button>
+            <button
               v-if="answer.text"
               class="workspace-btn small"
               type="button"
@@ -361,6 +369,8 @@ const {
   &.academy-transcript {
     .question-round {
       .answers {
+        grid-auto-rows: 1fr;
+        align-items: stretch;
         .turn-answer {
           &.answer-card {
             border-color: var(--paper-line);
@@ -375,9 +385,14 @@ const {
             .answer-error {
               &.failed {
                 background: var(--red-bg);
+
+                &:last-child {
+                  flex: 1;
+                }
               }
             }
             .answer-foot {
+              margin-top: auto;
               border-color: var(--paper-line);
               background: var(--paper-soft);
               .workspace-btn[aria-pressed="true"] {

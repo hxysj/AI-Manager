@@ -206,4 +206,5 @@ export interface ExtensionMessage {
   requestId?: string
   workflowId?: string
   payload?: unknown
+  thinking?: string
 }

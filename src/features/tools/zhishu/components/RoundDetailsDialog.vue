@@ -31,6 +31,13 @@
             tabindex="0"
             :aria-label="`${modelName(answer.provider)} 的完整回答`"
           >
+            <details v-if="answer.thinking">
+              <summary>思考过程</summary>
+              <MarkdownContent
+                :text="answer.thinking"
+                disable-external-content
+              />
+            </details>
             <MarkdownContent
               v-if="answer.text"
               :text="answer.document || answer.text"

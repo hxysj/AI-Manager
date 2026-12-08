@@ -100,7 +100,9 @@ try {
           const appendTurn = () => {
             list.insertAdjacentHTML("beforeend",
               '<div class="chat-content-item-user"><div class="user-content__text" style="white-space:pre-wrap"></div></div>' +
-              '<div class="chat-content-item-assistant"><div class="thinking-container"><span class="is-running">思考中</span></div>' +
+              '<div class="chat-content-item-assistant"><div class="thinking-container">' +
+              '<div class="toolcall-title-container is-thinking-title is-running" aria-expanded="false">思考中</div>' +
+              '<div class="process-resize-host toolcall-content"><div class="markdown"><p>本轮公开思考</p></div></div></div>' +
               '<div class="segment-assistant"><div class="segment-content-box"><div class="toolcall-rollup__tail-in">' +
               '<div class="markdown-container"><div class="markdown"><p>本轮说明</p></div></div></div></div></div>' +
               '<button aria-label="复制">复制</button></div>')
@@ -148,10 +150,13 @@ try {
             await delay(4200)
             expect(!done("first"), "复制可用而停止态仍在时应等待")
             const firstAnswer = list.lastElementChild
-            firstAnswer.querySelector(".thinking-container").remove()
+            firstAnswer.querySelector(".is-running").classList.remove("is-running")
             setAction("disabled")
-            await delay(5400)
-            expect(done("first")?.payload === "本轮说明", "首轮回复归属错误")
+            await delay(3950)
+            expect(!done("first"), "恢复空闲后应等待满四秒")
+            await delay(100)
+            expect(done("first")?.payload === "本轮说明" &&
+              done("first")?.thinking === "本轮公开思考", "思考和正文应分别传回")
             history.pushState({}, "", "/chat/fixture?chat_enter_method=history")
             expect(status() === true, "返回已挂载消息的历史会话后应恢复就绪")
 
@@ -164,14 +169,40 @@ try {
             second.dataset.archerId = "second-message"
             second.dataset.conversationTurnId = "second"
             const secondAnswer = list.lastElementChild
+            secondAnswer.insertAdjacentHTML("afterbegin",
+              '<div class="toolcall-title-container default is-running">联网搜索</div>' +
+              '<div class="markdown"><p class="last-node">联网过程 Markdown</p></div>')
             secondAnswer.querySelector(".markdown").innerHTML =
-              '<p>第二轮说明</p><div><span>JavaScript</span><pre><code class="language-javascript">console.log("weather");</code></pre></div><p>KIMI-END</p>'
+              '<p class="last-node">联网过程 Markdown</p>'
+            const finalMarkdown = secondAnswer.querySelector(".toolcall-rollup__tail-in .markdown")
+            finalMarkdown.innerHTML =
+              '<p>第二轮说明</p><div><span>JavaScript</span><pre><code class="language-javascript">console.log("weather");</code></pre></div>'
             await delay(200)
             expect(accepted("second"), "同文续发应绑定新增用户轮次")
             second.replaceWith(second.cloneNode(true))
-            secondAnswer.querySelector(".thinking-container").remove()
+            secondAnswer.querySelector(".is-thinking-title").classList.remove("is-running")
             setAction("disabled")
-            await delay(5400)
+            await delay(4100)
+            expect(!done("second"), "发送空闲时仍需等待本轮联网工具结束")
+            secondAnswer.querySelector(".default.is-running").classList.remove("is-running")
+            await delay(2000)
+            // 短暂恢复忙碌会取消已经开始的稳定计时。
+            setAction("loading")
+            await delay(200)
+            setAction("disabled")
+            await delay(3900)
+            expect(!done("second"), "短暂忙碌后应重新等待满四秒")
+            // 末段仅因属性变化而显现，覆盖收尾前正文改变的情况。
+            const tail = document.createElement("div")
+            tail.className = "markdown-container"
+            tail.hidden = true
+            tail.innerHTML = '<div class="markdown"><p>KIMI-END</p></div>'
+            finalMarkdown.closest(".toolcall-rollup__tail-in").append(tail)
+            await delay(75)
+            tail.hidden = false
+            await delay(150)
+            expect(!done("second"), "出现新正文根后应重新计时")
+            await delay(4000)
             expect(done("second")?.payload ===
               '第二轮说明\\n\\n\`\`\`javascript\\nconsole.log("weather");\\n\`\`\`\\n\\nKIMI-END',
               "应只返回新轮次的完整正文 " + JSON.stringify(done("second")?.payload))
@@ -192,7 +223,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=20000",
+      "--virtual-time-budget=28000",
       `http://127.0.0.1:${server.address().port}/`
     ],
     { windowsHide: true, timeout: 45000 }

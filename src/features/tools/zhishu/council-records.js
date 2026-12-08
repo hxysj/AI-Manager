@@ -37,6 +37,28 @@ export async function saveCouncilRecord(record, previousVersion) {
   })
 }
 
+export async function deleteCouncilRecord(id, storageVersion) {
+  const database = await openCouncilRecords()
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("records", "readwrite")
+    const store = transaction.objectStore("records")
+    const lookup = store.get(id)
+    lookup.onsuccess = () => {
+      const record = lookup.result
+      if (!record) return
+      // 在同一事务检查版本，避免删除另一个窗口刚保存的记录。
+      if ((record.storageVersion || 0) !== storageVersion) {
+        reject(new Error("此议题已在另一个窗口更新，请重新打开智枢后再删除。"))
+        transaction.abort()
+        return
+      }
+      store.delete(id)
+    }
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error)
+  })
+}
+
 export async function loadCouncilRecords() {
   const database = await openCouncilRecords()
   return new Promise((resolve, reject) => {

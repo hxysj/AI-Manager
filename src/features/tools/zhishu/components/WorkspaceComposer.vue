@@ -209,16 +209,6 @@ const {
           gap: 0;
         }
       }
-      .workspace-btn.primary {
-        border-color: var(--seal-deep);
-        background: linear-gradient(135deg, var(--seal), var(--seal-deep));
-        color: #fff7e7;
-        &:hover:not(:disabled) {
-          border-color: var(--seal-deep);
-          background: var(--seal);
-          color: #fff7e7;
-        }
-      }
     }
     .followup-title {
       display: flex;

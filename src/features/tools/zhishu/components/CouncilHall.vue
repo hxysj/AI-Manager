@@ -61,13 +61,13 @@
           class="official"
           :class="{ selected: activeSeat === seat.id, speaking: seat.speaking }"
           :style="seatPosition(index)"
-          :title="`${seat.name} · ${seat.model} · ${seat.status}`"
+          :title="`${seat.name} · ${seat.model} · ${seat.activity} · ${seat.status}`"
           @click="$emit('select', seat.id)"
         >
           <button
             class="official-seat"
             type="button"
-            :aria-label="`查看 ${seat.name} 职责`"
+            :aria-label="`查看 ${seat.name} 职责，${seat.activity}`"
             :aria-pressed="activeSeat === seat.id"
           >
             <span class="official-portrait">
@@ -99,6 +99,11 @@
                 {{ model.name }}
               </option>
             </select>
+            <span
+              class="official-activity"
+              :class="{ active: seat.speaking }"
+              >{{ seat.activity }}</span
+            >
             <span v-if="seat.duties.length > 1" class="official-inherit-badge"
               >兼{{ seat.duties.length - 1 }}职</span
             >
@@ -129,8 +134,8 @@ function seatPosition(index) {
   const angle = -Math.PI / 2 + (index * 2 * Math.PI) / props.seats.length
   const radius = props.seats.length >= 7 ? 38.5 : 37.5
   return {
-    left: `${50 + radius * Math.cos(angle)}%`,
-    top: `${50 + radius * Math.sin(angle)}%`
+    left: `calc(50% + var(--seat-radius-x, ${radius}%) * ${Math.cos(angle)})`,
+    top: `calc(50% + var(--seat-radius-y, ${radius}%) * ${Math.sin(angle)})`
   }
 }
 </script>
@@ -344,9 +349,12 @@ function seatPosition(index) {
           border-radius: 26px 26px 10px 10px;
           background: transparent;
           cursor: pointer;
+          pointer-events: auto;
         }
 
         .official-label {
+          pointer-events: auto;
+
           .official-model {
             min-width: 0;
             max-width: 100%;
@@ -374,6 +382,21 @@ function seatPosition(index) {
               cursor: default;
             }
           }
+
+          .official-activity {
+            padding: 1px 5px;
+            border-radius: 8px;
+            background: #f0f2f5;
+            color: #525e6e;
+            font-size: 10px;
+            line-height: 1.2;
+            white-space: nowrap;
+
+            &.active {
+              background: #e8f1ff;
+              color: #2459a3;
+            }
+          }
         }
       }
     }
@@ -389,9 +412,30 @@ function seatPosition(index) {
 @container (max-height: 328px) or (max-width: 328px) {
   .hall .hall-floor .hall-stage .official {
     width: 68px;
+    --seat-radius-x: 43%;
+    --seat-radius-y: 36%;
+    pointer-events: none;
+
     .official-portrait {
-      width: 40px;
-      height: 45px;
+      width: 28px;
+      height: 29px;
+    }
+    .official-label {
+      gap: 0;
+      padding: 1px 4px;
+
+      > span:first-child {
+        font-size: 10px;
+        line-height: 1.2;
+      }
+      .official-model,
+      .official-activity {
+        font-size: 9px;
+        line-height: 1.2;
+      }
+      .official-activity {
+        padding-block: 0;
+      }
     }
   }
 }

@@ -643,7 +643,8 @@ try {
         provider,
         requestId: provider,
         workflowId: provider,
-        payload: "新回复"
+        payload: "新回复",
+        ...(provider === "kimi" ? { thinking: "网页公开思考" } : {})
       },
       {
         tab: target,
@@ -654,6 +655,8 @@ try {
     )
     assert.equal(resultFor(provider).data.session.pathname, pathname)
     if (provider === "kimi") {
+      assert.equal(resultFor(provider).data.text, "新回复")
+      assert.equal(resultFor(provider).data.thinking, "网页公开思考")
       target.url = `${new URL(target.url).origin}/chat/history`
       bridge.handle({
         id: "kimi-history",

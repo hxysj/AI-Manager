@@ -24,7 +24,7 @@
         </button>
         <button
           type="button"
-          class="workspace-btn small academy-primary"
+          class="workspace-btn small"
           :disabled="working || opening"
           @click="newSession"
         >
@@ -48,9 +48,7 @@
                 type="checkbox"
                 :aria-label="`选择 ${modelName(member.provider)}`"
                 :value="member.id"
-                :disabled="
-                  working || opening || !isModelReady(member.provider)
-                "
+                :disabled="working || opening || !isModelReady(member.provider)"
               />
               <ScholarPortrait
                 class="academy-portrait"
@@ -106,10 +104,7 @@
       <div class="intel-workspace">
         <section class="intel-docket">
           <WorkspaceTranscript class="intel-scroll" :workspace="workspace">
-            <div
-              v-if="!visibleTurns.length"
-              class="academy-empty"
-            >
+            <div v-if="!visibleTurns.length" class="academy-empty">
               <span class="academy-seal" aria-hidden="true">贤</span>
               <p class="academy-empty-title">同题策问</p>
               <p v-if="!selected.length" class="academy-empty-message">
@@ -127,10 +122,7 @@
                 </button>
               </div>
             </div>
-            <section
-              v-if="comparedTurn"
-              class="academy-compare"
-            >
+            <section v-if="comparedTurn" class="academy-compare">
               <header class="workspace-spread">
                 <div class="workspace-row">
                   <span class="academy-seal" aria-hidden="true">勘</span
@@ -157,10 +149,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    <tr
-                      v-for="answer in comparedTurn.answers"
-                      :key="answer.id"
-                    >
+                    <tr v-for="answer in comparedTurn.answers" :key="answer.id">
                       <th class="matrix-heading" scope="row">
                         {{ modelName(answer.provider) }}
                       </th>
@@ -198,14 +187,14 @@
 </template>
 
 <script setup>
-import { toRefs } from 'vue'
-import { ArrowUpRight, ExternalLink, Plus, Scale } from 'lucide-vue-next'
-import { answerLabel, modelName, scholarName, statusLabel } from '../models'
-import WorkspacePresetToolbar from './WorkspacePresetToolbar.vue'
-import WorkspaceTranscript from './WorkspaceTranscript.vue'
-import WorkspaceComposer from './WorkspaceComposer.vue'
-import ScholarPortrait from './ScholarPortrait.vue'
-import ConsultationHistoryDialog from './ConsultationHistoryDialog.vue'
+import { toRefs } from "vue"
+import { ArrowUpRight, ExternalLink, Plus, Scale } from "lucide-vue-next"
+import { answerLabel, modelName, scholarName, statusLabel } from "../models"
+import WorkspacePresetToolbar from "./WorkspacePresetToolbar.vue"
+import WorkspaceTranscript from "./WorkspaceTranscript.vue"
+import WorkspaceComposer from "./WorkspaceComposer.vue"
+import ScholarPortrait from "./ScholarPortrait.vue"
+import ConsultationHistoryDialog from "./ConsultationHistoryDialog.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
 const {
@@ -252,24 +241,22 @@ const promptExamples = [
 
 <style scoped lang="less">
 .academy {
-  --paper: #fffdf9;
-  --paper-soft: #faf4e8;
-  --paper-band: #f2e8d7;
-  --paper-line: #dfd0b8;
-  --paper-edge: #d5be98;
-  --ink: #342416;
-  --ink-soft: #795f45;
-  --seal: #962f2f;
-  --seal-deep: #752323;
-  --blue: var(--seal);
-  --blue-border: var(--paper-edge);
-  --blue-soft: var(--paper-band);
-  --portrait: #f4e8d1;
-  --paper-shadow: 0 3px 12px #58381612;
-  --workspace-btn-border: var(--paper-line);
-  --workspace-btn-background: var(--paper);
-  --workspace-btn-color: var(--ink-soft);
+  --paper: var(--surface);
+  --paper-soft: var(--color-panel-soft);
+  --paper-band: var(--surface-3);
+  --paper-line: var(--line);
+  --paper-edge: var(--line-strong);
+  --ink: var(--text);
+  --ink-soft: var(--text-2);
+  --seal: var(--blue);
+  --seal-deep: var(--blue-hover);
+  --portrait: var(--surface-3);
+  --paper-shadow: var(--shadow-sm);
   color: var(--ink);
+  :deep(.academy-seal) {
+    border-color: var(--paper-edge);
+    color: #fff;
+  }
   .page-head {
     box-sizing: border-box;
     min-height: 52px;
@@ -297,25 +284,15 @@ const promptExamples = [
       align-items: center;
       gap: 7px;
       flex-wrap: wrap;
-      .academy-primary {
-        border-color: var(--seal-deep);
-        background: linear-gradient(135deg, var(--seal), var(--seal-deep));
-        color: #fff7e7;
-        &:hover:not(:disabled) {
-          border-color: var(--seal-deep);
-          background: var(--seal);
-          color: #fff7e7;
-        }
-      }
     }
     :root[data-theme="dark"] & {
       background: linear-gradient(var(--paper), var(--paper-soft));
     }
   }
   :deep(.workspace-btn[aria-pressed="true"]) {
-    border-color: var(--paper-edge);
-    background: var(--paper-band);
-    color: var(--seal);
+    border-color: var(--blue-border);
+    background: var(--blue-soft);
+    color: var(--blue);
   }
   .conversation {
     min-height: 0;
@@ -442,19 +419,7 @@ const promptExamples = [
           gap: 18px;
           background: var(--surface-2);
           :root[data-theme="dark"] & {
-            background-color: var(--paper-band);
-            background-image:
-              linear-gradient(to right, #9170480c 1px, transparent 1px),
-              linear-gradient(to bottom, #9170480c 1px, transparent 1px),
-              radial-gradient(
-              ellipse at 50% 12%,
-              var(--paper),
-              transparent 80%
-              );
-            background-size:
-              48px 48px,
-              48px 48px,
-              100% 100%;
+            background: var(--paper-band);
           }
           .academy-empty {
             display: grid;
@@ -497,12 +462,11 @@ const promptExamples = [
             padding: 12px 14px;
             border: 1px solid var(--paper-line);
             border-radius: 11px;
-            background:
-              linear-gradient(
+            background: linear-gradient(
               110deg,
               var(--paper),
               var(--paper-soft)
-              );
+            );
             box-shadow: var(--paper-shadow);
             .academy-compare-question {
               margin: 8px 0;
@@ -562,22 +526,6 @@ const promptExamples = [
       background: var(--blue-soft);
       color: var(--blue);
     }
-  }
-}
-
-:root[data-theme="dark"] {
-  .academy {
-    --paper: #202636;
-    --paper-soft: #1d2432;
-    --paper-band: #171d28;
-    --paper-line: #3c4253;
-    --paper-edge: #766249;
-    --ink: #f3eadb;
-    --ink-soft: #c7b499;
-    --seal: #be5955;
-    --seal-deep: #873631;
-    --portrait: #6a533d;
-    --paper-shadow: 0 3px 12px #090d1940;
   }
 }
 </style>
