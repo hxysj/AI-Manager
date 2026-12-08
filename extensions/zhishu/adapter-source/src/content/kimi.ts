@@ -19,7 +19,7 @@ const running =
   ".thinking-container .is-running, .toolcall-title-container.is-running.is-thinking-title"
 const loginModal = ".login-modal-next-mask > .login-desktop-cn"
 const account =
-  'aside .user-info-container.user-area__main[aria-haspopup="menu"] > button.user-profile-trigger'
+  'aside .user-info-container.user-area__main[aria-haspopup="menu"] button.user-profile-trigger'
 const guest =
   ".header-right > button.login-button, .next-sidebar__section--history-guest-empty button.next-sidebar-history-list__login, .user-area > button.user-area__main:has(.not-login-icon)"
 

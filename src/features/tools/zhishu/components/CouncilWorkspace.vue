@@ -60,7 +60,10 @@
           :seats="officerSeats"
           :active-seat="currentOfficer?.id"
           :topic="council?.issue || question"
+          :ready-models="readyModels"
+          :can-switch-model="canSwitchCouncilModel"
           @select="selectedOfficerId = $event"
+          @change-model="changeCouncilModel"
         />
         <section class="right-rail">
           <header class="rail-head">
@@ -267,6 +270,9 @@ const {
   scopeMembers,
   activeStep,
   officerSeats,
+  readyModels,
+  canSwitchCouncilModel,
+  changeCouncilModel,
   currentOfficer,
   question,
   selectedOfficerId,

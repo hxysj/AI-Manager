@@ -34,7 +34,7 @@ try {
     response.end(`<!doctype html><meta charset="utf-8">
         <style>.chat-input-editor { min-height: 42px; white-space: pre-wrap; border: solid 1px }</style>
         <aside><div class="user-info-container user-area__main" aria-haspopup="menu" hidden>
-          <button class="user-profile-trigger">账户</button>
+          <div class="user-info"><button class="user-profile-trigger">账户</button></div>
         </div></aside>
         <div class="header-right"><button class="login-button">登录</button></div>
         <div class="chat-content-list"></div>
@@ -121,7 +121,10 @@ try {
             expect(status() === false, "无 dialog 角色的登录弹窗应被识别")
             $(".login-modal-next-mask").remove()
             $("aside").append(account)
-            expect(status() === true, "挂载的账户按钮应使空白聊天页就绪")
+            account.hidden = false
+            expect(status() === true, "侧栏展开时应识别新版包裹层内的账户按钮")
+            account.hidden = true
+            expect(status() === true, "侧栏收起时空白聊天页应保持就绪")
             $(".header-right").insertAdjacentHTML("afterbegin", '<button class="login-button">登录</button>')
             expect(status() === null, "账户与访客入口同时出现时应继续检查")
             $(".login-button").remove()
@@ -149,6 +152,8 @@ try {
             setAction("disabled")
             await delay(5400)
             expect(done("first")?.payload === "本轮说明", "首轮回复归属错误")
+            history.pushState({}, "", "/chat/fixture?chat_enter_method=history")
+            expect(status() === true, "返回已挂载消息的历史会话后应恢复就绪")
 
             await send("second", prompt)
             await delay(200)

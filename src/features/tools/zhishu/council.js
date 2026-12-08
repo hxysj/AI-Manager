@@ -135,7 +135,6 @@ function summarize(value, limit) {
 }
 
 const artifactFields = {
-  framing: ["brief", "constraints"],
   memorial: ["position", "evidence", "uncertainty"],
   conference: ["arguments", "objections", "comparison"],
   factcheck: ["summary"],
@@ -156,11 +155,11 @@ const artifactFields = {
 
 const instructions = {
   framing:
-    "提交 brief、constraints 和 tasks。tasks 按发言顺序逐一安排所有在席官员，含 role、respondTo（另一名在席官员）、question 和 output。只针对用户旨意分配任务。",
+    '先用 Markdown 正文梳理议题、约束和待讨论的问题。正文后另起一个 json 代码块，只放 {"tasks":[...]}。按发言顺序给每位在席官员分配一项任务，每项包括 role（席位 ID）、respondTo（另一位在席官员的席位 ID）、question 和 output。',
   memorial:
     "独立提交 position、evidence、uncertainty。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）、finding（结论或不适用理由）。",
   conference:
-    "提交 arguments、objections、comparison，回应中书令指定的官员和问题。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）和 finding。",
+    "提交 arguments、objections、comparison。结合提供的奏议回应讨论问题。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）和 finding。",
   factcheck:
     "提交 summary 和 facts。facts 每项包含 claim、status（verified、unverified 或 not_applicable）、source（用户提供的原文证据摘录）和 note。没有可引用的原文证据时用 unverified。",
   deliberation:
@@ -181,7 +180,8 @@ const instructions = {
 
 export function councilMessages(session) {
   const { stage, members, decree, duties, artifacts, execution } = session
-  const task = artifacts.framing?.chair.tasks
+  const framing = artifacts.framing?.chair
+  const tasks = framing?.tasks
   const issue = `<用户旨意>\n${excerpt(decree.issue, 5000)}\n目标：${decree.goal || "由中书令明确"}\n约束：${decree.constraints || "用户未另列"}\n</用户旨意>`
   const make = (role, phase, inputs = []) => {
     const member = members.find((item) => item.role === role)
@@ -190,7 +190,11 @@ export function councilMessages(session) {
       ...member,
       phase,
       text: [
-        `你是${memberName(role)}。${instructions[phase]} 只输出合法 JSON 对象，文本字段使用字符串。`,
+        `你是${memberName(role)}。${instructions[phase]}${
+          phase === "framing"
+            ? ""
+            : " 只输出合法 JSON 对象，文本字段使用字符串。"
+        }`,
         issue,
         ...inputs,
         responsibility
@@ -201,24 +205,40 @@ export function councilMessages(session) {
         .join("\n\n")
     }
   }
-  const roster = members
-    .map((item) => `${item.role} ${memberName(item.role)}`)
-    .join("、")
   if (stage === "framing")
     return [
       make("chair", stage, [
-        `在席：${roster}`,
+        `在席：${members.map(({ role }) => `${role} ${memberName(role)}`).join("、")}`,
         summarize(session.revisionNotes, 2000)
       ])
     ]
-  if (stage === "memorial")
-    return task.map((item) =>
-      make(item.role, stage, [
+  if (stage === "memorial") {
+    const framingText = councilArtifactText({
+      document: framing.document,
+      brief: framing.brief,
+      constraints: framing.constraints
+    })
+    return tasks.map((item) => {
+      const message = make(item.role, stage, [
         summarize({ question: item.question, output: item.output }, 2400)
       ])
-    )
+      if (!framingText) return message
+
+      // 网页最多接收 24000 个字符，正文使用提示占用后的剩余空间。
+      const start = "\n\n<中书立题正文>\n"
+      const end = "\n</中书立题正文>"
+      const available = 24000 - message.text.length - start.length - end.length
+      const notice = "\n（节选，完整内容见议事记录）"
+      const document =
+        framingText.length > available
+          ? framingText.slice(0, available - notice.length) + notice
+          : framingText
+      message.text += start + document + end
+      return message
+    })
+  }
   if (stage === "conference")
-    return task.map((item) =>
+    return tasks.map((item) =>
       make(item.role, stage, [
         summarize(item, 2400),
         summarize(artifacts.memorial[item.respondTo], 5400)
@@ -310,13 +330,51 @@ export function councilMessages(session) {
   return []
 }
 
+export function restoreCouncilFraming(session, turns) {
+  if (session.stage !== "framing") return
+  // 兼容以前因 JSON 格式被拒绝、但已保存原文的立题回复。
+  const rejectedFormat = /^(必填产物不完整|任务安排|回复缺少可读取的 JSON 产物)/
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index]
+    if (turn.stage !== "framing") continue
+    const answer = turn.answers.find(
+      (item) =>
+        item.role === "chair" &&
+        item.text?.trim() &&
+        item.status === "error" &&
+        rejectedFormat.test(item.error)
+    )
+    if (!answer) continue
+    try {
+      const artifact = readCouncilArtifact(
+        session,
+        { phase: "framing" },
+        answer.text
+      )
+      session.stageOutputs.chair = artifact
+      advanceCouncil(session, "framing")
+      answer.status = "done"
+      answer.error = ""
+      answer.document = councilArtifactText(artifact)
+      return
+    } catch {
+      // 无法恢复分派时，仍保留原回复和原议事进度。
+    }
+  }
+}
+
 export function readCouncilArtifact(session, message, text) {
   const phase = message.phase
   const raw = text.trim()
-  const fence = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  const splitAt =
+    phase === "framing"
+      ? [...raw.matchAll(/\n```json\b/gi)].at(-1)?.index ?? -1
+      : -1
+  const assignment = splitAt >= 0 ? raw.slice(splitAt).trim() : raw
+  const fence = assignment.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
   let data
   try {
-    data = JSON.parse(fence?.[1] || raw)
+    data = JSON.parse(fence?.[1] || assignment)
   } catch {
     throw new Error("回复缺少可读取的 JSON 产物，请重试该官员的任务。")
   }
@@ -326,31 +384,43 @@ export function readCouncilArtifact(session, message, text) {
       throw new Error(`必填产物不完整（${fields.join("、")}）`)
     return Object.fromEntries(fields.map((key) => [key, object[key].trim()]))
   }
-  const artifact = requiredText(data, artifactFields[phase])
   if (phase === "framing") {
+    // 兼容旧回复把约束写成数组、把官员 ID 放在 speaker 的格式。
+    const document = splitAt >= 0 ? raw.slice(0, splitAt).trim() : ""
+    const constraints = Array.isArray(data?.constraints)
+      ? data.constraints
+          .filter(valid)
+          .map((value) => value.trim())
+          .join("\n")
+      : data?.constraints
+    const artifact = document
+      ? { document }
+      : {
+          ...requiredText(data, ["brief"]),
+          constraints: typeof constraints === "string" ? constraints.trim() : ""
+        }
     const roles = new Set(session.members.map((member) => member.role))
-    if (
-      !Array.isArray(data.tasks) ||
-      data.tasks.length !== roles.size ||
-      new Set(data.tasks.map((item) => item?.role)).size !== roles.size
-    ) {
+    if (!Array.isArray(data?.tasks) || data.tasks.length !== roles.size)
       throw new Error("任务安排必须逐一覆盖所有在席官员。")
-    }
     artifact.tasks = data.tasks.map((item) => {
+      const role = roles.has(item?.role) ? item.role : item?.speaker
       if (
-        !item ||
-        !roles.has(item.role) ||
-        !roles.has(item.respondTo) ||
-        item.role === item.respondTo
+        !roles.has(role) ||
+        !roles.has(item?.respondTo) ||
+        role === item.respondTo
       )
         throw new Error("任务安排的发言官员或回应对象无效。")
       return {
-        role: item.role,
+        role,
         respondTo: item.respondTo,
         ...requiredText(item, ["question", "output"])
       }
     })
+    if (new Set(artifact.tasks.map((item) => item.role)).size !== roles.size)
+      throw new Error("任务安排必须逐一覆盖所有在席官员。")
+    return artifact
   }
+  const artifact = requiredText(data, artifactFields[phase])
   if (["memorial", "conference"].includes(phase)) {
     const ids = session.duties
       .filter((item) => item.owner === message.role)

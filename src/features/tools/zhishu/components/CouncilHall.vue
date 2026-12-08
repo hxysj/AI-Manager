@@ -55,29 +55,55 @@
             {{ topic || "待下旨立题" }}
           </div>
         </div>
-        <button
+        <div
           v-for="(seat, index) in seats"
           :key="seat.id"
-          type="button"
           class="official"
           :class="{ selected: activeSeat === seat.id, speaking: seat.speaking }"
           :style="seatPosition(index)"
           :title="`${seat.name} · ${seat.model} · ${seat.status}`"
-          :aria-label="`查看 ${seat.name} 职责`"
-          :aria-pressed="activeSeat === seat.id"
           @click="$emit('select', seat.id)"
         >
-          <span class="official-portrait"
-            ><CouncilCostume :role="seat.role"
-          /></span>
+          <button
+            class="official-seat"
+            type="button"
+            :aria-label="`查看 ${seat.name} 职责`"
+            :aria-pressed="activeSeat === seat.id"
+          >
+            <span class="official-portrait">
+              <CouncilCostume :role="seat.role" />
+            </span>
+          </button>
           <span class="official-label">
             <span>{{ seat.name.split("（")[0] }}</span>
-            <small>{{ seat.model }}</small>
+            <select
+              class="official-model"
+              :aria-label="`切换 ${seat.name} 的模型`"
+              :title="`切换模型 · ${seat.model}`"
+              :value="seat.provider"
+              :disabled="!canSwitchModel"
+              @click.stop
+              @change="$emit('change-model', seat.role, $event.target.value)"
+            >
+              <option
+                v-if="!readyModels.some((model) => model.id === seat.provider)"
+                :value="seat.provider"
+              >
+                {{ seat.model }}
+              </option>
+              <option
+                v-for="model in readyModels"
+                :key="model.id"
+                :value="model.id"
+              >
+                {{ model.name }}
+              </option>
+            </select>
             <span v-if="seat.duties.length > 1" class="official-inherit-badge"
               >兼{{ seat.duties.length - 1 }}职</span
             >
           </span>
-        </button>
+        </div>
       </div>
     </div>
     <p v-if="!seats.length" class="hall-empty">选择官员组合后查看席位</p>
@@ -91,10 +117,12 @@ import illustrations from "@/assets/zhishu/council-art.svg"
 const props = defineProps({
   seats: { type: Array, required: true },
   activeSeat: { type: String, default: "" },
-  topic: { type: String, default: "" }
+  topic: { type: String, default: "" },
+  readyModels: { type: Array, required: true },
+  canSwitchModel: Boolean
 })
 
-defineEmits(["select"])
+defineEmits(["select", "change-model"])
 
 // 从正上方开始在圆周上等距排座。
 function seatPosition(index) {
@@ -280,14 +308,6 @@ function seatPosition(index) {
   color: #332415;
   white-space: nowrap;
 }
-.official-label small {
-  font-size: 10.5px;
-  color: #7a6852;
-  white-space: nowrap;
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .official-inherit-badge {
   font-size: 10px;
   padding: 0 5px;
@@ -316,10 +336,45 @@ function seatPosition(index) {
       .official {
         display: grid;
         justify-items: center;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        font: inherit;
+
+        .official-seat {
+          display: grid;
+          padding: 0;
+          border: 0;
+          border-radius: 26px 26px 10px 10px;
+          background: transparent;
+          cursor: pointer;
+        }
+
+        .official-label {
+          .official-model {
+            min-width: 0;
+            max-width: 100%;
+            padding: 0 2px;
+            border: 0;
+            border-radius: 3px;
+            appearance: none;
+            background: transparent;
+            color: #7a6852;
+            font-size: 10.5px;
+            line-height: 1.4;
+            text-align: center;
+            text-decoration: underline dotted;
+            text-underline-offset: 2px;
+            text-overflow: ellipsis;
+            cursor: pointer;
+
+            &:hover:not(:disabled) {
+              color: var(--blue);
+            }
+
+            &:disabled {
+              text-decoration: none;
+              opacity: 1;
+              cursor: default;
+            }
+          }
+        }
       }
     }
   }

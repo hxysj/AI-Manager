@@ -59,9 +59,7 @@
       <article v-for="model in models" :key="model.id" class="panel site-card">
         <div class="spread">
           <label class="row connection-choice">
-            <span class="model-avatar" aria-hidden="true">{{
-              model.name[0]
-            }}</span>
+            <img class="model-logo" :src="modelLogos[model.id]" alt="" />
             <span
               >{{ model.name
               }}<small class="site-domain muted">{{ model.site }}</small></span
@@ -133,7 +131,24 @@
 <script setup>
 import { computed } from "vue"
 import { ExternalLink } from "lucide-vue-next"
+import chatgptLogo from "@/assets/ai-icons/openai.svg"
+import claudeLogo from "@/assets/ai-icons/claude.svg"
+import deepseekLogo from "@/assets/ai-icons/deepseek.svg"
+import doubaoLogo from "@/assets/ai-icons/doubao.svg"
+import geminiLogo from "@/assets/ai-icons/gemini.svg"
+import grokLogo from "@/assets/ai-icons/grok.svg"
+import kimiLogo from "@/assets/ai-icons/kimi.svg"
 import { models, statusLabel } from "../models"
+
+const modelLogos = {
+  chatgpt: chatgptLogo,
+  claude: claudeLogo,
+  deepseek: deepseekLogo,
+  doubao: doubaoLogo,
+  gemini: geminiLogo,
+  grok: grokLogo,
+  kimi: kimiLogo
+}
 
 const profile = defineModel("profile", { type: String, required: true })
 const connectionProviders = defineModel("providers", {
@@ -341,15 +356,16 @@ function modelStatus(provider) {
             display: block;
             overflow-wrap: anywhere;
           }
-          .model-avatar {
+          .model-logo {
+            box-sizing: border-box;
+            display: block;
             width: 28px;
             height: 28px;
+            flex: none;
+            padding: 4px;
             border-radius: 8px;
-            background: var(--blue-soft);
-            color: var(--blue);
-            display: grid;
-            place-items: center;
-            font-size: 14px;
+            background: #fff;
+            object-fit: contain;
           }
         }
       }

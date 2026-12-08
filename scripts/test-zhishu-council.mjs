@@ -6,6 +6,7 @@ import {
   councilRoles,
   councilSteps,
   readCouncilArtifact,
+  restoreCouncilFraming,
   validCouncilRoster
 } from "../src/features/tools/zhishu/council.js"
 
@@ -30,35 +31,17 @@ for (let count = 3; count <= 9; count += 1) {
     stageOutputs: {},
     execution: { results: [] }
   }
-  const tasks = members.map((member, index) => ({
-    role: member.role,
-    respondTo: members[(index + 1) % count].role,
-    question: "分析边界",
-    output: "交付检查结果"
-  }))
-  assert.throws(
-    () =>
-      readCouncilArtifact(
-        session,
-        councilMessages(session)[0],
-        JSON.stringify({
-          brief: "需求",
-          constraints: "范围",
-          tasks: tasks.slice(1)
-        })
-      ),
-    /覆盖所有/
-  )
   const seen = ["decree"]
   const complete = (phase, dataFor) => {
     const messages = councilMessages(session)
     assert.ok(messages.length)
     assert.ok(messages.every((item) => item.phase === phase))
     for (const item of messages) {
+      const data = dataFor(item)
       session.stageOutputs[item.role] = readCouncilArtifact(
         session,
         item,
-        JSON.stringify(dataFor(item))
+        phase === "framing" ? data : JSON.stringify(data)
       )
     }
     if (!seen.includes(session.stage)) seen.push(session.stage)
@@ -72,13 +55,53 @@ for (let count = 3; count <= 9; count += 1) {
         status: "addressed",
         finding: "已分析"
       }))
-  complete("framing", () => ({ brief: "需求", constraints: "范围", tasks }))
+  // 立题正文与分派单独读取，后续按原有议事环节和分派顺序发送。
+  const framing = "# 立题\n确定方案，并检查预算约束。"
+  const recipients = members.map(({ role }) => role).reverse()
+  const tasks = recipients.map((role, index) => ({
+    role,
+    respondTo: recipients[(index + 1) % count],
+    question: "分析边界",
+    output: "交付检查结果"
+  }))
+  const message = councilMessages(session)[0]
+  const reply = `${framing}\n\n\`\`\`json\n${JSON.stringify({ tasks })}\n\`\`\``
+  assert.deepEqual(
+    councilMessages(session).map((item) => item.role),
+    ["chair"]
+  )
+  assert.throws(
+    () =>
+      readCouncilArtifact(
+        session,
+        message,
+        JSON.stringify({ brief: framing, tasks: tasks.slice(1) })
+      ),
+    /覆盖所有/
+  )
+  complete("framing", () => reply)
+  assert.equal(session.artifacts.framing.chair.document, framing)
+  assert.equal(session.stage, "memorial")
+  assert.deepEqual(
+    councilMessages(session).map((item) => item.role),
+    recipients
+  )
+  assert.ok(
+    councilMessages(session).every((item) => item.text.includes(framing))
+  )
   complete("memorial", (item) => ({
     position: "初步意见",
     evidence: "依据",
     uncertainty: "待确认",
     duties: coverage(item)
   }))
+  assert.deepEqual(
+    councilMessages(session).map((item) => item.role),
+    recipients
+  )
+  assert.ok(
+    councilMessages(session).every((item) => item.text.includes("初步意见"))
+  )
   complete("conference", (item) => ({
     arguments: "论证",
     objections: "质疑",
@@ -183,4 +206,54 @@ assert.equal(
 assert.ok(
   !validCouncilRoster(securityRoster.filter((item) => item.role !== "chair"))
 )
-console.log("政事堂回归通过：3–9 人九项职能、统一十二环节、交叉复核与授权门槛")
+
+// 旧回复中的约束数组和 speaker 可转换成原议事流程使用的字段。
+const oldSession = {
+  stage: "framing",
+  members: securityRoster,
+  duties: assignDuties(securityRoster),
+  decree: { issue: "旧议题" },
+  artifacts: {},
+  stageOutputs: {}
+}
+const oldAnswer = {
+  role: "chair",
+  status: "error",
+  error: "必填产物不完整（brief、constraints）",
+  text: JSON.stringify({
+    brief: "已写立题正文",
+    constraints: ["约束一", "约束二"],
+    tasks: securityRoster.map(({ role }, index) => ({
+      speaker: role,
+      role: "官员职责描述",
+      respondTo: securityRoster[(index + 1) % securityRoster.length].role,
+      question: "分析边界",
+      output: "交付检查结果"
+    }))
+  })
+}
+const oldTurns = [
+  { stage: "framing", answers: [oldAnswer] },
+  {
+    stage: "framing",
+    answers: [{ role: "chair", status: "error", text: "", error: "连接失败" }]
+  }
+]
+restoreCouncilFraming(oldSession, oldTurns)
+assert.equal(oldAnswer.status, "done")
+assert.equal(oldAnswer.error, "")
+assert.equal(oldSession.artifacts.framing.chair.constraints, "约束一\n约束二")
+assert.equal(oldSession.stage, "memorial")
+assert.deepEqual(
+  councilMessages(oldSession).map((item) => item.role),
+  securityRoster.map((member) => member.role)
+)
+assert.ok(councilMessages(oldSession)[0].text.includes("已写立题正文"))
+assert.ok(councilMessages(oldSession)[0].text.includes("约束一\n约束二"))
+oldSession.artifacts.framing.chair.document = "字".repeat(24000)
+const longMessage = councilMessages(oldSession)[0].text
+assert.equal(longMessage.length, 24000)
+assert.ok(longMessage.endsWith("（节选，完整内容见议事记录）\n</中书立题正文>"))
+console.log(
+  "政事堂回归通过：正文与分派分开读取、旧回复恢复、原议事顺序与授权门槛"
+)

@@ -19,6 +19,7 @@ import {
   councilVersion,
   memberName,
   readCouncilArtifact,
+  restoreCouncilFraming,
   validCouncilRoster
 } from "./council"
 import { loadCouncilRecords, saveCouncilRecord } from "./council-records"
@@ -90,6 +91,7 @@ export function useZhishuWorkspace() {
   const presetError = ref("")
   const savingPreset = ref(false)
   const council = ref(null)
+  const draftCouncilModels = ref({})
   const consultationReferences = ref("")
   const decisionNote = ref("")
   const executionNotes = ref({})
@@ -158,7 +160,13 @@ export function useZhishuWorkspace() {
   const scopeMembers = computed(() => {
     if (mode.value === "council") {
       return (council.value?.members || activePreset.value?.members || []).map(
-        (member) => ({ ...member, id: member.role })
+        (member) => ({
+          ...member,
+          id: member.role,
+          provider: council.value
+            ? member.provider
+            : (draftCouncilModels.value[member.role] ?? member.provider)
+        })
       )
     }
     return (activePreset.value?.providers || []).map((provider) => ({
@@ -257,6 +265,16 @@ export function useZhishuWorkspace() {
   const readyMembers = computed(() =>
     selectedMembers.value.filter((member) => isModelReady(member.provider))
   )
+  const canSwitchCouncilModel = computed(
+    () =>
+      connected.value &&
+      !working.value &&
+      !opening.value &&
+      !linking.value &&
+      (!council.value ||
+        (council.value.protocol === councilVersion &&
+          council.value.stage !== "archived"))
+  )
   const canSend = computed(
     () =>
       connected.value &&
@@ -292,6 +310,28 @@ export function useZhishuWorkspace() {
 
   function isModelReady(provider) {
     return modelStatus(provider) === "ready"
+  }
+
+  function changeCouncilModel(role, provider) {
+    if (!canSwitchCouncilModel.value || !isModelReady(provider)) return
+    const session = council.value
+    const member = (session?.members || scopeMembers.value).find(
+      (item) => item.role === role
+    )
+    if (!member || member.provider === provider) return
+
+    // 模型变更后，下一轮发送需要按新模型重新绑定该席位的网页。
+    openedTabs.delete(role)
+    delete states.value[role]
+    selectedOfficerId.value = role
+    if (session) {
+      member.provider = provider
+      member.binding = null
+      saveHistory()
+    } else {
+      draftCouncilModels.value[role] = provider
+    }
+    void refresh()
   }
 
   function memberStatus(member) {
@@ -446,6 +486,7 @@ export function useZhishuWorkspace() {
         ? [provider]
         : presetDraft.value ||
             page.value === "connections" ||
+            (page.value === "council" && !working.value) ||
             (usingDefaultPreset.value && !council.value)
           ? models.map((model) => model.id)
           : [...new Set(members.map((member) => member.provider))]
@@ -558,6 +599,7 @@ export function useZhishuWorkspace() {
     followup.value = null
     if (council.value && !activePreset.value) presetId.value = defaultPresetId
     council.value = null
+    draftCouncilModels.value = {}
     consultationReferences.value = ""
     decisionNote.value = ""
     executionNotes.value = {}
@@ -597,6 +639,8 @@ export function useZhishuWorkspace() {
     question.value = ""
     followup.value = null
     notice.value = ""
+    if (council.value?.protocol === councilVersion)
+      restoreCouncilFraming(council.value, turns.value)
   }
 
   function saveHistory() {
@@ -667,6 +711,7 @@ export function useZhishuWorkspace() {
   }
 
   function choosePreset() {
+    draftCouncilModels.value = {}
     selected.value = usingDefaultPreset.value
       ? activePreset.value.providers.slice()
       : []
@@ -866,7 +911,13 @@ export function useZhishuWorkspace() {
     const text = question.value
     if (mode.value === "council") {
       const preset = activePreset.value
-      if (!preset || !validCouncilRoster(preset.members)) return
+      if (!preset) return
+      // 立题时保存圆桌上实际显示的官员与模型。
+      const members = scopeMembers.value.map(({ role, provider }) => ({
+        role,
+        provider,
+        binding: null
+      }))
       const decree = {
         issue: text.trim(),
         goal: consultationReferences.value,
@@ -879,8 +930,8 @@ export function useZhishuWorkspace() {
         taskId: crypto.randomUUID(),
         presetId: preset.id,
         presetVersion: preset.version,
-        members: preset.members.map((member) => ({ ...member, binding: null })),
-        duties: assignDuties(preset.members),
+        members,
+        duties: assignDuties(members),
         stage: "framing",
         stageOutputs: {},
         artifacts: { decree },
@@ -1373,7 +1424,9 @@ export function useZhishuWorkspace() {
     archiveRecords,
     beginArchive,
     canSend,
+    canSwitchCouncilModel,
     cancelFollowup,
+    changeCouncilModel,
     choosePreset,
     comparedTurn,
     comparisonId,
