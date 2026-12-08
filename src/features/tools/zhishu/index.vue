@@ -1023,7 +1023,7 @@ const canSend = computed(
 const emptyMessage = computed(() => {
   if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
   if (mode.value === "council")
-    return "选择官员组织并输入议题，智枢会为每名官员打开新会话。"
+    return "选择官员组织并输入议题，智枢会在连接窗口中为每名官员开启新会话。"
   return "选择已保存的组织，勾选要参与问答的成员。"
 })
 
@@ -1604,11 +1604,16 @@ async function runRound(
     turn.answers.map(async (answer, index) => {
       activeRequests.set(answer.id, { answer, profile: profileId })
       try {
+        const memberId = answer.role || answer.provider
         const result = await browser("web-send", {
           ...answer.binding,
           profile: profileId,
           taskId,
           startNew: !answer.binding,
+          tabId:
+            answer.binding?.tabId ||
+            openedTabs.get(memberId) ||
+            states.value[memberId]?.tabId,
           provider: answer.provider,
           requestId: answer.id,
           text: messages[index].text

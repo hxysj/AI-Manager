@@ -54,6 +54,7 @@ export function chooseAutonomousRecoveryAction(input: {
   const retryableInsertion =
     failureKind === "prompt_insertion" &&
     key !== "error.existing_draft" &&
+    key !== "error.input_readback_mismatch" &&
     submission === "not_submitted" &&
     attempts < MAX_SAFE_RECOVERY_ATTEMPTS
   if (retryableInsertion) return "retry"

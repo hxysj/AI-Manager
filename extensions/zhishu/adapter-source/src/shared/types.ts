@@ -174,6 +174,7 @@ export interface StepRecoveryDecision {
 
 export type MessageAction =
   | "CHECK_STATUS"
+  | "CHECK_COMPOSER"
   | "STATUS_REPORT"
   | "SEND_MESSAGE"
   | "RESPONSE_CHUNK"

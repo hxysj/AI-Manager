@@ -1,20 +1,10 @@
 import { focusWithoutScroll } from "./focusWithoutScroll"
+import { readStructuredComposerText } from "./composerText"
 import {
   isUsableGeminiComposerInput,
   isVisibleGeminiElement
 } from "./geminiDom"
 
-const BLOCK_TAGS = new Set([
-  "P",
-  "DIV",
-  "LI",
-  "H1",
-  "H2",
-  "H3",
-  "H4",
-  "H5",
-  "H6"
-])
 // A controlled Gemini editor may reconcile after more than one background-tab
 // timer quantum. Keep the one native edit and exact readback contract, but do
 // not turn a delayed commit into the same failure as a changed prompt.
@@ -67,54 +57,20 @@ export async function injectGeminiInput(
   }
 }
 
-export function readGeminiComposerText(input: Element): string {
-  if (input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement)
-    return input.value
-  const nodes = Array.from(input.childNodes ?? [])
-  if (!nodes.length) return input.textContent ?? ""
-  const blocks = nodes.filter((node): node is Element => node.nodeType === 1)
-  if (
-    blocks.length === nodes.length &&
-    blocks.every((block) => BLOCK_TAGS.has(block.tagName))
-  ) {
-    return blocks
-      .map((block) => {
-        const text = readInline(block)
-        // A lone BR is the editor's empty-paragraph placeholder, not another line.
-        return text === "\n" ? "" : text
-      })
-      .join("\n")
-  }
-  return readInline(input)
-}
-
 export function geminiComposerMatches(
   input: Element,
   expected: string
 ): boolean {
   const normalizeLineEndings = (value: string) => value.replace(/\r\n?/g, "\n")
   return (
-    normalizeLineEndings(readGeminiComposerText(input)) ===
+    normalizeLineEndings(readStructuredComposerText(input)) ===
     normalizeLineEndings(expected)
   )
 }
 
-function readInline(element: Element): string {
-  let text = ""
-  for (const child of Array.from(element.childNodes ?? [])) {
-    if (child.nodeType === 3) text += child.textContent ?? ""
-    else if (child.nodeType === 1) {
-      const nested = child as Element
-      text += nested.tagName === "BR" ? "\n" : readInline(nested)
-    }
-  }
-  return text
-}
-
 function assertNoDifferentDraft(input: Element): void {
-  // Whitespace can be meaningful user input. `readGeminiComposerText` already
-  // normalizes only the editor's lone <p><br></p> placeholder to an empty value.
-  if (readGeminiComposerText(input))
+  // 保留用户输入的空白。单个空段落的占位换行已由读取函数转换为空值。
+  if (readStructuredComposerText(input))
     throw new Error("live editor contains a different draft")
 }
 

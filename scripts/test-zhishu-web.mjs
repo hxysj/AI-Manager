@@ -61,10 +61,23 @@ const created = []
 const windows = []
 const closedWindows = new Set()
 const focused = []
+const navigated = []
+const documentVersions = new Map()
 let redirectNext
 let unblockProbe
 let holdProbe = false
-const documentFor = (id) => `document-${id}`
+const documentFor = (id) => `document-${id}-${documentVersions.get(id) || 0}`
+
+function navigateTab(tabId, url) {
+  const target = tabs.find((item) => item.id === tabId)
+  documentVersions.set(tabId, (documentVersions.get(tabId) || 0) + 1)
+  tabEvents.onUpdated.fire(tabId, { status: "loading" })
+  target.url = redirectNext || url || target.url
+  redirectNext = undefined
+  target.hasConversation = false
+  navigated.push(tabId)
+  return target
+}
 
 function createTab({ url, active, windowId }) {
   const opened = {
@@ -111,9 +124,11 @@ globalThis.chrome = {
     },
     get: async (id) => tabs.find((item) => item.id === id),
     create: async (options) => createTab(options),
-    update: async (id) => {
-      focused.push(id)
+    update: async (id, { url, active }) => {
+      if (active) focused.push(id)
+      if (url) return navigateTab(id, url)
     },
+    reload: async (id) => navigateTab(id),
     sendMessage: async (tabId, message, options) => {
       const target = tabs.find((item) => item.id === tabId)
       const documentId = documentFor(tabId)
@@ -129,6 +144,13 @@ globalThis.chrome = {
           },
           { tab: target, frameId: 0, documentId, url: target.url }
         )
+      } else if (message.action === "CHECK_COMPOSER") {
+        return {
+          ok: true,
+          busy: Boolean(target.busy),
+          hasDraft: Boolean(target.hasDraft),
+          hasConversation: Boolean(target.hasConversation)
+        }
       } else {
         sent.push({ ...message, tabId })
       }
@@ -205,6 +227,10 @@ try {
   assert.ok(
     resultFor("without-window").data.every((item) => item.status === "closed")
   )
+  assert.equal(windows.length, 0)
+  ask("without-connection", { startNew: true })
+  await settled(() => resultFor("without-connection"))
+  assert.match(resultFor("without-connection").error, /网页 AI 连接状态/)
   assert.equal(windows.length, 0)
   open("open-chatgpt", "chatgpt")
   open("open-deepseek", "deepseek")
@@ -283,7 +309,7 @@ try {
   ])
   loginStates.clear()
 
-  // 已有网页只用于状态检测，任务入口不可指定任意用户标签页。
+  // 追问必须绑定智枢任务，不能传入个人标签页。
   ask("wrong-conversation", { tabId: tab.id })
   await settled(() => resultFor("wrong-conversation"))
   assert.match(resultFor("wrong-conversation").error, /找不到本任务/)
@@ -292,16 +318,22 @@ try {
   const connectionTabCount = created.length
   ask("question", { taskId: "group-1", startNew: true, tabId: tab.id })
   ask("second", { taskId: "group-1", startNew: true })
+  ask("third", { taskId: "group-1", startNew: true })
   await settled(() => sent.some((message) => message.requestId === "question"))
   await settled(() => sent.some((message) => message.requestId === "second"))
-  const [task, otherTask] = created.slice(connectionTabCount)
+  await settled(() => sent.some((message) => message.requestId === "third"))
+  const task = connectionChat
+  const otherTask = connectionChatTwo
+  const [thirdTask] = created.slice(connectionTabCount)
   assert.equal(sent[0].tabId, task.id)
   assert.equal(sent[1].tabId, otherTask.id)
+  assert.equal(sent[2].tabId, thirdTask.id)
+  assert.equal(created.length, connectionTabCount + 1)
   assert.ok(sent[0].payload.requireEmptyThread)
-  assert.equal(windows.length, 2)
-  assert.equal(windows[1].focused, false)
+  assert.equal(windows.length, 1)
   assert.equal(task.windowId, otherTask.windowId)
-  assert.notEqual(task.windowId, connectionWindow)
+  assert.equal(thirdTask.windowId, connectionWindow)
+  assert.equal(task.windowId, connectionWindow)
   assert.notEqual(task.windowId, tab.windowId)
   assert.equal(tab.url, "https://chatgpt.com/c/one")
   reply(
@@ -314,6 +346,14 @@ try {
   assert.equal(resultFor("question"), undefined)
   task.url = "https://chatgpt.com/c/task"
   otherTask.url = "https://chatgpt.com/c/second-task"
+  tabEvents.onUpdated.fire(task.id, { status: "loading", url: task.url }, task)
+  tabEvents.onUpdated.fire(task.id, { status: "complete" }, task)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(
+    resultFor("question"),
+    undefined,
+    "站内切换地址时继续接收同文档回复"
+  )
   reply("question", task, documentFor(task.id), "RESPONSE_CHUNK", "一部分回答")
   reply("question", task, documentFor(task.id), "RESPONSE_DONE", "完整回答")
   reply(
@@ -322,6 +362,14 @@ try {
     documentFor(otherTask.id),
     "RESPONSE_DONE",
     "第二个独立回答"
+  )
+  thirdTask.url = "https://chatgpt.com/c/third-task"
+  reply(
+    "third",
+    thirdTask,
+    documentFor(thirdTask.id),
+    "RESPONSE_DONE",
+    "第三个独立回答"
   )
   assert.equal(
     output.find((value) => value.type === "web-progress").data.text,
@@ -332,6 +380,16 @@ try {
   assert.equal(session.tabId, task.id)
   assert.equal(session.windowId, task.windowId)
   assert.equal(resultFor("question").data.text, "完整回答")
+
+  const thirdSession = resultFor("third").data.session
+  ask("interrupted-by-reload", thirdSession)
+  await settled(() =>
+    sent.some((item) => item.requestId === "interrupted-by-reload")
+  )
+  documentVersions.set(thirdTask.id, 1)
+  tabEvents.onUpdated.fire(thirdTask.id, { status: "complete" }, thirdTask)
+  await settled(() => resultFor("interrupted-by-reload"))
+  assert.match(resultFor("interrupted-by-reload").error, /重新加载/)
 
   bridge.handle({
     id: "open-task",
@@ -357,7 +415,7 @@ try {
   holdProbe = true
   ask("cancelled", { startNew: true })
   await settled(() => unblockProbe)
-  assert.notEqual(created.at(-1).windowId, originalWindow)
+  assert.equal(windows.length, 1)
   bridge.handle({
     id: "stop",
     method: "web-stop",
@@ -376,11 +434,6 @@ try {
   })
   await settled(() => resultFor("settled-status"))
 
-  redirectNext = "https://chatgpt.com/c/old-thread"
-  ask("redirect", { startNew: true })
-  await settled(() => resultFor("redirect"))
-  assert.match(resultFor("redirect").error, /已有对话/)
-  assert.ok(!sent.some((message) => message.requestId === "redirect"))
   task.url = tab.url
   ask("switched", session)
   await settled(() => resultFor("switched"))
@@ -395,6 +448,46 @@ try {
   ask("closed", session)
   await settled(() => resultFor("closed"))
   assert.match(resultFor("closed").error, /找不到本任务/)
+
+  otherTask.hasDraft = true
+  ask("preserve-draft", { startNew: true, tabId: otherTask.id })
+  await settled(() => resultFor("preserve-draft"))
+  assert.match(resultFor("preserve-draft").error, /已有草稿/)
+  assert.equal(otherTask.url, "https://chatgpt.com/c/second-task")
+  assert.deepEqual(navigated, [])
+  otherTask.hasDraft = false
+
+  redirectNext = "https://chatgpt.com/c/old-thread"
+  ask("redirect", { startNew: true, tabId: otherTask.id })
+  await settled(() => resultFor("redirect"))
+  assert.match(resultFor("redirect").error, /已有对话/)
+  assert.ok(!sent.some((message) => message.requestId === "redirect"))
+
+  // 新咨询在同一个登记标签页进入空白会话，继续保留个人标签页。
+  ask("reuse-open-tab", { startNew: true, tabId: otherTask.id })
+  await settled(() =>
+    sent.some((message) => message.requestId === "reuse-open-tab")
+  )
+  assert.equal(sent.at(-1).tabId, otherTask.id)
+  assert.equal(otherTask.url, "https://chatgpt.com/")
+  assert.equal(windows.length, 1)
+  otherTask.url = "https://chatgpt.com/c/reused"
+  reply(
+    "reuse-open-tab",
+    otherTask,
+    documentFor(otherTask.id),
+    "RESPONSE_DONE",
+    "新咨询回答"
+  )
+  const reusedSession = resultFor("reuse-open-tab").data.session
+  const member = { ...scope[1], ...reusedSession }
+  bridge.handle({
+    id: "task-status",
+    method: "web-status",
+    params: { members: [member] }
+  })
+  await settled(() => resultFor("task-status"))
+  assert.equal(resultFor("task-status").data[0].tabId, otherTask.id)
   // 同一组织的第六位成员也应收到状态，两家新站点必须保留原文并返回实际会话路径。
   const members = [
     ...scope,
@@ -412,7 +505,8 @@ try {
   assert.equal(resultFor("six").data[5].tabId, connectionDoubao.id)
   connectionChat.windowId = tab.windowId
   connectionChatTwo.windowId = tab.windowId
-  unownedTabs.add(connectionChat.id).add(connectionChatTwo.id)
+  thirdTask.windowId = tab.windowId
+  unownedTabs.add(connectionChat.id).add(connectionChatTwo.id).add(thirdTask.id)
   bridge.handle({
     id: "connection-tab-moved",
     method: "web-status",
@@ -422,15 +516,10 @@ try {
   assert.equal(resultFor("connection-tab-moved").data[0].status, "closed")
 
   closedWindows.add(connectionWindow)
-  const otherSession = resultFor("second").data.session
-  const member = { ...scope[1], ...otherSession }
-  bridge.handle({
-    id: "task-status",
-    method: "web-status",
-    params: { members: [member] }
-  })
-  await settled(() => resultFor("task-status"))
-  assert.equal(resultFor("task-status").data[0].tabId, otherTask.id)
+  ask("closed-window", { provider: "doubao", startNew: true })
+  await settled(() => resultFor("closed-window"))
+  assert.match(resultFor("closed-window").error, /网页 AI 连接状态/)
+  assert.equal(windows.length, 1)
   open("reopen-connection", "grok")
   await settled(() => resultFor("reopen-connection"))
   const reopened = created.at(-1)
@@ -442,9 +531,11 @@ try {
     ["deepseek", "/a/chat/s/fixture"],
     ["doubao", "/chat/fixture"]
   ]) {
+    open(`open-again-${provider}`, provider)
+    await settled(() => resultFor(`open-again-${provider}`))
+    const target = created.at(-1)
     ask(provider, { provider, taskId: "group-2", startNew: true, text: prompt })
     await settled(() => sent.some((item) => item.requestId === provider))
-    const target = created.at(-1)
     assert.equal(
       sent.find((item) => item.requestId === provider).payload.text,
       prompt
@@ -472,6 +563,7 @@ try {
     resultFor("doubao").data.session.windowId
   )
   assert.notEqual(resultFor("doubao").data.session.windowId, originalWindow)
+  assert.equal(resultFor("doubao").data.session.windowId, reopened.windowId)
   console.log(
     "智枢网页适配验证通过：勾选打开、连接窗口复用与重建、标签页隔离、流式转发和取消"
   )

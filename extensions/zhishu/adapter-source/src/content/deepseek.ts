@@ -1,5 +1,5 @@
 import { createContentScript } from "./base"
-import { readGeminiComposerText as readStructuredText } from "./geminiInput"
+import { readStructuredComposerText as readStructuredText } from "./composerText"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const inputs = '.ds-textarea-wrapper > textarea[name="search"]'

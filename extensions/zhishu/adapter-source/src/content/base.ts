@@ -434,34 +434,26 @@ export function createContentScript(config: ContentScriptConfig): void {
       assertInputLanded(input, text)
       reportRequestState("prompt_inserted", "not_submitted")
     } catch (error) {
-      // A native rich-text edit can partially land even when the exact readback
-      // fails (notably ProseMirror). Retrying that request into the nonempty
-      // editor would collide with its draft. Classify it as an existing draft
-      // from the first attempt, rather than triggering another automatic edit.
-      const hasUnverifiedDraft =
+      // 写入前已有的草稿和写入后校验失败是两种情况，两者都保留输入框内容。
+      const hasUnverifiedInput =
         (preserveExistingDraft ||
           sendConfirmation === "matching-user-message") &&
         readInputText(input).trim() !== "" &&
         !inputTextMatches(input, text)
-      if (hasUnverifiedDraft) {
-        reportRequestState("existing_draft", "not_submitted")
-        finishWithError(
-          encodeError("error.existing_draft", { provider }),
-          requestId,
-          workflowId,
-          generation
-        )
-      } else {
-        finishWithError(
-          encodeError("error.input_injection_failed", {
-            provider,
-            detail: errorMessage(error)
-          }),
-          requestId,
-          workflowId,
-          generation
-        )
-      }
+      const detail = errorMessage(error)
+      const code =
+        detail === "live editor contains a different draft" ||
+        detail === "live editor contains different text"
+          ? "error.existing_draft"
+          : hasUnverifiedInput
+            ? "error.input_readback_mismatch"
+            : "error.input_injection_failed"
+      finishWithError(
+        encodeError(code, { provider, detail }),
+        requestId,
+        workflowId,
+        generation
+      )
       throw error
     }
 
@@ -1394,6 +1386,22 @@ export function createContentScript(config: ContentScriptConfig): void {
     sendResponse: (response?: unknown) => void
   ) => {
     if (sender.id && sender.id !== chrome.runtime.id) return false
+    if (message.action === "CHECK_COMPOSER" && message.provider === provider) {
+      const input = queryInput()
+      const stopButton = queryFirst(
+        config.stopButtonSelectors ?? [],
+        document,
+        true,
+        config.stopButtonFilter
+      )
+      sendResponse({
+        ok: Boolean(input),
+        busy: waitingForResponse || Boolean(stopButton),
+        hasDraft: Boolean(input && readInputText(input).trim()),
+        hasConversation: Boolean(conversationError(location.pathname, true))
+      })
+      return false
+    }
     if (message.action === "SEND_MESSAGE" && message.provider === provider) {
       const {
         text = "",

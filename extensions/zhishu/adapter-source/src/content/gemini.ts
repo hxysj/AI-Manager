@@ -1,9 +1,6 @@
 import { createContentScript } from "./base"
-import {
-  injectGeminiInput,
-  readGeminiComposerText,
-  geminiComposerMatches
-} from "./geminiInput"
+import { readStructuredComposerText } from "./composerText"
+import { injectGeminiInput, geminiComposerMatches } from "./geminiInput"
 import {
   GEMINI_INPUT_SELECTORS,
   GEMINI_USER_MESSAGE_SELECTORS,
@@ -32,7 +29,7 @@ createContentScript({
   requireVisibleInput: true,
   inputFilter: (element) =>
     isVisibleGeminiElement(element) && isUsableGeminiComposerInput(element),
-  readInputText: readGeminiComposerText,
+  readInputText: readStructuredComposerText,
   inputMatchesPrompt: geminiComposerMatches,
   preserveExistingDraft: true,
   sendConfirmation: "single-activation",

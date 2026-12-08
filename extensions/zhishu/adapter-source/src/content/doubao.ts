@@ -1,6 +1,6 @@
 import { createContentScript } from "./base"
 import { focusWithoutScroll } from "./focusWithoutScroll"
-import { readGeminiComposerText as readStructuredText } from "./geminiInput"
+import { readStructuredComposerText as readStructuredText } from "./composerText"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const inputRoot = "#input-engine-container"

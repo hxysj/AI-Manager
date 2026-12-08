@@ -1,4 +1,5 @@
 import { createContentScript } from "./base"
+import { readStructuredComposerText } from "./composerText"
 import {
   CHATGPT_ACCOUNT_SELECTORS,
   CHATGPT_INPUT_SELECTORS,
@@ -52,6 +53,15 @@ function chatGptLoginStatus(): boolean | null {
 createContentScript({
   provider: "chatgpt",
   preserveExistingDraft: true,
+  readInputText: readStructuredComposerText,
+  inputMatchesPrompt: (input, text) => {
+    const expected = text.replace(/\r\n?/g, "\n")
+    const actual = readStructuredComposerText(input).replace(/\r\n?/g, "\n")
+    // Chrome 会用不换行空格保留富文本中的缩进，只在对应普通空格时视为一致。
+    return actual.replace(/\u00a0/g, (space, index) =>
+      expected[index] === " " ? " " : space
+    ) === expected
+  },
   sendConfirmation: "single-activation",
 
   // ChatGPT's prompt input (contenteditable div in 2026)
