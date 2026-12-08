@@ -352,7 +352,7 @@ import {
   Terminal,
   X
 } from "lucide-vue-next"
-import simoAvatarUrl from "../../../../browser-extension/simo-avatar.png?url"
+import simoAvatarUrl from "../../../../extensions/simo/simo-avatar.png?url"
 import { ElButton } from "element-plus"
 import "element-plus/es/components/button/style/css"
 import MarkdownContent from "@/components/MarkdownContent.vue"

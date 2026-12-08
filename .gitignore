@@ -4,7 +4,8 @@ dist/
 src-tauri/target/
 src-tauri/node/translation-agent.cjs
 src-tauri/node/assistant/
-/browser-extension/markdown.js
+/extensions/simo/markdown.js
+/extensions/zhishu/zhishu-adapters/
 src-tauri/resources/web-mcp/
 .env
 .env.*

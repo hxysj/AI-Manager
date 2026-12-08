@@ -59,6 +59,10 @@ async fn dispatch_api(
         return app.state::<assistant::browser::BrowserGuide>()
             .dispatch(&app, action, payload.as_ref()).await.map_err(|error| error.to_string());
     }
+    if let Some(action) = channel.strip_prefix("zhishu:") {
+        return app.state::<assistant::browser::ZhishuBrowser>().0
+            .dispatch(&app, action, payload.as_ref()).await.map_err(|error| error.to_string());
+    }
     // 日志读写自身不再生成调用日志，前端错误也由同一开关和保留策略管理。
     if channel == "app-log:record" {
         let path = state.user_data_path();
@@ -274,11 +278,13 @@ pub fn run() {
             app.manage(assistant::desktop::DesktopAssistant::default());
             app.manage(AppState::new(manager_state));
             app.manage(assistant::browser::BrowserGuide::default());
+            app.manage(assistant::browser::ZhishuBrowser::default());
             #[cfg(windows)]
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     handle.state::<assistant::browser::BrowserGuide>().restore(&handle).await;
+                    handle.state::<assistant::browser::ZhishuBrowser>().0.restore(&handle).await;
                 });
             }
             // 托盘运行时继续提醒，重启恢复由持久化事件去重。
@@ -416,6 +422,7 @@ pub fn run() {
                     state.shutdown_web_mcp().await;
                     state.shutdown_assistant().await;
                     app.state::<assistant::browser::BrowserGuide>().shutdown().await;
+                    app.state::<assistant::browser::ZhishuBrowser>().0.shutdown().await;
                 });
             }
         })

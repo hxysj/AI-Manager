@@ -13,11 +13,29 @@ await build({
     `,
     resolveDir: process.cwd()
   },
-  outfile: "browser-extension/markdown.js",
+  outfile: "extensions/simo/markdown.js",
   bundle: true,
   platform: "browser",
   format: "esm",
   target: "chrome116",
   minify: true,
+  legalComments: "eof"
+})
+
+// 构建智枢网页内容脚本，保留适配器的 MIT 许可。
+await build({
+  entryPoints: [
+    "chatgpt",
+    "claude",
+    "gemini",
+    "grok",
+    "deepseek",
+    "doubao"
+  ].map((name) => `extensions/zhishu/adapter-source/src/content/${name}.ts`),
+  outdir: "extensions/zhishu/zhishu-adapters",
+  bundle: true,
+  platform: "browser",
+  format: "iife",
+  target: "chrome116",
   legalComments: "eof"
 })

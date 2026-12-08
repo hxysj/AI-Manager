@@ -320,6 +320,7 @@
       />
       <NetworkQualityView v-else-if="activeTool === 'network-quality'" />
       <TrafficMonitor v-else-if="activeTool === 'traffic-monitor'" />
+      <Zhishu v-else-if="activeTool === 'zhishu'" />
       <MultiProtocolGateway
         v-else-if="activeTool === 'multi-protocol-gateway'"
         ref="gatewayRef"
@@ -396,6 +397,9 @@ import ImageLinkExtractor from "@/features/tools/imageLinkExtractor/index.vue"
 import PortMonitor from "@/features/tools/portMonitor/index.vue"
 import StringDiff from "@/features/tools/stringDiff/index.vue"
 
+const Zhishu = defineAsyncComponent(
+  () => import("@/features/tools/zhishu/index.vue")
+)
 const JsonAgentTool = defineAsyncComponent(
   () => import("@/features/tools/jsonAgent/index.vue")
 )

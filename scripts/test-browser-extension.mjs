@@ -86,7 +86,7 @@ async function waitFor(fn) {
 
 try {
   const unpacked = join(profile, "extension")
-  await cp(resolve("browser-extension"), unpacked, { recursive: true })
+  await cp(resolve("extensions/simo"), unpacked, { recursive: true })
   const worker = join(unpacked, "worker.js")
   // 只替换原生宿主，Chrome 加载实际扩展及其网页和调试工具。
   await writeFile(

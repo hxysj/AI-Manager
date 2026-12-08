@@ -4,7 +4,7 @@ use crate::core::{error::ManagerError, state::AppState};
 use futures_util::future::{Either, select};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -19,6 +19,8 @@ mod profiles;
 
 const HOST: &str = "com.monkeythief.browser_guide";
 const ORIGIN: &str = "chrome-extension://bdgeggdaaddepidehgjdnpibdlnaghhe/";
+const ZHISHU_HOST: &str = "com.monkeythief.zhishu";
+const ZHISHU_ORIGIN: &str = "chrome-extension://cbeagljnmjmokooifoaaefpdhhiaclkh/";
 const FRAME_LIMIT: usize = 256 * 1024;
 const RESEARCH_SKILL: &str = include_str!("../../../../assets/browser-skills/web-research/SKILL.md");
 const AUTOMATION_SKILL: &str = include_str!("../../../../assets/browser-skills/browser-automation/SKILL.md");
@@ -29,6 +31,54 @@ const BROWSER_SKILLS: [(&str, &str); 2] = [
 
 #[cfg(windows)]
 const REGISTRY: &str = r"Software\Google\Chrome\NativeMessagingHosts\com.monkeythief.browser_guide";
+#[cfg(windows)]
+const ZHISHU_REGISTRY: &str = r"Software\Google\Chrome\NativeMessagingHosts\com.monkeythief.zhishu";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Target {
+    #[default]
+    Simo,
+    Zhishu,
+}
+
+impl Target {
+    fn host(self) -> &'static str {
+        match self { Self::Simo => HOST, Self::Zhishu => ZHISHU_HOST }
+    }
+
+    fn origin(self) -> &'static str {
+        match self { Self::Simo => ORIGIN, Self::Zhishu => ZHISHU_ORIGIN }
+    }
+
+    fn name(self) -> &'static str {
+        match self { Self::Simo => "SIMO", Self::Zhishu => "智枢" }
+    }
+
+    fn storage(self) -> &'static str {
+        match self { Self::Simo => "browser-assistant", Self::Zhishu => "zhishu-browser" }
+    }
+
+    #[cfg(windows)]
+    fn registry(self) -> &'static str {
+        match self { Self::Simo => REGISTRY, Self::Zhishu => ZHISHU_REGISTRY }
+    }
+
+    fn store_id(self) -> Option<&'static str> {
+        (self == Self::Simo).then(store_extension_id).flatten()
+    }
+
+    fn extension_id(self) -> &'static str {
+        self.origin().trim_start_matches("chrome-extension://").trim_end_matches('/')
+    }
+}
+
+pub struct ZhishuBrowser(pub BrowserGuide);
+
+impl Default for ZhishuBrowser {
+    fn default() -> Self {
+        Self(BrowserGuide { target: Target::Zhishu, ..Default::default() })
+    }
+}
 
 #[derive(Clone)]
 struct Connection {
@@ -48,6 +98,7 @@ struct Run {
 }
 
 pub struct BrowserGuide {
+    target: Target,
     assistant: AssistantService,
     listener: Mutex<Option<CancellationToken>>,
     #[cfg(windows)]
@@ -55,6 +106,7 @@ pub struct BrowserGuide {
     active: Mutex<HashMap<String, Run>>,
     connections: AtomicUsize,
     connected_profiles: Mutex<HashMap<Uuid, String>>,
+    web_clients: Mutex<HashMap<Uuid, Connection>>,
     #[cfg(windows)]
     profiles: Mutex<profiles::Pairing>,
 }
@@ -62,6 +114,7 @@ pub struct BrowserGuide {
 impl Default for BrowserGuide {
     fn default() -> Self {
         Self {
+            target: Target::Simo,
             assistant: AssistantService { browser_profile: true, ..Default::default() },
             listener: Mutex::new(None),
             #[cfg(windows)]
@@ -69,6 +122,7 @@ impl Default for BrowserGuide {
             active: Mutex::new(HashMap::new()),
             connections: AtomicUsize::new(0),
             connected_profiles: Mutex::new(HashMap::new()),
+            web_clients: Mutex::new(HashMap::new()),
             #[cfg(windows)]
             profiles: Mutex::new(profiles::Pairing::default()),
         }
@@ -89,6 +143,16 @@ fn browser_skills() -> Vec<Value> {
 impl BrowserGuide {
     pub async fn dispatch(&self, app: &AppHandle, action: &str, payload: Option<&Value>) -> Result<Value, ManagerError> {
         match action {
+            "web-profiles" if self.target == Target::Zhishu => {
+                let profiles = self.connected_profiles.lock().await;
+                let clients = self.web_clients.lock().await;
+                let online = clients.keys().filter_map(|id| profiles.get(id)).cloned()
+                    .collect::<std::collections::BTreeSet<_>>();
+                Ok(json!(online))
+            }
+            "web-status" | "web-open" | "web-send" | "web-stop" if self.target == Target::Zhishu => {
+                self.web_command(action, payload).await
+            }
             "status" => Ok(json!({
                 "enabled": self.listener.lock().await.is_some(),
                 "connected": self.connections.load(Ordering::Relaxed) > 0,
@@ -97,7 +161,7 @@ impl BrowserGuide {
             #[cfg(windows)]
             "profiles" => {
                 let connected = self.connected_profiles.lock().await;
-                let mut profiles = chrome_profiles()?;
+                let mut profiles = chrome_profiles(self.target)?;
                 for profile in &mut profiles {
                     let online = connected.values().any(|id| profile["id"] == *id);
                     profile["connected"] = json!(online);
@@ -112,10 +176,10 @@ impl BrowserGuide {
             }
             #[cfg(windows)]
             "setup" | "pair" => {
-                let _guard = self.installer.try_lock().map_err(|_| error("SIMO 正在安装"))?;
+                let _guard = self.installer.try_lock().map_err(|_| error(&format!("{}正在安装", self.target.name())))?;
                 let profile_id = payload.and_then(|value| value["profile"].as_str())
                     .ok_or_else(|| error("请选择 Chrome 配置"))?;
-                let profile = chrome_profiles()?.into_iter().find(|item| item["id"] == profile_id)
+                let profile = chrome_profiles(self.target)?.into_iter().find(|item| item["id"] == profile_id)
                     .ok_or_else(|| error("找不到所选 Chrome 配置，请刷新工具页"))?;
                 let chrome = chrome_executable()
                     .ok_or_else(|| error("找不到 Google Chrome，请先安装 Chrome"))?;
@@ -123,17 +187,17 @@ impl BrowserGuide {
                 if action == "setup" {
                     let mut command = std::process::Command::new(&chrome);
                     command.arg(format!("--profile-directory={profile_id}"));
-                    install_extension(command, &chrome, &extension_directory(app).await?).await?;
+                    install_extension(command, &chrome, &extension_directory(app, self.target).await?, self.target).await?;
                 } else if profile["installed"] == false {
                     return Err(error("此 Chrome 配置尚未安装扩展"));
                 }
                 let stop = self.listener.lock().await.clone()
-                    .ok_or_else(|| error("SIMO 服务已停止"))?;
+                    .ok_or_else(|| error("浏览器桥接已停止"))?;
                 let ticket = self.profiles.lock().await.issue(profile_id);
-                profiles::open_pairing(&chrome, profile_id, ticket, stop).await?;
+                profiles::open_pairing(&chrome, profile_id, ticket, stop, self.target).await?;
                 Ok(json!({}))
             }
-            "history" | "history-messages" => {
+            "history" | "history-messages" if self.target == Target::Simo => {
                 let mut context = app.state::<AppState>().assistant_context().await;
                 context.settings.enabled = true;
                 let params = payload.cloned().unwrap_or_default();
@@ -144,20 +208,20 @@ impl BrowserGuide {
             }
             "disconnect" => {
                 #[cfg(windows)]
-                forget_registration()?;
+                forget_registration(self.target)?;
                 self.shutdown().await;
                 Ok(json!({}))
             }
-            _ => Err(error("未知 SIMO 操作")),
+            _ => Err(error("未知浏览器桥接操作")),
         }
     }
 
     #[cfg(windows)]
     pub async fn restore(&self, app: &AppHandle) {
         use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-        if RegKey::predef(HKEY_CURRENT_USER).open_subkey(REGISTRY).is_ok() {
+        if RegKey::predef(HKEY_CURRENT_USER).open_subkey(self.target.registry()).is_ok() {
             if let Err(cause) = self.start(app).await {
-                eprintln!("SIMO 桥接启动失败：{cause}");
+                eprintln!("{}桥接启动失败：{cause}", self.target.name());
             }
         }
     }
@@ -171,8 +235,9 @@ impl BrowserGuide {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let context = app.state::<AppState>().assistant_context().await;
-        let directory = PathBuf::from(context.paths.storage_dir).join("browser-assistant");
-        register_host(&directory, listener.local_addr()?.port(), &secret)?;
+        let target = self.target;
+        let directory = PathBuf::from(context.paths.storage_dir).join(target.storage());
+        register_host(&directory, listener.local_addr()?.port(), &secret, target)?;
         let stop = CancellationToken::new();
         *slot = Some(stop.clone());
         let handle = app.clone();
@@ -186,7 +251,10 @@ impl BrowserGuide {
                 let token = secret.clone();
                 let closed = stop.child_token();
                 tauri::async_runtime::spawn(async move {
-                    app.state::<BrowserGuide>().serve(&app, stream, token, closed).await;
+                    match target {
+                        Target::Simo => app.state::<BrowserGuide>().serve(&app, stream, token, closed).await,
+                        Target::Zhishu => app.state::<ZhishuBrowser>().0.serve(&app, stream, token, closed).await,
+                    }
                 });
             }
         });
@@ -212,9 +280,9 @@ impl BrowserGuide {
         let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
         let candidate = ring::hmac::sign(
             &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &supplied),
-            HOST.as_bytes(),
+            self.target.host().as_bytes(),
         );
-        if ring::hmac::verify(&key, HOST.as_bytes(), candidate.as_ref()).is_err() {
+        if ring::hmac::verify(&key, self.target.host().as_bytes(), candidate.as_ref()).is_err() {
             return;
         }
         self.connections.fetch_add(1, Ordering::Relaxed);
@@ -241,9 +309,16 @@ impl BrowserGuide {
             let Some(id) = message["id"].as_str().filter(|id| Uuid::parse_str(id).is_ok()) else {
                 continue;
             };
-            if message["type"] == "tool-result" {
+            if (self.target == Target::Simo && message["type"] == "tool-result")
+                || (self.target == Target::Zhishu && message["type"] == "web-result") {
                 if let Some(reply) = connection.pending.lock().await.remove(id) {
                     let _ = reply.send(message);
+                }
+                continue;
+            }
+            if self.target == Target::Zhishu && message["type"] == "web-progress" {
+                if connection.pending.lock().await.contains_key(id) {
+                    let _ = app.emit("zhishu:web-progress", json!({"requestId":id,"data":message["data"]}));
                 }
                 continue;
             }
@@ -251,8 +326,12 @@ impl BrowserGuide {
             let request_id = id.to_owned();
             let app = app.clone();
             let client = connection.clone();
+            let target = self.target;
             tauri::async_runtime::spawn(async move {
-                let result = app.state::<BrowserGuide>().request(&app, &client, &request_id, &message).await;
+                let result = match target {
+                    Target::Simo => app.state::<BrowserGuide>().request(&app, &client, &request_id, &message).await,
+                    Target::Zhishu => app.state::<ZhishuBrowser>().0.request(&app, &client, &request_id, &message).await,
+                };
                 let response = match result {
                     Ok(data) => json!({"type":"response","id":request_id,"data":data}),
                     Err(cause) => json!({"type":"response","id":request_id,"error":cause.to_string()}),
@@ -264,6 +343,7 @@ impl BrowserGuide {
         writer.abort();
         connection.pending.lock().await.clear();
         self.connected_profiles.lock().await.remove(&connection.id);
+        self.web_clients.lock().await.remove(&connection.id);
         self.connections.fetch_sub(1, Ordering::Relaxed);
     }
 
@@ -283,13 +363,25 @@ impl BrowserGuide {
         let mut context = app.state::<AppState>().assistant_context().await;
         context.settings.enabled = true;
         #[cfg(windows)]
+        if self.target == Target::Zhishu && method == "web-ready" {
+            let key = params["profileKey"].as_str().unwrap_or_default();
+            let profile = profiles::profile_by_key(&PathBuf::from(&context.paths.storage_dir), key, self.target)?
+                .ok_or_else(|| error("请在 AI-Manager 配对当前 Chrome 配置"))?;
+            self.connected_profiles.lock().await.insert(client.id, profile);
+            self.web_clients.lock().await.insert(client.id, client.clone());
+            return Ok(json!({}));
+        }
+        #[cfg(windows)]
         if method == "pair-profile" {
             let ticket = params["ticket"].as_str().unwrap_or_default();
             let (profile_id, key) = self.profiles.lock().await.accept(
-                &PathBuf::from(&context.paths.storage_dir), ticket
+                &PathBuf::from(&context.paths.storage_dir), ticket, self.target
             )?;
             self.connected_profiles.lock().await.insert(client.id, profile_id);
             return Ok(json!({"profileKey":key}));
+        }
+        if self.target == Target::Zhishu {
+            return Err(error("智枢扩展不支持此操作"));
         }
         if method == "reasoning-options" {
             return self.assistant.dispatch(app.clone(), context, method, params.clone()).await;
@@ -298,7 +390,7 @@ impl BrowserGuide {
             #[cfg(windows)]
             if let Some(key) = params["profileKey"].as_str() {
                 if let Some(profile) = profiles::profile_by_key(
-                    &PathBuf::from(&context.paths.storage_dir), key
+                    &PathBuf::from(&context.paths.storage_dir), key, self.target
                 )? {
                     self.connected_profiles.lock().await.insert(client.id, profile);
                 }
@@ -440,6 +532,44 @@ impl BrowserGuide {
         }
     }
 
+    async fn web_command(&self, action: &str, payload: Option<&Value>) -> Result<Value, ManagerError> {
+        let params = payload.ok_or_else(|| error("缺少 Chrome 配置信息"))?;
+        let profile = params["profile"].as_str().ok_or_else(|| error("请选择 Chrome 配置"))?;
+        let client = {
+            let profiles = self.connected_profiles.lock().await;
+            let clients = self.web_clients.lock().await;
+            clients.iter().find(|(id, client)| {
+                profiles.get(id).is_some_and(|value| value == profile) && !client.closed.is_cancelled()
+            }).map(|(_, client)| client.clone())
+        }.ok_or_else(|| error("智枢未连接这个 Chrome 配置，请启用智枢扩展并配对"))?;
+        let id = if action == "web-send" {
+            let id = params["requestId"].as_str().filter(|id| Uuid::parse_str(id).is_ok())
+                .ok_or_else(|| error("无效的网页请求编号"))?;
+            if params["text"].as_str().is_none_or(|text| text.trim().is_empty() || text.len() > 96_000) {
+                return Err(error("问题为空或超过长度限制"));
+            }
+            id.to_owned()
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = client.pending.lock().await;
+            if pending.contains_key(&id) { return Err(error("此网页请求已发送")); }
+            pending.insert(id.clone(), tx);
+        }
+        let limit = std::time::Duration::from_secs(if action == "web-send" { 620 } else { 15 });
+        let result = tokio::time::timeout(limit, async {
+            client.output.send(json!({"type":"web-command","id":id,"method":action,"params":params}))
+                .await.map_err(|_| error("Chrome 连接已断开"))?;
+            rx.await.map_err(|_| error("Chrome 连接已断开"))
+        }).await;
+        client.pending.lock().await.remove(&id);
+        let result = result.map_err(|_| error("Chrome 未及时响应，请检查网页和扩展连接"))??;
+        if let Some(message) = result["error"].as_str() { return Err(error(message)); }
+        Ok(result["data"].clone())
+    }
+
     pub(super) async fn publish(&self, event: &Value) {
         let id = event["runId"].as_str().unwrap_or_default();
         let run = self.active.lock().await.get(id).cloned();
@@ -570,15 +700,20 @@ async fn write_packet(output: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> R
 }
 
 #[cfg(windows)]
-async fn extension_directory(app: &AppHandle) -> Result<PathBuf, ManagerError> {
+async fn extension_directory(app: &AppHandle, target: Target) -> Result<PathBuf, ManagerError> {
     let context = app.state::<AppState>().assistant_context().await;
+    // 保留安装包内的资源地址，供旧版已加载的 Chrome 扩展继续使用。
+    let (source, resource) = match target {
+        Target::Simo => ("extensions/simo", "browser-extension"),
+        Target::Zhishu => ("extensions/zhishu", "zhishu-extension"),
+    };
     let installed = if cfg!(debug_assertions) {
-        context.workspace_root.join("browser-extension")
+        context.workspace_root.join(source)
     } else {
-        context.resource_dir.join("browser-extension")
+        context.resource_dir.join(resource)
     };
     if !installed.join("manifest.json").is_file() {
-        return Err(error("找不到 SIMO 扩展资源，请重新安装应用"));
+        return Err(error(&format!("找不到{}扩展资源，请重新安装应用", target.name())));
     }
     Ok(installed)
 }
@@ -588,6 +723,7 @@ async fn install_extension(
     mut command: std::process::Command,
     chrome: &std::path::Path,
     directory: &std::path::Path,
+    browser_target: Target,
 ) -> Result<(), ManagerError> {
     use base64::Engine;
     use std::process::Stdio;
@@ -614,7 +750,7 @@ async fn install_extension(
         .env("AI_MANAGER_INSTALL_CHROME", chrome)
         .env("AI_MANAGER_INSTALL_DIRECTORY", directory)
         .env("AI_MANAGER_INSTALL_MARKER", marker)
-        .env("AI_MANAGER_INSTALL_EXTENSION", ORIGIN.trim_start_matches("chrome-extension://").trim_end_matches('/'))
+        .env("AI_MANAGER_INSTALL_EXTENSION", browser_target.extension_id())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -662,7 +798,7 @@ fn chrome_executable() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn chrome_profiles() -> Result<Vec<Value>, ManagerError> {
+fn chrome_profiles(target: Target) -> Result<Vec<Value>, ManagerError> {
     let Some(root) = std::env::var_os("LOCALAPPDATA") else { return Ok(Vec::new()); };
     let root = PathBuf::from(root).join(r"Google\Chrome\User Data");
     let content = match std::fs::read(root.join("Local State")) {
@@ -681,7 +817,7 @@ fn chrome_profiles() -> Result<Vec<Value>, ManagerError> {
             json!({
                 "id":id,
                 "name":entry["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(id),
-                "installed":profiles::extension_installed(&root.join(id))
+                "installed":profiles::extension_installed(&root.join(id), target)
             })
         })
         .collect();
@@ -696,7 +832,7 @@ fn store_extension_id() -> Option<&'static str> {
 }
 
 #[cfg(windows)]
-fn register_host(directory: &std::path::Path, port: u16, secret: &str) -> Result<(), ManagerError> {
+fn register_host(directory: &std::path::Path, port: u16, secret: &str, target: Target) -> Result<(), ManagerError> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     std::fs::create_dir_all(directory)?;
     let manifest = directory.join("chrome-native-host.json");
@@ -728,27 +864,27 @@ fn register_host(directory: &std::path::Path, port: u16, secret: &str) -> Result
         }
         host
     };
-    let mut origins = vec![ORIGIN.to_owned()];
-    if let Some(id) = store_extension_id() {
+    let mut origins = vec![target.origin().to_owned()];
+    if let Some(id) = target.store_id() {
         let origin = format!("chrome-extension://{id}/");
         if origin != ORIGIN {
             origins.push(origin);
         }
     }
     std::fs::write(&manifest, serde_json::to_vec(&json!({
-        "name":HOST, "description":"SIMO · Monkey Thief", "type":"stdio",
+        "name":target.host(), "description":format!("{} · Monkey Thief", target.name()), "type":"stdio",
         "path":executable, "allowed_origins":origins
     }))?)?;
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(REGISTRY)?;
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(target.registry())?;
     key.set_value("Endpoint", &format!("{port}:{secret}"))?;
     key.set_value("", &manifest.to_string_lossy().into_owned())?;
     Ok(())
 }
 
 #[cfg(windows)]
-fn forget_registration() -> Result<(), ManagerError> {
+fn forget_registration(target: Target) -> Result<(), ManagerError> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    match RegKey::predef(HKEY_CURRENT_USER).delete_subkey(REGISTRY) {
+    match RegKey::predef(HKEY_CURRENT_USER).delete_subkey(target.registry()) {
         Ok(()) => Ok(()),
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(cause) => Err(cause.into()),
@@ -762,22 +898,26 @@ pub fn run_browser_host() -> bool {
     if !origin.to_string_lossy().starts_with("chrome-extension://") {
         return false;
     }
-    if origin != ORIGIN && !store_extension_id().is_some_and(|id| {
+    let target = if origin == ZHISHU_ORIGIN {
+        Target::Zhishu
+    } else if origin == ORIGIN || store_extension_id().is_some_and(|id| {
         origin == format!("chrome-extension://{id}/").as_str()
     }) {
+        Target::Simo
+    } else {
         return true;
-    }
-    if let Err(cause) = relay_native_messages() {
-        eprintln!("SIMO 连接失败：{cause}");
+    };
+    if let Err(cause) = relay_native_messages(target) {
+        eprintln!("{}连接失败：{cause}", target.name());
     }
     true
 }
 
 #[cfg(windows)]
-fn relay_native_messages() -> Result<(), ManagerError> {
+fn relay_native_messages(target: Target) -> Result<(), ManagerError> {
     use std::io::{Read, Write};
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let endpoint: String = RegKey::predef(HKEY_CURRENT_USER).open_subkey(REGISTRY)?.get_value("Endpoint")?;
+    let endpoint: String = RegKey::predef(HKEY_CURRENT_USER).open_subkey(target.registry())?.get_value("Endpoint")?;
     let (port, token) = endpoint.split_once(':').ok_or_else(|| error("本地连接配置无效"))?;
     let port: u16 = port.parse().map_err(|_| error("本地连接端口无效"))?;
     if token.len() != 64 { return Err(error("本地连接凭证无效")); }

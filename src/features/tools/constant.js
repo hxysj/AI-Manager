@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Images,
   Keyboard,
+  MessagesSquare,
   Network,
   PawPrint,
   Plug,
@@ -16,11 +17,19 @@ import {
   Share2,
   StickyNote
 } from "lucide-vue-next"
-import simoAvatarUrl from "../../../browser-extension/simo-avatar.png?url"
+import simoAvatarUrl from "../../../extensions/simo/simo-avatar.png?url"
 
 // 工具中心、悬浮窗和设置共用入口，保持名称、图标及可用条件一致。
 export function getToolItems({ cliTargets = [], repos = [] } = {}) {
   const items = [
+    {
+      id: "zhishu",
+      label: "智枢",
+      summary: "通过浏览器扩展向多个 AI 网页并行提问、对比回答和追问。",
+      meta: "多 AI / 网页问答",
+      icon: MessagesSquare,
+      theme: "blue"
+    },
     {
       id: "quick-notes",
       label: "速记便签",

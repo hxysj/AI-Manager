@@ -538,6 +538,7 @@ fn tool_window_title(tool_id: &str) -> Result<&'static str, ManagerError> {
         "port-monitor" => Ok("端口监测"),
         "network-quality" => Ok("网络质量监测"),
         "traffic-monitor" => Ok("流量观测"),
+        "zhishu" => Ok("智枢"),
         "multi-protocol-gateway" => Ok("多协议反代"),
         "git" => Ok("Git 管理"),
         "lan-share" => Ok("设备快传"),
@@ -583,7 +584,7 @@ pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: b
     }
     let large = matches!(
         tool_id,
-        "assistant" | "image-workbench" | "git" | "network-quality" | "traffic-monitor" | "lan-share" | "multi-protocol-gateway"
+        "assistant" | "image-workbench" | "git" | "network-quality" | "traffic-monitor" | "lan-share" | "multi-protocol-gateway" | "zhishu"
     );
     let builder = WebviewWindowBuilder::new(
         app,

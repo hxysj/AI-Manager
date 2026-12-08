@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "智枢 · AI-Manager",
+  "description": "检测智枢组织成员的 AI 网页状态，并接收桌面端明确发起的问答。",
+  "version": "1.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApQU1Uqun1Zhm28i0U9ohKkdS33P+sTEJR4oieL4pZBVb2Do5R8ZzVYaBdC+usQt/msQKEjx59ow7yzMAtIUAHUk/NeNdjraE8XGyGF956thoTKS5ovfqsHV+L/nh73CKvf8f+DFWAHHr3OLvsVmw1ow+Rw3pG0L0OdVfg8anu53BxFJfbKPlydEhk5k/0pXbYtICbbq9xRus48OWWlhXNaQGDd3DBSHMV5uLRhXqQ/LNe1k7oT03ETyOz+gLONJw6EewwCVbUchxJwVbzKVF64cEIkJ2wXz0EFlntaGfStSGS9JMgUMZp0AaZ+semMyEJhK0kGtVX4BS1r3R/ho2TQIDAQAB",
+  "permissions": ["alarms", "nativeMessaging", "scripting", "storage"],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://claude.ai/*",
+    "https://gemini.google.com/*",
+    "https://grok.com/*",
+    "https://chat.deepseek.com/*",
+    "https://www.doubao.com/*"
+  ],
+  "externally_connectable": { "matches": ["http://127.0.0.1/*"] },
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "action": { "default_title": "智枢" }
+}

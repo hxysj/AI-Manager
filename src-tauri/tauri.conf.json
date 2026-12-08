@@ -37,7 +37,8 @@
       "../build/icon.png": "assets/icon.png",
       "node/translation-agent.cjs": "node/translation-agent.cjs",
       "node/assistant": "node/assistant",
-      "../browser-extension": "browser-extension"
+      "../extensions/simo": "browser-extension",
+      "../extensions/zhishu": "zhishu-extension"
     },
     "windows": {
       "nsis": {

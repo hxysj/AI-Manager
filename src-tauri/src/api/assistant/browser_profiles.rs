@@ -1,4 +1,4 @@
-use super::{ORIGIN, error, store_extension_id};
+use super::{Target, error};
 use crate::core::error::ManagerError;
 use bytes::Bytes;
 use futures_util::future::select;
@@ -23,32 +23,32 @@ impl Pairing {
         ticket
     }
 
-    pub(super) fn accept(&mut self, storage: &Path, ticket: &str) -> Result<(String, String), ManagerError> {
+    pub(super) fn accept(&mut self, storage: &Path, ticket: &str, target: Target) -> Result<(String, String), ManagerError> {
         let (profile, _) = self.tickets.remove(ticket)
             .filter(|(_, expires)| *expires > Instant::now())
-            .ok_or_else(|| error("连接链接已失效，请回到 SIMO 重新连接"))?;
-        let mut keys = read_keys(storage)?;
+            .ok_or_else(|| error(&format!("连接链接已失效，请回到{}重新连接", target.name())))?;
+        let mut keys = read_keys(storage, target)?;
         let key = keys.entry(profile.clone()).or_insert_with(|| Uuid::new_v4().to_string()).clone();
-        fs::write(storage.join("browser-assistant/profile-keys.json"), serde_json::to_vec(&keys)?)?;
+        fs::write(storage.join(target.storage()).join("profile-keys.json"), serde_json::to_vec(&keys)?)?;
         Ok((profile, key))
     }
 }
 
-fn read_keys(storage: &Path) -> Result<HashMap<String, String>, ManagerError> {
-    match fs::read(storage.join("browser-assistant/profile-keys.json")) {
+fn read_keys(storage: &Path, target: Target) -> Result<HashMap<String, String>, ManagerError> {
+    match fs::read(storage.join(target.storage()).join("profile-keys.json")) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
         Err(cause) => Err(cause.into()),
     }
 }
 
-pub(super) fn profile_by_key(storage: &Path, key: &str) -> Result<Option<String>, ManagerError> {
+pub(super) fn profile_by_key(storage: &Path, key: &str, target: Target) -> Result<Option<String>, ManagerError> {
     if Uuid::parse_str(key).is_err() { return Ok(None); }
-    Ok(read_keys(storage)?.into_iter().find_map(|(profile, candidate)| (key == candidate).then_some(profile)))
+    Ok(read_keys(storage, target)?.into_iter().find_map(|(profile, candidate)| (key == candidate).then_some(profile)))
 }
 
-pub(super) fn extension_installed(profile: &Path) -> Option<bool> {
-    let id = ORIGIN.trim_start_matches("chrome-extension://").trim_end_matches('/');
+pub(super) fn extension_installed(profile: &Path, target: Target) -> Option<bool> {
+    let id = target.extension_id();
     let mut detected = Some(false);
     for name in ["Secure Preferences", "Preferences"] {
         let content = match fs::read(profile.join(name)) {
@@ -66,7 +66,7 @@ pub(super) fn extension_installed(profile: &Path) -> Option<bool> {
                 continue;
             }
         };
-        for extension_id in [Some(id), store_extension_id()].into_iter().flatten() {
+        for extension_id in [Some(id), target.store_id()].into_iter().flatten() {
             let entry = &preferences["extensions"]["settings"][extension_id];
             // Chrome 可能只保留权限等偏好，真正的安装记录带有位置和目录。
             let Some(path) = entry["path"].as_str().filter(|path| !path.is_empty()) else { continue };
@@ -85,20 +85,22 @@ pub(super) fn extension_installed(profile: &Path) -> Option<bool> {
     detected
 }
 
-pub(super) async fn open_pairing(chrome: &Path, profile: &str, ticket: String, stop: CancellationToken) -> Result<(), ManagerError> {
+pub(super) async fn open_pairing(chrome: &Path, profile: &str, ticket: String, stop: CancellationToken, target: Target) -> Result<(), ManagerError> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let extension = ORIGIN.trim_start_matches("chrome-extension://").trim_end_matches('/');
-    let html = format!(r#"<!doctype html><meta charset="utf-8"><title>连接 SIMO</title>
-        <p id="result">正在连接 SIMO…</p><script>
+    let extension = target.extension_id();
+    let name = target.name();
+    let path = match target { Target::Simo => "/browser-guide", Target::Zhishu => "/zhishu" };
+    let html = format!(r#"<!doctype html><meta charset="utf-8"><title>连接{name}</title>
+        <p id="result">正在连接{name}…</p><script>
         const result = document.getElementById('result')
         const ticket = location.hash.slice(1)
         history.replaceState(null, '', location.pathname)
         if (!ticket || !chrome.runtime?.sendMessage) {{
-            result.textContent = '请确认此配置已启用新版 SIMO，然后在桌面应用中重新连接。'
+            result.textContent = '请确认此配置已启用{name}扩展，然后在桌面应用中重新连接。'
         }} else {{
             chrome.runtime.sendMessage('{extension}', {{type:'pair-profile', ticket}}, response => {{
-                result.textContent = response?.connected ? 'SIMO 已连接，可以关闭此页。'
+                result.textContent = response?.connected ? '{name}已连接，可以关闭此页。'
                     : response?.error || chrome.runtime.lastError?.message || '连接失败，请重试。'
             }})
         }}
@@ -106,15 +108,15 @@ pub(super) async fn open_pairing(chrome: &Path, profile: &str, ticket: String, s
     let html = Bytes::from(html);
     std::process::Command::new(chrome)
         .arg(format!("--profile-directory={profile}"))
-        .arg(format!("http://{address}/browser-guide#{ticket}"))
+        .arg(format!("http://{address}{path}#{ticket}"))
         .spawn()?;
     tauri::async_runtime::spawn(async move {
         let serve = async {
             while let Ok((stream, _)) = listener.accept().await {
                 let html = html.clone();
                 tauri::async_runtime::spawn(async move {
-                    let service = service_fn(|request: hyper::Request<hyper::body::Incoming>| {
-                        let ok = request.method() == Method::GET && request.uri().path() == "/browser-guide";
+                    let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+                        let ok = request.method() == Method::GET && request.uri().path() == path;
                         let response = Response::builder()
                             .status(if ok { StatusCode::OK } else { StatusCode::NOT_FOUND })
                             .header("content-type", "text/html; charset=utf-8")
