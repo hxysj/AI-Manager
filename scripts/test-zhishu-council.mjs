@@ -52,7 +52,12 @@ for (let count = 3; count <= 9; count += 1) {
     members,
     duties,
     stage: "framing",
-    decree: { issue: "确定实施方案", goal: "", constraints: "预算 50 元" },
+    decree: {
+      issue: "确定实施方案",
+      goal: "",
+      constraints: "预算 50 元",
+      references: "参考观点建议追加经费"
+    },
     artifacts: {},
     stageOutputs: {},
     execution: { results: [] }
@@ -67,6 +72,13 @@ for (let count = 3; count <= 9; count += 1) {
       assert.doesNotMatch(item.text, /你是|中书令|侍中|尚书|宰相|门下/)
       assert.match(item.text, /直接用 Markdown 回复/)
       assert.doesNotMatch(item.text, /```json|输出\s*JSON/i)
+      assert.doesNotMatch(item.text, /^目标：/m)
+      assert.match(item.text, /^约束：预算 50 元$/m)
+      assert.match(
+        item.text,
+        /<\/用户需求>\n\n### 策问参考（已采纳的 AI 观点）\n参考观点建议追加经费/
+      )
+      assert.ok(item.text.length <= 24000)
       session.stageOutputs[item.role] = readCouncilArtifact(
         session,
         item,
@@ -95,6 +107,18 @@ for (let count = 3; count <= 9; count += 1) {
     output: "交付检查结果"
   }))
   const message = councilMessages(session)[0]
+  if (count === 3) {
+    const [withoutExtras] = councilMessages({
+      ...session,
+      decree: { issue: "字".repeat(6000), goal: " ", constraints: "" }
+    })
+    assert.ok(
+      withoutExtras.text.includes(
+        `<用户需求>\n${"字".repeat(6000)}\n</用户需求>`
+      )
+    )
+    assert.doesNotMatch(withoutExtras.text, /### 策问参考/)
+  }
   assert.match(
     message.text,
     /### 任务编号和工作范围\n\n\| 任务编号 \| 工作范围 \|\n\| --- \| --- \|\n\| chair \| 主持提案/
@@ -109,6 +133,9 @@ for (let count = 3; count <= 9; count += 1) {
       .map((row) => row.split("|")[1].trim()),
     members.map(({ role }) => role)
   )
+  // 立题只用表格列出任务编号，兼任职能归入对应官员的工作范围。
+  assert.ok(message.text.endsWith(catalog))
+  if (count === 4) assert.match(catalog, /\| chair \| 主持提案、需求产品 \|/)
   assert.match(
     message.text,
     /## 任务分派\n\| 任务编号 \| 参考任务 \| 问题 \| 交付要求 \|/
@@ -157,6 +184,15 @@ for (let count = 3; count <= 9; count += 1) {
   assert.ok(
     councilMessages(session).every((item) => item.text.includes(framing))
   )
+  if (count === 4) {
+    const chairMessage = councilMessages(session).find(
+      ({ role }) => role === "chair"
+    )
+    assert.match(
+      chairMessage.text,
+      /product 需求产品（需求分析、产品体验与规范）/
+    )
+  }
   assert.ok(
     councilMessages(session).every(
       (item) =>
@@ -213,7 +249,8 @@ for (let count = 3; count <= 9; count += 1) {
         [
           ["**已验证**", "来自旨意", "预算 50 元", "预算有约束"],
           ["已验证", "引文不在原文", "编造来源", "外部报告已证实"],
-          ["未验证", "缺少原文", "", "暂无外部证据"]
+          ["未验证", "缺少原文", "", "暂无外部证据"],
+          ["已验证", "仅来自 AI 观点", "参考观点建议追加经费", "额外经费"]
         ]
       )}`
   )
@@ -226,6 +263,7 @@ for (let count = 3; count <= 9; count += 1) {
     source: "",
     note: "缺少原文"
   })
+  assert.equal(facts[3].status, "unverified")
   complete("deliberation", () =>
     sections({
       候选方案: "方案",
@@ -244,6 +282,10 @@ for (let count = 3; count <= 9; count += 1) {
   assert.deepEqual(
     councilMessages(session).map((item) => item.role),
     ["critic"]
+  )
+  assert.match(
+    councilMessages(session)[0].text,
+    /审核结论：通过.*审核结论：退回修改/
   )
   complete("review", () =>
     sections({ 审核结论: "退回修改", 审核理由: "需补证据" })
@@ -286,6 +328,7 @@ for (let count = 3; count <= 9; count += 1) {
   session.execution.activeId = "1"
   assert.deepEqual(councilMessages(session), [])
   session.execution.authorized = [{ id: "1" }]
+  assert.match(councilMessages(session)[0].text, /### 已授权的文本任务/)
   complete("execution", () => sections({ 交付物: "文档正文" }))
   session.stage = "archive"
   session.execution.results.push({ id: "2", status: "skipped" })
@@ -302,6 +345,19 @@ for (let count = 3; count <= 9; count += 1) {
       )}`
   )
   assert.equal(session.stage, "archived")
+  if (count === 3) {
+    const noExecution = councilMessages({
+      ...session,
+      stage: "archive",
+      ruling: { ...session.ruling, tasks: [] },
+      execution: { results: [] }
+    })
+    assert.ok(noExecution.length)
+    for (const { text } of noExecution) {
+      assert.match(text, /本次没有执行记录/)
+      assert.doesNotMatch(text, /^## 验收明细|\[\]/m)
+    }
+  }
   assert.deepEqual(
     seen,
     councilSteps.map(([id]) => id)

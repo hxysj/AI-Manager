@@ -45,7 +45,7 @@ export interface ContentScriptConfig {
   sendButtonFilter?: (element: Element) => boolean
   sendButtonScope?: (input: Element) => Element | null
   userMessageSelectors?: string[]
-  userMessageTracking?: "element-identity" | "semantic-count"
+  userMessageTracking?: "element-identity" | "semantic-count" | "semantic-key"
   userMessageFilter?: (element: Element) => boolean
   userMessageKey?: (element: Element) => string | null
   userMessageText?: (element: Element) => string
@@ -142,10 +142,6 @@ const SEND_CONFIRMATION_GRACE_MS = 2000
 const SEND_VERIFY_DELAY_MS = 1500
 const STRICT_SEND_CONFIRMATION_TIMEOUT_MS = 10_000
 const CANCELLED_SEND_CLEANUP_TIMEOUT_MS = 10_000
-// 送出成功但完全抓不到回應時，至少等這麼久才放棄。慢的模型（深度思考、搜尋）
-// 常常好幾十秒才吐出第一個字，而 isThinking() 只靠硬寫的選擇器，漏判是常態。
-// notes: 固定 2 分鐘，遠短於背景的 600 秒逾時；若真出現更慢的模型再拉長
-const NO_RESPONSE_GRACE_MS = 120_000
 
 export function createContentScript(config: ContentScriptConfig): void {
   const marker = `__multiAiChat_${config.provider}`
@@ -879,9 +875,11 @@ export function createContentScript(config: ContentScriptConfig): void {
   function captureUserMessageBaseline(text: string): void {
     const messages = queryUserMessages()
     // 有稳定轮次键的消息在节点重挂载后仍属于发送前的历史。
-    userMessageBaseline = new Set(
-      messages.map((element) => config.userMessageKey?.(element) ?? element)
-    )
+    userMessageBaseline = new Set<Element | string>(messages)
+    for (const element of messages) {
+      const key = config.userMessageKey?.(element)
+      if (key) userMessageBaseline.add(key)
+    }
     matchingUserMessageBaselineCount = matchingPromptCount(
       messages.map(userMessageText),
       text
@@ -922,16 +920,35 @@ export function createContentScript(config: ContentScriptConfig): void {
       matchingUserMessageElement = undefined
     }
     const messages = queryUserMessages()
-    if (userMessageTracking === "semantic-count") {
+    if (userMessageTracking !== "element-identity") {
       const matchingMessages = messages.filter((element) =>
         contentMatchesPrompt(userMessageText(element), activePromptText)
       )
-      sawMatchingUserMessage =
-        matchingMessages.length > matchingUserMessageBaselineCount
-      if (sawMatchingUserMessage) {
-        matchingUserMessageElement =
-          matchingMessages[matchingUserMessageBaselineCount]
+      if (userMessageTracking === "semantic-key") {
+        // 虚拟列表可以同时移出旧行和挂载新行，计数持平时按同文轮次键确认。
+        const newRows = matchingMessages.filter((element) => {
+          const key = config.userMessageKey?.(element)
+          return (
+            key &&
+            !userMessageBaseline.has(key) &&
+            !userMessageBaseline.has(element)
+          )
+        })
+        if (newRows.length) {
+          matchingUserMessageElement =
+            newRows.length === 1 ? newRows[0] : undefined
+          sawMatchingUserMessage = Boolean(matchingUserMessageElement)
+          return sawMatchingUserMessage
+        }
       }
+      const candidate = matchingMessages[matchingUserMessageBaselineCount]
+      matchingUserMessageElement =
+        candidate &&
+        (userMessageTracking === "semantic-count" ||
+          !config.userMessageKey?.(candidate))
+          ? candidate
+          : undefined
+      sawMatchingUserMessage = Boolean(matchingUserMessageElement)
       return sawMatchingUserMessage
     }
     matchingUserMessageElement = messages.find(
@@ -1211,38 +1228,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         sawGenerationActivity = true
         if (!streamWhileThinking) return
       }
-      const currentText = getLatestResponseText()
-      if (config.completeAfterIdle) updateResponse(currentText)
-      if (currentText) {
-        if (!config.completeAfterIdle) updateResponse(currentText)
-        return
-      }
-      // Reading chunks during generation must not start the no-response timeout
-      // while a slow provider still reports that it is working.
-      if (thinking || config.deferUnconfirmedCompletion) return
-      // sawGenerationActivity 只代表「送出去了」（輸入框被清空也算），不代表真的產生過內容，
-      // 所以這條路徑必須等滿寬限期才收尾，否則慢的模型會在送出後幾秒就被判定沒有回應。
-      if (!sawGenerationActivity || responseTimeout !== undefined) return
-      if (Date.now() - responseWaitStartedAt < NO_RESPONSE_GRACE_MS) return
-      scheduleResponseTimeout(
-        () => {
-          if (isCurrentTurnThinking()) return
-          const finalText = getLatestResponseText()
-          if (finalText) {
-            if (config.requireStableResponse || config.completeAfterIdle) {
-              updateResponse(finalText)
-              return
-            }
-            lastResponseText = finalText
-            finishResponse()
-            return
-          }
-          // 報錯而非填佔位字串：假答案會被背景當成正常結果，餵進下一棒的 prompt。
-          finishWithError(encodeError("error.no_response_text", { provider }))
-        },
-        doneDelay,
-        generation
-      )
+      // 内容脚本继续读取慢回复，统一由后台的网页请求期限收尾。
+      updateResponse()
     }, 3000)
     pollInterval = timer
   }
@@ -1290,11 +1277,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     ) {
       // A folded/remounted answer is not ready simply because an earlier
       // introductory chunk was cached. Wait for a complete fresh extraction.
-      if (Date.now() - responseWaitStartedAt >= NO_RESPONSE_GRACE_MS) {
-        finishWithError(encodeError("error.no_response_text", { provider }))
-      } else {
-        scheduleResponseTimeout(checkIfDone, doneDelay, generation)
-      }
+      scheduleResponseTimeout(checkIfDone, doneDelay, generation)
       return
     }
     // 收尾时若刚读到变化，重新等待完整的正文稳定窗口。

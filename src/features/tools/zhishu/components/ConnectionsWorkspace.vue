@@ -2,7 +2,7 @@
   <main class="connections-page">
     <header class="page-head">
       <div class="head-actions">
-        <template v-if="presets.length">
+        <template v-if="currentPresets.length">
           <select
             v-model="connectionPresetId"
             class="org-select"
@@ -10,9 +10,12 @@
             :disabled="opening"
           >
             <option value="" disabled>选择已保存的组合</option>
-            <option v-for="item in presets" :key="item.id" :value="item.id">
-              {{ item.name }} ·
-              {{ item.mode === "council" ? "政事堂" : "集贤院" }}
+            <option
+              v-for="item in currentPresets"
+              :key="item.id"
+              :value="item.id"
+            >
+              {{ item.name }} · 政事堂
             </option>
           </select>
           <button
@@ -56,13 +59,13 @@
 </template>
 
 <script setup>
-import { toRefs } from 'vue'
-import { ExternalLink, RefreshCw } from 'lucide-vue-next'
-import ConnectionStatusPanel from './ConnectionStatusPanel.vue'
+import { toRefs } from "vue"
+import { ExternalLink, RefreshCw } from "lucide-vue-next"
+import ConnectionStatusPanel from "./ConnectionStatusPanel.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
 const {
-  presets,
+  currentPresets,
   connectionPresetId,
   opening,
   connected,

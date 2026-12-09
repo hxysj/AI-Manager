@@ -53,9 +53,6 @@
     >
       打开组合网页
     </button>
-    <span v-if="mode === 'council'" class="workspace-pill ok">
-      职能 {{ rosterDuties.length }}/9
-    </span>
   </div>
 </template>
 
@@ -78,8 +75,7 @@ const {
   editPreset,
   scopeMembers,
   connected,
-  openModels,
-  rosterDuties
+  openModels
 } = toRefs(props.workspace)
 </script>
 

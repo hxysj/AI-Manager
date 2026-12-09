@@ -1,5 +1,20 @@
 import { serializeResponseText } from "./responseSerializer"
 
+export function grokUserMessageKey(message: Element): string | null {
+  const row = message.closest('[data-user-message-row][id^="response-"]')
+  if (!row) return null
+  const key = row.id.slice("response-".length)
+  const headingId = `turn-heading-${key}`
+  // 标题和消息行的 ID 后缀一致时，才把它作为当前会话的消息标识。
+  return key &&
+    message.getAttribute("aria-labelledby") === headingId &&
+    Array.from(message.querySelectorAll("[id]")).some(
+      (element) => element.id === headingId
+    )
+    ? row.id
+    : null
+}
+
 export function readGrokUserMessageText(message: Element): string {
   const body =
     message.querySelector(":scope > [data-bubble-text]") ??

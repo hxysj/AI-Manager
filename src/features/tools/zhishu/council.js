@@ -69,7 +69,7 @@ export const councilRoles = [
 ]
 
 export const councilSteps = [
-  ["decree", "皇帝下旨"],
+  ["decree", "提交议题"],
   ["framing", "中书立题"],
   ["memorial", "独立奏议"],
   ["conference", "群臣会商"],
@@ -78,7 +78,7 @@ export const councilSteps = [
   ["review", "门下封驳"],
   ["planning", "尚书拟策"],
   ["decision", "议决成文"],
-  ["approval", "皇帝裁决"],
+  ["approval", "用户裁决"],
   ["execution", "尚书执行"],
   ["archive", "复核归档"]
 ]
@@ -133,8 +133,8 @@ function excerpt(text, limit) {
     : text
 }
 
-function summarize(value, limit) {
-  return value ? excerpt(JSON.stringify(value), limit) : ""
+function summarize(label, value, limit) {
+  return value ? `${label}\n${excerpt(JSON.stringify(value), limit)}` : ""
 }
 
 const artifactFields = {
@@ -240,7 +240,7 @@ const instructions = {
   framing:
     "在「任务分派」表中为相关官员安排至少一项任务。任务编号从「任务编号和工作范围」表中原样复制，每位官员一行。用问题或交付要求说明要做的事，需要参考其他奏议时填写本次分派中的另一个任务编号。",
   memorial:
-    "独立给出观点和依据，说明与本议题相关的职能结论。可以直接写正文，也可以用职能结论表。",
+    "按本次分派独立给出观点、依据和相关职能结论。可以直接写正文，也可以用职能结论表。",
   conference:
     "结合提供的前序意见回答讨论问题，说明相关职能的结论。可以直接写正文，也可以用职能结论表。",
   factcheck:
@@ -249,13 +249,13 @@ const instructions = {
   reviewChecks:
     "逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对同一事项的专项分析。",
   review:
-    "独立审核候选方案，结合专项复核核对事实、风险、合规和异议。审核结论一栏只填「通过」或「退回修改」，在审核理由中指出具体问题。",
+    "独立审核候选方案，结合专项复核核对事实、风险、合规和异议。请明确写出「审核结论：通过」或「审核结论：退回修改」。有具体问题时在审核理由中说明。",
   planning:
     "说明实施路径和已知的资源安排。有可单独执行的事项时，按需要列入实施任务表。范围和验收标准尚未确定时可留空。能在对话中交付实际文本的任务标「文本」，需要在外部执行的任务标「外部」。",
   decision:
-    "写出完整议决书，包含方案、异议、证据、风险、审核意见、实施计划和验收标准。另列待验证事实、专业能力缺口及未解决风险。",
+    "根据候选方案、事实核查、审核意见和实施计划写出议决书。保留已有的争议、证据、风险和待核实事项。",
   execution:
-    "只执行下列用户授权的文本任务，把已完成的内容写在「交付物」下，有需要时补充执行日志和限制。禁止声称已操作外部系统。",
+    "只执行下列用户授权的文本任务。用「## 交付物」作为标题，在标题下写出实际交付的内容。执行日志和限制按需补充。禁止声称已操作外部系统。",
   archive:
     "逐项对照批准时的任务范围、验收标准和实际交付物。总体结论一栏只填「通过」或「未完成」。验收明细的状态填「通过」「未验证」或「已跳过」。只有用户登记跳过的项目才可标记「已跳过」。没有执行记录时可省略验收明细。"
 }
@@ -264,13 +264,27 @@ export function councilMessages(session) {
   const { stage, members, decree, duties, artifacts, execution } = session
   const framing = artifacts.framing?.chair
   const tasks = framing?.tasks
-  const issue = `<用户需求>\n${excerpt(decree.issue, 5000)}\n目标：${decree.goal || "用户未单独指定"}\n约束：${decree.constraints || "用户未另列"}\n</用户需求>`
+  const goal = decree.goal?.trim()
+  const constraints = decree.constraints?.trim()
+  const references = decree.references?.trim()
+  const issue = [
+    "<用户需求>",
+    excerpt(decree.issue, 6000),
+    goal && `目标：${goal}`,
+    constraints && `约束：${constraints}`,
+    "</用户需求>"
+  ]
+    .filter(Boolean)
+    .join("\n")
   const make = (role, phase, inputs = []) => {
     const member = members.find((item) => item.role === role)
-    const responsibility = duties.filter((item) => item.owner === role)
+    // 立题从工作范围表取任务编号，兼任职能已归入对应官员的表格行。
+    const responsibility =
+      phase === "framing" ? [] : duties.filter((item) => item.owner === role)
     const { sections, table } = councilMarkdownFormat(phase)
     const headings = Object.values(sections).map((title) => `## ${title}`)
-    if (table) {
+    const showTable = table && (phase !== "archive" || execution.results.length)
+    if (showTable) {
       const columns = Object.values(table.columns)
       headings.push(
         `## ${table.title}\n| ${columns.join(" | ")} |\n| ${columns.map(() => "---").join(" | ")} |`
@@ -281,8 +295,9 @@ export function councilMessages(session) {
       phase,
       text: [
         instructions[phase],
-        `直接用 Markdown 回复，可用下列标题组织内容。${table ? "表格每项占一行，单元格内的竖线转义为 \\|。" : ""}\n\n${headings.join("\n\n")}`,
+        `直接用 Markdown 回复。下列结构供组织内容时参考。${showTable ? "表格每项占一行，单元格内的竖线转义为 \\|。" : ""}\n\n${headings.join("\n\n")}`,
         issue,
+        references && `### 策问参考（已采纳的 AI 观点）\n${references}`,
         ...inputs,
         responsibility
           .map((item) => `${item.id} ${item.name}（${item.detail}）`)
@@ -309,10 +324,21 @@ export function councilMessages(session) {
           "| --- | --- |",
           ...availableTasks
         ].join("\n"),
-        summarize(session.revisionNotes, 2000)
+        summarize("### 修改意见", session.revisionNotes, 2000)
       ])
     ]
   }
+  const assignment = ({ question, output }) =>
+    excerpt(
+      [
+        "### 本次分派",
+        question && `问题：${question}`,
+        output && `交付要求：${output}`
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      2400
+    )
   if (stage === "memorial") {
     const framingText = councilArtifactText({
       document: framing.document,
@@ -320,9 +346,7 @@ export function councilMessages(session) {
       constraints: framing.constraints
     })
     return tasks.map((item) => {
-      const message = make(item.role, stage, [
-        summarize({ question: item.question, output: item.output }, 2400)
-      ])
+      const message = make(item.role, stage, [assignment(item)])
       if (!framingText) return message
 
       // 网页最多接收 24000 个字符，正文使用提示占用后的剩余空间。
@@ -341,28 +365,36 @@ export function councilMessages(session) {
   if (stage === "conference")
     return tasks.map((item) =>
       make(item.role, stage, [
-        summarize({ question: item.question, output: item.output }, 2400),
-        summarize(artifacts.memorial[item.respondTo || item.role], 5400)
+        assignment(item),
+        summarize(
+          "### 参考奏议",
+          artifacts.memorial[item.respondTo || item.role],
+          5400
+        )
       ])
     )
   if (stage === "factcheck")
-    return [make("critic", stage, [summarize(artifacts.conference, 12000)])]
+    return [
+      make("critic", stage, [
+        summarize("### 会商意见", artifacts.conference, 12000)
+      ])
+    ]
   if (stage === "deliberation")
     return [
       make("chair", stage, [
-        summarize(artifacts.conference, 9300),
-        summarize(artifacts.factcheck, 3500),
-        summarize(session.revisionNotes, 2200)
+        summarize("### 会商意见", artifacts.conference, 9300),
+        summarize("### 事实核查结果", artifacts.factcheck, 3500),
+        summarize("### 修改意见", session.revisionNotes, 2200)
       ])
     ]
   if (stage === "review") {
-    const proposal = summarize(artifacts.deliberation, 6000)
+    const proposal = summarize("### 候选方案", artifacts.deliberation, 6000)
     if (artifacts.reviewChecks)
       return [
         make("critic", stage, [
           proposal,
-          summarize(artifacts.factcheck, 3000),
-          summarize(artifacts.reviewChecks, 6500)
+          summarize("### 事实核查结果", artifacts.factcheck, 3000),
+          summarize("### 专项复核意见", artifacts.reviewChecks, 6500)
         ])
       ]
     const owners = new Map()
@@ -382,24 +414,24 @@ export function councilMessages(session) {
       make(role, "reviewChecks", [
         labels.join("、"),
         proposal,
-        summarize(artifacts.conference, 6000)
+        summarize("### 会商意见", artifacts.conference, 6000)
       ])
     )
   }
   if (stage === "planning")
     return [
       make("planner", stage, [
-        summarize(artifacts.deliberation, 8500),
-        summarize(artifacts.review, 4300)
+        summarize("### 候选方案", artifacts.deliberation, 8500),
+        summarize("### 审核意见", artifacts.review, 4300)
       ])
     ]
   if (stage === "decision")
     return [
       make("chair", stage, [
-        summarize(artifacts.deliberation, 4200),
-        summarize(artifacts.factcheck, 2600),
-        summarize(artifacts.review, 2000),
-        summarize(artifacts.planning, 6500)
+        summarize("### 候选方案", artifacts.deliberation, 4200),
+        summarize("### 事实核查结果", artifacts.factcheck, 2600),
+        summarize("### 审核意见", artifacts.review, 2000),
+        summarize("### 实施计划", artifacts.planning, 6500)
       ])
     ]
   if (
@@ -414,7 +446,11 @@ export function councilMessages(session) {
       authorized &&
       execution.authorized?.some((item) => item.id === authorized.id)
     )
-      return [make("planner", stage, [summarize(authorized, 6500)])]
+      return [
+        make("planner", stage, [
+          summarize("### 已授权的文本任务", authorized, 6500)
+        ])
+      ]
   }
   if (stage === "archive" && session.ruling?.verdict === "approved") {
     const responsible = new Set(["critic", "planner"])
@@ -423,8 +459,11 @@ export function councilMessages(session) {
     }
     return Array.from(responsible, (role) =>
       make(role, stage, [
-        summarize(session.ruling.tasks, 7200),
-        summarize(execution.results, 9000)
+        execution.results.length
+          ? summarize("### 已批准的任务", session.ruling.tasks, 7200)
+          : "本次没有执行记录。",
+        execution.results.length &&
+          summarize("### 执行记录", execution.results, 9000)
       ])
     )
   }
@@ -745,9 +784,8 @@ export function readCouncilArtifact(session, message, text) {
     if (duties.length) artifact.duties = duties
   }
   if (phase === "factcheck" && Array.isArray(data?.facts)) {
-    const supplied = Object.values(session.decree).filter(
-      (item) => typeof item === "string"
-    )
+    const { issue, goal, constraints } = session.decree
+    const supplied = [issue, goal, constraints].filter(valid)
     const facts = data.facts
       .filter((item) => valid(item?.claim))
       .map((item) => {

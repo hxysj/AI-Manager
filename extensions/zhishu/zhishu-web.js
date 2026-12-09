@@ -192,6 +192,7 @@ function providerError(text) {
         "error.send_failed": "网页未确认发送，请先在浏览器核对",
         "error.not_ready": "网页会话尚未就绪，请在浏览器检查是否需要登录",
         "error.input_not_found": "无法找到网页输入框",
+        "error.no_response_text": "未读到本轮网页回答，请在浏览器核对",
         "error.send_button_not_found": "无法找到网页发送按钮",
         "error.response_timeout": "等待网页回答超时，请在浏览器查看"
       }

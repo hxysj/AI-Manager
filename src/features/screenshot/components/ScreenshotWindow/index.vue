@@ -47,6 +47,7 @@
       v-if="frame && (selection || activeRegion)"
       class="capture-selection"
       :class="{
+        'is-smart-preview': !selection && !longBusy,
         'is-resizing': drag?.kind === 'resize',
         'is-region-overview': showDetectedRegions && !selection
       }"
@@ -1844,6 +1845,11 @@ onBeforeUnmount(() => {
     position: absolute;
     outline: 2px solid #38bdf8;
     box-shadow: 0 0 0 10000px #0007;
+    &.is-smart-preview {
+      transition-property: left, top, width, height;
+      transition-duration: 120ms;
+      transition-timing-function: ease-out;
+    }
     &.is-resizing {
       outline-color: #7dd3fc;
     }

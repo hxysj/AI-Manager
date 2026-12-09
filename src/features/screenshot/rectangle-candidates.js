@@ -1,17 +1,8 @@
 // 根据 screenshot-win 的候选矩形算法说明实现，使用原图物理像素。
 // 算法参考：uclogic/screenshot-win，8cef278c4042827a82ecd088b456eae791c69af3。
 // 对应 selector/candidates.go 和 selector/candidate_lines.go 的边缘、线段与四边组合流程。
-function candidateEdges(pixels, width, height) {
+function candidateEdges(gray, width, height) {
   const size = width * height
-  const gray = new Uint8Array(size)
-  for (let index = 0, pixel = 0; index < size; index += 1, pixel += 4) {
-    gray[index] =
-      (19595 * pixels[pixel] +
-        38470 * pixels[pixel + 1] +
-        7471 * pixels[pixel + 2] +
-        32768) >> 16
-  }
-
   const blur = new Uint8Array(size)
   for (let y = 1; y < height - 1; y += 1) {
     for (let x = 1; x < width - 1; x += 1) {
@@ -25,7 +16,8 @@ function candidateEdges(pixels, width, height) {
           2 * gray[index + 1] +
           gray[index + width - 1] +
           2 * gray[index + width] +
-          gray[index + width + 1]) >> 4
+          gray[index + width + 1]) >>
+        4
     }
   }
 
@@ -35,13 +27,19 @@ function candidateEdges(pixels, width, height) {
     for (let x = 2; x < width - 2; x += 1) {
       const index = y * width + x
       const gx =
-        -blur[index - width - 1] + blur[index - width + 1] -
-        2 * blur[index - 1] + 2 * blur[index + 1] -
-        blur[index + width - 1] + blur[index + width + 1]
+        -blur[index - width - 1] +
+        blur[index - width + 1] -
+        2 * blur[index - 1] +
+        2 * blur[index + 1] -
+        blur[index + width - 1] +
+        blur[index + width + 1]
       const gy =
-        -blur[index - width - 1] - 2 * blur[index - width] -
-        blur[index - width + 1] + blur[index + width - 1] +
-        2 * blur[index + width] + blur[index + width + 1]
+        -blur[index - width - 1] -
+        2 * blur[index - width] -
+        blur[index - width + 1] +
+        blur[index + width - 1] +
+        2 * blur[index + width] +
+        blur[index + width + 1]
       const ax = Math.abs(gx)
       const ay = Math.abs(gy)
       magnitude[index] = ax + ay
@@ -69,6 +67,214 @@ function candidateEdges(pixels, width, height) {
     }
   }
   return edges
+}
+
+function cannyEdges(gray, width, height) {
+  // 灰度图按复制边界计算 Sobel，幅值和轮廓掩码各留一圈零。
+  const stride = width + 2
+  const length = stride * (height + 2)
+  const magnitudes = new Uint16Array(length)
+  const directions = new Uint8Array(length)
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width
+    const above = y === 0 ? row : row - width
+    const below = y === height - 1 ? row : row + width
+    let index = (y + 1) * stride + 1
+    for (let x = 0; x < width; x += 1, index += 1) {
+      const left = x === 0 ? x : x - 1
+      const right = x === width - 1 ? x : x + 1
+      const dx =
+        gray[above + right] +
+        2 * gray[row + right] +
+        gray[below + right] -
+        gray[above + left] -
+        2 * gray[row + left] -
+        gray[below + left]
+      const dy =
+        gray[below + left] +
+        2 * gray[below + x] +
+        gray[below + right] -
+        gray[above + left] -
+        2 * gray[above + x] -
+        gray[above + right]
+      const ax = Math.abs(dx)
+      const ay = Math.abs(dy)
+      const magnitude = ax + ay
+      magnitudes[index] = magnitude
+      if (magnitude <= 20) continue
+      const slope = ay << 15
+      const shallow = ax * 13573
+      directions[index] =
+        slope < shallow
+          ? 0
+          : slope > shallow + (ax << 16)
+            ? 1
+            : (dx ^ dy) < 0
+              ? 2
+              : 3
+    }
+  }
+
+  const edges = new Uint8Array(length)
+  const steps = [1, stride, stride - 1, stride + 1]
+  let weakCount = 0
+  for (let index = stride + 1; index < length - stride - 1; index += 1) {
+    const magnitude = magnitudes[index]
+    if (magnitude <= 20) continue
+    const direction = directions[index]
+    const step = steps[direction]
+    const next = magnitudes[index + step]
+    if (
+      magnitude <= magnitudes[index - step] ||
+      magnitude < next ||
+      (direction >= 2 && magnitude === next)
+    )
+      continue
+    if (magnitude > 60) edges[index] = 1
+    else {
+      edges[index] = 2
+      weakCount += 1
+    }
+  }
+
+  // 只保留能沿八邻域连到强边的弱边，弱边入栈时即标记为已访问。
+  if (weakCount) {
+    const neighbors = [
+      -stride - 1,
+      -stride,
+      -stride + 1,
+      -1,
+      1,
+      stride - 1,
+      stride,
+      stride + 1
+    ]
+    const stack = []
+    for (
+      let index = stride + 1;
+      index < length - stride - 1 && weakCount;
+      index += 1
+    ) {
+      if (edges[index] !== 1) continue
+      stack.push(index)
+      while (stack.length) {
+        const current = stack.pop()
+        for (const offset of neighbors) {
+          const neighbor = current + offset
+          if (edges[neighbor] !== 2) continue
+          edges[neighbor] = 1
+          weakCount -= 1
+          stack.push(neighbor)
+        }
+      }
+    }
+    if (weakCount) {
+      for (let index = stride + 1; index < length - stride - 1; index += 1) {
+        if (edges[index] === 2) edges[index] = 0
+      }
+    }
+  }
+
+  // 只连接两端都有边缘的单像素断点，且只读原掩码，避免连续填补真实缺口。
+  // 非极大值抑制结束后复用方向缓冲区保存结果。
+  directions.set(edges)
+  for (let y = 1; y <= height; y += 1) {
+    let index = y * stride + 1
+    for (let x = 0; x < width; x += 1, index += 1) {
+      if (
+        edges[index] === 0 &&
+        (edges[index - 1] & edges[index + 1] ||
+          edges[index - stride] & edges[index + stride] ||
+          edges[index - stride - 1] & edges[index + stride + 1] ||
+          edges[index - stride + 1] & edges[index + stride - 1])
+      )
+        directions[index] = 1
+    }
+  }
+  return directions
+}
+
+function outlineRectangles(gray, width, height) {
+  const edges = cannyEdges(gray, width, height)
+  const stride = width + 2
+  const dx = [1, 1, 0, -1, -1, -1, 0, 1]
+  const dy = [0, -1, -1, -1, 0, 1, 1, 1]
+  const offsets = dx.map((step, index) => step + dy[index] * stride)
+  const rectangles = []
+
+  // 同时跟踪外轮廓和孔洞轮廓，沿轮廓累计面积与外接框，省去存储顶点。
+  for (let y = 0; y < height; y += 1) {
+    let index = (y + 1) * stride + 1
+    let previous = 0
+    for (let x = 0; x < width; x += 1, index += 1) {
+      const pixel = edges[index]
+      const outer = previous === 0 && pixel === 1
+      const hole = pixel === 0 && (previous === 1 || previous === 2)
+      if (!outer && !hole) {
+        previous = pixel
+        continue
+      }
+
+      const start = hole ? index - 1 : index
+      const initialDirection = hole ? 0 : 4
+      let direction = initialDirection
+      let first
+      do {
+        direction = (direction + 7) & 7
+        first = start + offsets[direction]
+      } while (edges[first] === 0 && direction !== initialDirection)
+      if (direction === initialDirection) {
+        edges[start] = 0x82
+        previous = edges[index]
+        continue
+      }
+
+      let current = start
+      let px = hole ? x - 1 : x
+      let py = y
+      let left = px
+      let right = px
+      let top = py
+      let bottom = py
+      let doubleArea = 0
+      while (true) {
+        const searchStart = direction
+        let next
+        do {
+          direction = (direction + 1) & 7
+          next = current + offsets[direction]
+        } while (edges[next] === 0)
+        // 右侧标记可区分已访问边界与仍需追踪的孔洞起点。
+        if (direction > 0 && direction - 1 < searchStart) edges[current] = 0x82
+        else if (edges[current] === 1) edges[current] = 2
+        doubleArea += px * dy[direction] - py * dx[direction]
+        px += dx[direction]
+        py += dy[direction]
+        left = Math.min(left, px)
+        right = Math.max(right, px)
+        top = Math.min(top, py)
+        bottom = Math.max(bottom, py)
+        if (next === start && current === first) break
+        current = next
+        direction = (direction + 4) & 7
+      }
+      const w = right - left + 1
+      const h = bottom - top + 1
+      if (
+        h >= 20 &&
+        h <= height * 0.15 &&
+        w >= 50 &&
+        w <= width * 0.6 &&
+        w > 1.5 * h &&
+        w < 15 * h &&
+        Math.abs(doubleArea) * 100 >= 2 * w * h * 88
+      ) {
+        rectangles.push({ x: left, y: top, width: w, height: h })
+      }
+      previous = edges[index]
+    }
+  }
+  return rectangles
 }
 
 function candidateLines(edges, width, height, vertical) {
@@ -100,14 +306,21 @@ function candidateLines(edges, width, height, vertical) {
       }
       segments.push({ lo: position, hi: position, start, end: last })
     }
-    const lo = Math.max(2, position - 2)
-    const hi = Math.min(across - 3, position + 2)
+    // 固定宽度的边缘带每次读取五个采样，贴近图像边界时重复最外侧的有效采样。
+    const farBefore = -Math.min(2, position - 2) * stride
+    const nearBefore = position > 2 ? -stride : 0
+    const nearAfter = position < across - 3 ? stride : 0
+    const farAfter = Math.min(2, across - 3 - position) * stride
     for (let offset = 2; offset < along - 2; offset += 1) {
-      let value = 0
-      let index = vertical ? offset * width + lo : lo * width + offset
-      for (let scan = lo; scan <= hi; scan += 1, index += stride) {
-        value |= edges[index]
-      }
+      const index = vertical
+        ? offset * width + position
+        : position * width + offset
+      const value =
+        edges[index + farBefore] |
+        edges[index + nearBefore] |
+        edges[index] |
+        edges[index + nearAfter] |
+        edges[index + farAfter]
       if (value & bit) {
         if (start < 0) start = offset
         last = offset
@@ -120,7 +333,7 @@ function candidateLines(edges, width, height, vertical) {
   }
 
   // 合并厚边和相邻轨迹后再统计覆盖率，前缀和用于后续四边组合。
-  const lines = segments.map(segment => {
+  const lines = segments.map((segment) => {
     const hits = new Uint32Array(segment.end - segment.start + 2)
     const strong = new Uint32Array(hits.length)
     const breaks = []
@@ -130,7 +343,11 @@ function candidateLines(edges, width, height, vertical) {
       let index = vertical
         ? offset * width + segment.lo
         : segment.lo * width + offset
-      for (let scan = segment.lo; scan <= segment.hi; scan += 1, index += stride) {
+      for (
+        let scan = segment.lo;
+        scan <= segment.hi;
+        scan += 1, index += stride
+      ) {
         value |= edges[index]
       }
       const current = offset - segment.start
@@ -154,8 +371,8 @@ function candidateLines(edges, width, height, vertical) {
       breaks
     }
   })
-  return lines.sort((left, right) =>
-    left.position - right.position || left.start - right.start
+  return lines.sort(
+    (left, right) => left.position - right.position || left.start - right.start
   )
 }
 
@@ -180,13 +397,22 @@ function supports(line, start, end) {
   return left === line.breaks.length || line.breaks[left] > last
 }
 
-function uniqueRectangles(rectangles) {
-  rectangles.sort((left, right) =>
+function compareRectangles(left, right) {
+  return (
     left.width * left.height - right.width * right.height ||
-    left.y - right.y || left.x - right.x ||
+    left.y - right.y ||
+    left.x - right.x ||
     left.y + left.height - right.y - right.height ||
     left.x + left.width - right.x - right.width
   )
+}
+
+function uniqueRectangles(lines, outlines) {
+  // 大框保留直线定位结果；同一小控件有内外轮廓时优先覆盖外沿。
+  const rectangles = [
+    ...lines.sort(compareRectangles),
+    ...outlines.sort((left, right) => compareRectangles(right, left))
+  ]
   const result = []
   const buckets = new Map()
   for (const rectangle of rectangles) {
@@ -194,8 +420,7 @@ function uniqueRectangles(rectangles) {
     const bottom = rectangle.y + rectangle.height
     let duplicate = false
     // 仅合并四条边都接近的框，保留相互包裹的不同矩形。
-    search:
-    for (
+    search: for (
       let x0 = Math.floor((rectangle.x - 3) / 4);
       x0 <= Math.floor((rectangle.x + 3) / 4);
       x0 += 1
@@ -239,16 +464,11 @@ function uniqueRectangles(rectangles) {
     if (bucket) bucket.push(rectangle)
     else buckets.set(key, [rectangle])
   }
-  return result
+  return result.sort(compareRectangles)
 }
 
-export function detectRectangles(pixels, width, height) {
-  if (
-    !Number.isInteger(width) || !Number.isInteger(height) ||
-    width <= 0 || height <= 0 || pixels.length !== width * height * 4
-  ) throw new Error('矩形检测像素数据不完整')
-  if (width < 100 || height < 80) return []
-  const edges = candidateEdges(pixels, width, height)
+function lineRectangles(gray, width, height) {
+  const edges = candidateEdges(gray, width, height)
   const horizontal = candidateLines(edges, width, height, false)
   const vertical = candidateLines(edges, width, height, true)
   const rectangles = []
@@ -292,7 +512,8 @@ export function detectRectangles(pixels, width, height) {
             right - left + 1 < 100 ||
             !supports(top, left, right) ||
             !supports(bottom, left, right)
-          ) continue
+          )
+            continue
           rectangles.push({
             x: left,
             y: top.position,
@@ -303,5 +524,34 @@ export function detectRectangles(pixels, width, height) {
       }
     }
   }
-  return uniqueRectangles(rectangles)
+  return rectangles
+}
+
+export function detectRectangles(pixels, width, height) {
+  const size = width * height
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    pixels.length !== size * 4
+  )
+    throw new Error("矩形检测像素数据不完整")
+  if (size > 100_000_000) throw new Error("截图像素超过矩形检测上限")
+  const hasLines = width >= 100 && height >= 80
+  const hasOutlines = width * 0.6 >= 50 && height * 0.15 >= 20
+  if (!hasLines && !hasOutlines) return []
+  // 两套算法共用原图灰度，不缩图，也不修改 Worker 接收的 RGBA 像素。
+  const gray = new Uint8Array(size)
+  for (let index = 0, pixel = 0; index < size; index += 1, pixel += 4) {
+    gray[index] =
+      (9798 * pixels[pixel] +
+        19235 * pixels[pixel + 1] +
+        3735 * pixels[pixel + 2] +
+        16384) >>
+      15
+  }
+  const lines = hasLines ? lineRectangles(gray, width, height) : []
+  const outlines = hasOutlines ? outlineRectangles(gray, width, height) : []
+  return uniqueRectangles(lines, outlines)
 }

@@ -52,7 +52,7 @@
             <use :href="`${illustrations}#round-table`" />
           </svg>
           <div class="table-scroll-topic" :title="topic">
-            {{ topic || "待下旨立题" }}
+            {{ topic || "待提交议题" }}
           </div>
         </div>
         <div

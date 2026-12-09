@@ -1,7 +1,6 @@
 <template>
   <main class="academy">
     <header class="page-head">
-      <WorkspacePresetToolbar :workspace="workspace" />
       <div class="head-actions">
         <button
           class="workspace-btn small"
@@ -147,7 +146,6 @@
 import { toRefs } from "vue"
 import { ArrowUpRight, Plus, Scale } from "lucide-vue-next"
 import { answerLabel, modelName } from "../models"
-import WorkspacePresetToolbar from "./WorkspacePresetToolbar.vue"
 import WorkspaceTranscript from "./WorkspaceTranscript.vue"
 import WorkspaceComposer from "./WorkspaceComposer.vue"
 import ConsultationHistoryDialog from "./ConsultationHistoryDialog.vue"

@@ -25,127 +25,104 @@
             maxlength="64"
           />
         </label>
-        <template v-if="mode === 'council'">
-          <div class="roster-count">
-            <span>人数</span>
-            <ElSelect
-              class="roster-count-select"
-              aria-label="官员人数"
-              :model-value="draft.members.length"
-              popper-class="zhishu-roster-select-popper"
-              fit-input-width
-              :show-arrow="false"
-              @change="setOfficerCount"
-            >
-              <ElOption
-                v-for="count in [3, 4, 5, 6, 7, 8, 9]"
-                :key="count"
-                :label="`${count} 人`"
-                :value="count"
-              />
-            </ElSelect>
-          </div>
+        <div class="roster-count">
+          <span>人数</span>
+          <ElSelect
+            class="roster-count-select"
+            aria-label="官员人数"
+            :model-value="draft.members.length"
+            popper-class="zhishu-roster-select-popper"
+            fit-input-width
+            :show-arrow="false"
+            @change="setOfficerCount"
+          >
+            <ElOption
+              v-for="count in [3, 4, 5, 6, 7, 8, 9]"
+              :key="count"
+              :label="`${count} 人`"
+              :value="count"
+            />
+          </ElSelect>
+        </div>
+        <button
+          type="button"
+          :disabled="draft.members.length >= 9"
+          @click="addOfficer"
+        >
+          添加官员
+        </button>
+      </div>
+      <div class="roster-rows">
+        <div
+          v-for="member in draft.members"
+          :key="member.role"
+          class="roster-row"
+        >
+          <span class="roster-avatar"
+            ><CouncilCostume :role="member.role"
+          /></span>
+          <ElTooltip
+            effect="light"
+            placement="top-start"
+            popper-class="zhishu-roster-duties-popper"
+            :trigger="['hover', 'focus']"
+            :enterable="false"
+            :show-after="120"
+            :hide-after="0"
+          >
+            <span class="roster-role" tabindex="0">{{
+              memberName(member.role)
+            }}</span>
+            <template #content>
+              <div class="roster-duties">
+                <span
+                  v-for="duty in draftDuties.filter(
+                    (item) => item.owner === member.role
+                  )"
+                  :key="duty.id"
+                  :class="{ primary: duty.id === member.role }"
+                >
+                  {{ duty.id === member.role ? "本职" : "兼任" }} ·
+                  {{ duty.name }}
+                </span>
+              </div>
+            </template>
+          </ElTooltip>
+          <ElSelect
+            v-model="member.provider"
+            class="roster-model"
+            :aria-label="`${memberName(member.role)}的模型`"
+            placeholder="选择就绪模型"
+            popper-class="zhishu-roster-select-popper"
+            fit-input-width
+            :show-arrow="false"
+          >
+            <ElOption
+              v-if="member.provider && !isModelReady(member.provider)"
+              :label="modelName(member.provider)"
+              :value="member.provider"
+            />
+            <ElOption
+              v-for="model in readyModels"
+              :key="model.id"
+              :label="model.name"
+              :value="model.id"
+            />
+          </ElSelect>
           <button
             type="button"
-            :disabled="draft.members.length >= 9"
-            @click="addOfficer"
+            :aria-label="`移除 ${memberName(member.role)}`"
+            :disabled="
+              draft.members.length <= 3 ||
+              councilRoles.some(
+                (role) => role.id === member.role && role.required
+              )
+            "
+            @click="removeOfficer(member.role)"
           >
-            添加官员
+            移除
           </button>
-        </template>
-      </div>
-      <template v-if="mode === 'council'">
-        <div class="roster-rows">
-          <div
-            v-for="member in draft.members"
-            :key="member.role"
-            class="roster-row"
-          >
-            <span class="roster-avatar"
-              ><CouncilCostume :role="member.role"
-            /></span>
-            <ElTooltip
-              effect="light"
-              placement="top-start"
-              popper-class="zhishu-roster-duties-popper"
-              :trigger="['hover', 'focus']"
-              :enterable="false"
-              :show-after="120"
-              :hide-after="0"
-            >
-              <span class="roster-role" tabindex="0">{{
-                memberName(member.role)
-              }}</span>
-              <template #content>
-                <div class="roster-duties">
-                  <span
-                    v-for="duty in draftDuties.filter(
-                      (item) => item.owner === member.role
-                    )"
-                    :key="duty.id"
-                    :class="{ primary: duty.id === member.role }"
-                  >
-                    {{ duty.id === member.role ? "本职" : "兼任" }} ·
-                    {{ duty.name }}
-                  </span>
-                </div>
-              </template>
-            </ElTooltip>
-            <ElSelect
-              v-model="member.provider"
-              class="roster-model"
-              :aria-label="`${memberName(member.role)}的模型`"
-              placeholder="选择就绪模型"
-              popper-class="zhishu-roster-select-popper"
-              fit-input-width
-              :show-arrow="false"
-            >
-              <ElOption
-                v-if="member.provider && !isModelReady(member.provider)"
-                :label="modelName(member.provider)"
-                :value="member.provider"
-              />
-              <ElOption
-                v-for="model in readyModels"
-                :key="model.id"
-                :label="model.name"
-                :value="model.id"
-              />
-            </ElSelect>
-            <button
-              type="button"
-              :aria-label="`移除 ${memberName(member.role)}`"
-              :disabled="
-                draft.members.length <= 3 ||
-                councilRoles.some(
-                  (role) => role.id === member.role && role.required
-                )
-              "
-              @click="removeOfficer(member.role)"
-            >
-              移除
-            </button>
-          </div>
         </div>
-      </template>
-      <div v-else class="model-picker">
-        <label v-for="model in readyModels" :key="model.id">
-          <input
-            v-model="draft.providers"
-            :value="model.id"
-            type="checkbox"
-          />{{ model.name }}
-        </label>
-        <button
-          v-for="provider in draft.providers.filter((id) => !isModelReady(id))"
-          :key="provider"
-          type="button"
-          @click="
-            draft.providers = draft.providers.filter((id) => id !== provider)
-          "
-        >
-          移除 {{ modelName(provider) }}
-        </button>
       </div>
       <p v-if="!readyModels.length" class="model-hint">
         请在通政司打开网页并完成登录，再来绑定模型。
@@ -154,13 +131,7 @@
     </form>
     <template v-if="draft" #footer>
       <div class="preset-footer">
-        <div class="preset-foot-note">
-          {{
-            mode === "council"
-              ? "缺席的六部职能由三省兼任"
-              : "选择要加入组合的模型"
-          }}
-        </div>
+        <div class="preset-foot-note">缺席的六部职能由三省兼任</div>
         <div class="preset-foot-actions">
           <button
             v-if="draft.id"
@@ -214,7 +185,6 @@ import CouncilCostume from "./CouncilCostume.vue"
 
 const draft = defineModel({ type: Object, default: null })
 const props = defineProps({
-  mode: { type: String, required: true },
   readyModels: { type: Array, required: true },
   error: { type: String, default: "" },
   saving: Boolean,
@@ -387,20 +357,6 @@ function setOfficerCount(count) {
               outline-offset: 2px;
             }
           }
-        }
-      }
-      .model-picker {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 6px;
-
-        label {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          padding: 5px 9px;
-          border: 1px solid #e5e9f0;
-          border-radius: 7px;
         }
       }
       p {

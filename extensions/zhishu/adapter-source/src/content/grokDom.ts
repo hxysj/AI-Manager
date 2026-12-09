@@ -171,7 +171,9 @@ export function grokResponseContentRoots(response: Element): Element[] {
       (element) =>
         isVisible(element) &&
         element.checkVisibility?.({ checkOpacity: true }) !== false &&
-        !element.closest(responseUi)
+        !element.closest(responseUi) &&
+        (Boolean(element.textContent?.trim()) ||
+          Boolean(element.querySelector("img, canvas, video")))
     )
     if (roots.length) return roots
   }

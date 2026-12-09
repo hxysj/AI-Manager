@@ -213,6 +213,9 @@
                 <p v-if="stageDecree.constraints">
                   约束：{{ stageDecree.constraints }}
                 </p>
+                <p v-if="stageDecree.references">
+                  策问参考：{{ stageDecree.references }}
+                </p>
               </div>
               <details v-if="stageRevisions.length" class="council-record">
                 <summary class="record-summary">
@@ -523,7 +526,7 @@ const stageGroups = computed(() => {
       flex: 1;
       grid-template:
         "hall feed" minmax(0, 1fr)
-        "composer feed" auto / minmax(0, 1fr) clamp(270px, 36%, 390px);
+        "composer feed" auto / minmax(0, min(64%, 520px)) minmax(270px, 1fr);
       .council-hall-slot {
         grid-area: hall;
       }

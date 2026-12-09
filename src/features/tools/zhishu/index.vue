@@ -38,18 +38,27 @@
         >
       </button>
     </aside>
-    <ConsultationWorkspace
-      v-if="page === 'consultation'"
-      class="main"
-      :aria-label="activePage.label"
-      :workspace="workspace"
-    />
-    <CouncilWorkspace
-      v-else-if="page === 'council'"
-      class="main"
-      :aria-label="activePage.label"
-      :workspace="workspace"
-    />
+    <div
+      v-if="page === 'consultation' || page === 'council'"
+      class="main work-area"
+    >
+      <component
+        :is="page === 'consultation' ? ConsultationWorkspace : CouncilWorkspace"
+        class="main"
+        :aria-label="activePage.label"
+        :inert="needsOfficers"
+        :workspace="workspace"
+      />
+      <div v-if="needsOfficers" class="offline-overlay">
+        <button
+          class="workspace-btn primary"
+          type="button"
+          @click="openWorkspacePage('connections')"
+        >
+          前往通政司召集官员
+        </button>
+      </div>
+    </div>
     <ConnectionsWorkspace
       v-else-if="page === 'connections'"
       class="main"
@@ -71,7 +80,6 @@
     <RoundDetailsDialog v-model="detailTurn" />
     <PresetEditorDialog
       v-model="presetDraft"
-      :mode="mode"
       :ready-models="readyModels"
       :error="presetError"
       :saving="savingPreset"
@@ -83,7 +91,7 @@
 </template>
 
 <script setup>
-import { toRefs } from "vue"
+import { computed, toRefs } from "vue"
 import { useZhishuWorkspace } from "./use-zhishu-workspace"
 import ConsultationWorkspace from "./components/ConsultationWorkspace.vue"
 import CouncilWorkspace from "./components/CouncilWorkspace.vue"
@@ -107,7 +115,6 @@ const {
   activePage,
   detailTurn,
   presetDraft,
-  mode,
   readyModels,
   presetError,
   savingPreset,
@@ -115,6 +122,7 @@ const {
   savePreset,
   deletePreset
 } = toRefs(workspace)
+const needsOfficers = computed(() => onlineModelCount.value === 0)
 </script>
 
 <style scoped lang="less">
@@ -243,6 +251,32 @@ const {
     overflow: hidden;
     background: var(--surface);
   }
+  .work-area {
+    position: relative;
+    isolation: isolate;
+
+    .offline-overlay {
+      position: absolute;
+      z-index: 2;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: color-mix(in srgb, var(--surface) 76%, transparent);
+      backdrop-filter: blur(2px);
+
+      .workspace-btn {
+        min-height: 40px;
+        padding-inline: 16px;
+        box-shadow: var(--shadow-sm);
+
+        &:focus-visible {
+          outline: 2px solid var(--blue);
+          outline-offset: 3px;
+        }
+      }
+    }
+  }
   :deep(.workspace-btn) {
     border: 1px solid var(--workspace-btn-border, var(--line));
     background: var(--workspace-btn-background, var(--surface));
@@ -314,10 +348,6 @@ const {
     background: var(--surface-3);
     color: var(--text-2);
     white-space: nowrap;
-  }
-  :deep(.workspace-pill.ok) {
-    background: var(--green-bg);
-    color: var(--green);
   }
   :deep(.workspace-pill.blue) {
     background: var(--blue-soft);

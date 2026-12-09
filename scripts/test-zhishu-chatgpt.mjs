@@ -112,7 +112,16 @@ try {
           event.action === "PROVIDER_REQUEST_STATE" && event.payload.state === "submission_accepted"
         ), "旧用户气泡重挂载后被误认为本轮提交")
         $("#conversation").insertAdjacentHTML("beforeend",
-          '<article id="new-user" data-turn-key="new-user"><div data-user-message-bubble>请回复 本轮标记</div></article>' +
+          '<article id="new-user" data-turn-key="new-user"><div data-user-message-bubble>请回复 本轮标记</div></article>')
+        // 送达后没有生成信号，首段晚于两分钟时仍应继续接收。
+        const stop = $("#stop")
+        stop.remove()
+        await delay(126000)
+        expect(events.some((event) =>
+          event.action === "PROVIDER_REQUEST_STATE" && event.payload.state === "submission_accepted"
+        ) && !done(), "已送达的 ChatGPT 请求应继续等待首段")
+        $("#composer").append(stop)
+        $("#conversation").insertAdjacentHTML("beforeend",
           '<article id="new-answer" data-turn-key="new-answer" data-talvt-turn-state="streaming">' +
           '<div data-chatgpt-assistant-response data-final-response><div data-response-body>' +
           '<div data-markdown-text-style="assistant-message"><p>本轮正文开头</p></div>' +
@@ -160,7 +169,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=18000",
+      "--virtual-time-budget=145000",
       pathToFileURL(html).href
     ],
     { windowsHide: true, timeout: 45000 }

@@ -21,7 +21,7 @@ import {
   grokSessionReady,
   updateGrokTextControl
 } from "./grokDom"
-import { readGrokUserMessageText } from "./grokUserMessage"
+import { grokUserMessageKey, readGrokUserMessageText } from "./grokUserMessage"
 import { extractResponseContent } from "./responseSerializer"
 import {
   distinctSemanticResponseTurns,
@@ -133,12 +133,11 @@ createContentScript({
   sendButtonFilter: isGrokSendControl,
 
   userMessageSelectors: [userMessage],
-  // Retry sends the exact same prompt again. Count matching turns so a React remount of the
-  // failed turn cannot masquerade as confirmation for the new attempt.
-  userMessageTracking: "semantic-count",
+  userMessageTracking: "semantic-key",
+  userMessageKey: grokUserMessageKey,
   userMessageFilter: (element) => isVisible(element) && inConversation(element),
   userMessageText: readGrokUserMessageText,
-  sendConfirmation: "matching-user-message",
+  sendConfirmation: "single-activation",
   requireSameComposerForClearConfirmation:
     GROK_REQUIRE_SAME_COMPOSER_FOR_CLEAR_CONFIRMATION,
 

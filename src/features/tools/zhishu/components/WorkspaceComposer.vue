@@ -112,7 +112,7 @@
             @keydown.esc.stop="closeScholarPicker"
           >
             <p v-if="!scopeMembers.length" class="scholar-picker-empty">
-              当前组合暂无可选学士
+              暂无在线学士，可在通政司连接网页
             </p>
             <div
               v-for="member in scopeMembers"
@@ -125,9 +125,7 @@
                   type="checkbox"
                   :aria-label="`选择 ${modelName(member.provider)}`"
                   :value="member.id"
-                  :disabled="
-                    working || opening || !isModelReady(member.provider)
-                  "
+                  :disabled="working || opening"
                 />
                 <ScholarPortrait
                   class="academy-portrait"
@@ -171,7 +169,7 @@
           :disabled="!canSend"
         >
           <Send :size="15" aria-hidden="true" />{{
-            mode === "council" ? "下旨立题" : followup ? "发送追问" : "发题策问"
+            mode === "council" ? "提交议题" : followup ? "发送追问" : "发题策问"
           }}
         </button>
       </div>
@@ -201,7 +199,6 @@ const {
   composingProviders,
   selected,
   scopeMembers,
-  isModelReady,
   memberStatus,
   connected,
   opening,
@@ -231,41 +228,40 @@ function restoreScholarPickerFocus() {
 
 <style scoped lang="less">
 .hall-composer {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex-shrink: 0;
+  min-width: 0;
   .composer-card {
-    display: contents;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 5px 4px 11px;
+    border: 1px solid var(--line-strong);
+    border-radius: 22px;
+    background: var(--surface);
+    transition:
+      border-color 0.15s,
+      box-shadow 0.15s;
+    &:focus-within {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 3px var(--blue-soft);
+    }
     .composer-input {
+      flex: 1;
       min-width: 0;
-      padding: 8px 10px;
-      border: 1px solid var(--line-strong);
-      border-radius: 8px;
-      background: var(--surface);
+      padding: 6px 2px;
+      border: 0;
+      background: transparent;
       resize: vertical;
+      font: inherit;
+      line-height: 1.4;
       color: inherit;
       outline: none;
-      transition: 0.15s;
-      &:focus {
-        border-color: var(--blue);
-        box-shadow: 0 0 0 3px rgba(57, 120, 216, 0.12);
-      }
     }
     .composer-actions {
       display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 5px;
-      justify-content: space-between;
-      font-size: 14px;
-      color: var(--text-2);
-      > .workspace-btn:only-child {
-        margin-left: auto;
+      flex: none;
+      .workspace-btn {
+        min-height: 36px;
+        border-radius: 999px;
       }
     }
   }

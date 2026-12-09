@@ -34,13 +34,16 @@ try {
   await writeFile(
     html,
     `<!doctype html><meta charset="utf-8">
+    <style>main { height: 160px; overflow: auto; }</style>
     <form data-testid="chat-input">
       <textarea aria-label="Ask Grok anything"></textarea>
       <button type="submit" data-testid="chat-submit">发送</button>
     </form>
     <main data-testid="chat-transcript-scroller" role="log" data-transcript-renderer="plane" aria-busy="false">
-      <div id="response-old-user"><div data-testid="user-message">
-        <h2 data-no-copy="true">你</h2><div data-bubble-text>请只回复 GROK-CHECK-4837</div>
+      <div data-plane-row="gateway:P1"><div id="response-old-user" data-user-message-row>
+        <div data-testid="user-message" aria-labelledby="turn-heading-old-user">
+          <h2 id="turn-heading-old-user" data-no-copy="true">你</h2><span data-bubble-text>请只回复 GROK-CHECK-4837</span>
+        </div>
       </div></div>
       <div id="response-old-answer"><div data-testid="assistant-message">
         <h2>Grok</h2><div data-response-markdown="true"><p>历史正文</p></div>
@@ -80,7 +83,7 @@ try {
         clicks++
         input.value = ""
         const oldRow = $("#response-old-user")
-        oldRow.replaceWith(oldRow.cloneNode(true))
+        if (oldRow) oldRow.replaceWith(oldRow.cloneNode(true))
       })
 
       ;(async () => {
@@ -99,24 +102,40 @@ try {
         await send("modern", prompt)
         await delay(1100)
         expect(clicks === 1 && !accepted("modern"), "同文旧气泡重挂载不能确认提交")
+        // 同文续发时，虚拟列表移出旧气泡，可见同文计数不增加。
+        $("#response-old-user").closest("[data-plane-row]").remove()
         list.insertAdjacentHTML("beforeend",
-          '<div id="response-current-user"><div data-testid="user-message">' +
-          '<h2 data-no-copy="true">你</h2><div data-bubble-text>' + prompt + '</div></div></div>' +
+          '<div data-plane-row="gateway:P3"><div id="response-current-user" data-user-message-row>' +
+          '<div data-testid="user-message" aria-labelledby="turn-heading-current-user">' +
+          '<h2 id="turn-heading-current-user" data-no-copy="true">你</h2><span data-bubble-text>' + prompt + '</span></div></div></div>' +
+          '<div style="height: 400px">占位行</div>' +
           '<div id="response-current-answer"><div data-testid="assistant-message"><h2>Grok</h2>' +
           '<div data-testid="conversation-trace-slot"><div data-response-markdown="true">思考区内容</div></div></div></div>')
-        await delay(100)
-        expect(accepted("modern"), "带标题的新气泡应该按正文确认提交")
+        list.scrollTop = list.scrollHeight
+        await delay(10200)
+        expect(accepted("modern") && !done("modern"), "同文计数持平时应按新行确认并等待正文")
+        expect($("#response-current-user").getBoundingClientRect().bottom < list.getBoundingClientRect().top,
+          "用户锚点应滚出可视区域")
         expect(!events.some((event) => event.requestId === "modern" &&
           event.action === "RESPONSE_CHUNK"), "标题和思考区不能成为首段正文")
 
+        const currentUser = $("#response-current-user")
+        currentUser.replaceWith(currentUser.cloneNode(true))
         const answer = $("#response-current-answer [data-testid=assistant-message]")
         answer.setAttribute("data-streaming", "true")
-        answer.insertAdjacentHTML("beforeend", '<div data-response-markdown="true"><p>春</p></div>')
+        answer.insertAdjacentHTML("beforeend",
+          '<div data-response-markdown="true" style="min-height: 10px"></div>' +
+          '<div class="response-content-markdown"><p>春</p></div>')
+        await delay(50)
+        expect(events.some((event) => event.requestId === "modern" &&
+          event.action === "RESPONSE_CHUNK" && event.payload === "春"),
+          "新版正文根为空时应读取同一个助手气泡的旧版正文")
         list.insertAdjacentHTML("beforeend",
           '<div data-testid="assistant-message"><div data-response-markdown="true"><p>秋</p></div></div>')
         await delay(8200)
         expect(!done("modern"), "同轮前一个助手气泡仍在流式更新时应继续等待")
         const body = answer.querySelector(':scope > [data-response-markdown="true"]')
+        answer.querySelector(".response-content-markdown").remove()
         body.outerHTML = '<div data-response-markdown="true" aria-hidden="true">隐藏副本</div>' +
           '<div data-response-markdown="true"><p>春</p><div data-response-markdown="true"><p>夏</p></div></div>'
         $("#response-current-answer").nextElementSibling.insertAdjacentHTML("beforeend",
@@ -134,13 +153,14 @@ try {
           "应按本轮正文根顺序回传四段 " + JSON.stringify(done("modern")?.payload))
         expect(clicks === 1, "本轮只能发送一次")
 
+        $('[data-is-streaming="true"]').removeAttribute("data-is-streaming")
         await send("unconfirmed", "网页没有挂载气泡的样本")
         await delay(11600)
         const observation = diagnostics.at(-1)
         expect(clicks === 2 && done("unconfirmed")?.payload.includes("error.send_unconfirmed") &&
           observation?.plannedMs === 10000 && observation.observedMs >= 10000 &&
           observation.baselineMatchingCount === 0 && observation.matchingCount === 0 &&
-          observation.userMessageCount === 3, "未确认提交时应记录采样时点与匹配数")
+          observation.userMessageCount === 2, "未确认提交时应记录采样时点与匹配数")
         $("#result").textContent = "通过"
       })().catch((error) => { $("#result").textContent = error.message })
     </script>`
@@ -155,7 +175,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=33000",
+      "--virtual-time-budget=43000",
       pathToFileURL(html).href
     ],
     { windowsHide: true, timeout: 45000 }

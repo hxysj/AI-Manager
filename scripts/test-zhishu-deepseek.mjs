@@ -226,6 +226,21 @@ try {
         expect(accepted("fresh") && done("fresh")?.payload === "首发回答" &&
           clicks === 3, "空白首发应绑定新会话并读取本轮回复")
 
+        // 用户消息已确认，但网页没有提供生成信号，首段可以晚于旧的空正文期限。
+        const slowPrompt = "请回复慢速首段"
+        await send("slow-first", slowPrompt)
+        await delay(700)
+        list.append(userRow("slow-user", slowPrompt))
+        sendButton.removeAttribute("aria-label")
+        await delay(126000)
+        expect(accepted("slow-first") && !done("slow-first") && clicks === 4,
+          "已确认的慢速回复应继续等待正文，且不重复点击")
+        list.insertAdjacentHTML("beforeend",
+          '<div><div class="ds-assistant-message-main-content">延迟出现的回答</div></div>')
+        await delay(5500)
+        expect(done("slow-first")?.payload === "延迟出现的回答" &&
+          clicks === 4, "首段延迟超过两分钟后仍应读取本轮回复")
+
         $("._77cefa5").insertAdjacentHTML("afterend",
           '<form><div class="ds-textarea-wrapper"><textarea name="search"></textarea></div><button>发送</button></form>')
         $("._77cefa5").remove()
@@ -246,7 +261,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=56000",
+      "--virtual-time-budget=195000",
       `http://127.0.0.1:${server.address().port}/a/chat/s/fixture`
     ],
     { windowsHide: true, timeout: 45000 }

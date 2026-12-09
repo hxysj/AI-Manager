@@ -49,7 +49,7 @@ function createWorkState(mode, presetId) {
     mode,
     presetId,
     activeId: crypto.randomUUID(),
-    selected: [],
+    selected: null,
     comparisonId: "",
     transcriptFilter: "all",
     transcriptStage: "current",
@@ -166,6 +166,7 @@ export function useZhishuWorkspace() {
   ]
   const historyKey = "zhishu:web-consultations"
   const presetsKey = "zhishu:web-presets"
+  const consultationSelectionKey = "zhishu:last-consultation-providers"
   const defaultPresetId = "__default__"
   const extensionUpdateNotice =
     "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.3.0。"
@@ -197,7 +198,27 @@ export function useZhishuWorkspace() {
         currentWork.value[key] = value
       }
     })
-  const selected = workField("selected")
+  const lastConsultationSelection = ref(null)
+  const selected = computed({
+    get: () => {
+      const ids =
+        workByMode.consultation.selected ?? lastConsultationSelection.value
+      return readyModels.value
+        .filter(({ id }) => !ids || ids.includes(id))
+        .map(({ id }) => id)
+    },
+    set: (ids) => {
+      // 已选学士暂时离线时隐藏，其他勾选操作保留这部分选择。
+      const previous =
+        workByMode.consultation.selected ??
+        lastConsultationSelection.value ??
+        []
+      workByMode.consultation.selected = [
+        ...ids,
+        ...previous.filter((id) => !isModelReady(id))
+      ]
+    }
+  })
   const activeId = workField("activeId")
   const answerColumns = ref(3)
   const comparisonId = workField("comparisonId")
@@ -265,7 +286,7 @@ export function useZhishuWorkspace() {
       ).length
   )
   const currentPresets = computed(() =>
-    presets.value.filter((item) => item.mode === mode.value)
+    presets.value.filter((item) => item.mode === "council")
   )
   const usingDefaultPreset = computed(() => presetId.value === defaultPresetId)
   const activePreset = computed(() => {
@@ -280,7 +301,7 @@ export function useZhishuWorkspace() {
             provider: providers[index % providers.length]
           }))
       : []
-    return { id: defaultPresetId, version: 0, providers, members }
+    return { id: defaultPresetId, version: 0, members }
   })
   const scopeMembers = computed(() => {
     if (mode.value === "council") {
@@ -294,9 +315,9 @@ export function useZhishuWorkspace() {
         })
       )
     }
-    return (activePreset.value?.providers || []).map((provider) => ({
-      id: provider,
-      provider
+    return readyModels.value.map(({ id }) => ({
+      id,
+      provider: id
     }))
   })
   const councilSeatCount = computed(() =>
@@ -362,12 +383,6 @@ export function useZhishuWorkspace() {
       session.execution.results.some((result) => result.id === task.id)
     )
   })
-  const selectedMembers = computed(() =>
-    scopeMembers.value.filter((member) => selected.value.includes(member.id))
-  )
-  const readyMembers = computed(() =>
-    selectedMembers.value.filter((member) => isModelReady(member.provider))
-  )
   const canSwitchCouncilModel = computed(
     () =>
       connected.value &&
@@ -389,15 +404,13 @@ export function useZhishuWorkspace() {
           scopeMembers.value.every((member) => isModelReady(member.provider))
         : followup.value
           ? followup.value.binding.profile === profile.value
-          : selectedMembers.value.length > 0 &&
-            readyMembers.value.length === selectedMembers.value.length)
+          : selected.value.length > 0)
   )
   const emptyMessage = computed(() => {
     if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
-    if (usingDefaultPreset.value && !readyModels.value.length)
+    if (!readyModels.value.length)
       return "请在通政司打开并登录要使用的网页 AI。"
-    if (mode.value === "council") return "输入待议事项，下旨立题。"
-    return "输入问题，向勾选的模型发起咨询。"
+    return "请选择参与策问的在线学士。"
   })
 
   function browser(action, params) {
@@ -598,14 +611,13 @@ export function useZhishuWorkspace() {
   }
 
   function openConnectionPreset() {
-    const preset = presets.value.find(
+    const preset = currentPresets.value.find(
       (item) => item.id === connectionPresetId.value
     )
-    const providers =
-      preset.mode === "council"
-        ? preset.members.map((member) => member.provider)
-        : preset.providers
-    return openConnectionPages(providers)
+    if (preset)
+      return openConnectionPages(
+        preset.members.map((member) => member.provider)
+      )
   }
 
   async function refresh(provider) {
@@ -629,7 +641,6 @@ export function useZhishuWorkspace() {
       if (!connected.value) {
         states.value = {}
         modelStates.value = {}
-        selected.value = []
         return
       }
       const current = profile.value
@@ -638,6 +649,7 @@ export function useZhishuWorkspace() {
         ? [provider]
         : presetDraft.value ||
             page.value === "connections" ||
+            mode.value === "consultation" ||
             (page.value === "council" && !working.value) ||
             (usingDefaultPreset.value && !council.value)
           ? models.map((model) => model.id)
@@ -664,15 +676,11 @@ export function useZhishuWorkspace() {
         states.value = Object.fromEntries(
           result.map((item) => [item.memberId, item])
         )
-        selected.value = selectedMembers.value
-          .filter((member) => isModelReady(member.provider))
-          .map((member) => member.id)
       }
     } catch (error) {
       if (!disposed) {
         modelStates.value = {}
         states.value = {}
-        selected.value = []
         notice.value = String(error?.message || error)
       }
     } finally {
@@ -755,8 +763,6 @@ export function useZhishuWorkspace() {
       work.presetId = defaultPresetId
     }
     Object.assign(work, createWorkState(work.mode, work.presetId))
-    if (work.presetId === defaultPresetId)
-      work.selected = readyModels.value.map((model) => model.id)
   }
 
   function newSession() {
@@ -781,12 +787,7 @@ export function useZhishuWorkspace() {
       presetId.value = council.value.presetId
       choosePreset()
     } else {
-      presetId.value = currentPresets.value.some(
-        (preset) => preset.id === item.presetId
-      )
-        ? item.presetId
-        : defaultPresetId
-      choosePreset()
+      workByMode.consultation.selected = null
     }
     question.value = ""
     followup.value = null
@@ -806,7 +807,7 @@ export function useZhishuWorkspace() {
         id,
         title,
         mode,
-        presetId,
+        presetId: council ? presetId : undefined,
         turns: council ? turns : turns.slice(-20),
         council,
         lastMessageAt: council
@@ -894,9 +895,6 @@ export function useZhishuWorkspace() {
 
   function choosePreset() {
     draftCouncilModels.value = {}
-    selected.value = usingDefaultPreset.value
-      ? activePreset.value.providers.slice()
-      : []
     followup.value = null
     states.value = {}
     openedTabs.clear()
@@ -920,8 +918,7 @@ export function useZhishuWorkspace() {
         existing?.members ||
         (fromSnapshot ? council.value.members : null) ||
         councilRoles.slice(0, 5).map(({ id }) => ({ role: id, provider: "" }))
-      ).map((member) => ({ ...member })),
-      providers: existing?.providers?.slice() || []
+      ).map((member) => ({ ...member }))
     }
     void refresh()
   }
@@ -945,38 +942,27 @@ export function useZhishuWorkspace() {
       role,
       provider
     }))
-    if (mode.value === "council") {
-      if (
-        !validCouncilRoster(members) ||
-        members.some(
-          (member) => !models.some((model) => model.id === member.provider)
-        )
-      ) {
-        presetError.value =
-          "请为 3–9 个不同职位绑定模型，并保留中书令、侍中、尚书令。"
-        return
-      }
-    } else if (!draft.providers.length) {
-      presetError.value = "请至少选择一个模型。"
+    if (
+      !validCouncilRoster(members) ||
+      members.some(
+        (member) => !models.some((model) => model.id === member.provider)
+      )
+    ) {
+      presetError.value =
+        "请为 3–9 个不同职位绑定模型，并保留中书令、侍中、尚书令。"
       return
     }
     const previous = currentPresets.value.find((item) => item.id === draft.id)
     // 保存前只复核新绑定，已有离线席位仍可被编辑或移除。
-    const changed =
-      mode.value === "council"
-        ? members
-            .filter(
-              (member) =>
-                !previous?.members.some(
-                  (item) =>
-                    item.role === member.role &&
-                    item.provider === member.provider
-                )
-            )
-            .map((member) => member.provider)
-        : draft.providers.filter(
-            (provider) => !previous?.providers.includes(provider)
+    const changed = members
+      .filter(
+        (member) =>
+          !previous?.members.some(
+            (item) =>
+              item.role === member.role && item.provider === member.provider
           )
+      )
+      .map((member) => member.provider)
     const changedProviders = [...new Set(changed)]
     if (changedProviders.length) {
       if (!connected.value) {
@@ -1013,10 +999,8 @@ export function useZhishuWorkspace() {
       id: draft.id || crypto.randomUUID(),
       name: draft.name,
       version: (previous?.version || 0) + 1,
-      mode: mode.value,
-      ...(mode.value === "council"
-        ? { members }
-        : { providers: draft.providers.slice() })
+      mode: "council",
+      members
     }
     if (
       persistPresets([
@@ -1100,11 +1084,9 @@ export function useZhishuWorkspace() {
         provider,
         binding: null
       }))
-      const decree = {
-        issue: text.trim(),
-        goal: consultationReferences.value,
-        constraints: ""
-      }
+      const decree = { issue: text.trim() }
+      if (consultationReferences.value)
+        decree.references = consultationReferences.value
       council.value = {
         protocol: councilVersion,
         issue: text,
@@ -1147,12 +1129,25 @@ export function useZhishuWorkspace() {
             binding: followup.value.binding
           }
         ]
-      : selectedMembers.value.map(({ provider }) => ({
+      : selected.value.map((provider) => ({
           provider,
           text: prompt
         }))
     const work = currentWork.value
     work.notice = ""
+    if (!followup.value) {
+      // 记录本次实际发送的人员，追问沿用原网页会话。
+      lastConsultationSelection.value = messages.map(({ provider }) => provider)
+      work.selected = null
+      try {
+        localStorage.setItem(
+          consultationSelectionKey,
+          JSON.stringify(lastConsultationSelection.value)
+        )
+      } catch {
+        work.notice = "无法保存本次选择的学士。"
+      }
+    }
     workingMode.value = work.mode
     question.value = ""
     followup.value = null
@@ -1573,18 +1568,6 @@ export function useZhishuWorkspace() {
     }
   }
 
-  watch(readyModels, (current, previous) => {
-    const consultation = workByMode.consultation
-    if (consultation.presetId !== defaultPresetId) return
-    // 默认组选中刚就绪的模型，保留用户对仍在线模型的勾选选择。
-    const previousIds = new Set(previous.map((model) => model.id))
-    consultation.selected = current
-      .filter(
-        ({ id }) => consultation.selected.includes(id) || !previousIds.has(id)
-      )
-      .map(({ id }) => id)
-  })
-
   watch(currentCouncilStage, (stage) => {
     if (transcriptStage.value === stage) transcriptStage.value = "current"
   })
@@ -1601,6 +1584,25 @@ export function useZhishuWorkspace() {
       const savedPresets = JSON.parse(localStorage.getItem(presetsKey) || "[]")
       if (Array.isArray(savedRecords)) records.value = savedRecords
       if (Array.isArray(savedPresets)) presets.value = savedPresets
+      const savedSelection = JSON.parse(
+        localStorage.getItem(consultationSelectionKey) || "null"
+      )
+      if (Array.isArray(savedSelection)) {
+        lastConsultationSelection.value = savedSelection
+      } else {
+        // 升级后可从已有策问记录恢复上次发送的人员。
+        const latest = consultationRecords.value
+          .filter((item) => item.turns?.length)
+          .sort(
+            (a, b) =>
+              (b.lastMessageAt ?? b.updatedAt) -
+              (a.lastMessageAt ?? a.updatedAt)
+          )[0]
+        if (latest)
+          lastConsultationSelection.value = latest.turns
+            .at(-1)
+            .answers.map(({ provider }) => provider)
+      }
     } catch {
       notice.value = "无法读取本地记录。"
     }
@@ -1724,7 +1726,6 @@ export function useZhishuWorkspace() {
     followup,
     historyError,
     historyOpen,
-    isModelReady,
     linking,
     memberStatus,
     mode,
@@ -1753,7 +1754,6 @@ export function useZhishuWorkspace() {
     presetDraft,
     presetError,
     presetId,
-    presets,
     profile,
     profiles,
     question,
@@ -1763,7 +1763,6 @@ export function useZhishuWorkspace() {
     rejectDecision,
     resumeCouncil,
     returnDecision,
-    rosterDuties,
     savePreset,
     savingPreset,
     scopeMembers,
