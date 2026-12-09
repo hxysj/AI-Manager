@@ -1,130 +1,138 @@
 <template>
   <section class="connection-status" aria-label="网页 AI 连接状态">
-    <div class="stats">
-      <div class="panel stat">
-        <div class="tiny muted">接入网站</div>
-        <div class="value">{{ models.length }}</div>
-      </div>
-      <div class="panel stat">
-        <div class="tiny muted">登录可用</div>
-        <div class="value state-good">{{ onlineModelCount }}</div>
-      </div>
-      <div class="panel stat">
-        <div class="tiny muted">需要处理</div>
-        <div class="value state-warn">
-          {{ models.length - onlineModelCount }}
-        </div>
-      </div>
-    </div>
-    <div class="panel bridge-strip">
-      <div class="row">
-        <div class="bridge-symbol" aria-hidden="true">◉</div>
-        <span>统一 Chrome 浏览器通道</span>
-      </div>
-      <div class="row connection-tools">
-        <select
-          id="zhishu-profile"
-          v-model="profile"
-          class="profile-select"
-          aria-label="Chrome 配置"
-          :disabled="linking || opening"
-        >
-          <option value="" disabled>选择浏览器配置</option>
-          <option v-for="item in profiles" :key="item.id" :value="item.id">
-            {{ item.name || item.id }}
-          </option>
-        </select>
-        <span v-if="connected" class="pill ok"
-          ><i class="dot" />桥接已连接</span
-        >
-        <button
-          v-else
-          class="btn small"
-          type="button"
-          :disabled="!profile || linking"
-          @click="$emit('connect')"
-        >
-          {{
-            linking
-              ? "正在连接…"
-              : activeProfile?.installed
-                ? "配对智枢扩展"
-                : "安装智枢扩展"
-          }}
-        </button>
-      </div>
-    </div>
-    <p v-if="notice" class="work-notice" role="status">{{ notice }}</p>
-    <div class="site-grid">
-      <article v-for="model in models" :key="model.id" class="panel site-card">
-        <div class="spread">
-          <label class="row connection-choice">
-            <img class="model-logo" :src="modelLogos[model.id]" alt="" />
-            <span
-              >{{ model.name
-              }}<small class="site-domain muted">{{ model.site }}</small></span
-            >
-            <input
-              v-model="connectionProviders"
-              type="checkbox"
-              :value="model.id"
-              :disabled="opening"
-              :aria-label="`选择 ${model.name}`"
-            />
-          </label>
-          <span
-            class="pill connection-state"
-            :data-connection-state="modelStatus(model.id)"
-            >{{ statusLabel(modelStatus(model.id)) }}</span
-          >
-        </div>
-        <div class="site-state-grid">
-          <div class="site-state">
-            <span class="state-label">浏览器通道</span>
-            <div :class="connected ? 'state-good' : 'state-bad'">
-              {{ connected ? "Chrome 已连接" : "扩展未连接" }}
-            </div>
-          </div>
-          <div class="site-state">
-            <span class="state-label">网站账号</span>
-            <div
-              class="connection-state"
-              :data-connection-state="modelStatus(model.id)"
-            >
-              {{ statusLabel(modelStatus(model.id)) }}
-            </div>
-          </div>
-        </div>
-        <div class="site-actions">
-          <button
-            type="button"
-            class="btn small"
-            :disabled="!connected || opening"
-            @click="$emit('open-model', model.id)"
-          >
-            打开网站
-          </button>
-          <button
-            type="button"
-            class="btn small"
-            :disabled="!connected || refreshing || opening"
-            @click="$emit('check-model', model.id)"
-          >
-            检测状态
-          </button>
-        </div>
-      </article>
-    </div>
-    <footer class="connection-actions">
-      <button
-        type="button"
-        class="btn primary"
-        :disabled="!connected || opening || !connectionProviders.length"
-        @click="$emit('open-selected', connectionProviders)"
+    <div class="connection-frame">
+      <section
+        class="bridge-overview workspace-panel"
+        aria-labelledby="zhishu-bridge-title"
       >
-        <ExternalLink :size="14" aria-hidden="true" />打开所选网页
-      </button>
-    </footer>
+        <div class="bridge-head">
+          <div class="bridge-title">
+            <h2 id="zhishu-bridge-title" class="section-title">
+              Chrome 浏览器
+            </h2>
+            <span
+              class="workspace-pill workspace-connection-state"
+              :data-connection-state="connected ? 'ready' : 'disconnected'"
+            >
+              {{ connected ? "桥接已连接" : "扩展未连接" }}
+            </span>
+          </div>
+          <div class="bridge-actions">
+            <select
+              v-model="profile"
+              class="profile-select"
+              aria-label="Chrome 配置"
+              :disabled="linking || opening"
+            >
+              <option value="" disabled>选择浏览器配置</option>
+              <option v-for="item in profiles" :key="item.id" :value="item.id">
+                {{ item.name || item.id }}
+              </option>
+            </select>
+            <button
+              v-if="!connected"
+              class="workspace-btn small primary"
+              type="button"
+              :disabled="!profile || linking"
+              @click="$emit('connect')"
+            >
+              {{
+                linking
+                  ? "正在连接…"
+                  : activeProfile?.installed
+                    ? "配对智枢扩展"
+                    : "安装智枢扩展"
+              }}
+            </button>
+          </div>
+        </div>
+        <dl class="bridge-stats">
+          <div class="bridge-stat">
+            <dt class="stat-label">接入网站</dt>
+            <dd class="stat-value">{{ models.length }}</dd>
+          </div>
+          <div class="bridge-stat">
+            <dt class="stat-label">登录可用</dt>
+            <dd class="stat-value stat-ready">{{ onlineModelCount }}</dd>
+          </div>
+          <div class="bridge-stat">
+            <dt class="stat-label">需要处理</dt>
+            <dd class="stat-value stat-pending">
+              {{ models.length - onlineModelCount }}
+            </dd>
+          </div>
+        </dl>
+      </section>
+      <p v-if="notice" class="workspace-notice connection-notice" role="status">
+        {{ notice }}
+      </p>
+      <section
+        class="site-panel workspace-panel"
+        aria-labelledby="zhishu-site-title"
+      >
+        <header class="site-toolbar">
+          <h2 id="zhishu-site-title" class="section-title">网站连接</h2>
+          <button
+            type="button"
+            class="workspace-btn small primary"
+            :disabled="!connected || opening || !connectionProviders.length"
+            @click="$emit('open-selected', connectionProviders)"
+          >
+            <ExternalLink :size="14" aria-hidden="true" />
+            <span>打开所选网页（{{ connectionProviders.length }}）</span>
+          </button>
+        </header>
+        <ul class="site-list">
+          <li v-for="model in models" :key="model.id" class="site-row">
+            <label class="connection-choice">
+              <input
+                v-model="connectionProviders"
+                class="site-checkbox"
+                type="checkbox"
+                :value="model.id"
+                :disabled="opening"
+                :aria-label="`选择 ${model.name}`"
+              />
+              <img class="model-logo" :src="modelLogos[model.id]" alt="" />
+              <span class="site-name">
+                {{ model.name }}
+                <small class="site-domain">{{ model.site }}</small>
+              </span>
+            </label>
+            <div class="site-controls">
+              <span class="site-login">
+                <span
+                  class="workspace-pill workspace-connection-state"
+                  :data-connection-state="modelStatus(model.id)"
+                >
+                  {{ statusLabel(modelStatus(model.id)) }}
+                </span>
+              </span>
+              <div class="site-actions">
+                <button
+                  type="button"
+                  class="workspace-btn small"
+                  :aria-label="`打开 ${model.name} 网站`"
+                  :disabled="!connected || opening"
+                  @click="$emit('open-model', model.id)"
+                >
+                  打开网站
+                </button>
+                <button
+                  type="button"
+                  class="workspace-btn small"
+                  :aria-label="`检测 ${model.name} 状态`"
+                  :disabled="!connected || refreshing || opening"
+                  @click="$emit('check-model', model.id)"
+                >
+                  检测状态
+                </button>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </div>
   </section>
 </template>
 
@@ -182,235 +190,187 @@ function modelStatus(provider) {
   min-height: 0;
   flex: 1;
   overflow: auto;
-  padding: 14px 18px;
-  background: var(--surface);
-  .panel {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow-sm);
-  }
-  .row {
+  background: var(--color-panel-soft);
+
+  .connection-frame {
     display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .spread {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .muted {
-    color: var(--muted);
-  }
-  .tiny {
-    font-size: 12px;
-  }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border-radius: 20px;
-    padding: 3px 9px;
-    font-size: 12px;
-    background: var(--surface-3);
-    color: var(--text-2);
-    white-space: nowrap;
-    &.ok {
-      background: var(--green-bg);
-      color: var(--green);
+    width: min(100%, var(--connection-content-width));
+    flex-direction: column;
+    gap: 12px;
+    margin-inline: auto;
+    padding: 14px var(--connection-gutter) 20px;
+
+    .section-title {
+      margin: 0;
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.25;
     }
-  }
-  .connection-state {
-    color: var(--connection-tone, var(--text-2));
-    &[data-connection-state="ready"] {
-      --connection-tone: var(--green);
-      --connection-bg: var(--green-bg);
-    }
-    &[data-connection-state="login-required"] {
-      --connection-tone: var(--color-warning);
-      --connection-bg: var(--amber-bg);
-    }
-    &[data-connection-state="unavailable"] {
-      --connection-tone: var(--red);
-      --connection-bg: var(--red-bg);
-    }
-    &.pill {
-      background: var(--connection-bg, var(--surface-3));
-    }
-  }
-  .work-notice {
-    margin: 0;
-    padding: 7px 9px;
-    background: var(--amber-bg);
-    color: var(--amber);
-    overflow-wrap: anywhere;
-  }
-  .btn {
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--text-2);
-    padding: 6px 11px;
-    border-radius: 8px;
-    font-size: 14px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-    transition: 0.15s;
-    &:hover {
-      border-color: var(--blue-border);
-      background: var(--blue-soft);
-      color: var(--blue);
-    }
-    &:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-    &.primary {
-      background: var(--blue);
-      border-color: var(--blue);
-      color: #fff;
-      &:hover {
-        background: var(--blue-hover);
-        border-color: var(--blue-hover);
-        color: #fff;
-      }
-    }
-    &.small {
-      padding: 4px 9px;
+
+    .workspace-btn.small,
+    .profile-select {
+      height: var(--workspace-control-height);
+      padding-block: 0;
       font-size: 13px;
+      line-height: 1;
+    }
+    .workspace-btn.small {
+      justify-content: center;
+    }
+    .workspace-pill {
+      font-size: 12px;
+    }
+    .connection-notice {
       border-radius: 7px;
+      font-size: 13px;
     }
-  }
-  .stats {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin-bottom: 12px;
-    .stat {
-      padding: 12px 14px;
-      .value {
-        font-size: 24px;
-        margin-top: 2px;
-      }
-    }
-  }
-  .bridge-strip {
-    padding: 13px 16px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 14px;
-    margin-bottom: 14px;
-    flex-wrap: wrap;
-    .row {
-      .bridge-symbol {
-        width: 38px;
-        height: 38px;
-        border-radius: 10px;
-        background: var(--blue-soft);
-        color: var(--blue);
-        display: grid;
-        place-items: center;
-        font-size: 22px;
-      }
-    }
-    .connection-tools {
-      .profile-select {
-        max-width: 180px;
-        padding: 4px 8px;
-        border: 1px solid var(--line-strong);
-        border-radius: 7px;
-        background: var(--surface);
-        color: var(--text);
-        outline: none;
-        &:focus {
-          border-color: var(--blue);
-          box-shadow: 0 0 0 3px rgba(57, 120, 216, 0.12);
-        }
-      }
-      .pill {
-        .dot {
-          width: 7px;
-          height: 7px;
-          border-radius: 50%;
-          display: inline-block;
-          background: var(--green);
-          margin-right: 5px;
-        }
-      }
-    }
-  }
-  .site-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    .site-card {
-      padding: 12px 14px;
-      min-width: 0;
-      .spread {
-        .connection-choice {
-          flex-wrap: wrap;
-          .site-domain {
-            display: block;
-            overflow-wrap: anywhere;
-          }
-          .model-logo {
-            display: block;
-            width: 32px;
-            height: 32px;
-            flex: none;
-            border-radius: 8px;
-            object-fit: contain;
-          }
-        }
-      }
-      .site-state-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-        margin: 10px 0 8px;
-        .site-state {
-          background: var(--surface-2);
-          border: 1px solid var(--line);
-          border-radius: 8px;
-          padding: 7px 9px;
-          display: grid;
-          gap: 3px;
-          .state-label {
-            font-size: 12px;
-            color: var(--muted);
-          }
-        }
-      }
-      .site-actions {
+
+    .bridge-overview {
+      .bridge-head {
         display: flex;
-        gap: 6px;
-        border-top: 1px solid var(--line);
-        padding-top: 9px;
         flex-wrap: wrap;
-        .btn {
-          flex: 1;
-          justify-content: center;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 12px;
+        padding: 10px 13px;
+        .bridge-title,
+        .bridge-actions {
+          display: flex;
+          min-width: 0;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 7px;
+        }
+        .bridge-actions {
+          .profile-select {
+            min-width: 0;
+            width: 168px;
+            max-width: 100%;
+            padding-inline: 8px;
+            border: 1px solid var(--line-strong);
+            border-radius: 7px;
+            background: var(--surface);
+            color: var(--text);
+          }
+        }
+      }
+      .bridge-stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1px;
+        margin: 0;
+        overflow: hidden;
+        border-top: 1px solid var(--line);
+        border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+        background: var(--line);
+        .bridge-stat {
+          display: flex;
+          flex: 1 1 94px;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          padding: 7px 13px;
+          background: var(--color-panel-soft);
+          .stat-label {
+            color: var(--text-2);
+            font-size: 12px;
+          }
+          .stat-value {
+            margin: 0;
+            color: var(--text);
+            font-size: 18px;
+            font-variant-numeric: tabular-nums;
+            &.stat-ready {
+              color: var(--green);
+            }
+            &.stat-pending {
+              color: var(--color-warning);
+            }
+          }
         }
       }
     }
-  }
-  .state-good {
-    color: var(--green);
-  }
-  .state-warn {
-    color: var(--amber);
-  }
-  .state-bad {
-    color: var(--red);
-  }
-  .connection-actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 12px;
+
+    .site-panel {
+      .site-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 7px 12px;
+        padding: 9px 13px;
+        border-bottom: 1px solid var(--line);
+      }
+      .site-list {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+        list-style: none;
+        .site-row {
+          display: flex;
+          min-height: 54px;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 7px 12px;
+          padding: 7px 13px;
+          & + .site-row {
+            border-top: 1px solid var(--line);
+          }
+          &:has(.site-checkbox:checked) {
+            background: var(--blue-soft);
+          }
+          .connection-choice {
+            display: flex;
+            min-width: 0;
+            flex: 1 1 155px;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            .site-checkbox {
+              width: 16px;
+              height: 16px;
+              flex: none;
+              margin: 0;
+              accent-color: var(--blue);
+            }
+            .model-logo {
+              display: block;
+              width: 30px;
+              height: 30px;
+              flex: none;
+              border-radius: 7px;
+              object-fit: contain;
+            }
+            .site-name {
+              min-width: 0;
+              font-size: 14px;
+              line-height: 1.3;
+              overflow-wrap: anywhere;
+              .site-domain {
+                display: block;
+                color: var(--text-2);
+                font-size: 12px;
+              }
+            }
+          }
+          .site-controls,
+          .site-actions {
+            display: flex;
+            min-width: 0;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 7px;
+          }
+          .site-controls {
+            .site-login {
+              min-width: 112px;
+            }
+          }
+        }
+      }
+    }
   }
 }
 </style>
