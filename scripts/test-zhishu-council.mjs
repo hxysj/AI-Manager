@@ -37,6 +37,8 @@ for (let count = 3; count <= 9; count += 1) {
     assert.ok(messages.length)
     assert.ok(messages.every((item) => item.phase === phase))
     for (const item of messages) {
+      // 发给网页的文本只描述任务，议事职位用于本地调度。
+      assert.doesNotMatch(item.text, /你是|中书令|侍中|尚书|宰相|门下/)
       const data = dataFor(item)
       session.stageOutputs[item.role] = readCouncilArtifact(
         session,
@@ -65,6 +67,8 @@ for (let count = 3; count <= 9; count += 1) {
     output: "交付检查结果"
   }))
   const message = councilMessages(session)[0]
+  assert.match(message.text, /chair（主持提案/)
+  assert.match(message.text, /role（任务编号）/)
   const reply = `${framing}\n\n\`\`\`json\n${JSON.stringify({ tasks })}\n\`\`\``
   assert.deepEqual(
     councilMessages(session).map((item) => item.role),
@@ -88,6 +92,12 @@ for (let count = 3; count <= 9; count += 1) {
   )
   assert.ok(
     councilMessages(session).every((item) => item.text.includes(framing))
+  )
+  assert.ok(
+    councilMessages(session).every(
+      (item) =>
+        item.text.includes("分析边界") && item.text.includes("交付检查结果")
+    )
   )
   complete("memorial", (item) => ({
     position: "初步意见",
@@ -223,7 +233,12 @@ assert.throws(
   /回复缺少可读取的 JSON 产物/
 )
 assert.throws(
-  () => readCouncilArtifact({}, reviewMessage, `审核说明\n${reviewJson.slice(0, -1)}`),
+  () =>
+    readCouncilArtifact(
+      {},
+      reviewMessage,
+      `审核说明\n${reviewJson.slice(0, -1)}`
+    ),
   /回复缺少可读取的 JSON 产物/
 )
 assert.throws(
@@ -303,7 +318,5 @@ assert.ok(councilMessages(recoveredSession)[0].text.includes("补充正文"))
 oldSession.artifacts.framing.chair.document = "字".repeat(24000)
 const longMessage = councilMessages(oldSession)[0].text
 assert.equal(longMessage.length, 24000)
-assert.ok(longMessage.endsWith("（节选，完整内容见议事记录）\n</中书立题正文>"))
-console.log(
-  "政事堂回归通过：混排回复提取、旧回复恢复、议事顺序与授权门槛"
-)
+assert.ok(longMessage.endsWith("（节选，完整内容见议事记录）\n</议题说明>"))
+console.log("政事堂回归通过：混排回复提取、旧回复恢复、议事顺序与授权门槛")

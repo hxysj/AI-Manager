@@ -131,15 +131,16 @@
 <script setup>
 import { computed } from "vue"
 import { ExternalLink } from "lucide-vue-next"
-import chatgptLogo from "@/assets/ai-icons/openai.svg"
-import claudeLogo from "@/assets/ai-icons/claude.svg"
-import deepseekLogo from "@/assets/ai-icons/deepseek.svg"
-import doubaoLogo from "@/assets/ai-icons/doubao.svg"
-import geminiLogo from "@/assets/ai-icons/gemini.svg"
-import grokLogo from "@/assets/ai-icons/grok.svg"
-import kimiLogo from "@/assets/ai-icons/kimi.svg"
+import chatgptLogo from "../assets/site-icons/chatgpt.png"
+import claudeLogo from "../assets/site-icons/claude.svg"
+import deepseekLogo from "../assets/site-icons/deepseek.svg"
+import doubaoLogo from "../assets/site-icons/doubao.png"
+import geminiLogo from "../assets/site-icons/gemini.png"
+import grokLogo from "../assets/site-icons/grok.png"
+import kimiLogo from "../assets/site-icons/kimi.ico"
 import { models, statusLabel } from "../models"
 
+// ChatGPT、Gemini 和 Grok 使用官方发布的应用图标，其余使用官网站点图标。
 const modelLogos = {
   chatgpt: chatgptLogo,
   claude: claudeLogo,
@@ -357,14 +358,11 @@ function modelStatus(provider) {
             overflow-wrap: anywhere;
           }
           .model-logo {
-            box-sizing: border-box;
             display: block;
-            width: 28px;
-            height: 28px;
+            width: 32px;
+            height: 32px;
             flex: none;
-            padding: 4px;
             border-radius: 8px;
-            background: #fff;
             object-fit: contain;
           }
         }

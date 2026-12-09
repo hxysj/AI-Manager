@@ -155,19 +155,19 @@ const artifactFields = {
 
 const instructions = {
   framing:
-    '先用 Markdown 正文梳理议题、约束和待讨论的问题。正文后另起一个 json 代码块，只放 {"tasks":[...]}。按发言顺序给每位在席官员分配一项任务，每项包括 role（席位 ID）、respondTo（另一位在席官员的席位 ID）、question 和 output。',
+    '先用 Markdown 正文梳理议题、目标、约束和待讨论的问题。正文后另起一个 json 代码块，只放 {"tasks":[...]}。按执行顺序为每个任务编号安排一项工作，每项包括 role（任务编号）、respondTo（需要参考的另一个任务编号）、question（要解决的问题）和 output（交付要求）。',
   memorial:
     "独立提交 position、evidence、uncertainty。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）、finding（结论或不适用理由）。",
   conference:
-    "提交 arguments、objections、comparison。结合提供的奏议回应讨论问题。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）和 finding。",
+    "提交 arguments、objections、comparison。结合提供的前序意见回答讨论问题。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）和 finding。",
   factcheck:
     "提交 summary 和 facts。facts 每项包含 claim、status（verified、unverified 或 not_applicable）、source（用户提供的原文证据摘录）和 note。没有可引用的原文证据时用 unverified。",
   deliberation:
     "提交 proposal、alternatives、rationale、disagreements 和 limitations。保留争议及待核实事实，按取舍形成候选方案。",
   reviewChecks:
-    "提交 assessment 和 mitigation。逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对侍中负责的专项分析。",
+    "提交 assessment 和 mitigation。逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对同一事项的专项分析。",
   review:
-    "进行独立门下审核。核对事实、风险、合规、异议与候选方案，结合专项复核。提交 verdict（pass 或 revise）和 reason。需要修改时指出具体问题。",
+    "独立审核候选方案，结合专项复核核对事实、风险、合规和异议。提交 verdict（pass 或 revise）和 reason。需要修改时指出具体问题。",
   planning:
     "提交 sequence、resources 和 tasks（1～12 项）。每项包含 title、scope、acceptance、kind，kind 为 text（可以产出实际文本交付物）或 external（需使用外部工具或环境）。",
   decision:
@@ -182,7 +182,7 @@ export function councilMessages(session) {
   const { stage, members, decree, duties, artifacts, execution } = session
   const framing = artifacts.framing?.chair
   const tasks = framing?.tasks
-  const issue = `<用户旨意>\n${excerpt(decree.issue, 5000)}\n目标：${decree.goal || "由中书令明确"}\n约束：${decree.constraints || "用户未另列"}\n</用户旨意>`
+  const issue = `<用户需求>\n${excerpt(decree.issue, 5000)}\n目标：${decree.goal || "用户未单独指定"}\n约束：${decree.constraints || "用户未另列"}\n</用户需求>`
   const make = (role, phase, inputs = []) => {
     const member = members.find((item) => item.role === role)
     const responsibility = duties.filter((item) => item.owner === role)
@@ -190,7 +190,7 @@ export function councilMessages(session) {
       ...member,
       phase,
       text: [
-        `你是${memberName(role)}。${instructions[phase]}${
+        `${instructions[phase]}${
           phase === "framing"
             ? ""
             : " 将产物字段放在同一个 JSON 对象中，文本字段使用字符串。"
@@ -205,13 +205,19 @@ export function councilMessages(session) {
         .join("\n\n")
     }
   }
-  if (stage === "framing")
+  if (stage === "framing") {
+    // 分派回执依赖任务编号，网页提示词只提供每个编号的工作范围。
+    const availableTasks = members.map(({ role }) => {
+      const scope = duties.filter((item) => item.owner === role)
+      return `${role}（${scope.map((item) => item.name).join("、")}）`
+    })
     return [
       make("chair", stage, [
-        `在席：${members.map(({ role }) => `${role} ${memberName(role)}`).join("、")}`,
+        `任务编号和工作范围\n${availableTasks.join("\n")}`,
         summarize(session.revisionNotes, 2000)
       ])
     ]
+  }
   if (stage === "memorial") {
     const framingText = councilArtifactText({
       document: framing.document,
@@ -225,8 +231,8 @@ export function councilMessages(session) {
       if (!framingText) return message
 
       // 网页最多接收 24000 个字符，正文使用提示占用后的剩余空间。
-      const start = "\n\n<中书立题正文>\n"
-      const end = "\n</中书立题正文>"
+      const start = "\n\n<议题说明>\n"
+      const end = "\n</议题说明>"
       const available = 24000 - message.text.length - start.length - end.length
       const notice = "\n（节选，完整内容见议事记录）"
       const document =
@@ -240,7 +246,7 @@ export function councilMessages(session) {
   if (stage === "conference")
     return tasks.map((item) =>
       make(item.role, stage, [
-        summarize(item, 2400),
+        summarize({ question: item.question, output: item.output }, 2400),
         summarize(artifacts.memorial[item.respondTo], 5400)
       ])
     )
@@ -272,7 +278,7 @@ export function councilMessages(session) {
         : [duty.owner]) {
         const label =
           role === "planner" && duty.owner === "critic"
-            ? `交叉复核侍中的${duty.name}`
+            ? `交叉复核${duty.name}`
             : `专项复核${duty.name}`
         owners.set(role, [...(owners.get(role) || []), label])
       }
