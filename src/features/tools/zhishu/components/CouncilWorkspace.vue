@@ -23,8 +23,16 @@
       >
         {{ workspace.notice }}
       </p>
-      <div class="council-layout" :class="{ 'has-composer': showComposer }">
+      <div
+        class="council-layout"
+        :class="{
+          'has-composer': showComposer,
+          'hall-collapsed': hallCollapsed
+        }"
+      >
         <CouncilHall
+          v-show="!hallCollapsed"
+          :id="hallId"
           class="council-hall-slot"
           :seats="seats"
           :active-seat="selectedOfficer"
@@ -61,19 +69,30 @@
                 议决书
               </button>
             </div>
-            <span
-              class="review-status"
-              :data-state="
-                session?.ruling?.verdict ||
-                (decision
-                  ? 'pending'
-                  : workspace.councilWorking && !readOnly
-                    ? 'running'
-                    : undefined)
-              "
-            >
-              {{ status }}
-            </span>
+            <div class="review-tools">
+              <button
+                class="workspace-btn small hall-toggle"
+                type="button"
+                :aria-expanded="!hallCollapsed"
+                :aria-controls="hallId"
+                @click="hallCollapsed = !hallCollapsed"
+              >
+                {{ hallCollapsed ? "展开圆桌" : "收起圆桌" }}
+              </button>
+              <span
+                class="review-status"
+                :data-state="
+                  session?.ruling?.verdict ||
+                  (decision
+                    ? 'pending'
+                    : workspace.councilWorking && !readOnly
+                      ? 'running'
+                      : undefined)
+                "
+              >
+                {{ status }}
+              </span>
+            </div>
           </header>
           <div v-if="tab === 'discussion'" class="review-body discussion-feed">
             <div v-if="selectedOfficer" class="review-filter">
@@ -320,7 +339,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue"
+import { computed, ref, useId, watch } from "vue"
 import {
   ChevronDown,
   Copy,
@@ -362,6 +381,9 @@ const names = {
 }
 const tab = ref("discussion")
 const selectedOfficer = ref("")
+// 圆桌折叠仅调整布局，保留当前席位和讨论筛选。
+const hallCollapsed = ref(false)
+const hallId = useId()
 const messages = computed(() => session.value?.messages || [])
 const messagesById = computed(
   () => new Map(messages.value.map((message) => [message.id, message]))
@@ -496,12 +518,19 @@ watch(
       gap: 12px;
       min-height: 0;
       grid-template:
-        "hall review" minmax(0, 1fr) / minmax(230px, min(39%, 440px))
+        "hall review" minmax(0, 1fr) / minmax(min(400px, 52%), min(43%, 480px))
         minmax(0, 1fr);
 
       &.has-composer {
         grid-template-areas: "hall review" "composer review";
         grid-template-rows: minmax(0, 1fr) auto;
+      }
+      &.hall-collapsed {
+        grid-template: "review" minmax(0, 1fr) / minmax(0, 1fr);
+        &.has-composer {
+          grid-template-areas: "review" "composer";
+          grid-template-rows: minmax(0, 1fr) auto;
+        }
       }
       .council-hall-slot {
         grid-area: hall;
@@ -534,6 +563,7 @@ watch(
 
           .review-tabs {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             gap: 3px;
             padding: 3px;
@@ -569,6 +599,16 @@ watch(
                 outline: 2px solid var(--blue);
                 outline-offset: 1px;
               }
+            }
+          }
+          .review-tools {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 7px;
+            .hall-toggle {
+              min-height: var(--workspace-control-height);
+              justify-content: center;
             }
           }
           .review-status {

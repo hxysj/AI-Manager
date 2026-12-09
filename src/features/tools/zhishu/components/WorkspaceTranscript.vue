@@ -90,7 +90,13 @@
             <span class="academy-skeleton" aria-hidden="true">
               <i v-for="line in 3" :key="line" class="skeleton-line" />
             </span>
-            正在等待网页回答…
+            {{
+              answer.submission === "submitted"
+                ? "已发送，正在等待网页回答…"
+                : answer.submission === "uncertain"
+                  ? "正在确认网页是否收到消息…"
+                  : "正在等待网页回答…"
+            }}
           </p>
           <p
             v-if="answer.error"

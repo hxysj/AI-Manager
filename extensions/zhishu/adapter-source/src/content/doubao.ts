@@ -34,6 +34,7 @@ const thinkingTitle = '[data-thinking-box="title"]'
 const responseUi = [
   thinkingBox,
   replyActions,
+  ".render-text-loading",
   '[data-testid="suggested_questions"]',
   ".free-plan-cta",
   '[data-testid="free_plan_cta"]'
@@ -86,9 +87,10 @@ function turnLocator(anchor: Element): string | undefined {
 function createSubmissionTracker(text: string): (() => Element | null) | null {
   const initialPath = location.pathname
   const initialRows = userRows()
-  const fresh = freshPath.test(initialPath)
-  if (fresh ? initialRows.length > 0 : !initialRows.length) return null
+  const fresh = freshPath.test(initialPath) && !initialRows.length
+  if (!fresh && !initialRows.length) return null
   const baseline = initialRows.map(userText)
+  const hadMatchingPrompt = initialRows.some((row) => matchesUser(row, text))
   const knownPaths = new Set(
     Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))
       .filter(
@@ -98,19 +100,25 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       )
       .map((link) => link.pathname)
   )
-  let pathname = fresh ? "" : initialPath
+  let pathname = initialPath
   let bound: Element | undefined
   let locator: string | undefined
   let changed = false
   return () => {
     if (changed) return null
     const current = location.pathname
-    if (!pathname && current === initialPath) return null
-    if (!pathname && conversationPath.test(current) && !knownPaths.has(current))
-      pathname = current
     if (pathname !== current) {
-      changed = true
-      return null
+      // 用户气泡可能先于正式 URL 挂载，只允许空白页交接到新会话。
+      if (
+        !fresh ||
+        pathname !== initialPath ||
+        !conversationPath.test(current) ||
+        knownPaths.has(current)
+      ) {
+        changed = true
+        return null
+      }
+      pathname = current
     }
     const rows = userRows()
     if (bound && rows.includes(bound) && matchesUser(bound, text)) return bound
@@ -126,15 +134,17 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
     }
     const previous = initialRows.at(-1)
     const visibleTail = previous ? rows.indexOf(previous) : -1
-    if (
-      visibleTail < 0 &&
-      baseline.some(
-        (value, index) => !rows[index] || userText(rows[index]) !== value
+    // 历史节点被虚拟列表卸载时，只有旧轮没出现过这段提问才可用唯一新气泡定位。
+    let start = visibleTail + 1
+    if (visibleTail < 0) {
+      const hasHistoryPrefix = baseline.every(
+        (value, index) => rows[index] && userText(rows[index]) === value
       )
-    )
-      return null
+      if (hasHistoryPrefix) start = baseline.length
+      else if (hadMatchingPrompt) return null
+    }
     const candidates = rows
-      .slice(visibleTail < 0 ? baseline.length : visibleTail + 1)
+      .slice(start)
       .filter((row) => !initialRows.includes(row) && matchesUser(row, text))
     if (candidates.length !== 1) return null
     bound = candidates[0]
@@ -186,7 +196,10 @@ function readResponse(root: Element): string {
 
 function responseRoots(row: Element): Element[] {
   const usable = (node: Element) => rendered(node) && !node.closest(responseUi)
-  const roots = Array.from(row.querySelectorAll(body)).filter(usable)
+  // 正文盒可能混排 div 与 Markdown 节点，整盒读取以保留首尾。
+  const roots = Array.from(
+    row.querySelectorAll(`${body}, .md-box-root`)
+  ).filter(usable)
   if (roots.length) return roots
   const structured = Array.from(
     row.querySelectorAll(

@@ -255,7 +255,9 @@ export function createContentScript(config: ContentScriptConfig): void {
     }
     // 站内切换地址后，浏览器消息来源的 URL 可能仍是旧地址。
     const outgoing =
-      message.action === "RESPONSE_CHUNK" || message.action === "RESPONSE_DONE"
+      message.action === "RESPONSE_CHUNK" ||
+      message.action === "RESPONSE_DONE" ||
+      message.action === "PROVIDER_REQUEST_STATE"
         ? { ...message, pageUrl: location.href }
         : message
     chrome.runtime.sendMessage(outgoing).catch(() => {})

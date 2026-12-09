@@ -140,6 +140,22 @@ try {
         expect(status() === true, "主富文本恢复后应判为就绪")
         pane.style.visibility = "hidden"
 
+        await send("fresh-same-document", prompt)
+        await delay(150)
+        // 用户气泡和助手正文可先于正式会话地址出现。
+        $("main").insertAdjacentHTML("beforeend",
+          turn("send_message", '<div data-testid="message_text_content"><div>DOUBAO-CHECK</div><div>请用中文回答</div></div>') +
+          turn("receive_message", '<div data-testid="message_text_content"><div class="render-text-loading">加载中</div></div><div data-testid="message_content"><div class="md-box-root"><div>回复首段</div><p>结构化段落</p><div>DOUBAO-TAIL</div></div></div>'))
+        await delay(150)
+        const fresh = snapshot("fresh-same-document")
+        expect(clicks === 1 && fresh?.submission === "submitted", "地址尚未切换时应确认新增气泡")
+        expect(fresh?.response === "回复首段\\n\\n结构化段落\\n\\nDOUBAO-TAIL", "正文混排时应保留首尾")
+        history.pushState({}, "", "/chat/new-fixture")
+        expect(snapshot("fresh-same-document")?.response === fresh.response, "进入正式会话后应继续读取原轮")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "fresh-same-document", requestId: "fresh-same-document" }, {}, () => {})
+        $("main").replaceChildren()
+        clicks = 0
+
         history.pushState({}, "", "/chat/fixture")
         $("main").insertAdjacentHTML("beforeend",
           turn("send_message", '<div data-testid="message_text_content">旧问题</div>') +
@@ -248,6 +264,29 @@ try {
         expect(done("ask")?.payload === "直接挂载的纯文本回答\\n\\n最终正文",
           "本轮最后一段有操作栏且正文稳定后应及时完成")
         expect(clicks === 1 && editClicks === 0, "发生额外发送")
+
+        // 续问时，虚拟列表可卸载历史气泡，只留下本次新增的一问一答。
+        await send("virtual-followup", "续问虚拟列表证据")
+        await delay(150)
+        $("main").innerHTML =
+          turn("send_message", '<div data-testid="message_text_content">续问虚拟列表证据</div>') +
+          turn("receive_message", '<div data-testid="message_text_content">新一轮可见正文</div>')
+        await delay(200)
+        expect(clicks === 2 && snapshot("virtual-followup")?.response === "新一轮可见正文",
+          "历史 DOM 卸载后应确认唯一的新气泡和正文")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "virtual-followup", requestId: "virtual-followup" }, {}, () => {})
+
+        $("main").insertAdjacentHTML("beforeend",
+          turn("send_message", '<div data-testid="message_text_content">历史末条</div>'))
+        await send("ambiguous-followup", "续问虚拟列表证据")
+        await delay(150)
+        $("main").innerHTML =
+          turn("send_message", '<div data-testid="message_text_content">续问虚拟列表证据</div>') +
+          turn("receive_message", '<div data-testid="message_text_content">旧轮正文</div>')
+        await delay(200)
+        expect(clicks === 3 && snapshot("ambiguous-followup")?.submission === "uncertain" &&
+          !snapshot("ambiguous-followup")?.response, "旧轮存在同样提示词且历史卸载时应继续等待")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "ambiguous-followup", requestId: "ambiguous-followup" }, {}, () => {})
         $("#result").textContent = "通过"
       })().catch((error) => { $("#result").textContent = error.message })
     </script>`

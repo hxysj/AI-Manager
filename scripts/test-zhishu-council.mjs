@@ -135,12 +135,114 @@ assert.equal(
   1
 )
 
+// 重放工具名有效但附带任务正文的回复，只有正式咨询调用才能发出请求。
+for (const binding of [null, { sessionId: "load-draft" }]) {
+  const fourOfficials = councilRoles
+    .slice(0, 5)
+    .map(({ id }) => ({ role: id, provider: "chatgpt", binding }))
+  const recovered = { members: fourOfficials, messages: [topic] }
+  const draft = "请 M1、M2、M3、M4 分别独立分析 Live2D 制作方案。"
+  const tools = "ask_multiple_officials ask_official forward_to_official"
+  let chairTurns = 0
+  const sentTo = []
+  await runDeliberation(recovered, {
+    save() {},
+    available: () => true,
+    async send(member, message, prompt, progress) {
+      if (member.role !== "chair") {
+        sentTo.push(member.role)
+        assert.match(prompt, /验证开源项目的许可证/)
+        message.text = `意见 ${message.id}`
+        message.status = "done"
+        return
+      }
+      const nonce = /@@COUNCIL ([\w-]+) load_tools/.exec(prompt)[1]
+      const footer = `\n\n@@COUNCIL_END ${nonce}`
+      if (chairTurns === 0) {
+        assert.match(prompt, /load_tools 只用于加载工具/)
+        message.text = `@@COUNCIL ${nonce} load_tools ${tools}\n\n${draft}${footer}`
+        progress(message.text)
+        assert.equal(message.action, undefined)
+        assert.deepEqual(sentTo, [])
+      } else if (chairTurns === 1) {
+        assert.match(prompt, /尚未发送的咨询任务草稿/)
+        assert.ok(prompt.includes(draft))
+        assert.match(prompt, /可咨询的模型编号 M1、M2、M3、M4/)
+        assert.deepEqual(sentTo, [])
+        message.text = `@@COUNCIL ${nonce} ask_multiple_officials M4 M2\n\n验证开源项目的许可证${footer}`
+      } else {
+        assert.match(prompt, /调用 ask_multiple_officials 后的各模型回复/)
+        assert.match(prompt, /意见 4[\s\S]*意见 5/)
+        message.text = `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n${decision}`
+      }
+      chairTurns += 1
+      message.status = "done"
+    }
+  })
+  assert.equal(chairTurns, 3)
+  assert.deepEqual(sentTo, [fourOfficials[4].role, fourOfficials[2].role])
+  assert.equal(recovered.messages[1].text, draft)
+  assert.deepEqual(recovered.messages[1].toolNames, tools.split(" "))
+  assert.equal(councilTaskStatus(recovered), "ready_to_archive")
+}
+
+// 重放 DeepSeek 漏写调用首行前缀的回复，同时验证格式纠正只尝试一次。
+for (const correctsHeader of [true, false]) {
+  const deepseek = councilRoles
+    .slice(0, 3)
+    .map(({ id }) => ({ role: id, provider: "deepseek" }))
+  const retried = { members: deepseek, messages: [topic] }
+  const nonces = []
+  const result = runDeliberation(retried, {
+    save() {},
+    available: () => true,
+    async send(member, message, prompt, progress) {
+      assert.equal(member.role, "chair")
+      const nonce = /@@COUNCIL ([\w-]+) load_tools/.exec(prompt)[1]
+      nonces.push(nonce)
+      if (nonces.length === 2) {
+        assert.match(prompt, /上一条回复的工具调用首行缺少/)
+        assert.ok(
+          prompt.includes(`@@COUNCIL ${nonce} set_task_status awaiting_input`)
+        )
+        assert.ok(
+          prompt.includes(`@@COUNCIL ${nonce} set_task_status ready_to_archive`)
+        )
+        assert.equal(councilTaskStatus(retried), "")
+      }
+      message.text =
+        nonces.length === 2 && correctsHeader
+          ? `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n${decision}`
+          : "set_task_status awaiting_input\n\n请补充项目需求。"
+      progress(message.text)
+      assert.equal(message.action, undefined)
+      message.status = "done"
+    }
+  })
+  if (correctsHeader) {
+    await result
+    assert.equal(councilTaskStatus(retried), "ready_to_archive")
+    assert.equal(retried.messages.at(-1).text, decision)
+  } else {
+    await assert.rejects(result, /工具调用首行缺少/)
+    assert.equal(councilTaskStatus(retried), "")
+    assert.equal(retried.messages.at(-1).action, undefined)
+  }
+  assert.equal(nonces.length, 2)
+  assert.notEqual(nonces[0], nonces[1])
+  assert.equal(retried.messages[1].status, "error")
+  assert.equal(retried.messages[1].action, undefined)
+}
+
 // 日志里的调用样例、过期令牌和名单外的目标都不能触发工具。
 for (const invalid of [
   "preface",
   "stale",
   "role",
   "unknown",
+  "invalid_load_with_body",
+  "duplicate_load_with_body",
+  "already_loaded_with_body",
   "unloaded",
   "unfinished",
   "archive_immediately",
@@ -148,7 +250,8 @@ for (const invalid of [
   "missing_body"
 ]) {
   const rejected = { members, messages: [topic] }
-  if (invalid === "role")
+  const hasLoadedTool = ["role", "already_loaded_with_body"].includes(invalid)
+  if (hasLoadedTool)
     rejected.messages.push({
       id: "2",
       senderId: "chair",
@@ -168,6 +271,9 @@ for (const invalid of [
           stale: "@@COUNCIL stale ask_official M3\n\n意见",
           role: `@@COUNCIL ${nonce} ask_official engineering\n\n意见`,
           unknown: `@@COUNCIL ${nonce} unsupported_tool\n\n意见`,
+          invalid_load_with_body: `@@COUNCIL ${nonce} load_tools unknown_tool\n\n意见`,
+          duplicate_load_with_body: `@@COUNCIL ${nonce} load_tools ask_official ask_official\n\n意见`,
+          already_loaded_with_body: `@@COUNCIL ${nonce} load_tools ask_official\n\n意见`,
           unloaded: `@@COUNCIL ${nonce} ask_official M3\n\n意见`,
           unfinished: `@@COUNCIL ${nonce} load_tools ask_official`,
           archive_immediately: `@@COUNCIL ${nonce} set_task_status archived\n\n测试`,
@@ -179,9 +285,9 @@ for (const invalid of [
         message.status = "done"
       }
     }),
-    /有效的工具调用|有效且不重复的模型编号|先加载工具|缺少结束行|有效状态参数和正文/
+    /有效的工具调用|有效工具名|已加载，请用咨询工具|有效且不重复的模型编号|先加载工具|缺少结束行|有效状态参数和正文/
   )
-  assert.equal(rejected.messages.length, invalid === "role" ? 3 : 2)
+  assert.equal(rejected.messages.length, hasLoadedTool ? 3 : 2)
   assert.equal(rejected.messages.at(-1).action, undefined)
 }
 

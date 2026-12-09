@@ -643,7 +643,45 @@ try {
     )
     if (provider === "kimi")
       assert.equal(target.url, initialUrl, "Kimi 带新建参数的首页应直接发送")
+    if (provider === "doubao") {
+      // 会话地址尚未切换时，桌面先收到提交状态和本轮正文。
+      const documentId = documentFor(target.id)
+      reply(provider, target, documentId, "PROVIDER_REQUEST_STATE", {
+        state: "submission_pending",
+        submission: "uncertain"
+      })
+      reply(provider, target, documentId, "PROVIDER_REQUEST_STATE", {
+        state: "submission_accepted",
+        submission: "submitted"
+      })
+      reply(provider, target, documentId, "RESPONSE_CHUNK", "首页首段")
+      assert.deepEqual(
+        output
+          .filter(
+            (event) => event.type === "web-progress" && event.id === provider
+          )
+          .map(({ data }) => data.submission ?? data.text),
+        ["uncertain", "submitted", "首页首段"]
+      )
+    }
     target.url = `${new URL(target.url).origin}${pathname}`
+    if (provider === "doubao") {
+      reply(
+        provider,
+        target,
+        documentFor(target.id),
+        "RESPONSE_CHUNK",
+        "新会话正文"
+      )
+      reply(
+        provider,
+        { ...target, url: `${new URL(target.url).origin}/chat/unrelated` },
+        documentFor(target.id),
+        "RESPONSE_CHUNK",
+        "其他会话正文"
+      )
+      assert.equal(output.at(-1).data.text, "新会话正文")
+    }
     if (provider === "kimi") {
       // 同一文档完成站内地址交接时，按内容脚本发出的正式地址转发正文。
       runtimeMessages.fire(
@@ -756,6 +794,41 @@ try {
       result.thinking,
       id === "doubao-latest" ? "公开步骤" : undefined
     )
+    assert.equal(
+      sent.filter(
+        (item) => item.requestId === id && item.action === "SEND_MESSAGE"
+      ).length,
+      1
+    )
+  }
+  for (const [id, submission, responseState] of [
+    ["doubao-confirmed-no-body", "submitted", "body_unavailable"],
+    ["doubao-unconfirmed", "uncertain", "turn_unconfirmed"]
+  ]) {
+    // 到期复读无返回时也要沿用后台已经收到的提交证据。
+    let expire
+    globalThis.setTimeout = (callback, ms, ...args) => {
+      if (ms === 600000) expire = callback
+      return nativeSetTimeout(callback, ms, ...args)
+    }
+    try {
+      ask(id, { ...doubaoSession, provider: "doubao" })
+      await settled(() => sent.some((item) => item.requestId === id))
+    } finally {
+      globalThis.setTimeout = nativeSetTimeout
+    }
+    reply(id, doubaoTab, documentFor(doubaoTab.id), "PROVIDER_REQUEST_STATE", {
+      state:
+        submission === "submitted"
+          ? "submission_accepted"
+          : "submission_pending",
+      submission
+    })
+    assert.equal(typeof expire, "function")
+    expire()
+    await settled(() => resultFor(id))
+    assert.equal(resultFor(id).data.text, "")
+    assert.equal(resultFor(id).data.responseState, responseState)
     assert.equal(
       sent.filter(
         (item) => item.requestId === id && item.action === "SEND_MESSAGE"

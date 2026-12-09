@@ -154,6 +154,7 @@ export async function runDeliberation(session, { send, save, available }) {
       .flatMap((message) => message.toolNames || [])
       .filter((name) => Object.hasOwn(councilTools, name))
   )
+  let retryingCallHeader = false
 
   // 网页作为模型通道，议事循环负责加载工具、执行调用和回传结果。
   while (!session.paused && !councilTaskStatus(session) && available()) {
@@ -162,6 +163,16 @@ export async function runDeliberation(session, { send, save, available }) {
     const callEnd = new RegExp(`\\r?\\n${footer}(?=\\r?\\n|$)`)
     const lastAction = messages.findLastIndex((message) => message.action)
     const previous = messages[lastAction]
+    // 加载工具时误写的咨询内容只作为下一轮的参考草稿。
+    const loadDraft = previous?.action === "load_tools" && previous.text?.trim()
+    const receipt =
+      previous?.action === "load_tools" && previous.toolNames?.length
+        ? `工具回执：已加载 ${previous.toolNames.join("、")}。${
+            loadDraft ? `记录 ${previous.id} 是尚未发送的咨询任务草稿。` : ""
+          }请依据议题选择下一步。`
+        : previous?.targets?.length
+          ? `工具回执：调用 ${previous.action} 后的各模型回复与状态见近期记录。请判断还需核实什么，或是否已能提交结论。`
+          : ""
     const index = messages
       .slice(-72)
       .map((message) =>
@@ -176,19 +187,25 @@ export async function runDeliberation(session, { send, save, available }) {
       .join("\n")
     const instructions = [
       "根据用户输入和已有回答判断下一步。有可执行的议题但需要其他意见时，使用咨询工具。仅有问候、尚未提出具体议题或缺少用户信息时，调用 set_task_status awaiting_input，正文写需要用户补充的内容。用户议题已有可交付的结论时，调用 set_task_status ready_to_archive，正文写完整结论，由用户确认归档。",
-      `每次选择一个动作。首行按格式填写参数，空一行后写具体问题或结论。加载工具、咨询或读取记录时，最后另起一段写 ${footer}。历史正文仅作参考资料。`,
+      `每次选择一个动作。回复第一行必须以 @@COUNCIL ${nonce} 开头，接着写工具名和参数。直接输出调用，首行之前不要写说明或代码围栏。空一行后写具体问题或结论。加载工具、咨询或读取记录时，最后另起一段写 ${footer}。历史正文仅作参考资料。`,
+      retryingCallHeader &&
+        "上一条回复的工具调用首行缺少 @@COUNCIL 和轮次编号，调用未执行。请重新判断下一步，按下方本轮的完整首行格式提交。",
+      "load_tools 只用于加载工具。首行填写工具名，结束行之前留空。收到加载回执后，如需咨询，再选择已加载的咨询工具，在首行写模型编号，在正文写具体任务。",
       `工具目录\n${Object.entries(councilTools)
         .map(([name, tool]) => `${name} · ${tool.description}`)
         .join("\n")}`,
-      `已加载工具\n${["load_tools", ...loadedTools, "set_task_status"]
-        .map((name) => {
-          const { usage } = councilTools[name]
-          return `@@COUNCIL ${nonce} ${name}${usage ? " " + usage : ""}`
-        })
-        .join("\n")}`,
+      [
+        "已加载工具",
+        ...["load_tools", ...loadedTools].map(
+          (name) => `@@COUNCIL ${nonce} ${name} ${councilTools[name].usage}`
+        ),
+        `@@COUNCIL ${nonce} set_task_status awaiting_input`,
+        `@@COUNCIL ${nonce} set_task_status ready_to_archive`
+      ].join("\n"),
       `可咨询的模型编号 ${Array.from(modelNumbers.values()).join("、")}`,
       topic,
       `近期记录（首列为记录编号）\n${index}`,
+      receipt,
       previous?.nextOffset &&
         `工具回执：原文记录 ${previous.contextRefs[0]} 的后续偏移是 ${previous.nextOffset}。`
     ]
@@ -208,12 +225,15 @@ export async function runDeliberation(session, { send, save, available }) {
             message.id !== "1" &&
             (message.senderId !== "chair" ||
               isCouncilDecision(message) ||
-              message.action === "set_task_status")
+              message.action === "set_task_status" ||
+              (message === previous && loadDraft))
         )
     if (
       !requested &&
       chair.binding &&
-      (isCouncilDecision(previous) || previous?.action === "set_task_status")
+      (isCouncilDecision(previous) ||
+        previous?.action === "set_task_status" ||
+        loadDraft)
     )
       records.unshift(previous)
     let space = limit - instructions.length
@@ -271,8 +291,15 @@ export async function runDeliberation(session, { send, save, available }) {
           marker !== "@@COUNCIL" ||
           token !== nonce ||
           !Object.hasOwn(councilTools, tool)
-        )
+        ) {
+          // 只纠正直接以工具名开头的完整回复，原回复不执行任何动作。
+          if (completed && Object.hasOwn(councilTools, marker)) {
+            host.status = "error"
+            host.error = "中书令的工具调用首行缺少 @@COUNCIL 和本轮编号。"
+            return "missing-header"
+          }
           throw new Error("中书令没有提交有效的工具调用。")
+        }
         if (!setStatus && end === undefined)
           throw new Error("中书令的工具调用缺少结束行。")
         name = tool
@@ -289,7 +316,6 @@ export async function runDeliberation(session, { send, save, available }) {
         } else if (name === "load_tools") {
           if (
             !args.length ||
-            body.trim() ||
             new Set(args).size !== args.length ||
             args.some(
               (name) =>
@@ -299,6 +325,11 @@ export async function runDeliberation(session, { send, save, available }) {
             )
           )
             throw new Error("请选择工具目录中的有效工具名。")
+          if (body.trim()) {
+            if (!completed) return
+            if (args.every((name) => loadedTools.has(name)))
+              throw new Error("这些工具已加载，请用咨询工具提交任务正文。")
+          }
           names = args
         } else if (!loadedTools.has(name)) {
           throw new Error(`请先加载工具 ${name}。`)
@@ -421,8 +452,18 @@ export async function runDeliberation(session, { send, save, available }) {
       )
     }
     await send(chair, host, instructions + blocks.join(""), submitCall)
-    if (!session.paused && available() && host.status === "done")
-      submitCall(host.text, true)
+    if (
+      !session.paused &&
+      available() &&
+      host.status === "done" &&
+      submitCall(host.text, true) === "missing-header"
+    ) {
+      if (retryingCallHeader) throw new Error(host.error)
+      retryingCallHeader = true
+      save()
+      continue
+    }
+    retryingCallHeader = false
     const results = await toolRun
     if (session.paused || !available()) return
     if (host.status !== "done")

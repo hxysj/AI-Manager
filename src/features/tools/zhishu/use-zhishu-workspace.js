@@ -174,10 +174,16 @@ export function useZhishuWorkspace() {
     records.value.filter((item) => item.council)
   )
   const currentPresets = presets
-  const usingDefaultPreset = computed(() => presetId.value === defaultPresetId)
+  // 侧栏在其他页面也要读取政事堂自己的组合和席位。
+  const councilWork = workByMode.council
+  const usingDefaultPreset = computed(
+    () => councilWork.presetId === defaultPresetId
+  )
   const activePreset = computed(() => {
     if (!usingDefaultPreset.value)
-      return currentPresets.value.find((item) => item.id === presetId.value)
+      return currentPresets.value.find(
+        (item) => item.id === councilWork.presetId
+      )
     const providers = readyModels.value.map((model) => model.id)
     const members = providers.length
       ? councilRoles
@@ -189,26 +195,25 @@ export function useZhishuWorkspace() {
       : []
     return { id: defaultPresetId, members }
   })
+  const councilMembers = computed(
+    () => councilWork.council?.members || activePreset.value?.members || []
+  )
   const scopeMembers = computed(() => {
     if (mode.value === "council") {
-      return (council.value?.members || activePreset.value?.members || []).map(
-        (member) => ({
-          ...member,
-          id: member.role,
-          provider: council.value
-            ? member.provider
-            : (draftCouncilModels.value[member.role] ?? member.provider)
-        })
-      )
+      return councilMembers.value.map((member) => ({
+        ...member,
+        id: member.role,
+        provider: council.value
+          ? member.provider
+          : (draftCouncilModels.value[member.role] ?? member.provider)
+      }))
     }
     return readyModels.value.map(({ id }) => ({
       id,
       provider: id
     }))
   })
-  const councilSeatCount = computed(() =>
-    mode.value === "council" ? scopeMembers.value.length : 0
-  )
+  const councilSeatCount = computed(() => councilMembers.value.length)
   const councilRecordCount = computed(
     () => records.value.filter((item) => item.council?.ruling).length
   )
@@ -1256,6 +1261,8 @@ export function useZhishuWorkspace() {
           const request = activeRequests.get(requestId)
           if (!request || !data) return
           const { answer, turn, work, onProgress } = request
+          // 提交证据独立于首段正文，卡片可区分等待提交和等待回复。
+          if (data.submission) answer.submission = data.submission
           if (!work.council && data.recoveryState)
             answer.recoveryStatus = data.recoveryState
           if (!work.council && data.diagnostics)
