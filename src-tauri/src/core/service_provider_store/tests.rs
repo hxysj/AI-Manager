@@ -798,6 +798,52 @@ fn service_enable_automatically_copies_codex_and_official_accounts_without_overw
 }
 
 #[test]
+fn service_enable_keeps_restored_configs_without_migration_history() {
+    let source = Fixture::new();
+    provider_store::write_provider_bundle(&source.paths, &[
+        json!({"id":"existing-api","cli":"codex","name":"旧服务商","baseUrl":"https://example.test/v1"}),
+        json!({"id":"existing-google","cli":"codex","type":"google-account","name":"旧 Google"}),
+    ], &[], &[], &Map::new()).unwrap();
+    service_provider::switch_backend(&source.paths, "service").unwrap();
+    let source_conn = database::open(&source.paths).unwrap();
+    source_conn.execute(
+        "UPDATE service_provider_configs SET name='共享模式中的名称' WHERE id='existing-api'",
+        [],
+    ).unwrap();
+    let backup = database::backup(&source.paths).unwrap();
+
+    let target = Fixture::new();
+    provider_store::write_provider_bundle(&target.paths, &[
+        json!({"id":"new-api","cli":"codex","name":"待迁移服务商","baseUrl":"https://new.example.test/v1"}),
+    ], &[], &[], &Map::new()).unwrap();
+    database::restore_merged(
+        &target.paths, &backup, &Map::from_iter([("*".into(), json!("backup"))]),
+    ).unwrap();
+    let c = database::open(&target.paths).unwrap();
+    let legacy = query(&c, "SELECT * FROM providers ORDER BY id", &[]).unwrap();
+    assert_eq!(legacy.len(), 3);
+    assert!(query(&c, "SELECT * FROM service_provider_migration_items", &[]).unwrap().is_empty());
+    c.execute("UPDATE service_provider_configs SET deleted_at=1 WHERE id='existing-google'", []).unwrap();
+    let restored_api = config(&c, "existing-api").unwrap();
+    assert_eq!(restored_api["name"], "共享模式中的名称");
+    let removed_google = config(&c, "existing-google").unwrap();
+
+    service_provider::switch_backend(&target.paths, "service").unwrap();
+    assert!(active(&target.paths).unwrap());
+    assert_eq!(config(&c, "new-api").unwrap()["name"], "待迁移服务商");
+    let public = state(&target.paths).unwrap();
+    assert_eq!(public["migrations"].as_array().unwrap().len(), 1);
+    assert_eq!(public["migrations"][0]["skipped"], 2);
+
+    service_provider::switch_backend(&target.paths, "legacy").unwrap();
+    service_provider::switch_backend(&target.paths, "service").unwrap();
+    assert_eq!(config(&c, "existing-api").unwrap(), restored_api);
+    assert_eq!(config(&c, "existing-google").unwrap(), removed_google);
+    assert_eq!(query(&c, "SELECT * FROM providers ORDER BY id", &[]).unwrap(), legacy);
+    assert_eq!(state(&target.paths).unwrap()["migrations"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn service_enable_keeps_legacy_mode_when_automatic_migration_fails() {
     let f = Fixture::new();
     provider_store::write_provider_bundle(&f.paths, &[

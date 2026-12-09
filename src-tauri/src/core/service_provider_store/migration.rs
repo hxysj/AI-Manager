@@ -188,6 +188,24 @@ fn copy_configuration(paths: &AppPaths, migration: &str) -> Result<Value, Manage
                 )?;
                 continue;
             }
+            // 业务备份会保留配置 ID，但不包含迁移记录。
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_provider_configs WHERE id=?1)",
+                [source_id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                item(
+                    &tx,
+                    migration,
+                    "providers",
+                    source_id,
+                    &source,
+                    Some(source_id),
+                    "skipped",
+                    "共享模式已有相同 ID 的服务商，保留现有配置",
+                )?;
+                continue;
+            }
             let provider = source_id.to_string();
             let headers = decode(&source, "headers", json!({}))?;
             let protocol = if text(&source, "base_url")

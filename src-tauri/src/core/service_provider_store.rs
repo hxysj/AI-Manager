@@ -326,6 +326,7 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
     // 已在新模式中的用户升级后也能补齐旧 Google 账号，已复制项仍保持幂等。
     if active(paths)? && table_exists(&c, "providers")? && c.query_row(
         "SELECT EXISTS(SELECT 1 FROM providers p WHERE p.cli='codex' AND p.type='google-account'
+        AND NOT EXISTS(SELECT 1 FROM service_provider_configs s WHERE s.id=p.id)
         AND NOT EXISTS(SELECT 1 FROM service_provider_migration_items m WHERE m.source_table='providers'
         AND m.source_id=p.id AND m.status IN ('copied','unreadable')))", [], |row| row.get::<_, bool>(0))? {
         migrate(paths)?;
