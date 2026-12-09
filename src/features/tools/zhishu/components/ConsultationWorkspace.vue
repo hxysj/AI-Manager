@@ -9,7 +9,8 @@
           :disabled="!turns.length"
           @click="comparisonId = turns.at(-1).id"
         >
-          <Scale :size="14" aria-hidden="true" />策论比勘
+          <Scale :size="14" aria-hidden="true" />
+          <span>策论比勘</span>
         </button>
         <button
           class="workspace-btn small"
@@ -19,7 +20,8 @@
           "
           @click="presentConsultation"
         >
-          转呈政事堂<ArrowUpRight :size="14" aria-hidden="true" />
+          <span>转呈政事堂</span>
+          <ArrowUpRight :size="14" aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -27,7 +29,8 @@
           :disabled="working || opening"
           @click="newSession"
         >
-          <Plus :size="15" aria-hidden="true" />新策问
+          <Plus :size="14" aria-hidden="true" />
+          <span>新策问</span>
         </button>
       </div>
     </header>
@@ -201,6 +204,19 @@ const promptExamples = [
     border-color: var(--paper-edge);
     color: #fff;
   }
+  .head-actions,
+  .academy-view-controls {
+    .workspace-btn.small,
+    .view-toggle-button {
+      box-sizing: border-box;
+      height: var(--workspace-control-height);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding-block: 0;
+      line-height: 1;
+    }
+  }
   .page-head {
     box-sizing: border-box;
     min-height: 52px;
@@ -216,12 +232,6 @@ const promptExamples = [
     border-color: var(--paper-line);
     > :last-child {
       margin-inline-start: auto;
-    }
-    .workspace-btn {
-      box-sizing: border-box;
-      height: 26px;
-      padding-block: 0;
-      line-height: 1.25;
     }
     .head-actions {
       display: flex;
@@ -265,8 +275,24 @@ const promptExamples = [
         flex-wrap: wrap;
         margin-left: auto;
         .view-toggle {
-          border-color: var(--paper-line);
+          display: inline-flex;
           background: var(--paper);
+          border-radius: 7px;
+          box-shadow: inset 0 0 0 1px var(--paper-line);
+          .view-toggle-button {
+            border: 0;
+            border-radius: 7px;
+            background: transparent;
+            padding-inline: 8px;
+            color: var(--text-2);
+            font-size: 13px;
+            white-space: nowrap;
+            &[aria-pressed="true"] {
+              background: var(--blue-soft);
+              box-shadow: inset 0 0 0 1px var(--blue-border);
+              color: var(--blue);
+            }
+          }
         }
       }
     }
@@ -370,28 +396,6 @@ const promptExamples = [
     }
     .matrix-cell {
       overflow-wrap: anywhere;
-    }
-  }
-}
-
-.view-toggle {
-  display: inline-flex;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 2px;
-  gap: 2px;
-  .view-toggle-button {
-    border: 0;
-    background: transparent;
-    padding: 3px 8px;
-    border-radius: 5px;
-    color: var(--text-2);
-    font-size: 13px;
-    white-space: nowrap;
-    &[aria-pressed="true"] {
-      background: var(--blue-soft);
-      color: var(--blue);
     }
   }
 }

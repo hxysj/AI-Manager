@@ -1204,12 +1204,29 @@ onMounted(() => {
 }
 
 .tools-view-detail-page.tools-view-zhishu {
+  --workspace-control-height: 32px;
+
   .tools-view-detail-head {
     margin-bottom: 0;
     padding-bottom: 0;
 
     .tools-view-detail-nav {
       font-size: calc(var(--font-size-base) + 3px);
+    }
+
+    .tools-view-theme,
+    .tools-view-open-main {
+      height: var(--workspace-control-height);
+    }
+
+    .tools-view-theme {
+      width: var(--workspace-control-height);
+      flex-basis: var(--workspace-control-height);
+    }
+
+    .tools-view-open-main {
+      justify-content: center;
+      line-height: 1;
     }
   }
 }

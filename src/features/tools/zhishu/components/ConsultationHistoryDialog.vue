@@ -11,7 +11,7 @@
     <p v-if="error" class="history-error" role="alert">
       {{ error }}
     </p>
-    <ConsultationHistory
+    <WorkHistoryList
       :records="records"
       :active-id="activeId"
       :disabled="disabled"
@@ -24,7 +24,7 @@
 <script setup>
 import { ElDialog } from "element-plus"
 import "element-plus/es/components/dialog/style/css"
-import ConsultationHistory from "./ConsultationHistory.vue"
+import WorkHistoryList from "./WorkHistoryList.vue"
 
 const open = defineModel({ type: Boolean, required: true })
 defineProps({

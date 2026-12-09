@@ -138,7 +138,6 @@ const needsOfficers = computed(() => onlineModelCount.value === 0)
   --purple-bg: #f3efff;
   --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.04);
   --radius: 10px;
-  --workspace-control-height: 32px;
   display: flex;
   flex: 1;
   min-width: 0;
