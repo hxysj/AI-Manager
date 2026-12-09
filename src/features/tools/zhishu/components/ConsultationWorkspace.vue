@@ -5,9 +5,9 @@
         <button
           class="workspace-btn small"
           type="button"
-          :aria-pressed="Boolean(comparedTurn)"
+          aria-haspopup="dialog"
           :disabled="!turns.length"
-          @click="comparisonId = comparedTurn ? '' : turns.at(-1).id"
+          @click="comparisonId = turns.at(-1).id"
         >
           <Scale :size="14" aria-hidden="true" />策论比勘
         </button>
@@ -78,58 +78,51 @@
                 </button>
               </div>
             </div>
-            <section v-if="comparedTurn" class="academy-compare">
-              <header class="workspace-spread">
-                <div class="workspace-row">
-                  <span class="academy-seal" aria-hidden="true">勘</span
-                  >策论比勘
-                </div>
-                <button
-                  class="workspace-btn small"
-                  type="button"
-                  @click="comparisonId = ''"
-                >
-                  收起
-                </button>
-              </header>
-              <p class="academy-compare-question">
-                {{ comparedTurn.question }}
-              </p>
-              <div class="academy-matrix">
-                <table class="academy-matrix-table">
-                  <thead>
-                    <tr>
-                      <th class="matrix-heading" scope="col">模型</th>
-                      <th class="matrix-heading" scope="col">回答节选</th>
-                      <th class="matrix-heading" scope="col">采纳</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="answer in comparedTurn.answers" :key="answer.id">
-                      <th class="matrix-heading" scope="row">
-                        {{ modelName(answer.provider) }}
-                      </th>
-                      <td class="matrix-cell">
-                        {{
-                          answer.text
-                            ? answer.text.slice(0, 140) +
-                              (answer.text.length > 140 ? "…" : "")
-                            : answerLabel(answer.status)
-                        }}
-                      </td>
-                      <td class="matrix-cell">
-                        {{ answer.adopted ? "已采纳" : "未采纳" }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
           </WorkspaceTranscript>
         </section>
         <WorkspaceComposer :workspace="workspace" />
       </div>
     </div>
+    <ElDialog
+      :model-value="Boolean(comparedTurn)"
+      title="策论比勘"
+      width="min(840px, calc(100vw - 24px))"
+      append-to-body
+      align-center
+      destroy-on-close
+      @update:model-value="!$event && (comparisonId = '')"
+    >
+      <section v-if="comparedTurn" class="academy-compare">
+        <p class="academy-compare-question">{{ comparedTurn.question }}</p>
+        <table class="academy-matrix-table">
+          <thead>
+            <tr>
+              <th class="matrix-heading" scope="col">模型</th>
+              <th class="matrix-heading" scope="col">回答节选</th>
+              <th class="matrix-heading" scope="col">采纳</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="answer in comparedTurn.answers" :key="answer.id">
+              <th class="matrix-heading" scope="row">
+                {{ modelName(answer.provider) }}
+              </th>
+              <td class="matrix-cell">
+                {{
+                  answer.text
+                    ? answer.text.slice(0, 140) +
+                      (answer.text.length > 140 ? "…" : "")
+                    : answerLabel(answer.status)
+                }}
+              </td>
+              <td class="matrix-cell">
+                {{ answer.adopted ? "已采纳" : "未采纳" }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </ElDialog>
     <ConsultationHistoryDialog
       v-model="historyOpen"
       :records="consultationRecords"
@@ -144,6 +137,8 @@
 
 <script setup>
 import { toRefs } from "vue"
+import { ElDialog } from "element-plus"
+import "element-plus/es/components/dialog/style/css"
 import { ArrowUpRight, Plus, Scale } from "lucide-vue-next"
 import { answerLabel, modelName } from "../models"
 import WorkspaceTranscript from "./WorkspaceTranscript.vue"
@@ -335,42 +330,6 @@ const promptExamples = [
               }
             }
           }
-          .academy-compare {
-            padding: 12px 14px;
-            border: 1px solid var(--paper-line);
-            border-radius: 11px;
-            background: linear-gradient(
-              110deg,
-              var(--paper),
-              var(--paper-soft)
-            );
-            box-shadow: var(--paper-shadow);
-            .academy-compare-question {
-              margin: 8px 0;
-              overflow-wrap: anywhere;
-            }
-            .academy-matrix {
-              overflow: auto;
-              .academy-matrix-table {
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 13px;
-                .matrix-heading,
-                .matrix-cell {
-                  padding: 7px 9px;
-                  border: 1px solid var(--paper-line);
-                  text-align: left;
-                }
-                .matrix-heading {
-                  background: var(--paper-band);
-                  white-space: nowrap;
-                }
-                .matrix-cell {
-                  overflow-wrap: anywhere;
-                }
-              }
-            }
-          }
         }
       }
     }
@@ -380,6 +339,37 @@ const promptExamples = [
     &:disabled {
       opacity: 0.5;
       cursor: default;
+    }
+  }
+}
+
+.academy-compare {
+  max-height: min(64dvh, 620px);
+  overflow: auto;
+  .academy-compare-question {
+    margin: 0 0 12px;
+    color: var(--color-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .academy-matrix-table {
+    width: 100%;
+    border-collapse: collapse;
+    color: var(--color-text);
+    font-size: 13px;
+    .matrix-heading,
+    .matrix-cell {
+      padding: 7px 9px;
+      border: 1px solid var(--color-line);
+      text-align: left;
+      vertical-align: top;
+    }
+    .matrix-heading {
+      background: var(--color-panel-soft);
+      white-space: nowrap;
+    }
+    .matrix-cell {
+      overflow-wrap: anywhere;
     }
   }
 }

@@ -126,7 +126,7 @@ export function useZhishuWorkspace() {
   const activeId = workField("activeId")
   const answerColumns = ref(3)
   const comparisonId = workField("comparisonId")
-  const detailTurn = ref(null)
+  const roundDetails = ref(null)
   const archiveFilter = ref("council")
   const records = ref([])
   const deletingCouncilId = ref("")
@@ -1351,7 +1351,7 @@ export function useZhishuWorkspace() {
     deleteConsultation,
     deleteCouncilHistory,
     deletePreset,
-    detailTurn,
+    roundDetails,
     draftQuestion,
     editPreset,
     emptyMessage,

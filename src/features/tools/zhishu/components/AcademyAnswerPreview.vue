@@ -3,14 +3,6 @@
     <div ref="preview" class="answer-preview-window">
       <MarkdownContent :text="text" disable-external-content />
     </div>
-    <button
-      v-if="collapsed"
-      class="btn small"
-      type="button"
-      @click="$emit('open-details')"
-    >
-      查看本轮详情
-    </button>
   </div>
 </template>
 
@@ -19,7 +11,6 @@ import { ref, watch } from "vue"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 
 defineProps({ text: { type: String, required: true } })
-defineEmits(["open-details"])
 
 const preview = ref(null)
 const collapsed = ref(false)
@@ -65,10 +56,6 @@ watch(
   &.collapsed {
     .answer-preview-window {
       mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
-    }
-    .btn {
-      align-self: flex-start;
-      margin-top: 6px;
     }
   }
 }

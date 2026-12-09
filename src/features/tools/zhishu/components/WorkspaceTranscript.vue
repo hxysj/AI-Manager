@@ -33,6 +33,7 @@
           <button
             class="workspace-btn small"
             type="button"
+            aria-haspopup="dialog"
             @click="comparisonId = turn.id"
           >
             比勘
@@ -64,16 +65,26 @@
                 class="academy-portrait card-portrait"
                 :provider="answer.provider"
               />
-              <span>{{ modelName(answer.provider) }}</span>
-              <span class="scholar-alias">{{
-                scholarName(answer.provider)
+              <span class="scholar-model">{{
+                modelName(answer.provider)
               }}</span>
             </div>
+            <button
+              v-if="answer.text"
+              class="workspace-btn small answer-details"
+              type="button"
+              aria-label="查看本轮详情"
+              aria-haspopup="dialog"
+              title="查看本轮详情"
+              @click="roundDetails = { turn, answerId: answer.id }"
+            >
+              <FileText :size="14" aria-hidden="true" />
+              <span>详情</span>
+            </button>
           </header>
           <AcademyAnswerPreview
             v-if="answer.text"
             :text="answer.document || answer.text"
-            @open-details="detailTurn = turn"
           />
           <p v-else-if="answer.status === 'running'" class="answer-wait">
             <span class="academy-skeleton" aria-hidden="true">
@@ -96,7 +107,9 @@
               v-if="answer.thinking"
               class="workspace-btn small"
               type="button"
-              @click="detailTurn = turn"
+              @click="
+                roundDetails = { turn, answerId: answer.id, showThinking: true }
+              "
             >
               查看思考过程
             </button>
@@ -169,7 +182,8 @@
 
 <script setup>
 import { toRefs } from "vue"
-import { modelName, scholarName } from "../models"
+import { FileText } from "lucide-vue-next"
+import { modelName } from "../models"
 import ScholarPortrait from "./ScholarPortrait.vue"
 import AcademyAnswerPreview from "./AcademyAnswerPreview.vue"
 
@@ -183,7 +197,7 @@ const {
   draftQuestion,
   comparisonId,
   answerColumns,
-  detailTurn,
+  roundDetails,
   openAnswerSession,
   followup,
   connected,
@@ -254,13 +268,20 @@ const {
         }
         .answer-foot {
           border-top: 1px solid var(--line);
-          padding: 7px 10px;
+          padding: 5px 7px;
           display: flex;
           justify-content: flex-start;
           align-items: center;
           background: var(--surface);
-          gap: 6px;
-          flex-wrap: wrap;
+          gap: 4px;
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          .workspace-btn.small {
+            flex: none;
+            padding: 3px 4px;
+            font-size: 12px;
+            line-height: 1.35;
+          }
         }
       }
       &.cols-1 {
@@ -333,7 +354,7 @@ const {
                 color: var(--blue);
               }
               .academy-adoption {
-                flex-wrap: wrap;
+                flex: none;
                 gap: 4px;
                 margin-left: auto;
               }
@@ -349,12 +370,26 @@ const {
               .scholar-brand {
                 display: flex;
                 min-width: 0;
-                flex-wrap: wrap;
                 align-items: center;
-                gap: 6px;
-                .scholar-alias {
-                  color: var(--ink-soft);
-                  font-size: 11px;
+                gap: 8px;
+                .scholar-model {
+                  min-width: 0;
+                  overflow: hidden;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+              }
+              .answer-details {
+                flex: none;
+                align-items: center;
+                justify-content: center;
+                line-height: 1;
+              }
+            }
+            &:not(:has(> .answer-preview.collapsed)) {
+              .answer-head {
+                .answer-details {
+                  display: none;
                 }
               }
             }

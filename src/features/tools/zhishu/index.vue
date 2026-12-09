@@ -68,7 +68,7 @@
       :aria-label="activePage.label"
       :workspace="workspace"
     />
-    <RoundDetailsDialog v-model="detailTurn" />
+    <RoundDetailsDialog v-model="roundDetails" />
     <PresetEditorDialog
       v-model="presetDraft"
       :ready-models="readyModels"
@@ -102,7 +102,7 @@ const {
   onlineModelCount,
   models,
   activePage,
-  detailTurn,
+  roundDetails,
   presetDraft,
   readyModels,
   presetError,
