@@ -52,20 +52,25 @@
             @click="previewRecordId = item.id"
           >
             <span class="record-title"
-              >{{ item.title
+              >{{ item.council.messages[0].text.slice(0, 48)
               }}<small class="record-date">{{
                 item.updatedAt ? new Date(item.updatedAt).toLocaleString() : ""
               }}</small></span
             >
-            <span v-if="item.council" class="workspace-pill blue">{{
-              councilStages[item.council.stage] || "议事记录"
+            <span class="workspace-pill blue">{{
+              item.council.ruling
+                ? item.council.ruling.verdict === "approved"
+                  ? "已批准"
+                  : "已驳回"
+                : item.council.messages.at(-1).action === "finish_deliberation"
+                  ? "待裁决"
+                  : "议事记录"
             }}</span>
-            <span v-else class="record-tag">{{ item.turns.length }} 轮</span>
           </button>
           <button
             type="button"
             class="record-delete"
-            :aria-label="`删除议事记录：${item.title}`"
+            :aria-label="`删除议事记录：${item.council.messages[0].text.slice(0, 48)}`"
             :disabled="!canDeleteCouncilHistory(item)"
             @click="confirmDeleteCouncil(item)"
           >
@@ -87,8 +92,8 @@
       <CouncilWorkspace
         v-if="previewRecord"
         :key="previewRecord.id"
-        :workspace="previewWorkspace"
-        read-only
+        :workspace="workspace"
+        :record="previewRecord"
       />
       <template #footer>
         <ElButton @click="previewRecordId = ''">关闭</ElButton>
@@ -112,7 +117,6 @@ import "element-plus/es/components/button/style/css"
 import "element-plus/es/components/dialog/style/css"
 import "element-plus/es/components/message-box/style/css"
 import { createMessage } from "@/utils/message"
-import { councilStages } from "../council"
 import ConsultationHistory from "./ConsultationHistory.vue"
 import CouncilWorkspace from "./CouncilWorkspace.vue"
 
@@ -127,7 +131,6 @@ const {
   linking,
   canDeleteCouncilHistory,
   canOpenWorkRecord,
-  createCouncilRecordView,
   openWorkRecord,
   deleteConsultation,
   deleteCouncilHistory,
@@ -139,7 +142,6 @@ const previewRecordId = ref("")
 const previewRecord = computed(() =>
   archiveRecords.value.find((item) => item.id === previewRecordId.value)
 )
-const previewWorkspace = createCouncilRecordView.value(previewRecord)
 
 function restorePreviewRecord() {
   const item = previewRecord.value
@@ -151,7 +153,7 @@ function restorePreviewRecord() {
 async function confirmDeleteCouncil(item) {
   try {
     await ElMessageBox.confirm(
-      `删除「${item.title}」的本地议事记录？`,
+      `删除「${item.council.messages[0].text.slice(0, 48)}」的本地议事记录？`,
       "删除议事记录",
       {
         confirmButtonText: "删除",

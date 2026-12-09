@@ -228,7 +228,27 @@ export function attachZhishuWeb(port) {
     clearTimeout(entry.timer)
     pending.delete(id)
     if (!entry.session.pathname) taskSessions.delete(entry.sessionId)
-    send({ type: "web-result", id, ...result })
+    const reply = { type: 'web-result', id, ...result }
+    if (!entry.fullText || !result.data?.text) {
+      send(reply)
+      return
+    }
+    const serialized = JSON.stringify(reply)
+    if (serialized.length <= maxReplyLength) {
+      send(reply)
+      return
+    }
+    if (new TextEncoder().encode(serialized).length > 8 * 1024 * 1024) {
+      send({ type: 'web-result', id, error: '回答超过原生通信容量，请在网页查看原文。' })
+      return
+    }
+    // 最终回答分片传输。流式预览仍限长，原文只在完成后一次写入。
+    for (let start = 0; start < serialized.length;) {
+      let end = Math.min(start + maxReplyLength, serialized.length)
+      if (/[\uD800-\uDBFF]/.test(serialized.charAt(end - 1))) end -= 1
+      send({ type: 'web-result-part', id, text: serialized.slice(start, end), last: end === serialized.length })
+      start = end
+    }
   }
 
   function finishPageResponse(
@@ -239,7 +259,7 @@ export function attachZhishuWeb(port) {
     completionUnconfirmed
   ) {
     const { pathname, origin } = page
-    const text = snapshot.text.slice(0, maxReplyLength)
+    const text = entry.fullText ? snapshot.text : snapshot.text.slice(0, maxReplyLength)
     const thinking =
       typeof snapshot.thinking === "string"
         ? snapshot.thinking.slice(0, maxReplyLength)
@@ -474,7 +494,7 @@ export function attachZhishuWeb(port) {
             : {})
         }
       })
-    } else if (text.startsWith("[Error:")) {
+    } else if (message.failed === true || (!entry.fullText && text.startsWith("[Error:"))) {
       finishWithSnapshot(requestId, entry, providerError(text))
     } else if (text.trim()) {
       finishPageResponse(requestId, entry, page, {
@@ -648,14 +668,16 @@ export function attachZhishuWeb(port) {
     return scans.get(tab.id)
   }
 
-  function reserveTaskTab(id, provider, { mode, role, tabId }) {
+  function reserveTaskTab(id, provider, { mode, role, tabId, councilProtocol }) {
     return withConnectionWindow(async () => {
       const connection = await getConnectionWindow()
       if (!starting.has(id)) return null
       if (!connection) throw new Error("请先在通政司打开智枢工作窗口")
       const pages = connection.tabs.filter((page) => page.provider === provider)
       if (!pages.length) throw new Error("请先在通政司打开此模型的网页")
-      const scope = mode === "council" ? `council:${role}` : "consultation"
+      const scope = mode === 'council'
+        ? `${councilProtocol === 3 ? 'council-v3' : 'council'}:${role}`
+        : 'consultation'
       const occupied = new Set([
         ...startingTabs,
         ...Array.from(pending.values(), ({ binding }) => binding.tabId)
@@ -774,7 +796,7 @@ export function attachZhishuWeb(port) {
               ["ready", "login-required", "checking", "unavailable"].find(
                 (value) => results.some((item) => item.status === value)
               ) || "closed"
-            return { memberId, provider, status, workspaceProtocol }
+            return { memberId, provider, status, workspaceProtocol, deliberationProtocol: 3 }
           })
         )
       }
@@ -871,6 +893,7 @@ export function attachZhishuWeb(port) {
     if (!text.trim() || text.length > 24000)
       throw new Error("问题为空或超过 24000 字")
     const startNew = params.startNew === true
+    const fullText = params.mode === 'council' && params.councilProtocol === 3
     if (
       startNew &&
       (typeof params.taskId !== "string" ||
@@ -899,7 +922,9 @@ export function attachZhishuWeb(port) {
       if (startNew) {
         const reservation = await reserveTaskTab(id, provider, params)
         if (!reservation) return
-        const { tab, scope, continueMode } = reservation
+        const { tab, scope } = reservation
+        // V3 只在同一议题内复用显式绑定。新议题从空白会话开始。
+        const continueMode = !fullText && reservation.continueMode
         reservedTabId = tab.id
         const previous =
           continueMode &&
@@ -991,6 +1016,7 @@ export function attachZhishuWeb(port) {
       timer,
       session,
       sessionId,
+      fullText,
       ...(websites[provider].preserveUnconfirmedResponse
         ? { prompt: text }
         : {})

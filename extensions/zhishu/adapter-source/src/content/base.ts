@@ -1356,6 +1356,7 @@ export function createContentScript(config: ContentScriptConfig): void {
       provider,
       requestId,
       workflowId,
+      failed: true,
       payload: `[Error: ${reason}]`
     })
   }

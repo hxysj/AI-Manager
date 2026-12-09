@@ -20,9 +20,6 @@
           <span v-if="item.id === 'archive'" class="nav-count">{{
             councilRecordCount
           }}</span>
-          <span v-if="item.id === 'execution'" class="nav-count">{{
-            pendingExecutionCount
-          }}</span>
         </button>
       </template>
       <button
@@ -71,12 +68,6 @@
       :aria-label="activePage.label"
       :workspace="workspace"
     />
-    <WorkspaceExecution
-      v-else
-      class="main"
-      :aria-label="activePage.label"
-      :workspace="workspace"
-    />
     <RoundDetailsDialog v-model="detailTurn" />
     <PresetEditorDialog
       v-model="presetDraft"
@@ -97,7 +88,6 @@ import ConsultationWorkspace from "./components/ConsultationWorkspace.vue"
 import CouncilWorkspace from "./components/CouncilWorkspace.vue"
 import ConnectionsWorkspace from "./components/ConnectionsWorkspace.vue"
 import WorkspaceArchive from "./components/WorkspaceArchive.vue"
-import WorkspaceExecution from "./components/WorkspaceExecution.vue"
 import RoundDetailsDialog from "./components/RoundDetailsDialog.vue"
 import PresetEditorDialog from "./components/PresetEditorDialog.vue"
 
@@ -108,7 +98,6 @@ const {
   openWorkspacePage,
   councilSeatCount,
   councilRecordCount,
-  pendingExecutionCount,
   connected,
   onlineModelCount,
   models,

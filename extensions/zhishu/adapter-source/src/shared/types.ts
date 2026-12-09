@@ -207,6 +207,7 @@ export interface ExtensionMessage {
   requestId?: string
   workflowId?: string
   payload?: unknown
+  failed?: boolean
   thinking?: string
   turnLocator?: string
   responseState?: "in_progress"

@@ -1,16 +1,12 @@
 <template>
-  <div
-    class="transcript"
-    :class="{ 'academy-transcript': mode === 'consultation' }"
-    :aria-label="mode === 'council' ? '议事记录' : '咨询记录'"
-  >
+  <div class="transcript academy-transcript" aria-label="咨询记录">
     <slot />
     <article
       v-for="(turn, index) in visibleTurns"
       :key="turn.id"
       class="question-round"
     >
-      <header v-if="mode === 'consultation'" class="academy-decree">
+      <header class="academy-decree">
         <span class="academy-seal" aria-hidden="true">问</span>
         <div class="academy-question">
           <p class="question-text">{{ turn.question }}</p>
@@ -43,46 +39,27 @@
           </button>
         </div>
       </header>
-      <p v-else class="turn-q">
-        {{
-          turn.stage
-            ? `${councilStages[turn.stage]} · ${turn.question}`
-            : turn.question
-        }}
-      </p>
       <div
         class="answers"
-        :class="
-          mode === 'council'
-            ? 'cols-1'
-            : `cols-${Math.min(answerColumns, turn.answers.length)}`
-        "
+        :class="`cols-${Math.min(answerColumns, turn.answers.length)}`"
       >
         <section
           v-for="answer in turn.answers"
           :key="answer.id"
-          class="turn-answer"
-          :class="
-            mode === 'council' ? 'feed-card' : 'workspace-panel answer-card'
-          "
-          :aria-busy="!readOnly && answer.status === 'running'"
-          :data-adopted="
-            mode === 'consultation' && answer.adopted ? '' : undefined
-          "
-          :data-collapsed="collapsedAnswers.has(answer.id) ? '' : undefined"
+          class="turn-answer workspace-panel answer-card"
+          :aria-busy="answer.status === 'running'"
+          :data-adopted="answer.adopted ? '' : undefined"
         >
           <svg
-            v-if="mode === 'consultation' && answer.status === 'running'"
+            v-if="answer.status === 'running'"
             class="answer-border-motion"
             aria-hidden="true"
             focusable="false"
           >
             <rect x="1" y="1" rx="10" pathLength="100" />
           </svg>
-          <header
-            :class="mode === 'council' ? 'feed-card-head' : 'answer-head'"
-          >
-            <div v-if="mode === 'consultation'" class="scholar-brand">
+          <header class="answer-head">
+            <div class="scholar-brand">
               <ScholarPortrait
                 class="academy-portrait card-portrait"
                 :provider="answer.provider"
@@ -92,55 +69,14 @@
                 scholarName(answer.provider)
               }}</span>
             </div>
-            <span v-else class="feed-author"
-              >{{
-                answer.role
-                  ? `${memberName(answer.role, council ? council.protocol || 1 : councilVersion)} · `
-                  : ""
-              }}{{ modelName(answer.provider) }}</span
-            >
-            <span
-              v-if="answer.status !== 'running' || mode === 'council'"
-              class="workspace-pill answer-status"
-              :class="answer.status"
-            >
-              {{
-                readOnly && answer.status === "running"
-                  ? "待完成"
-                  : answerLabel(answer.status)
-              }}
-            </span>
-            <button
-              v-if="mode === 'council'"
-              class="workspace-btn small answer-toggle"
-              type="button"
-              :aria-expanded="!collapsedAnswers.has(answer.id)"
-              @click="toggleAnswer(answer.id)"
-            >
-              {{ collapsedAnswers.has(answer.id) ? "展开" : "收起" }}
-            </button>
           </header>
           <AcademyAnswerPreview
-            v-if="mode === 'consultation' && answer.text"
+            v-if="answer.text"
             :text="answer.document || answer.text"
             @open-details="detailTurn = turn"
           />
-          <MarkdownContent
-            v-else-if="answer.text"
-            class="answer-text"
-            :class="mode === 'council' ? 'feed-card-body' : 'answer-body'"
-            :text="answer.document || answer.text"
-            disable-external-content
-          />
-          <p
-            v-else-if="!readOnly && answer.status === 'running'"
-            class="answer-wait"
-          >
-            <span
-              v-if="mode === 'consultation'"
-              class="academy-skeleton"
-              aria-hidden="true"
-            >
+          <p v-else-if="answer.status === 'running'" class="answer-wait">
+            <span class="academy-skeleton" aria-hidden="true">
               <i v-for="line in 3" :key="line" class="skeleton-line" />
             </span>
             正在等待网页回答…
@@ -153,11 +89,7 @@
             {{ answer.error.replace(/^系统调用失败[：:]\s*/, "") }}
           </p>
           <footer
-            v-if="
-              readOnly
-                ? answer.text || answer.thinking
-                : answer.text || answer.binding || answer.status === 'running'
-            "
+            v-if="answer.text || answer.binding || answer.status === 'running'"
             class="answer-foot"
           >
             <button
@@ -177,7 +109,7 @@
               复制
             </button>
             <button
-              v-if="!readOnly && answer.binding?.sessionId"
+              v-if="answer.binding?.sessionId"
               class="workspace-btn small"
               type="button"
               @click="openAnswerSession(answer)"
@@ -185,7 +117,7 @@
               打开会话
             </button>
             <button
-              v-if="answer.binding?.sessionId && mode === 'consultation'"
+              v-if="answer.binding?.sessionId"
               class="workspace-btn small"
               :aria-pressed="followup?.id === answer.id"
               type="button"
@@ -197,19 +129,15 @@
               单独追问
             </button>
             <button
-              v-if="!readOnly && answer.status === 'running'"
+              v-if="answer.status === 'running'"
               class="workspace-btn small"
               type="button"
               @click="stopAnswer(answer)"
             >
-              {{ mode === "consultation" ? "止笔" : "停止" }}
+              止笔
             </button>
             <div
-              v-if="
-                mode === 'consultation' &&
-                answer.status === 'done' &&
-                answer.text
-              "
+              v-if="answer.status === 'done' && answer.text"
               class="workspace-row academy-adoption"
             >
               <button
@@ -240,26 +168,21 @@
 </template>
 
 <script setup>
-import { reactive, toRefs } from "vue"
-import { answerLabel, modelName, scholarName } from "../models"
-import { councilStages, councilVersion, memberName } from "../council"
-import MarkdownContent from "@/components/MarkdownContent.vue"
+import { toRefs } from "vue"
+import { modelName, scholarName } from "../models"
 import ScholarPortrait from "./ScholarPortrait.vue"
 import AcademyAnswerPreview from "./AcademyAnswerPreview.vue"
 
 const props = defineProps({
-  workspace: { type: Object, required: true },
-  readOnly: Boolean
+  workspace: { type: Object, required: true }
 })
 const {
-  mode,
   visibleTurns,
   copyAnswer,
   working,
   draftQuestion,
   comparisonId,
   answerColumns,
-  council,
   detailTurn,
   openAnswerSession,
   followup,
@@ -270,29 +193,12 @@ const {
   toggleCarry,
   toggleAdoption
 } = toRefs(props.workspace)
-
-// 每条回答独立保留展开状态，筛选官员时也按回答 ID 恢复。
-const collapsedAnswers = reactive(new Set())
-
-function toggleAnswer(id) {
-  if (!collapsedAnswers.delete(id)) collapsedAnswers.add(id)
-}
 </script>
 
 <style scoped lang="less">
 .transcript {
   .question-round {
     min-width: 0;
-    .turn-q {
-      color: var(--text);
-      font-size: 15px;
-      border-radius: 0 6px 6px 0;
-      padding: 5px 9px;
-      border-left: 2.5px solid var(--blue);
-      background: var(--surface-2);
-      margin: 0 0 7px;
-      overflow-wrap: anywhere;
-    }
     .answers {
       display: grid;
       gap: 12px;
@@ -300,10 +206,6 @@ function toggleAnswer(id) {
       align-content: start;
       .turn-answer {
         min-width: 0;
-        &.feed-card[aria-busy="true"] {
-          outline: 1px solid var(--blue);
-          outline-offset: -1px;
-        }
         .answer-status {
           background: var(--blue-soft);
           color: var(--blue);
@@ -334,58 +236,6 @@ function toggleAnswer(id) {
           color: var(--text-2);
           &.failed {
             color: var(--red);
-          }
-        }
-        &.feed-card {
-          background: var(--surface);
-          border: 1px solid var(--line);
-          border-radius: 9px;
-          overflow: hidden;
-          box-shadow: var(--shadow-sm);
-          flex-shrink: 0;
-          &[data-collapsed] {
-            .feed-card-head {
-              border-bottom: 0;
-            }
-            > :not(.feed-card-head) {
-              display: none;
-            }
-          }
-          .feed-card-head {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 6px;
-            padding: 7px 10px;
-            border-bottom: 1px solid var(--line);
-            background: var(--surface);
-
-            .feed-author {
-              min-width: 0;
-              overflow-wrap: anywhere;
-            }
-            .answer-status {
-              margin-inline-start: auto;
-            }
-            .answer-toggle {
-              flex: none;
-            }
-          }
-          .feed-card-body {
-            padding: 8px 10px;
-            font-size: 15px;
-            color: var(--text-2);
-            line-height: 1.55;
-            :deep(thead) {
-              background: var(--surface-3);
-            }
-            :deep(tbody tr:nth-child(even)) {
-              background: var(--color-panel-soft);
-            }
-            :deep(pre code) {
-              font-family: Consolas, "Cascadia Code", monospace;
-              line-height: 1.55;
-            }
           }
         }
         &.answer-card {

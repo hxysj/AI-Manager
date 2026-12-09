@@ -306,6 +306,7 @@ impl BrowserGuide {
                 }
             }
         });
+        let mut web_parts = HashMap::<String, String>::new();
         loop {
             let message = match select(Box::pin(closed.cancelled()), Box::pin(read_frame(&mut input))).await {
                 Either::Right((Ok(value), _)) => value,
@@ -314,8 +315,31 @@ impl BrowserGuide {
             let Some(id) = message["id"].as_str().filter(|id| Uuid::parse_str(id).is_ok()) else {
                 continue;
             };
+            if self.target == Target::Zhishu && message["type"] == "web-result-part" {
+                let mut pending = connection.pending.lock().await;
+                web_parts.retain(|key, _| pending.contains_key(key));
+                if !pending.contains_key(id) { continue; }
+                let Some(text) = message["text"].as_str() else { continue; };
+                let buffer = web_parts.entry(id.to_owned()).or_default();
+                // 长回答由扩展分片，只有当前请求收到完整结果才交给桌面端。
+                let response = if buffer.len() + text.len() > 8 * 1024 * 1024 {
+                    json!({"error":"回答超过原生通信容量"})
+                } else {
+                    buffer.push_str(text);
+                    if message["last"] != true { continue; }
+                    serde_json::from_str::<Value>(buffer).ok()
+                        .filter(|value| value["type"] == "web-result" && value["id"] == id)
+                        .unwrap_or_else(|| json!({"error":"网页回答分片无效"}))
+                };
+                web_parts.remove(id);
+                if let Some(reply) = pending.remove(id) {
+                    let _ = reply.send(response);
+                }
+                continue;
+            }
             if (self.target == Target::Simo && message["type"] == "tool-result")
                 || (self.target == Target::Zhishu && message["type"] == "web-result") {
+                web_parts.remove(id);
                 if let Some(reply) = connection.pending.lock().await.remove(id) {
                     let _ = reply.send(message);
                 }

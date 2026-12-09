@@ -69,6 +69,8 @@ try {
           const accepted = (id) => events.some((event) => event.action === "PROVIDER_REQUEST_STATE" &&
             event.requestId === id && event.payload.state === "submission_accepted")
           const done = (id) => events.find((event) => event.action === "RESPONSE_DONE" && event.requestId === id)
+          const chunk = (id, text) => events.find((event) => event.action === "RESPONSE_CHUNK" &&
+            event.requestId === id && event.workflowId === id && event.payload.includes(text))
           const prompt = '中文回读\\n\\n  "引号"与 **Markdown**'
           const list = $(".chat-content-list")
           const editor = $(".chat-input-editor")
@@ -143,10 +145,18 @@ try {
                 error: done("first")?.payload, posted, current: editor.innerText, html: editor.innerHTML
               }))
             expect(!accepted("first"), "首发仅切路由不能确认提交")
-            const first = appendTurn()
+            appendTurn()
+            list.lastElementChild.querySelector(".toolcall-rollup__tail-in .markdown p").textContent = ""
             await delay(200)
             expect(accepted("first"), "新气泡应在获得 ID 前就能确认提交")
-            first.dataset.conversationTurnId = "first"
+            // 首发先出现临时路径，随后以正式 ID 重挂载用户行和助手行。
+            history.replaceState({}, "", "/chat/official")
+            list.innerHTML = list.innerHTML
+            list.firstElementChild.dataset.conversationTurnId = "first"
+            list.lastElementChild.querySelector(".toolcall-rollup__tail-in .markdown p").textContent = "正式路径正文"
+            await delay(600)
+            expect(chunk("first", "正式路径正文")?.pageUrl.endsWith("/chat/official"),
+              "首发应从正式路径发出当前请求的正文")
             await delay(4200)
             expect(!done("first"), "复制可用而停止态仍在时应等待")
             const firstAnswer = list.lastElementChild
@@ -155,9 +165,11 @@ try {
             await delay(3950)
             expect(!done("first"), "恢复空闲后应等待满四秒")
             await delay(100)
-            expect(done("first")?.payload === "本轮说明" &&
-              done("first")?.thinking === "本轮公开思考", "思考和正文应分别传回")
-            history.pushState({}, "", "/chat/fixture?chat_enter_method=history")
+            expect(done("first")?.payload === "正式路径正文" &&
+              done("first")?.workflowId === "first" &&
+              done("first")?.pageUrl.endsWith("/chat/official") &&
+              done("first")?.thinking === "本轮公开思考", "同一首发请求应从正式路径传回正文和思考")
+            history.pushState({}, "", "/chat/official?chat_enter_method=history")
             expect(status() === true, "返回已挂载消息的历史会话后应恢复就绪")
 
             await send("second", prompt)
@@ -166,8 +178,16 @@ try {
             await delay(100)
             expect(!accepted("second"), "同文旧气泡重挂载不能确认提交")
             const second = appendTurn()
-            second.dataset.archerId = "second-message"
-            second.dataset.conversationTurnId = "second"
+            second.dataset.archerId = "second-optimistic"
+            await delay(200)
+            expect(accepted("second"), "同文续发应先绑定临时用户行")
+            const formal = second.cloneNode(true)
+            formal.dataset.archerId = "second-message"
+            formal.dataset.conversationTurnId = "second"
+            const duplicate = formal.cloneNode(true)
+            duplicate.dataset.archerId = "duplicate-message"
+            duplicate.dataset.conversationTurnId = "duplicate"
+            second.replaceWith(formal, duplicate)
             const secondAnswer = list.lastElementChild
             secondAnswer.insertAdjacentHTML("afterbegin",
               '<div class="toolcall-title-container default is-running">联网搜索</div>' +
@@ -175,11 +195,21 @@ try {
             secondAnswer.querySelector(".markdown").innerHTML =
               '<p class="last-node">联网过程 Markdown</p>'
             const finalMarkdown = secondAnswer.querySelector(".toolcall-rollup__tail-in .markdown")
+            const longText = "续发正文。".repeat(300)
             finalMarkdown.innerHTML =
-              '<p>第二轮说明</p><div><span>JavaScript</span><pre><code class="language-javascript">console.log("weather");</code></pre></div>'
+              '<p>第二轮说明 <code>value</code></p><p>' + longText + '</p>' +
+              '<ul><li>甲</li><li>乙</li></ul>' +
+              '<table><thead><tr><th>项目</th><th>值</th></tr></thead>' +
+              '<tbody><tr><td>甲</td><td>1</td></tr><tr><td>乙</td><td>2</td></tr></tbody></table>' +
+              '<div><span>JavaScript</span><pre><code class="language-javascript">console.log("weather");\\nconsole.log("done");</code></pre></div>'
+            await delay(550)
+            expect(!chunk("second", "第二轮说明"), "新增同文用户行不唯一时不能接管")
+            duplicate.remove()
             await delay(200)
-            expect(accepted("second"), "同文续发应绑定新增用户轮次")
-            second.replaceWith(second.cloneNode(true))
+            const resumed = chunk("second", "第二轮说明")
+            expect(resumed && new URL(resumed.pageUrl).pathname === "/chat/official",
+              "正式用户行唯一后应从同一路径恢复读取")
+            formal.replaceWith(formal.cloneNode(true))
             secondAnswer.querySelector(".is-thinking-title").classList.remove("is-running")
             setAction("disabled")
             await delay(4100)
@@ -203,10 +233,31 @@ try {
             await delay(150)
             expect(!done("second"), "出现新正文根后应重新计时")
             await delay(4000)
-            expect(done("second")?.payload ===
-              '第二轮说明\\n\\n\`\`\`javascript\\nconsole.log("weather");\\n\`\`\`\\n\\nKIMI-END',
-              "应只返回新轮次的完整正文 " + JSON.stringify(done("second")?.payload))
-            expect(clicks === 2, "每轮应只点击一次")
+            const finalText = done("second")?.payload
+            expect(finalText?.startsWith('第二轮说明 \`value\`\\n\\n' + longText) &&
+              finalText.includes('- 甲\\n- 乙') &&
+              finalText.includes('| 甲 | 1 |\\n| 乙 | 2 |') &&
+              finalText.endsWith('\`\`\`javascript\\nconsole.log("weather");\\nconsole.log("done");\\n\`\`\`\\n\\nKIMI-END'),
+              "应完整保留新轮次的长正文和 Markdown 结构")
+
+            // 已知历史路径即使挂载了同文首行，也不能作为此次首发的正式路径。
+            list.replaceChildren()
+            history.pushState({}, "", "/")
+            $("aside").insertAdjacentHTML("beforeend", '<a href="/chat/known">历史对话</a>')
+            await send("known-path", prompt)
+            await delay(200)
+            appendTurn()
+            list.lastElementChild.querySelector(".toolcall-rollup__tail-in .markdown p").textContent = ""
+            await delay(200)
+            expect(accepted("known-path"), "首发应先绑定临时路径的用户行")
+            history.replaceState({}, "", "/chat/known")
+            list.innerHTML = list.innerHTML
+            list.firstElementChild.dataset.conversationTurnId = "known"
+            list.lastElementChild.querySelector(".toolcall-rollup__tail-in .markdown p").textContent = "历史会话正文"
+            setAction("disabled")
+            await delay(600)
+            expect(!chunk("known-path", "历史会话正文") && !done("known-path"), "侧栏基线里的路径不能接管")
+            expect(clicks === 3, "每轮应只点击一次")
             $("#result").textContent = "通过"
           })().catch((error) => { $("#result").textContent = error.message })
         </script>`)

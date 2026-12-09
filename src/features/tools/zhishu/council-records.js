@@ -3,7 +3,7 @@ let opening
 function openCouncilRecords() {
   if (!opening) {
     opening = new Promise((resolve, reject) => {
-      const request = indexedDB.open("zhishu-council", 1)
+      const request = indexedDB.open("zhishu-deliberations", 1)
       request.onupgradeneeded = () =>
         request.result.createObjectStore("records", { keyPath: "id" })
       request.onsuccess = () => resolve(request.result)
@@ -16,7 +16,7 @@ function openCouncilRecords() {
   return opening
 }
 
-// 按议题分别保存，组合换版和多轮发言可以归档到同一条完整记录。
+// 按议题分别保存完整的会商消息。
 export async function saveCouncilRecord(record, previousVersion) {
   const database = await openCouncilRecords()
   return new Promise((resolve, reject) => {

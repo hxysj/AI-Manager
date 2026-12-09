@@ -71,27 +71,16 @@
             :hide-after="0"
           >
             <span class="roster-role" tabindex="0">{{
-              memberName(member.role)
+              roles[member.role].name
             }}</span>
             <template #content>
-              <div class="roster-duties">
-                <span
-                  v-for="duty in draftDuties.filter(
-                    (item) => item.owner === member.role
-                  )"
-                  :key="duty.id"
-                  :class="{ primary: duty.id === member.role }"
-                >
-                  {{ duty.id === member.role ? "本职" : "兼任" }} ·
-                  {{ duty.name }}
-                </span>
-              </div>
+              <div>{{ roles[member.role].detail }}</div>
             </template>
           </ElTooltip>
           <ElSelect
             v-model="member.provider"
             class="roster-model"
-            :aria-label="`${memberName(member.role)}的模型`"
+            :aria-label="`${roles[member.role].name}的模型`"
             placeholder="选择就绪模型"
             popper-class="zhishu-roster-select-popper"
             fit-input-width
@@ -111,7 +100,7 @@
           </ElSelect>
           <button
             type="button"
-            :aria-label="`移除 ${memberName(member.role)}`"
+            :aria-label="`移除 ${roles[member.role].name}`"
             :disabled="
               draft.members.length <= 3 ||
               councilRoles.some(
@@ -131,7 +120,6 @@
     </form>
     <template v-if="draft" #footer>
       <div class="preset-footer">
-        <div class="preset-foot-note">缺席的六部职能由三省兼任</div>
         <div class="preset-foot-actions">
           <button
             v-if="draft.id"
@@ -178,8 +166,7 @@ import { ElDialog, ElOption, ElSelect, ElTooltip } from "element-plus"
 import "element-plus/es/components/dialog/style/css"
 import "element-plus/es/components/select/style/css"
 import "element-plus/es/components/tooltip/style/css"
-import { computed } from "vue"
-import { assignDuties, councilRoles, memberName } from "../council"
+import { councilRoles } from "../council"
 import { modelName } from "../models"
 import CouncilCostume from "./CouncilCostume.vue"
 
@@ -192,7 +179,7 @@ const props = defineProps({
 })
 defineEmits(["save", "delete"])
 
-const draftDuties = computed(() => assignDuties(draft.value?.members || []))
+const roles = Object.fromEntries(councilRoles.map((role) => [role.id, role]))
 
 function isModelReady(id) {
   return props.readyModels.some((model) => model.id === id)

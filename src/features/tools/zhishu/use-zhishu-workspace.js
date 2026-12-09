@@ -5,43 +5,17 @@ import {
   onMounted,
   reactive,
   ref,
-  toRefs,
   watch
 } from "vue"
 import { invoke } from "@tauri-apps/api/core"
 import { subscribeReady } from "@/api/request"
-import {
-  advanceCouncil,
-  assignDuties,
-  councilArtifactText,
-  councilMessages,
-  councilRoles,
-  councilSteps,
-  councilVersion,
-  memberName,
-  readCouncilArtifact,
-  restoreCouncilFraming,
-  validCouncilRoster
-} from "./council"
+import { councilRoles, runDeliberation, validCouncilRoster } from "./council"
 import {
   deleteCouncilRecord,
   loadCouncilRecords,
   saveCouncilRecord
 } from "./council-records"
-import { modelName, models, statusLabel } from "./models"
-
-const councilActivityLabels = {
-  framing: "讲解中",
-  memorial: "奏议中",
-  conference: "讨论中",
-  factcheck: "核查中",
-  deliberation: "汇总中",
-  review: "审核中",
-  planning: "拟策中",
-  decision: "成文中",
-  execution: "执行中",
-  archive: "复核中"
-}
+import { modelName, models } from "./models"
 
 function createWorkState(mode, presetId) {
   // 两个工作模式分别保留草稿、历史记录和当前议题。
@@ -51,86 +25,15 @@ function createWorkState(mode, presetId) {
     activeId: crypto.randomUUID(),
     selected: null,
     comparisonId: "",
-    transcriptFilter: "all",
-    transcriptStage: "current",
-    selectedOfficerId: "",
     council: null,
     draftCouncilModels: {},
     consultationReferences: "",
     decisionNote: "",
-    executionNotes: {},
     turns: [],
     question: "",
     followup: null,
     notice: ""
   })
-}
-
-function createCouncilView(work, { members, duties, memberStatus, isRunning }) {
-  // 圆桌和奏议筛选共用数据结构，只有实时议事使用连接和发言状态。
-  const officerSeats = computed(() => {
-    const { council, turns } = work.value
-    const round = isRunning?.() ? turns.at(-1) : undefined
-    const speaking = new Set(
-      round?.answers
-        .filter((answer) => answer.status === "running")
-        .map((answer) => answer.role)
-    )
-    const activity = councilActivityLabels[round?.stage] || "处理中"
-    return members.value.map((member) => {
-      const isSpeaking = speaking.has(member.role)
-      return {
-        ...member,
-        name: memberName(
-          member.role,
-          council ? council.protocol || 1 : councilVersion
-        ),
-        model: modelName(member.provider),
-        status: memberStatus ? statusLabel(memberStatus(member)) : "历史记录",
-        speaking: isSpeaking,
-        activity: isSpeaking ? activity : "空闲中",
-        duties: duties.value.filter((duty) => duty.owner === member.role)
-      }
-    })
-  })
-  const currentOfficer = computed(
-    () =>
-      officerSeats.value.find(
-        (seat) => seat.id === work.value.selectedOfficerId
-      ) || officerSeats.value[0]
-  )
-  const currentCouncilStage = computed(() => {
-    const session = work.value.council
-    if (session?.stage === "archived")
-      return session.ruling?.verdict === "rejected" ? "approval" : "archive"
-    return session?.stage || "decree"
-  })
-  const viewedCouncilStage = computed(() =>
-    work.value.transcriptStage === "current"
-      ? currentCouncilStage.value
-      : work.value.transcriptStage
-  )
-  const visibleTurns = computed(() => {
-    const { mode, turns, transcriptFilter } = work.value
-    if (mode !== "council") return turns
-    const stageTurns = turns.filter(
-      (turn) => turn.stage === viewedCouncilStage.value
-    )
-    if (transcriptFilter === "all") return stageTurns
-    return stageTurns.flatMap((turn) => {
-      const answers = turn.answers.filter(
-        (answer) => answer.role === currentOfficer.value?.role
-      )
-      return answers.length ? [{ ...turn, answers }] : []
-    })
-  })
-  return {
-    officerSeats,
-    currentOfficer,
-    currentCouncilStage,
-    viewedCouncilStage,
-    visibleTurns
-  }
 }
 
 export function useZhishuWorkspace() {
@@ -155,17 +58,12 @@ export function useZhishuWorkspace() {
     {
       id: "archive",
       label: "史馆",
-      group: "档案与执行",
+      group: "档案",
       icon: "▣"
-    },
-    {
-      id: "execution",
-      label: "尚书执行台",
-      icon: "☷"
     }
   ]
   const historyKey = "zhishu:web-consultations"
-  const presetsKey = "zhishu:web-presets"
+  const presetsKey = "zhishu:council-presets"
   const consultationSelectionKey = "zhishu:last-consultation-providers"
   const defaultPresetId = "__default__"
   const extensionUpdateNotice =
@@ -175,6 +73,7 @@ export function useZhishuWorkspace() {
   const profile = ref("")
   const states = ref({})
   const modelStates = ref({})
+  const deliberationAvailable = ref(false)
   const readyModels = computed(() =>
     models.filter((model) => isModelReady(model.id))
   )
@@ -224,9 +123,6 @@ export function useZhishuWorkspace() {
   const comparisonId = workField("comparisonId")
   const detailTurn = ref(null)
   const archiveFilter = ref("council")
-  const transcriptFilter = workField("transcriptFilter")
-  const transcriptStage = workField("transcriptStage")
-  const selectedOfficerId = workField("selectedOfficerId")
   const records = ref([])
   const deletingCouncilId = ref("")
   const presets = ref([])
@@ -238,7 +134,6 @@ export function useZhishuWorkspace() {
   const draftCouncilModels = workField("draftCouncilModels")
   const consultationReferences = workField("consultationReferences")
   const decisionNote = workField("decisionNote")
-  const executionNotes = workField("executionNotes")
   const turns = workField("turns")
   const question = workField("question")
   const followup = workField("followup")
@@ -248,6 +143,7 @@ export function useZhishuWorkspace() {
   const linking = ref(false)
   const workingMode = ref("")
   const working = computed(() => Boolean(workingMode.value))
+  const councilWorking = computed(() => workingMode.value === "council")
   const opening = ref(false)
   const activeRequests = new Map()
   const responseSaveTimers = new Map()
@@ -270,24 +166,9 @@ export function useZhishuWorkspace() {
     ["consultation", "council"].includes(page.value)
   )
   const archiveRecords = computed(() =>
-    records.value.filter(
-      (item) =>
-        (item.mode || (item.council ? "council" : "consultation")) ===
-        archiveFilter.value
-    )
+    records.value.filter((item) => item.council)
   )
-  const executionRecords = computed(() =>
-    records.value.filter((item) => item.council?.ruling?.verdict === "approved")
-  )
-  const pendingExecutionCount = computed(
-    () =>
-      executionRecords.value.filter(
-        (item) => item.council.stage === "execution"
-      ).length
-  )
-  const currentPresets = computed(() =>
-    presets.value.filter((item) => item.mode === "council")
-  )
+  const currentPresets = presets
   const usingDefaultPreset = computed(() => presetId.value === defaultPresetId)
   const activePreset = computed(() => {
     if (!usingDefaultPreset.value)
@@ -301,7 +182,7 @@ export function useZhishuWorkspace() {
             provider: providers[index % providers.length]
           }))
       : []
-    return { id: defaultPresetId, version: 0, members }
+    return { id: defaultPresetId, members }
   })
   const scopeMembers = computed(() => {
     if (mode.value === "council") {
@@ -324,26 +205,9 @@ export function useZhishuWorkspace() {
     mode.value === "council" ? scopeMembers.value.length : 0
   )
   const councilRecordCount = computed(
-    () =>
-      records.value.filter((item) => item.council?.stage === "archived").length
+    () => records.value.filter((item) => item.council?.ruling).length
   )
-  const rosterDuties = computed(() =>
-    council.value
-      ? council.value.duties || []
-      : assignDuties(scopeMembers.value)
-  )
-  const {
-    officerSeats,
-    currentOfficer,
-    currentCouncilStage,
-    viewedCouncilStage,
-    visibleTurns
-  } = createCouncilView(currentWork, {
-    members: scopeMembers,
-    duties: rosterDuties,
-    memberStatus,
-    isRunning: () => workingMode.value === "council"
-  })
+  const visibleTurns = turns
   const consultationRecords = computed(() =>
     records.value.filter((item) => !item.council)
   )
@@ -358,40 +222,19 @@ export function useZhishuWorkspace() {
   const composingProviders = computed(() =>
     followup.value ? [followup.value.provider] : selected.value
   )
-  const councilReview = computed(() => council.value?.artifacts?.review?.critic)
-  const activeStep = computed(() =>
-    council.value?.stage === "archived"
-      ? councilSteps.length
-      : councilSteps.findIndex(([id]) => id === council.value?.stage)
+  const awaitingDecision = computed(
+    () =>
+      council.value?.messages.at(-1)?.action === "finish_deliberation" &&
+      !council.value.ruling
   )
-  const pendingRoster = computed(() => {
-    const session = council.value
-    if (!session?.paused) return null
-    const preset = currentPresets.value.find(
-      (item) => item.id === (session.pendingPresetId || session.presetId)
-    )
-    return preset &&
-      (preset.id !== session.presetId ||
-        preset.version > session.presetVersion) &&
-      validCouncilRoster(preset.members)
-      ? preset
-      : null
-  })
-  const executionComplete = computed(() => {
-    const session = workByMode.council.council
-    return session?.ruling?.tasks.every((task) =>
-      session.execution.results.some((result) => result.id === task.id)
-    )
-  })
   const canSwitchCouncilModel = computed(
     () =>
       connected.value &&
       !working.value &&
       !opening.value &&
       !linking.value &&
-      (!council.value ||
-        (council.value.protocol === councilVersion &&
-          council.value.stage !== "archived"))
+      !awaitingDecision.value &&
+      !council.value?.ruling
   )
   const canSend = computed(
     () =>
@@ -400,7 +243,8 @@ export function useZhishuWorkspace() {
       !opening.value &&
       Boolean(question.value.trim()) &&
       (mode.value === "council"
-        ? validCouncilRoster(scopeMembers.value) &&
+        ? !council.value &&
+          validCouncilRoster(scopeMembers.value) &&
           scopeMembers.value.every((member) => isModelReady(member.provider))
         : followup.value
           ? followup.value.binding.profile === profile.value
@@ -436,10 +280,9 @@ export function useZhishuWorkspace() {
     )
     if (!member || member.provider === provider) return
 
-    // 模型变更后，下一轮发送需要按新模型重新绑定该席位的网页。
+    // 模型变更后，下次发送按新模型建立该官员的网页会话。
     openedTabs.delete(role)
     delete states.value[role]
-    selectedOfficerId.value = role
     if (session) {
       member.provider = provider
       member.binding = null
@@ -480,6 +323,10 @@ export function useZhishuWorkspace() {
     ) {
       throw new Error(extensionUpdateNotice)
     }
+    if (profileId === profile.value)
+      deliberationAvailable.value = result.every(
+        (item) => item.deliberationProtocol === 3
+      )
     return Object.fromEntries(
       result.map((item) => [item.provider, item.status])
     )
@@ -495,7 +342,7 @@ export function useZhishuWorkspace() {
   }
 
   function canOpenWorkRecord(item) {
-    const recordMode = item.mode || (item.council ? "council" : "consultation")
+    const recordMode = item.council ? "council" : "consultation"
     return (
       item.id !== deletingCouncilId.value &&
       !opening.value &&
@@ -507,46 +354,9 @@ export function useZhishuWorkspace() {
 
   function openWorkRecord(item) {
     if (!canOpenWorkRecord(item)) return
-    openWorkspacePage(item.mode || (item.council ? "council" : "consultation"))
+    openWorkspacePage(item.council ? "council" : "consultation")
     // 打开正在运行的记录时回到实时页面，避免用旧快照覆盖任务。
     if (workingMode.value !== mode.value) selectSession(item)
-  }
-
-  function createCouncilRecordView(record) {
-    // 弹框只持有查看状态，议题本身直接读取史馆快照。
-    const work = ref({
-      mode: "council",
-      council: computed(() => record.value?.council || null),
-      turns: computed(() => record.value?.turns || []),
-      question: computed(() => record.value?.title || ""),
-      transcriptStage: "current",
-      transcriptFilter: "all",
-      selectedOfficerId: ""
-    })
-    const view = createCouncilView(work, {
-      members: computed(() =>
-        (work.value.council?.members || []).map((member) => ({
-          ...member,
-          id: member.role
-        }))
-      ),
-      duties: computed(() => work.value.council?.duties || [])
-    })
-    watch(
-      () => record.value?.id,
-      () => {
-        work.value.transcriptStage = "current"
-        work.value.transcriptFilter = "all"
-        work.value.selectedOfficerId = ""
-      }
-    )
-    return reactive({
-      ...toRefs(work.value),
-      ...view,
-      readyModels: [],
-      copyAnswer,
-      detailTurn
-    })
   }
 
   function openConsultation(item) {
@@ -592,14 +402,6 @@ export function useZhishuWorkspace() {
     question.value = issue.slice(0, 6000)
     // 转呈时把已采纳的回答节选一并交给政事堂。
     consultationReferences.value = references.slice(0, 1200)
-  }
-
-  function executionTaskStatus(item, task) {
-    const result = item.council.execution.results.find(
-      (record) => record.id === task.id
-    )
-    if (!result) return "待执行"
-    return result.status === "skipped" ? "已跳过" : "已登记"
   }
 
   function openConnectionPages(providers) {
@@ -756,9 +558,7 @@ export function useZhishuWorkspace() {
     // 史馆可重置当前议题，保留另一工作模式的会话。
     if (
       work.council &&
-      !presets.value.some(
-        (item) => item.mode === work.mode && item.id === work.presetId
-      )
+      !presets.value.some((item) => item.id === work.presetId)
     ) {
       work.presetId = defaultPresetId
     }
@@ -772,52 +572,64 @@ export function useZhishuWorkspace() {
 
   function selectSession(item) {
     activeId.value = item.id
-    turns.value = JSON.parse(JSON.stringify(item.turns))
+    turns.value = item.council ? [] : JSON.parse(JSON.stringify(item.turns))
     council.value = item.council
       ? JSON.parse(JSON.stringify(item.council))
       : null
     consultationReferences.value = ""
     decisionNote.value = ""
-    executionNotes.value = {}
-    selectedOfficerId.value = ""
-    transcriptFilter.value = "all"
-    transcriptStage.value = "current"
     comparisonId.value = ""
-    if (council.value) {
-      presetId.value = council.value.presetId
-      choosePreset()
-    } else {
-      workByMode.consultation.selected = null
-    }
     question.value = ""
     followup.value = null
     notice.value = ""
-    if (council.value?.protocol === councilVersion)
-      restoreCouncilFraming(council.value, turns.value)
+    if (council.value) {
+      presetId.value = council.value.presetId
+      choosePreset()
+      // 恢复档案时在原浏览器配置下重新建立网页会话。
+      for (const member of council.value.members) member.binding = null
+      for (const message of council.value.messages) {
+        if (message.status !== "running") continue
+        message.status = "interrupted"
+        message.error = "上次网页请求已中断。"
+      }
+    } else {
+      workByMode.consultation.selected = null
+    }
   }
 
   function saveHistory(work = currentWork.value) {
-    const { activeId: id, turns, council, mode, presetId } = work
+    const { activeId: id, turns, council, mode } = work
     if (id === deletingCouncilId.value || (!turns.length && !council)) return
-    const title = (council?.issue || turns[0].question).slice(0, 48)
     const previous = records.value.find((item) => item.id === id)
     const previousVersion = previous?.storageVersion || 0
+    const updatedAt = Date.now()
     const current = JSON.parse(
-      JSON.stringify({
-        id,
-        title,
-        mode,
-        presetId: council ? presetId : undefined,
-        turns: council ? turns : turns.slice(-20),
-        council,
-        lastMessageAt: council
-          ? undefined
-          : (turns.at(-1)?.lastMessageAt ??
-            previous?.lastMessageAt ??
-            previous?.updatedAt),
-        updatedAt: Date.now(),
-        storageVersion: previousVersion + 1
-      })
+      JSON.stringify(
+        council
+          ? {
+              id,
+              council: {
+                profile: council.profile,
+                presetId: council.presetId,
+                members: council.members.map(({ role, provider }) => ({
+                  role,
+                  provider
+                })),
+                messages: council.messages,
+                ruling: council.ruling
+              },
+              updatedAt,
+              storageVersion: previousVersion + 1
+            }
+          : {
+              id,
+              title: turns[0].question.slice(0, 48),
+              mode,
+              turns: turns.slice(-20),
+              lastMessageAt: turns.at(-1).lastMessageAt,
+              updatedAt
+            }
+      )
     )
     let consultationCount = 0
     const retained = [
@@ -825,27 +637,23 @@ export function useZhishuWorkspace() {
       ...records.value.filter((item) => item.id !== id)
     ].filter((item) => item.council || ++consultationCount <= 20)
     records.value = retained
-    if (current.council?.protocol === councilVersion) {
+    if (council) {
       void saveCouncilRecord(current, previousVersion).catch((error) => {
-        if (!disposed && work.activeId === id)
-          work.notice =
-            error?.message || "史馆保存失败，本次议事仍可在页面查看。"
+        if (!disposed && work.activeId === id) work.notice = error.message
       })
-      return
-    }
-    try {
-      persistConsultationHistory(retained)
-    } catch {
-      work.notice = "本地记录保存失败，本次议事仍可在页面查看。"
+    } else {
+      try {
+        persistConsultationHistory(retained)
+      } catch {
+        work.notice = "本地记录保存失败，本次议事仍可在页面查看。"
+      }
     }
   }
 
   function persistConsultationHistory(items) {
     localStorage.setItem(
       historyKey,
-      JSON.stringify(
-        items.filter((item) => item.council?.protocol !== councilVersion)
-      )
+      JSON.stringify(items.filter((item) => !item.council))
     )
   }
 
@@ -863,14 +671,7 @@ export function useZhishuWorkspace() {
     if (!item || !canDeleteCouncilHistory(item)) return
     deletingCouncilId.value = id
     try {
-      const storedInDatabase = item.council.protocol === councilVersion
-      if (storedInDatabase) {
-        await deleteCouncilRecord(id, item.storageVersion || 0)
-      } else {
-        // 旧版记录与咨询共用存储，只从最新保存的列表移除目标。
-        const saved = JSON.parse(localStorage.getItem(historyKey) || "[]")
-        persistConsultationHistory(saved.filter((record) => record.id !== id))
-      }
+      await deleteCouncilRecord(id, item.storageVersion)
       records.value = records.value.filter((record) => record.id !== id)
       const work = workByMode.council
       if (work.activeId === id) resetWork(work)
@@ -998,8 +799,6 @@ export function useZhishuWorkspace() {
     const item = {
       id: draft.id || crypto.randomUUID(),
       name: draft.name,
-      version: (previous?.version || 0) + 1,
-      mode: "council",
       members
     }
     if (
@@ -1008,13 +807,7 @@ export function useZhishuWorkspace() {
         ...presets.value.filter((existing) => existing.id !== item.id)
       ])
     ) {
-      if (council.value?.paused) {
-        if (council.value.presetId !== item.id) {
-          council.value.pendingPresetId = item.id
-          saveHistory()
-        }
-        notice.value = `组合第 ${item.version} 版已保存，确认应用后将重新立题。`
-      } else {
+      if (!council.value) {
         presetId.value = item.id
         choosePreset()
       }
@@ -1026,10 +819,6 @@ export function useZhishuWorkspace() {
     if (!id || !persistPresets(presets.value.filter((item) => item.id !== id)))
       return
     if (connectionPresetId.value === id) connectionPresetId.value = ""
-    if (council.value?.pendingPresetId === id) {
-      delete council.value.pendingPresetId
-      saveHistory()
-    }
     if (presetId.value === id && !council.value) {
       presetId.value = defaultPresetId
       choosePreset()
@@ -1078,29 +867,32 @@ export function useZhishuWorkspace() {
     if (mode.value === "council") {
       const preset = activePreset.value
       if (!preset) return
-      // 立题时保存圆桌上实际显示的官员与模型。
+      if (!deliberationAvailable.value) {
+        notice.value = "请在 Chrome 中重新加载智枢扩展，再开始 V3 议事。"
+        return
+      }
+      // 新议题使用当前圆桌名册，后续所有动作由中书令决定。
       const members = scopeMembers.value.map(({ role, provider }) => ({
         role,
         provider,
         binding: null
       }))
-      const decree = { issue: text.trim() }
-      if (consultationReferences.value)
-        decree.references = consultationReferences.value
       council.value = {
-        protocol: councilVersion,
-        issue: text,
-        decree,
-        taskId: crypto.randomUUID(),
+        profile: profile.value,
         presetId: preset.id,
-        presetVersion: preset.version,
         members,
-        duties: assignDuties(members),
-        stage: "framing",
-        stageOutputs: {},
-        artifacts: { decree },
-        revisions: [],
-        execution: { results: [] }
+        messages: [
+          {
+            id: "1",
+            senderId: "user",
+            text,
+            createdAt: Date.now(),
+            status: "done",
+            ...(consultationReferences.value
+              ? { references: consultationReferences.value }
+              : {})
+          }
+        ]
       }
       question.value = ""
       saveHistory()
@@ -1158,57 +950,62 @@ export function useZhishuWorkspace() {
     }
   }
 
-  async function runRound(
-    work,
-    title,
-    messages,
-    stage,
-    taskId = messages[0]?.binding?.taskId || crypto.randomUUID()
-  ) {
+  async function runRound(work, title, messages, deliberationMessage) {
     const profileId = profile.value
-    const answers = messages.map(({ provider, role, binding }) => ({
-      id: crypto.randomUUID(),
-      provider,
-      role,
-      text: "",
-      error: "",
-      status: "running",
-      binding: binding ? { ...binding } : null
-    }))
-    work.turns.push({
-      id: crypto.randomUUID(),
-      question: title,
-      stage,
-      answers,
-      lastMessageAt: Date.now()
-    })
-    const turn = work.turns.at(-1)
+    const taskId = deliberationMessage
+      ? work.activeId
+      : messages[0]?.binding?.taskId || crypto.randomUUID()
+    let councilBinding
+    const answers = deliberationMessage
+      ? [deliberationMessage]
+      : messages.map(({ provider, binding }) => ({
+          id: crypto.randomUUID(),
+          provider,
+          text: "",
+          error: "",
+          status: "running",
+          binding: binding ? { ...binding } : null
+        }))
+    if (!deliberationMessage) {
+      work.turns.push({
+        id: crypto.randomUUID(),
+        question: title,
+        answers,
+        lastMessageAt: Date.now()
+      })
+    }
+    const turn = deliberationMessage ? null : work.turns.at(-1)
     await Promise.all(
-      turn.answers.map(async (answer, index) => {
-        activeRequests.set(answer.id, {
+      (turn?.answers || answers).map(async (answer, index) => {
+        const requestId = deliberationMessage ? crypto.randomUUID() : answer.id
+        activeRequests.set(requestId, {
           answer,
           profile: profileId,
           turn,
           work
         })
         try {
-          const memberId = answer.role || answer.provider
+          const { role, provider, binding } = messages[index]
+          const memberId = role || provider
           const result = await browser("web-send", {
-            ...answer.binding,
+            ...binding,
             profile: profileId,
             mode: work.mode,
-            role: answer.role,
+            role,
             taskId,
-            startNew: !answer.binding,
-            tabId: memberTab(memberId, answer.provider, answer.binding),
-            provider: answer.provider,
-            requestId: answer.id,
+            startNew: !binding,
+            tabId: memberTab(memberId, provider, binding),
+            provider,
+            requestId,
+            ...(deliberationMessage ? { councilProtocol: 3 } : {}),
             text: messages[index].text
           })
-          if (result.responseState)
+          if (!deliberationMessage && result.responseState)
             answer.completionStatus = result.responseState
-          if (result.recoveryState) answer.recoveryStatus = result.recoveryState
-          if (result.diagnostics) answer.diagnostics = result.diagnostics
+          if (!deliberationMessage && result.recoveryState)
+            answer.recoveryStatus = result.recoveryState
+          if (!deliberationMessage && result.diagnostics)
+            answer.diagnostics = result.diagnostics
           if (
             result.responseState === "turn_unconfirmed" ||
             result.responseState === "body_unavailable"
@@ -1222,11 +1019,16 @@ export function useZhishuWorkspace() {
           }
           if (!result.session?.sessionId)
             throw new Error("网页未返回任务会话，请重新加载智枢扩展")
-          answer.binding = { ...result.session, profile: profileId }
+          if (deliberationMessage) councilBinding = result.session
+          else answer.binding = { ...result.session, profile: profileId }
           answer.text = result.text
-          if (typeof result.thinking === "string" && result.thinking)
+          if (
+            !deliberationMessage &&
+            typeof result.thinking === "string" &&
+            result.thinking
+          )
             answer.thinking = result.thinking
-          if (answer.text) turn.lastMessageAt = Date.now()
+          if (turn && answer.text) turn.lastMessageAt = Date.now()
           if (result.completionUnconfirmed) {
             answer.status = "unconfirmed"
             answer.error =
@@ -1234,19 +1036,21 @@ export function useZhishuWorkspace() {
             return
           }
           answer.status = "done"
-          if (result.truncated)
+          if (result.truncated) {
             answer.error = "本地显示已截断，完整回答可在网页查看。"
+            if (deliberationMessage) answer.status = "unconfirmed"
+          }
         } catch (error) {
           answer.status = "error"
           if (answer.completionStatus === "in_progress")
             answer.completionStatus = "completion_unconfirmed"
           answer.error = String(error?.message || error)
         } finally {
-          activeRequests.delete(answer.id)
+          activeRequests.delete(requestId)
         }
       })
     )
-    return turn.answers
+    return councilBinding
   }
 
   function finishRound(work) {
@@ -1262,85 +1066,54 @@ export function useZhishuWorkspace() {
     const session = work.council
     if (
       disposed ||
-      session?.protocol !== councilVersion ||
+      !session ||
       work.activeId === deletingCouncilId.value ||
-      session.paused ||
-      working.value
+      working.value ||
+      session.ruling ||
+      session.messages.at(-1).action === "finish_deliberation"
     )
       return
-    const roundProfile = profile.value
+    if (!deliberationAvailable.value) {
+      work.notice = "请在 Chrome 中重新加载智枢扩展，再继续议事。"
+      return
+    }
+    if (!connected.value || profile.value !== session.profile) {
+      work.notice = "请连接本次议事所用的 Chrome 配置后继续。"
+      return
+    }
+    session.paused = false
     workingMode.value = work.mode
     work.notice = ""
     try {
-      // 整段议事跟随已启动的议题，切换侧栏不会改变推进的会话。
-      while (!disposed && !session.paused) {
-        if (session.stage === "execution" && executionComplete.value) {
-          session.artifacts.execution = session.execution.results.slice()
-          session.stage = "archive"
-        }
-        if (
-          session.stage === "review" &&
-          session.artifacts.review?.critic?.verdict === "revise"
-        )
-          return
-        const scheduled = councilMessages(session)
-        if (!scheduled.length) return
-
-        const messages = scheduled.filter(
-          (item) => !session.stageOutputs[item.role]
-        )
-        if (messages.length) {
-          if (
-            profile.value !== roundProfile ||
-            messages.some(
-              ({ binding }) => binding && binding.profile !== roundProfile
-            )
-          ) {
-            work.notice = "请切换到本任务使用的 Chrome 配置后继续议事。"
+      await runDeliberation(session, {
+        save: () => saveHistory(work),
+        available: () =>
+          !disposed && connected.value && profile.value === session.profile,
+        send: async (member, message, text) => {
+          if (!connected.value || profile.value !== session.profile) {
+            message.status = "error"
+            message.error = "网页 AI 连接已断开。"
             return
           }
-          if (!connected.value) {
-            work.notice = "网页 AI 连接已断开，连接后可继续议事。"
-            return
-          }
-          const answers = await runRound(
+          const binding = await runRound(
             work,
-            session.issue,
-            messages,
-            session.stage,
-            session.taskId
+            "",
+            [{ ...member, text }],
+            message
           )
-          for (const [index, answer] of answers.entries()) {
-            if (answer.status !== "done" && answer.status !== "unconfirmed")
-              continue
-            const member = session.members.find(
-              (item) => item.role === answer.role
+          if (binding) member.binding = binding
+          if (
+            /找不到本任务的网页会话|网页会话已切换|任务标签页已关闭或切换/.test(
+              message.error || ""
             )
-            member.binding = { ...answer.binding }
-            try {
-              session.stageOutputs[answer.role] = readCouncilArtifact(
-                session,
-                messages[index],
-                answer.text
-              )
-              answer.document = councilArtifactText(
-                session.stageOutputs[answer.role]
-              )
-            } catch (error) {
-              answer.status = "error"
-              answer.error = String(error?.message || error)
-            }
-          }
+          )
+            member.binding = null
+          if (session.paused && message.status !== "done")
+            message.status = "interrupted"
+          message.completedAt = Date.now()
+          saveHistory(work)
         }
-        if (disposed || session.paused) return
-        if (scheduled.some((item) => !session.stageOutputs[item.role])) {
-          work.notice = "本环节有产物待提交。继续议事时将只联系待提交的官员。"
-          return
-        }
-        advanceCouncil(session, scheduled[0].phase)
-        if (session.stage === "archived") session.archivedAt = Date.now()
-        saveHistory(work)
-      }
+      })
     } catch (error) {
       work.notice = String(error?.message || error)
     } finally {
@@ -1348,205 +1121,32 @@ export function useZhishuWorkspace() {
     }
   }
 
-  function pauseCouncil() {
+  function ruleCouncil(verdict) {
     const session = council.value
-    if (!session || working.value) return
-    session.paused = true
-    saveHistory()
-  }
-
-  function resumeCouncil(applyVersion) {
-    const session = council.value
-    if (!session?.paused || working.value) return
-    if (applyVersion) {
-      const preset = pendingRoster.value
-      if (!preset) return
-      session.revisions.push({
-        reason: "调整官员组合",
-        version: session.presetVersion,
-        stage: session.stage,
-        members: session.members,
-        duties: session.duties,
-        artifacts: session.artifacts,
-        pending: session.stageOutputs
+    if (working.value || !awaitingDecision.value) return
+    const note = decisionNote.value
+    if (verdict === "revise") {
+      session.messages.push({
+        id: String(session.messages.length + 1),
+        senderId: "user",
+        text: note || "用户退回复议，请重新审视议决。",
+        createdAt: Date.now(),
+        status: "done",
+        contextRefs: [session.messages.at(-1).id]
       })
-      session.presetVersion = preset.version
-      session.presetId = preset.id
-      presetId.value = preset.id
-      delete session.pendingPresetId
-      session.members = preset.members.map((member) => ({
-        ...member,
-        binding: null
-      }))
-      session.duties = assignDuties(session.members)
-      session.stage = "framing"
-      session.stageOutputs = {}
-      session.artifacts = { decree: session.decree }
+    } else {
+      session.ruling = { verdict, at: Date.now(), ...(note ? { note } : {}) }
     }
-    session.paused = false
-    saveHistory()
-    void continueCouncil()
-  }
-
-  function returnDecision() {
-    const session = council.value
-    if (
-      !session ||
-      working.value ||
-      !["approval", "review"].includes(session.stage)
-    )
-      return
-    const { deliberation, reviewChecks, review, planning, decision } =
-      session.artifacts
-    session.revisions.push({
-      reason: "退回修改",
-      stage: session.stage,
-      note: decisionNote.value,
-      deliberation,
-      reviewChecks,
-      review,
-      planning,
-      decision
-    })
-    session.revisionNotes = {
-      user: decisionNote.value,
-      reviewer: review?.critic?.reason
-    }
-    for (const key of [
-      "deliberation",
-      "reviewChecks",
-      "review",
-      "planning",
-      "decision"
-    ])
-      delete session.artifacts[key]
-    session.stage = "deliberation"
-    session.stageOutputs = {}
     decisionNote.value = ""
     saveHistory()
-    void continueCouncil()
+    if (verdict === "revise") void continueCouncil()
   }
 
-  function approveDecision() {
-    const session = council.value
-    if (
-      session?.stage !== "approval" ||
-      councilReview.value?.verdict !== "pass" ||
-      working.value
-    )
-      return
-    session.ruling = {
-      verdict: "approved",
-      at: Date.now(),
-      note: decisionNote.value,
-      version: session.presetVersion,
-      decision: session.artifacts.decision.chair,
-      tasks: session.artifacts.planning.planner.tasks.map((task) => ({
-        ...task
-      }))
-    }
-    session.artifacts.approval = {
-      verdict: session.ruling.verdict,
-      at: session.ruling.at,
-      note: session.ruling.note
-    }
-    session.stage = "execution"
-    decisionNote.value = ""
-    saveHistory()
-    if (executionComplete.value) void continueCouncil()
-  }
-
-  function rejectDecision() {
-    const session = council.value
-    if (session?.stage !== "approval" || working.value) return
-    session.ruling = {
-      verdict: "rejected",
-      at: Date.now(),
-      note: decisionNote.value,
-      decision: session.artifacts.decision.chair
-    }
-    session.artifacts.approval = session.ruling
-    session.artifacts.archive = { reason: "用户驳回议决书，议事结束" }
-    session.archivedAt = Date.now()
-    session.stage = "archived"
-    decisionNote.value = ""
-    saveHistory()
-  }
-
-  async function executeCouncilTask(task) {
-    const session = council.value
-    if (
-      session?.stage !== "execution" ||
-      session.ruling?.verdict !== "approved" ||
-      working.value ||
-      !session.ruling.tasks.includes(task) ||
-      session.execution.results.some((result) => result.id === task.id)
-    )
-      return
-    if (task.kind === "external") {
-      const delivery = executionNotes.value[task.id]?.trim()
-      if (!delivery) return
-      session.execution.results.push({
-        id: task.id,
-        status: "delivered",
-        by: "user",
-        at: Date.now(),
-        delivery
-      })
-      saveHistory()
-      if (executionComplete.value) void continueCouncil()
-      return
-    }
-    session.execution.authorized ??= []
-    session.execution.authorized.push({ id: task.id, at: Date.now() })
-    session.execution.activeId = task.id
-    await continueCouncil()
-  }
-
-  function skipCouncilTask(task) {
-    const session = council.value
-    if (
-      session?.stage !== "execution" ||
-      working.value ||
-      session.execution.results.some((result) => result.id === task.id)
-    )
-      return
-    session.execution.results.push({
-      id: task.id,
-      status: "skipped",
-      by: "user",
-      at: Date.now()
-    })
-    session.execution.activeId = null
-    saveHistory()
-    if (executionComplete.value) void continueCouncil()
-  }
-
-  function skipRemainingCouncilTasks() {
-    const session = council.value
-    if (session?.stage !== "execution" || working.value) return
-    const recorded = new Set(
-      session.execution.results.map((result) => result.id)
-    )
-    for (const task of session.ruling.tasks) {
-      if (!recorded.has(task.id)) {
-        session.execution.results.push({
-          id: task.id,
-          status: "skipped",
-          by: "user",
-          at: Date.now()
-        })
-      }
-    }
-    session.execution.activeId = null
-    void continueCouncil()
-  }
-
-  async function stopAnswer(answer) {
+  async function stopAnswer(answer, requestId = answer.id) {
     try {
       await browser("web-stop", {
-        profile: activeRequests.get(answer.id)?.profile || profile.value,
-        requestId: answer.id
+        profile: activeRequests.get(requestId)?.profile || profile.value,
+        requestId
       })
     } catch (error) {
       if (!disposed) notice.value = String(error?.message || error)
@@ -1557,7 +1157,8 @@ export function useZhishuWorkspace() {
     // 停止等待也停止自动推进，即使最后一份回复恰好同时到达。
     if (workingMode.value === "council")
       workByMode.council.council.paused = true
-    for (const { answer } of activeRequests.values()) void stopAnswer(answer)
+    for (const [requestId, { answer }] of activeRequests)
+      void stopAnswer(answer, requestId)
   }
 
   async function copyAnswer(text) {
@@ -1568,12 +1169,9 @@ export function useZhishuWorkspace() {
     }
   }
 
-  watch(currentCouncilStage, (stage) => {
-    if (transcriptStage.value === stage) transcriptStage.value = "current"
-  })
-
   watch(profile, () => {
     modelStates.value = {}
+    deliberationAvailable.value = false
     connectionProviders.value = []
     choosePreset()
   })
@@ -1582,7 +1180,8 @@ export function useZhishuWorkspace() {
     try {
       const savedRecords = JSON.parse(localStorage.getItem(historyKey) || "[]")
       const savedPresets = JSON.parse(localStorage.getItem(presetsKey) || "[]")
-      if (Array.isArray(savedRecords)) records.value = savedRecords
+      if (Array.isArray(savedRecords))
+        records.value = savedRecords.filter((item) => !item.council)
       if (Array.isArray(savedPresets)) presets.value = savedPresets
       const savedSelection = JSON.parse(
         localStorage.getItem(consultationSelectionKey) || "null"
@@ -1625,13 +1224,16 @@ export function useZhishuWorkspace() {
           const request = activeRequests.get(requestId)
           if (!request || !data) return
           const { answer, turn, work } = request
-          if (data.recoveryState) answer.recoveryStatus = data.recoveryState
-          if (data.diagnostics) answer.diagnostics = data.diagnostics
-          if (data.responseState) answer.completionStatus = data.responseState
+          if (!work.council && data.recoveryState)
+            answer.recoveryStatus = data.recoveryState
+          if (!work.council && data.diagnostics)
+            answer.diagnostics = data.diagnostics
+          if (!work.council && data.responseState)
+            answer.completionStatus = data.responseState
           if (typeof data.text !== "string" || answer.text === data.text) return
           const first = !answer.text
           answer.text = data.text
-          if (data.text) turn.lastMessageAt = Date.now()
+          if (turn && data.text) turn.lastMessageAt = Date.now()
           if (!data.responseState) return
           // 首份正文立即进史馆，连续流式更新合并保存。
           if (first && !responseSaveTimers.has(work)) {
@@ -1678,12 +1280,11 @@ export function useZhishuWorkspace() {
     activeId,
     activePage,
     activePreset,
-    activeStep,
     adoptedAnswers,
     answerColumns,
-    approveDecision,
     archiveFilter,
     archiveRecords,
+    awaitingDecision,
     canDeleteCouncilHistory,
     canSend,
     canOpenWorkRecord,
@@ -1703,11 +1304,8 @@ export function useZhishuWorkspace() {
     copyAnswer,
     council,
     councilRecordCount,
-    councilReview,
     councilSeatCount,
-    createCouncilRecordView,
-    currentCouncilStage,
-    currentOfficer,
+    councilWorking,
     currentPresets,
     decisionNote,
     defaultPresetId,
@@ -1718,11 +1316,6 @@ export function useZhishuWorkspace() {
     draftQuestion,
     editPreset,
     emptyMessage,
-    executeCouncilTask,
-    executionComplete,
-    executionNotes,
-    executionRecords,
-    executionTaskStatus,
     followup,
     historyError,
     historyOpen,
@@ -1733,7 +1326,6 @@ export function useZhishuWorkspace() {
     models,
     newSession,
     notice,
-    officerSeats,
     onlineModelCount,
     openAnswerSession,
     openConnectionPages,
@@ -1746,9 +1338,6 @@ export function useZhishuWorkspace() {
     opening,
     page,
     pages,
-    pauseCouncil,
-    pendingExecutionCount,
-    pendingRoster,
     prepareFollowup,
     presentConsultation,
     presetDraft,
@@ -1760,27 +1349,19 @@ export function useZhishuWorkspace() {
     readyModels,
     refresh,
     refreshing,
-    rejectDecision,
-    resumeCouncil,
-    returnDecision,
+    ruleCouncil,
     savePreset,
     savingPreset,
     scopeMembers,
     selected,
-    selectedOfficerId,
     sendOnEnter,
     sendQuestion,
     setComposer,
-    skipCouncilTask,
-    skipRemainingCouncilTasks,
     stopAll,
     stopAnswer,
     toggleAdoption,
     toggleCarry,
-    transcriptFilter,
-    transcriptStage,
     turns,
-    viewedCouncilStage,
     usingDefaultPreset,
     visibleTurns,
     working

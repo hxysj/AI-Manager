@@ -112,9 +112,6 @@
               :class="{ active: seat.speaking }"
               >{{ seat.activity }}</span
             >
-            <span v-if="seat.duties.length > 1" class="official-inherit-badge"
-              >兼{{ seat.duties.length - 1 }}职</span
-            >
           </span>
         </div>
       </div>
@@ -324,17 +321,6 @@ function seatPosition(index) {
   font-size: 14px;
   line-height: 1.3;
   color: #332415;
-  white-space: nowrap;
-}
-.official-inherit-badge {
-  font-size: 11px;
-  line-height: 1.3;
-  padding: 0 5px;
-  border-radius: 8px;
-  margin-top: 1px;
-  background: #fff2d6;
-  color: #9f6212;
-  border: 1px solid #ead19d;
   white-space: nowrap;
 }
 

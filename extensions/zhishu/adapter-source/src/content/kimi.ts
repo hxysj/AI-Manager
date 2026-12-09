@@ -6,6 +6,7 @@ import { distinctSemanticResponseTurns } from "./responseTracking"
 import { isUsableControl, isVisible } from "./webChatDom"
 
 const sessionPath = /^\/chat\/(?!history\/?$)[^/]+\/?$/
+const sendConfirmationTimeoutMs = 30_000
 const composer = ".chat-editor-content"
 const editorSelector = `${composer} div.chat-input-editor`
 const control = "div.send-button-container"
@@ -173,9 +174,11 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       .map((link) => link.pathname)
   )
   let boundPath = continuing ? initialPath : undefined
+  let handoffPath: string | undefined
   let changedConversation = false
   let confirmed: Element | undefined
-  const confirmedKeys = new Set<string>()
+  let confirmedTurnKey: string | undefined
+  const confirmationStartedAt = Date.now()
 
   return () => {
     if (changedConversation) return null
@@ -187,11 +190,27 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       }
       boundPath = path
     }
-    if (boundPath && path !== boundPath) {
+    if (!boundPath) return null
+    const switchingPath = path !== boundPath
+    if (handoffPath && path !== handoffPath) {
       changedConversation = true
       return null
     }
-    if (!boundPath) return null
+    if (switchingPath) {
+      // 首发只在原发送确认窗口内等待一次正式地址交接。
+      if (
+        continuing ||
+        confirmedTurnKey ||
+        !confirmed ||
+        !sessionPath.test(path) ||
+        knownPaths.has(path) ||
+        Date.now() - confirmationStartedAt >= sendConfirmationTimeoutMs
+      ) {
+        changedConversation = true
+        return null
+      }
+      handoffPath = path
+    }
 
     const rows = userRows()
     const matches = (row: Element) => {
@@ -202,20 +221,21 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
           exactText(readStructuredComposerText(body), text))
       )
     }
-    if (confirmed) {
+    if (confirmed && !switchingPath) {
       const active = rows.find(
         (row) =>
-          (row === confirmed ||
-            rowKeys(row).some((key) => confirmedKeys.has(key))) &&
-          matches(row)
+          (confirmedTurnKey
+            ? rowKeys(row).includes(confirmedTurnKey)
+            : row === confirmed) && matches(row)
       )
       if (active) {
         confirmed = active
-        rowKeys(active).forEach((key) => confirmedKeys.add(key))
+        confirmedTurnKey ??= rowKeys(active).find((key) =>
+          key.startsWith("data-conversation-turn-id:")
+        )
         return active
       }
-      // 站点可替换尚未分配 ID 的占位节点，仍按原基线重新定位。
-      if (confirmedKeys.size) return null
+      if (confirmedTurnKey) return null
     }
     const lastIndex = rows.findIndex(
       (row) =>
@@ -232,8 +252,15 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       )
     if (candidates.length !== 1 || (!continuing && candidates[0] !== rows[0]))
       return null
+    // Archer ID 可以随临时行一起消失，只有正式轮次 ID 才锁定后续读取。
+    const turnKey = rowKeys(candidates[0]).find((key) =>
+      key.startsWith("data-conversation-turn-id:")
+    )
+    if (confirmed && !turnKey) return null
     confirmed = candidates[0]
-    rowKeys(confirmed).forEach((key) => confirmedKeys.add(key))
+    confirmedTurnKey = turnKey
+    boundPath = path
+    handoffPath = undefined
     return confirmed
   }
 }
@@ -343,6 +370,6 @@ createContentScript({
   completeAfterIdle: true,
   acknowledgeOnRequestStart: true,
   immediateSendAfterInsertion: true,
-  sendConfirmationTimeoutMs: 30_000,
+  sendConfirmationTimeoutMs,
   doneDelay: 4000
 })

@@ -336,25 +336,29 @@ try {
       memberId: "chatgpt",
       provider: "chatgpt",
       status: "ready",
-      workspaceProtocol: 2
+      workspaceProtocol: 2,
+      deliberationProtocol: 3
     },
     {
       memberId: "deepseek",
       provider: "deepseek",
       status: "checking",
-      workspaceProtocol: 2
+      workspaceProtocol: 2,
+      deliberationProtocol: 3
     },
     {
       memberId: "doubao",
       provider: "doubao",
       status: "login-required",
-      workspaceProtocol: 2
+      workspaceProtocol: 2,
+      deliberationProtocol: 3
     },
     {
       memberId: "grok",
       provider: "grok",
       status: "closed",
-      workspaceProtocol: 2
+      workspaceProtocol: 2,
+      deliberationProtocol: 3
     }
   ])
   loginStates.clear()
@@ -640,6 +644,31 @@ try {
     if (provider === "kimi")
       assert.equal(target.url, initialUrl, "Kimi 带新建参数的首页应直接发送")
     target.url = `${new URL(target.url).origin}${pathname}`
+    if (provider === "kimi") {
+      // 同一文档完成站内地址交接时，按内容脚本发出的正式地址转发正文。
+      runtimeMessages.fire(
+        {
+          action: "RESPONSE_CHUNK",
+          provider,
+          requestId: provider,
+          workflowId: provider,
+          payload: "正式路径正文",
+          pageUrl: target.url
+        },
+        {
+          tab: target,
+          frameId: 0,
+          documentId: documentFor(target.id),
+          url: initialUrl
+        }
+      )
+      assert.equal(
+        output.find(
+          (event) => event.type === "web-progress" && event.id === provider
+        )?.data.text,
+        "正式路径正文"
+      )
+    }
     runtimeMessages.fire(
       {
         action: "RESPONSE_DONE",
@@ -647,13 +676,15 @@ try {
         requestId: provider,
         workflowId: provider,
         payload: "新回复",
-        ...(provider === "kimi" ? { thinking: "网页公开思考" } : {})
+        ...(provider === "kimi"
+          ? { thinking: "网页公开思考", pageUrl: target.url }
+          : {})
       },
       {
         tab: target,
         frameId: 0,
         documentId: documentFor(target.id),
-        url: target.url
+        url: provider === "kimi" ? initialUrl : target.url
       }
     )
     assert.equal(resultFor(provider).data.session.pathname, pathname)
@@ -792,6 +823,55 @@ try {
     "最后正文"
   )
   assert.equal(resultFor("doubao-reload").data.text, "最后正文")
+  // V3 长回答跨帧完整返回，席位在同一议题内复用，新议题打开空白会话。
+  const chairRequest = { mode: "council", role: "chair", councilProtocol: 3 }
+  open("v3-open", "chatgpt")
+  await settled(() => resultFor("v3-open"))
+  assert.ok(resultFor("v3-open").data)
+  ask("v3-host", { ...chairRequest, taskId: "v3-task", startNew: true })
+  await settled(
+    () =>
+      resultFor("v3-host") ||
+      sent.some((message) => message.requestId === "v3-host")
+  )
+  assert.equal(resultFor("v3-host"), undefined)
+  const start = sent.find((message) => message.requestId === "v3-host")
+  assert.equal(start.payload.requireEmptyThread, true)
+  const hostTab = created.find((item) => item.id === start.tabId)
+  hostTab.url = "https://chatgpt.com/c/v3-fixture"
+  const longReply = "# 原始回答\n\n" + '🦊 "行"\n'.repeat(8000)
+  reply("v3-host", hostTab, documentFor(hostTab.id), "RESPONSE_DONE", longReply)
+  const parts = output.filter(
+    (message) => message.id === "v3-host" && message.type === "web-result-part"
+  )
+  assert.ok(parts.length > 1)
+  assert.ok(parts.at(-1).last)
+  const v3Reply = JSON.parse(parts.map((part) => part.text).join(""))
+  assert.equal(v3Reply.data.text, longReply)
+  assert.equal(v3Reply.data.truncated, false)
+  ask("v3-followup", { ...chairRequest, ...v3Reply.data.session })
+  await settled(() =>
+    sent.some((message) => message.requestId === "v3-followup")
+  )
+  const followup = sent.find((message) => message.requestId === "v3-followup")
+  assert.equal(followup.tabId, hostTab.id)
+  assert.equal(followup.payload.requireEmptyThread, false)
+  const literalError = "[Error: 此处是官员回复中的示例]"
+  reply(
+    "v3-followup",
+    hostTab,
+    documentFor(hostTab.id),
+    "RESPONSE_DONE",
+    literalError
+  )
+  assert.equal(resultFor("v3-followup").data.text, literalError)
+  ask("v3-new", { ...chairRequest, taskId: "v3-next", startNew: true })
+  await settled(() => sent.some((message) => message.requestId === "v3-new"))
+  const next = sent.find((message) => message.requestId === "v3-new")
+  assert.equal(next.tabId, hostTab.id)
+  assert.equal(next.payload.requireEmptyThread, true)
+  reply("v3-new", hostTab, documentFor(hostTab.id), "RESPONSE_DONE", "新议题")
+  assert.equal(resultFor("v3-new").data.text, "新议题")
   console.log(
     "智枢网页适配验证通过：勾选打开、连接窗口复用与重建、标签页隔离、流式转发和取消"
   )
