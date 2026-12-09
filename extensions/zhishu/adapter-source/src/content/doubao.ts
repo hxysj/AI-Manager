@@ -25,6 +25,7 @@ const user = '[data-testid="send_message"]'
 const assistant = '[data-testid="receive_message"]'
 const body = '[data-testid="message_text_content"]'
 const messageContent = '[data-testid="message_content"]'
+const replyActions = '[data-testid="message_action_bar"], .message-action-bar'
 const freshPath = /^\/chat\/?$/
 const conversationPath = /^\/chat\/[^/]+\/?$/
 const thinkingBox = '[class~="group/thinking-box-root"]'
@@ -32,9 +33,8 @@ const thinkingContent = '[data-thinking-box="content"]'
 const thinkingTitle = '[data-thinking-box="title"]'
 const responseUi = [
   thinkingBox,
-  '[data-testid="message_action_bar"]',
+  replyActions,
   '[data-testid="suggested_questions"]',
-  ".message-action-bar",
   ".free-plan-cta",
   '[data-testid="free_plan_cta"]'
 ].join(", ")
@@ -188,16 +188,15 @@ function responseRoots(row: Element): Element[] {
   const usable = (node: Element) => rendered(node) && !node.closest(responseUi)
   const roots = Array.from(row.querySelectorAll(body)).filter(usable)
   if (roots.length) return roots
-  // 旧布局未标记正文根时，仅接受消息内容区内有明确结构的正文块。
-  const plainJson = Array.from(
-    row.querySelectorAll<HTMLElement>(messageContent)
-  ).filter((node) => usable(node) && /^\s*\{/.test(node.innerText))
-  if (plainJson.length) return plainJson
-  return Array.from(
+  const structured = Array.from(
     row.querySelectorAll(
       `${messageContent} :is(.markdown, h1, h2, h3, h4, h5, h6, p, pre, ul, ol, table, blockquote)`
     )
   ).filter(usable)
+  // 旧布局也会直接用 div 承载正文，限定在本轮的消息内容区内读取。
+  return structured.length
+    ? structured
+    : Array.from(row.querySelectorAll(messageContent)).filter(usable)
 }
 function readThinking(rows: Element[]): string {
   const parts: string[] = []
@@ -466,7 +465,25 @@ createContentScript({
   logSubmissionDiagnostics: true,
   streamWhileThinking: true,
   completeAfterIdle: true,
-  deferUnconfirmedCompletion: true,
+  deferUnconfirmedCompletion: (anchor) => {
+    const latest = anchor && assistantRows(anchor).at(-1)
+    const row = latest?.closest(turns)
+    // 仅以本轮最后一条含正文的回复所带的可用操作为收尾证据。
+    if (!latest || !responseRoots(latest).some((root) => readResponse(root)))
+      return true
+    return !Array.from(
+      row?.querySelectorAll(
+        `:is(${replyActions}) :is(button, [role="button"])`
+      ) ?? []
+    ).some(
+      (button) =>
+        rendered(button) &&
+        isUsableControl(button) &&
+        /^(?:复制|朗读|重新生成|重新回答|Copy\b|Read aloud\b|Regenerate\b|Retry\b)/i.test(
+          controlLabel(button)
+        )
+    )
+  },
   chunkDebounce: 0,
   doneDelay: 4000
 })

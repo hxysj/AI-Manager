@@ -62,9 +62,8 @@
                 ? item.council.ruling.verdict === "approved"
                   ? "已批准"
                   : "已驳回"
-                : item.council.messages.at(-1).action === "finish_deliberation"
-                  ? "待裁决"
-                  : "议事记录"
+                : pendingCouncilLabels[councilTaskStatus(item.council)] ||
+                  "议事记录"
             }}</span>
           </button>
           <button
@@ -119,6 +118,12 @@ import "element-plus/es/components/message-box/style/css"
 import { createMessage } from "@/utils/message"
 import ConsultationHistory from "./ConsultationHistory.vue"
 import CouncilWorkspace from "./CouncilWorkspace.vue"
+import { councilTaskStatus } from "../council"
+
+const pendingCouncilLabels = {
+  awaiting_input: "等待补充",
+  ready_to_archive: "待确认归档"
+}
 
 const props = defineProps({ workspace: { type: Object, required: true } })
 const {

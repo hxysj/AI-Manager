@@ -43,7 +43,9 @@
         aria-label="咨询问题"
         :placeholder="
           mode === 'council'
-            ? '输入待议事项'
+            ? workspace.council
+              ? '补充议题或相关信息'
+              : '输入待议事项'
             : followup
               ? `向 ${modelName(followup.provider)} 追问`
               : '请输入策问议题'
@@ -169,7 +171,13 @@
           :disabled="!canSend"
         >
           <Send :size="15" aria-hidden="true" />{{
-            mode === "council" ? "提交议题" : followup ? "发送追问" : "发题策问"
+            mode === "council"
+              ? workspace.council
+                ? "发送补充"
+                : "提交议题"
+              : followup
+                ? "发送追问"
+                : "发题策问"
           }}
         </button>
       </div>

@@ -189,7 +189,7 @@ try {
         $("main").insertAdjacentHTML("beforeend", turn("receive_message",
           '<div data-testid="message_text_content"><div>正文中的引用段</div>' +
           '<div><span>python</span><pre><code class="language-python">if True:\\n    print("海风")</code></pre></div>' +
-          '<div>DOUBAO-END</div><div data-testid="message_action_bar"><button>朗读</button></div></div>') +
+          '<div>DOUBAO-END</div><div data-testid="message_action_bar" hidden><button>朗读</button></div></div>') +
           turn("send_message", '<div data-testid="message_text_content">下一轮问题</div>') +
           turn("receive_message", '<div data-testid="message_text_content">下一轮回答</div>'))
         await delay(100)
@@ -232,6 +232,21 @@ try {
         expect(snapshot("ask")?.response === '# 议题说明\\n\\n先检查预算\\n\\n## 任务分派\\n\\n' +
           '| 任务编号 | 参考任务 |\\n| --- | --- |\\n| chair | critic |',
           "旧版气泡的 Markdown 标题和表格应完整回传")
+        responses[1].innerHTML = '<div data-testid="message_content"><div>直接挂载的纯文本回答</div></div>'
+        await delay(100)
+        expect(snapshot("ask")?.response === "直接挂载的纯文本回答" && !done("ask"),
+          "正文直接挂载在消息容器时也应实时读取")
+        responses[2].innerHTML = '<div class="render-text-loading">加载中</div>' +
+          '<div data-testid="message_text_content">最终正文</div>' +
+          '<div data-testid="message_action_bar"><button aria-label="复制">复制</button></div>'
+        await delay(4200)
+        expect(!done("ask"), "操作栏提前挂载时仍需等待本轮加载结束")
+        responses[2].querySelector(".render-text-loading").remove()
+        await delay(3900)
+        expect(!done("ask"), "本轮正文应等待完整的稳定窗口")
+        await delay(200)
+        expect(done("ask")?.payload === "直接挂载的纯文本回答\\n\\n最终正文",
+          "本轮最后一段有操作栏且正文稳定后应及时完成")
         expect(clicks === 1 && editClicks === 0, "发生额外发送")
         $("#result").textContent = "通过"
       })().catch((error) => { $("#result").textContent = error.message })
@@ -249,7 +264,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=19000",
+      "--virtual-time-budget=30000",
       `http://127.0.0.1:${server.address().port}/chat`
     ],
     { windowsHide: true, timeout: 45000 }

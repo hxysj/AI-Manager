@@ -146,6 +146,7 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
     row.getAttribute("data-virtual-list-item-key")
   const readUser = (row: Element) => {
     const body = row.querySelector(userBody)
+    if (!body && row.closest(currentList)) return null
     return readStructuredText(body ?? row).replace(/\r\n?/g, "\n")
   }
   const replyRows = (root: Element) =>
@@ -173,6 +174,18 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
   let invalid = false
   let acceptedRow: Element | undefined
   let acceptedKey: string | null = null
+  const recoverRow = (
+    rows: Element[],
+    original: Element | undefined,
+    key: string | null | undefined,
+    matches: (row: Element) => boolean
+  ) => {
+    if (original && rows.includes(original) && matches(original))
+      return original
+    if (!key) return null
+    const found = rows.filter((row) => rowKey(row) === key)
+    return found.length === 1 && matches(found[0]) ? found[0] : null
+  }
 
   return () => {
     if (invalid) return null
@@ -195,37 +208,27 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
     const matches = (row: Element) => {
       const actual = readUser(row)
       return (
-        actual === expected ||
-        (!current.matches(currentList) &&
-          contentMatchesPrompt(actual, expected))
+        actual !== null &&
+        (actual === expected ||
+          (!current.matches(currentList) &&
+            contentMatchesPrompt(actual, expected)))
       )
     }
-    if (acceptedRow) {
-      return (
-        users.find(
-          (row) =>
-            (row === acceptedRow ||
-              (acceptedKey && rowKey(row) === acceptedKey)) &&
-            matches(row)
-        ) ?? null
-      )
-    }
+    if (acceptedRow) return recoverRow(users, acceptedRow, acceptedKey, matches)
 
     // 虚拟列表键只用于同一请求内找回锚点，需同时核对会话和原文。
-    const tail = users.find(
-      (row) =>
-        row === originalTail ||
-        (tailKey && rowKey(row) === tailKey && readUser(row) === tailText)
+    const tail = recoverRow(
+      users,
+      originalTail,
+      tailKey,
+      (row) => readUser(row) === tailText
     )
-    const previousReply =
-      originalReply &&
-      replyRows(current).find(
-        (row) =>
-          row === originalReply ||
-          (replyKey &&
-            rowKey(row) === replyKey &&
-            row.querySelector(assistantBody)?.textContent === replyText)
-      )
+    const previousReply = recoverRow(
+      replyRows(current),
+      originalReply,
+      replyKey,
+      (row) => row.querySelector(assistantBody)?.textContent === replyText
+    )
     const anchor = previousReply ?? tail
     if (continuing && !anchor) return null
     const following = anchor ? responsesFollowingAnchor(users, anchor) : users
@@ -237,8 +240,12 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
     )
     if (candidates.length !== 1 || (!continuing && users[0] !== candidates[0]))
       return null
-    acceptedRow = candidates[0]
-    acceptedKey = rowKey(acceptedRow)
+    const candidate = candidates[0]
+    const key = rowKey(candidate)
+    if (key && users.some((row) => row !== candidate && rowKey(row) === key))
+      return null
+    acceptedRow = candidate
+    acceptedKey = key
     return acceptedRow
   }
 }

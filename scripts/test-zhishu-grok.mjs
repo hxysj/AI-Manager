@@ -125,17 +125,17 @@ try {
         answer.setAttribute("data-streaming", "true")
         answer.insertAdjacentHTML("beforeend",
           '<div data-response-markdown="true" style="min-height: 10px"></div>' +
-          '<div class="response-content-markdown"><p>春</p></div>')
+          '<div class="markdown"><p>春</p></div>')
         await delay(50)
         expect(events.some((event) => event.requestId === "modern" &&
           event.action === "RESPONSE_CHUNK" && event.payload === "春"),
-          "新版正文根为空时应读取同一个助手气泡的旧版正文")
+          "新版正文根为空时应读取同一个助手气泡中的通用 Markdown 正文")
         list.insertAdjacentHTML("beforeend",
           '<div data-testid="assistant-message"><div data-response-markdown="true"><p>秋</p></div></div>')
         await delay(8200)
         expect(!done("modern"), "同轮前一个助手气泡仍在流式更新时应继续等待")
         const body = answer.querySelector(':scope > [data-response-markdown="true"]')
-        answer.querySelector(".response-content-markdown").remove()
+        answer.querySelector(".markdown").remove()
         body.outerHTML = '<div data-response-markdown="true" aria-hidden="true">隐藏副本</div>' +
           '<div data-response-markdown="true"><p>春</p><div data-response-markdown="true"><p>夏</p></div></div>'
         $("#response-current-answer").nextElementSibling.insertAdjacentHTML("beforeend",

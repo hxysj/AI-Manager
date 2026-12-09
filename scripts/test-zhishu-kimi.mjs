@@ -153,10 +153,16 @@ try {
             history.replaceState({}, "", "/chat/official")
             list.innerHTML = list.innerHTML
             list.firstElementChild.dataset.conversationTurnId = "first"
-            list.lastElementChild.querySelector(".toolcall-rollup__tail-in .markdown p").textContent = "正式路径正文"
+            const replyTail = list.lastElementChild.querySelector(".toolcall-rollup__tail-in")
+            replyTail.classList.remove("toolcall-rollup__tail-in")
+            replyTail.querySelector(".markdown p").textContent = "正式路径正文"
+            replyTail.insertAdjacentHTML("beforebegin",
+              '<div class="toolcall-content"><div class="markdown-container"><div class="markdown">工具过程</div></div></div>' +
+              '<div class="toolcall-rollup__tail-in"><div class="markdown-container"><div class="markdown" style="min-height:10px"></div></div></div>')
             await delay(600)
-            expect(chunk("first", "正式路径正文")?.pageUrl.endsWith("/chat/official"),
-              "首发应从正式路径发出当前请求的正文")
+            const firstChunk = chunk("first", "正式路径正文")
+            expect(firstChunk?.pageUrl.endsWith("/chat/official") &&
+              firstChunk.payload === "正式路径正文", "正文可直接挂载在回答区，工具过程应排除")
             await delay(4200)
             expect(!done("first"), "复制可用而停止态仍在时应等待")
             const firstAnswer = list.lastElementChild

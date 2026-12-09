@@ -9,7 +9,12 @@ import {
 } from "vue"
 import { invoke } from "@tauri-apps/api/core"
 import { subscribeReady } from "@/api/request"
-import { councilRoles, runDeliberation, validCouncilRoster } from "./council"
+import {
+  councilRoles,
+  councilTaskStatus,
+  runDeliberation,
+  validCouncilRoster
+} from "./council"
 import {
   deleteCouncilRecord,
   loadCouncilRecords,
@@ -223,9 +228,7 @@ export function useZhishuWorkspace() {
     followup.value ? [followup.value.provider] : selected.value
   )
   const awaitingDecision = computed(
-    () =>
-      council.value?.messages.at(-1)?.action === "finish_deliberation" &&
-      !council.value.ruling
+    () => councilTaskStatus(council.value) === "ready_to_archive"
   )
   const canSwitchCouncilModel = computed(
     () =>
@@ -243,9 +246,11 @@ export function useZhishuWorkspace() {
       !opening.value &&
       Boolean(question.value.trim()) &&
       (mode.value === "council"
-        ? !council.value &&
-          validCouncilRoster(scopeMembers.value) &&
-          scopeMembers.value.every((member) => isModelReady(member.provider))
+        ? council.value
+          ? councilTaskStatus(council.value) === "awaiting_input" &&
+            council.value.profile === profile.value
+          : validCouncilRoster(scopeMembers.value) &&
+            scopeMembers.value.every((member) => isModelReady(member.provider))
         : followup.value
           ? followup.value.binding.profile === profile.value
           : selected.value.length > 0)
@@ -865,12 +870,27 @@ export function useZhishuWorkspace() {
     if (!canSend.value) return
     const text = question.value
     if (mode.value === "council") {
-      const preset = activePreset.value
-      if (!preset) return
       if (!deliberationAvailable.value) {
         notice.value = "请在 Chrome 中重新加载智枢扩展，再开始 V3 议事。"
         return
       }
+      const session = council.value
+      if (session) {
+        // 补充内容追加到当前议题，继续使用已建立的会话。
+        session.messages.push({
+          id: String(session.messages.length + 1),
+          senderId: "user",
+          text,
+          createdAt: Date.now(),
+          status: "done"
+        })
+        question.value = ""
+        saveHistory()
+        await continueCouncil()
+        return
+      }
+      const preset = activePreset.value
+      if (!preset) return
       // 新议题使用当前圆桌名册，后续所有动作由中书令决定。
       const members = scopeMembers.value.map(({ role, provider }) => ({
         role,
@@ -950,7 +970,13 @@ export function useZhishuWorkspace() {
     }
   }
 
-  async function runRound(work, title, messages, deliberationMessage) {
+  async function runRound(
+    work,
+    title,
+    messages,
+    deliberationMessage,
+    onProgress
+  ) {
     const profileId = profile.value
     const taskId = deliberationMessage
       ? work.activeId
@@ -982,7 +1008,8 @@ export function useZhishuWorkspace() {
           answer,
           profile: profileId,
           turn,
-          work
+          work,
+          onProgress
         })
         try {
           const { role, provider, binding } = messages[index]
@@ -1021,7 +1048,7 @@ export function useZhishuWorkspace() {
             throw new Error("网页未返回任务会话，请重新加载智枢扩展")
           if (deliberationMessage) councilBinding = result.session
           else answer.binding = { ...result.session, profile: profileId }
-          answer.text = result.text
+          if (!answer.action) answer.text = result.text
           if (
             !deliberationMessage &&
             typeof result.thinking === "string" &&
@@ -1069,8 +1096,7 @@ export function useZhishuWorkspace() {
       !session ||
       work.activeId === deletingCouncilId.value ||
       working.value ||
-      session.ruling ||
-      session.messages.at(-1).action === "finish_deliberation"
+      councilTaskStatus(session)
     )
       return
     if (!deliberationAvailable.value) {
@@ -1089,7 +1115,7 @@ export function useZhishuWorkspace() {
         save: () => saveHistory(work),
         available: () =>
           !disposed && connected.value && profile.value === session.profile,
-        send: async (member, message, text) => {
+        send: async (member, message, text, onProgress) => {
           if (!connected.value || profile.value !== session.profile) {
             message.status = "error"
             message.error = "网页 AI 连接已断开。"
@@ -1099,7 +1125,8 @@ export function useZhishuWorkspace() {
             work,
             "",
             [{ ...member, text }],
-            message
+            message,
+            onProgress
           )
           if (binding) member.binding = binding
           if (
@@ -1123,7 +1150,12 @@ export function useZhishuWorkspace() {
 
   function ruleCouncil(verdict) {
     const session = council.value
-    if (working.value || !awaitingDecision.value) return
+    if (
+      working.value ||
+      !awaitingDecision.value ||
+      !["revise", "approved", "rejected"].includes(verdict)
+    )
+      return
     const note = decisionNote.value
     if (verdict === "revise") {
       session.messages.push({
@@ -1223,16 +1255,23 @@ export function useZhishuWorkspace() {
         ({ requestId, data }) => {
           const request = activeRequests.get(requestId)
           if (!request || !data) return
-          const { answer, turn, work } = request
+          const { answer, turn, work, onProgress } = request
           if (!work.council && data.recoveryState)
             answer.recoveryStatus = data.recoveryState
           if (!work.council && data.diagnostics)
             answer.diagnostics = data.diagnostics
           if (!work.council && data.responseState)
             answer.completionStatus = data.responseState
-          if (typeof data.text !== "string" || answer.text === data.text) return
+          // 完整调用已经交给议事循环后，不用网页快照覆盖已记录的任务正文。
+          if (
+            answer.action ||
+            typeof data.text !== "string" ||
+            answer.text === data.text
+          )
+            return
           const first = !answer.text
           answer.text = data.text
+          onProgress?.(data.text)
           if (turn && data.text) turn.lastMessageAt = Date.now()
           if (!data.responseState) return
           // 首份正文立即进史馆，连续流式更新合并保存。

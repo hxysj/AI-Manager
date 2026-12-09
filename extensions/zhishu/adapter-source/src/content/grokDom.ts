@@ -166,7 +166,8 @@ export function grokResponseContentRoots(response: Element): Element[] {
   if (response.matches(`${responseMarkdown}, ${legacyMarkdown}`))
     return [response]
 
-  for (const selector of [responseMarkdown, legacyMarkdown]) {
+  // 新版助手行也可能只挂载通用 Markdown 容器。
+  for (const selector of [responseMarkdown, legacyMarkdown, ".markdown"]) {
     const roots = Array.from(response.querySelectorAll(selector)).filter(
       (element) =>
         isVisible(element) &&

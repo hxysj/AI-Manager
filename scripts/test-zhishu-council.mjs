@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import {
   councilRoles,
+  councilTaskStatus,
   councilTools,
   runDeliberation,
   validCouncilRoster
@@ -29,62 +30,104 @@ const secondSent = new Promise((resolve) => {
 await runDeliberation(session, {
   save() {},
   available: () => true,
-  async send(member, message, prompt) {
+  async send(member, message, prompt, progress) {
     assert.ok(prompt.length <= 24000)
     assert.ok(prompt.includes(topic.text))
+    assert.doesNotMatch(
+      prompt,
+      /政事堂|官员|官职|\b(?:chair|critic|planner|engineering|chatgpt)\b/
+    )
+    for (const { name, detail } of councilRoles) {
+      assert.ok(!prompt.includes(name))
+      assert.ok(!prompt.includes(detail))
+    }
     if (member.role === "chair") {
-      const nonce = /@@COUNCIL ([\w-]+) ask_official/.exec(prompt)[1]
+      const nonce = /@@COUNCIL ([\w-]+) load_tools/.exec(prompt)[1]
+      const footer = `\n\n@@COUNCIL_END ${nonce}`
       for (const name of Object.keys(councilTools))
-        assert.ok(prompt.includes(`@@COUNCIL ${nonce} ${name}`))
-      if (step === 0)
-        message.text = `@@COUNCIL ${nonce} ask_multiple_officials engineering critic\n\n分别独立分析`
-      if (step === 1) {
+        assert.ok(prompt.includes(`${name} ·`))
+      const turn = step++
+      if (turn === 0) {
+        assert.ok(prompt.includes("可咨询的模型编号 M1、M2、M3"))
+        assert.doesNotMatch(prompt, /@@COUNCIL [\w-]+ ask_official/)
+        assert.doesNotMatch(prompt, /@@COUNCIL [\w-]+ ask_multiple_officials/)
+        message.text = `@@COUNCIL ${nonce} load_tools ask_multiple_officials read_record${footer}`
+      }
+      if (turn === 1) {
+        assert.match(prompt, /ask_multiple_officials <模型编号1>/)
+        assert.doesNotMatch(prompt, /@@COUNCIL [\w-]+ forward_to_official/)
+        const partial = `@@COUNCIL ${nonce} ask_multiple_officials M3 M1\n\n分别独立分析`
+        progress(partial)
+        assert.equal(pending, 0)
+        progress(partial + footer)
+        assert.equal(pending, 2)
+        assert.equal(message.status, "running")
+        progress(partial + footer)
+        assert.equal(pending, 2)
+      }
+      if (turn === 2) {
         assert.ok(prompt.includes(advice))
+        assert.match(prompt, /记录 4 · M3 · done/)
         const offset = /原文后续偏移 (\d+)/.exec(prompt)[1]
-        message.text = `@@COUNCIL ${nonce} read_record 4 ${offset}`
+        message.text = `@@COUNCIL ${nonce} read_record 5 ${offset}${footer}`
       }
-      if (step === 2) {
+      if (turn === 3) {
         assert.ok(prompt.includes("末尾保留😀"))
-        message.text = `@@COUNCIL ${nonce} forward_to_official critic 3\n\n请质疑这份意见`
+        message.text = `@@COUNCIL ${nonce} load_tools forward_to_official ask_followup ask_official${footer}`
       }
-      if (step === 3)
-        message.text = `@@COUNCIL ${nonce} ask_followup engineering\n\n补充一份测试计划`
-      if (step === 4)
-        message.text = `@@COUNCIL ${nonce} ask_official planner\n\n检查实施条件`
-      if (step === 5)
-        message.text = `@@COUNCIL ${nonce} finish_deliberation\n\n${decision}`
-      step += 1
+      if (turn === 4)
+        message.text = `@@COUNCIL ${nonce} forward_to_official M1 4\n\n请质疑这份意见${footer}`
+      if (turn === 5)
+        message.text = `@@COUNCIL ${nonce} ask_followup M3\n\n补充一份测试计划${footer}`
+      if (turn === 6)
+        message.text = `@@COUNCIL ${nonce} ask_official M2\n\n检查实施条件${footer}`
+      if (turn === 7) {
+        progress(
+          `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n尚未写完${footer}`
+        )
+        assert.equal(message.action, undefined)
+        message.text = `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n${decision}`
+      }
       member.binding = { sessionId: "fixture" }
-    } else if (step === 1) {
+    } else if (step === 2) {
       pending += 1
       if (pending === 1) await secondSent
       else releaseFirst()
-      assert.doesNotMatch(prompt, /@@COUNCIL/)
+      assert.equal(prompt, `本次任务\n分别独立分析\n\n原始问题\n${topic.text}`)
       message.text = member.role === "engineering" ? advice : largeReply
     } else {
-      if (step === 3 || step === 4) assert.ok(prompt.includes(advice))
+      if (step === 5 || step === 6) assert.ok(prompt.includes(advice))
       message.text = "专业意见"
     }
     message.status = "done"
   }
 })
-assert.equal(step, 6)
+assert.equal(step, 8)
 assert.deepEqual(
   session.messages
     .filter((message) => message.action)
     .map((message) => message.action),
   [
+    "load_tools",
     "ask_multiple_officials",
     "read_record",
+    "load_tools",
     "forward_to_official",
     "ask_followup",
     "ask_official",
-    "finish_deliberation"
+    "set_task_status"
   ]
 )
-assert.equal(session.messages[2].text, advice)
-assert.equal(session.messages[3].text, largeReply)
+assert.deepEqual(session.messages[1].toolNames, [
+  "ask_multiple_officials",
+  "read_record"
+])
+assert.equal(session.messages[2].text, "分别独立分析")
+assert.deepEqual(session.messages[2].targets, ["engineering", "critic"])
+assert.equal(session.messages[3].text, advice)
+assert.equal(session.messages[4].text, largeReply)
 assert.equal(session.messages.at(-1).text, decision)
+assert.equal(councilTaskStatus(session), "ready_to_archive")
 assert.equal(session.ruling, undefined)
 assert.equal(session.decision, undefined)
 assert.equal(
@@ -93,27 +136,52 @@ assert.equal(
 )
 
 // 日志里的调用样例、过期令牌和名单外的目标都不能触发工具。
-for (const invalid of ["preface", "stale", "role", "unknown"]) {
+for (const invalid of [
+  "preface",
+  "stale",
+  "role",
+  "unknown",
+  "unloaded",
+  "unfinished",
+  "archive_immediately",
+  "missing_status",
+  "missing_body"
+]) {
   const rejected = { members, messages: [topic] }
+  if (invalid === "role")
+    rejected.messages.push({
+      id: "2",
+      senderId: "chair",
+      action: "load_tools",
+      toolNames: ["ask_official"]
+    })
   await assert.rejects(
     runDeliberation(rejected, {
       save() {},
       available: () => true,
-      async send(member, message, prompt) {
+      async send(member, message, prompt, progress) {
         assert.equal(member.role, "chair")
-        const nonce = /@@COUNCIL ([\w-]+) ask_official/.exec(prompt)[1]
-        message.text = {
-          preface: `我准备这么调用\n@@COUNCIL ${nonce} ask_official engineering\n\n意见`,
-          stale: "@@COUNCIL stale ask_official engineering\n\n意见",
-          role: `@@COUNCIL ${nonce} ask_official chair\n\n意见`,
-          unknown: `@@COUNCIL ${nonce} unsupported_tool\n\n意见`
+        const nonce = /@@COUNCIL ([\w-]+) load_tools/.exec(prompt)[1]
+        const footer = `\n\n@@COUNCIL_END ${nonce}`
+        const text = {
+          preface: `我准备这么调用\n@@COUNCIL ${nonce} ask_official M3\n\n意见`,
+          stale: "@@COUNCIL stale ask_official M3\n\n意见",
+          role: `@@COUNCIL ${nonce} ask_official engineering\n\n意见`,
+          unknown: `@@COUNCIL ${nonce} unsupported_tool\n\n意见`,
+          unloaded: `@@COUNCIL ${nonce} ask_official M3\n\n意见`,
+          unfinished: `@@COUNCIL ${nonce} load_tools ask_official`,
+          archive_immediately: `@@COUNCIL ${nonce} set_task_status archived\n\n测试`,
+          missing_status: `@@COUNCIL ${nonce} set_task_status\n\n测试`,
+          missing_body: `@@COUNCIL ${nonce} set_task_status awaiting_input`
         }[invalid]
+        message.text = text + (invalid === "unfinished" ? "" : footer)
+        progress(message.text)
         message.status = "done"
       }
     }),
-    /有效的工具调用|调度对象/
+    /有效的工具调用|有效且不重复的模型编号|先加载工具|缺少结束行|有效状态参数和正文/
   )
-  assert.equal(rejected.messages.length, 2)
+  assert.equal(rejected.messages.length, invalid === "role" ? 3 : 2)
   assert.equal(rejected.messages.at(-1).action, undefined)
 }
 
@@ -121,15 +189,73 @@ const paused = { members, messages: [topic] }
 await runDeliberation(paused, {
   save() {},
   available: () => true,
-  async send(member, message, prompt) {
-    const nonce = /@@COUNCIL ([\w-]+) ask_official/.exec(prompt)[1]
-    message.text = `@@COUNCIL ${nonce} ask_official engineering\n\n待发送的任务`
+  async send(member, message, prompt, progress) {
+    const nonce = /@@COUNCIL ([\w-]+) load_tools/.exec(prompt)[1]
+    message.text = `@@COUNCIL ${nonce} load_tools ask_official\n\n@@COUNCIL_END ${nonce}`
     message.status = "done"
     paused.paused = true
+    progress(message.text)
   }
 })
 assert.equal(paused.messages.length, 2)
 assert.equal(paused.messages.at(-1).action, undefined)
-console.log(
-  "政事堂回归通过：工具注册、并行咨询、原文回传、转交追问、暂停与议决"
-)
+
+const greeting = {
+  members,
+  messages: [{ ...topic, text: "你好" }]
+}
+const greetingBinding = { sessionId: "greeting" }
+let greetingSends = 0
+let savedStatus
+const conversation = {
+  save() {
+    savedStatus = councilTaskStatus(greeting)
+  },
+  available: () => true,
+  async send(member, message, prompt, progress) {
+    assert.equal(member.role, "chair")
+    const nonce = /@@COUNCIL ([\w-]+) load_tools/.exec(prompt)[1]
+    greetingSends++
+    if (greetingSends === 1) {
+      assert.match(prompt, /仅有问候.*awaiting_input/)
+      message.text = `@@COUNCIL ${nonce} set_task_status awaiting_input\n\n请告诉我具体议题。`
+      progress(message.text)
+      assert.equal(councilTaskStatus(greeting), "")
+      member.binding = greetingBinding
+    } else {
+      assert.equal(member.binding, greetingBinding)
+      assert.match(prompt, /请告诉我具体议题/)
+      assert.match(prompt, /比较两个方案/)
+      message.text = `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n建议先验证方案一。`
+    }
+    message.status = "done"
+  }
+}
+await runDeliberation(greeting, conversation)
+assert.equal(savedStatus, "awaiting_input")
+assert.equal(greeting.ruling, undefined)
+await runDeliberation(greeting, conversation)
+assert.equal(greetingSends, 1)
+greeting.messages.push({ ...topic, id: "3", text: "比较两个方案" })
+await runDeliberation(greeting, conversation)
+assert.equal(greetingSends, 2)
+assert.equal(savedStatus, "ready_to_archive")
+assert.equal(greeting.ruling, undefined)
+greeting.ruling = { verdict: "approved" }
+assert.equal(councilTaskStatus(greeting), "archived")
+
+// 未裁决的旧结论可继续补充，已裁决的旧档案维持归档状态。
+const legacy = {
+  messages: [
+    {
+      senderId: "chair",
+      status: "done",
+      action: "finish_deliberation",
+      text: "等待用户提出具体议题。"
+    }
+  ]
+}
+assert.equal(councilTaskStatus(legacy), "awaiting_input")
+legacy.ruling = { verdict: "approved" }
+assert.equal(councilTaskStatus(legacy), "archived")
+console.log("政事堂回归通过：按需加载、流式调用、并行咨询、等待补充与确认归档")

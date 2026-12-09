@@ -1,5 +1,18 @@
 import { createContentScript } from "./base"
 import { composerMatchesPrompt, readComposerText } from "./composerText"
+import { distinctSemanticResponseTurns } from "./responseTracking"
+
+const assistant = '[data-testid="assistant-message"]'
+const user = '[data-testid="user-message"]'
+const responseBody = '[data-perf-reply-text], [class*="font-claude-response"]'
+const legacyResponseBody = ".font-claude-message"
+const stopButtons = [
+  'button[aria-label="Stop Response"]',
+  'button[aria-label="Stop response"]',
+  'button[aria-label="Stop"]',
+  'button[aria-label="停止回應"]',
+  'button[aria-label="停止"]'
+]
 
 function isVisible(element: Element): boolean {
   if (!(element instanceof HTMLElement)) return true
@@ -65,8 +78,11 @@ createContentScript({
   inputMatchesPrompt: composerMatchesPrompt,
   sendConfirmation: "single-activation",
   responseTracking: "semantic-latest",
-  userMessageSelectors: ['[data-testid="user-message"]'],
+  userMessageSelectors: [user],
+  userMessageFilter: isVisible,
   userMessageTracking: "semantic-count",
+  requireMatchingUserMessageForGenerationSignals: true,
+  anchorSemanticResponsesAfterMatchingUserMessage: true,
 
   sendButtonSelectors: [
     'button[aria-label="Send Message"]',
@@ -78,24 +94,31 @@ createContentScript({
   sendButtonFilter: isClaudeSendControl,
 
   responseSelectors: [
-    // Current transcript engine. Select the answer body, excluding the outer
-    // assistant row's accessibility heading, actions, version and timestamp.
-    '[data-testid="assistant-message"] [data-transcript-engine-root]',
-    '[data-testid="assistant-message"] [data-perf-reply-text]',
-    // Claude response containers (actual class: font-claude-response)
-    ".font-claude-response",
-    "[data-is-streaming] .font-claude-response",
-    // Fallback
-    ".font-claude-message"
+    assistant,
+    `[data-test-render-count]:has(:is(${responseBody}))`,
+    responseBody,
+    legacyResponseBody
   ],
+  responseFilter: (element) => isVisible(element) && !element.closest(user),
+  responseContentRoot: (response) => {
+    // 按助手轮次合并正文块，避免只读到最后一个文字段。
+    if (response.matches(responseBody)) return response
+    const blocks = Array.from(response.querySelectorAll(responseBody)).filter(
+      isVisible
+    )
+    if (blocks.length) return distinctSemanticResponseTurns(blocks)
+    if (response.matches(legacyResponseBody)) return response
+    return distinctSemanticResponseTurns(
+      Array.from(
+        response.querySelectorAll(
+          `[data-transcript-engine-root], ${legacyResponseBody}`
+        )
+      ).filter(isVisible)
+    )
+  },
 
-  stopButtonSelectors: [
-    'button[aria-label="Stop Response"]',
-    'button[aria-label="Stop response"]',
-    'button[aria-label="Stop"]',
-    'button[aria-label="停止回應"]',
-    'button[aria-label="停止"]'
-  ],
+  stopButtonSelectors: stopButtons,
+  stopButtonFilter: isVisible,
 
   loginDetector: () => {
     // Missing markup can mean loading, navigation or usage gating, not logout.
@@ -105,21 +128,14 @@ createContentScript({
       : null
   },
 
-  // Detect if Claude is still generating (streaming indicator or stop button)
-  isThinking: () => {
-    // data-is-streaming="true" on response container (NOT just [data-is-streaming] — "false" also matches)
-    if (document.querySelector('[data-is-streaming="true"]')) return true
-    // Stop button visible during generation
-    if (document.querySelector('button[aria-label="Stop Response"]'))
-      return true
-    if (document.querySelector('button[aria-label="Stop response"]'))
-      return true
-    if (document.querySelector('button[aria-label="Stop"]')) return true
-    // 中文介面的 aria-label 不是英文，少了這兩行等於整個串流偵測只剩 data-is-streaming
-    if (document.querySelector('button[aria-label="停止回應"]')) return true
-    if (document.querySelector('button[aria-label="停止"]')) return true
-    return false
-  },
+  isThinking: () =>
+    Array.from(
+      document.querySelectorAll(
+        ['[data-is-streaming="true"]', ...stopButtons].join(", ")
+      )
+    ).some(isVisible),
+  streamWhileThinking: true,
+  completeAfterIdle: true,
 
   // Custom input for ProseMirror — it needs special handling
   injectInput: async (el: Element, text: string) => {

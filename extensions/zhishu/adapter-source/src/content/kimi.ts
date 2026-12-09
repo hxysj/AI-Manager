@@ -18,6 +18,8 @@ const userSelector = `${list} > ${user}`
 const assistant = `${list} > .chat-content-item-assistant`
 const answer =
   ".segment-assistant .segment-content-box .toolcall-rollup__tail-in .markdown-container > .markdown"
+const answerFallback =
+  ".segment-assistant .segment-content-box .markdown-container > .markdown"
 const running =
   ".thinking-container .is-running, .toolcall-title-container.is-running"
 const thinkingPanels =
@@ -320,21 +322,26 @@ createContentScript({
   userMessageFilter: isVisible,
   requireMatchingUserMessageForGenerationSignals: true,
   anchorSemanticResponsesAfterMatchingUserMessage: true,
-  responseSelectors: [`${assistant} ${answer}`],
+  responseSelectors: [`${assistant} ${answerFallback}`],
   responseFilter: isVisible,
   readTurnResponse: (anchor) => {
-    // 过程里的 Markdown 也可能有末段标记，仅从已验证的正文区取值。
-    const roots = assistantRows(anchor).flatMap((row) =>
-      Array.from(row.querySelectorAll(answer)).filter(
-        (root) => isVisible(root) && !root.closest(".thinking-container")
+    const parts = assistantRows(anchor).flatMap((row) => {
+      const markdown = Array.from(row.querySelectorAll(answerFallback)).filter(
+        (root) =>
+          isVisible(root) &&
+          !root.closest(".thinking-container, .toolcall-content")
       )
-    )
-    return (
-      distinctSemanticResponseTurns(roots)
-        .map((root) => serializeResponseText(finalAnswerRoot(root)))
-        .filter(Boolean)
-        .join("\n\n") || null
-    )
+      // 兼容直接挂载的正文，优先读取有末段标记的回答。
+      const bodies = distinctSemanticResponseTurns(markdown)
+        .map((root) => ({
+          text: serializeResponseText(finalAnswerRoot(root)),
+          marked: root.matches(answer)
+        }))
+        .filter(({ text }) => text)
+      const identified = bodies.filter(({ marked }) => marked)
+      return (identified.length ? identified : bodies).map(({ text }) => text)
+    })
+    return parts.join("\n\n") || null
   },
   readTurnThinking: (anchor) => {
     // 仅提取网页已经挂载的公开思考内容，避免把工具运行标题写进正文。

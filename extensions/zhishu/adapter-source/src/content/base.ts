@@ -75,7 +75,7 @@ export interface ContentScriptConfig {
     bodyRootCount: number
   }
   readTurnStability?: (userMessage: Element) => (Element | string)[]
-  deferUnconfirmedCompletion?: boolean
+  deferUnconfirmedCompletion?: (userMessage?: Element) => boolean
   stopButtonSelectors?: string[]
   stopButtonFilter?: (element: Element) => boolean
   loginDetector: () => boolean | null
@@ -1173,8 +1173,12 @@ export function createContentScript(config: ContentScriptConfig): void {
 
   function updateResponse(currentText = getLatestResponseText()): void {
     if (config.completeAfterIdle) {
-      // 只有本轮正文已出现且页面空闲时才开始等待稳定。
-      const eligibleText = !isCurrentTurnThinking() ? currentText : null
+      // 页面空闲且符合站点的结束条件时，才开始等待正文稳定。
+      const eligibleText =
+        !isCurrentTurnThinking() &&
+        !config.deferUnconfirmedCompletion?.(matchingUserMessageElement)
+          ? currentText
+          : null
       const turnState = eligibleText ? readTurnStability() : []
       if (idleResponseChanged(eligibleText, turnState)) {
         idleResponseText = eligibleText
@@ -1270,7 +1274,10 @@ export function createContentScript(config: ContentScriptConfig): void {
       return
     }
     // 静默只触发复读。缺少可验证结束信号的页面由任务上限收尾。
-    if (config.deferUnconfirmedCompletion) return
+    if (config.deferUnconfirmedCompletion?.(matchingUserMessageElement)) {
+      updateResponse(freshText)
+      return
+    }
     if (
       (config.prepareResponse || config.requireStableResponse) &&
       !freshText
