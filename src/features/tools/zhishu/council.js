@@ -238,26 +238,26 @@ function councilMarkdownFormat(phase) {
 
 const instructions = {
   framing:
-    "先写正文，梳理议题、目标、约束和待讨论的问题。再按执行顺序为每个任务编号安排一项工作，参考任务必须是另一个已列出的任务编号。",
+    "在「任务分派」表中为相关官员安排至少一项任务。任务编号从「任务编号和工作范围」表中原样复制，每位官员一行。用问题或交付要求说明要做的事，需要参考其他奏议时填写本次分派中的另一个任务编号。",
   memorial:
-    "独立给出观点和依据。逐项覆盖分配给你的职能，状态填「已处理」或「不适用」，并写清结论或不适用理由。",
+    "独立给出观点和依据，说明与本议题相关的职能结论。可以直接写正文，也可以用职能结论表。",
   conference:
-    "结合提供的前序意见回答讨论问题。逐项覆盖分配给你的职能，状态填「已处理」或「不适用」，并写清结论或不适用理由。",
+    "结合提供的前序意见回答讨论问题，说明相关职能的结论。可以直接写正文，也可以用职能结论表。",
   factcheck:
-    "核查事实并给出结论。状态填「已验证」「未验证」或「不适用」。证据摘录只能使用用户提供的原文，没有可引用证据时填「未验证」，证据摘录留空。",
+    "核查可核实的事实并给出结论。用「已验证」「未验证」或「不适用」标记核查结果。只有引用到用户提供的原文证据时才标「已验证」。没有需要核查的事实时可直接说明。",
   deliberation: "保留争议及待核实事实，按取舍形成候选方案。",
   reviewChecks:
     "逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对同一事项的专项分析。",
   review:
     "独立审核候选方案，结合专项复核核对事实、风险、合规和异议。审核结论一栏只填「通过」或「退回修改」，在审核理由中指出具体问题。",
   planning:
-    "列出实施路径、资源安排和 1～12 项任务。执行方式填「文本」（可以产出实际文本交付物）或「外部」（需使用外部工具或环境）。",
+    "说明实施路径和已知的资源安排。有可单独执行的事项时，按需要列入实施任务表。范围和验收标准尚未确定时可留空。能在对话中交付实际文本的任务标「文本」，需要在外部执行的任务标「外部」。",
   decision:
     "写出完整议决书，包含方案、异议、证据、风险、审核意见、实施计划和验收标准。另列待验证事实、专业能力缺口及未解决风险。",
   execution:
-    "只执行下列用户授权的文本任务，提供实际交付物、完成日志和限制。禁止声称已操作外部系统。",
+    "只执行下列用户授权的文本任务，把已完成的内容写在「交付物」下，有需要时补充执行日志和限制。禁止声称已操作外部系统。",
   archive:
-    "逐项对照批准时的任务范围、验收标准和实际交付物。总体结论一栏只填「通过」或「未完成」。验收明细的状态填「通过」「未验证」或「已跳过」。只有用户登记跳过的项目才可标记「已跳过」。"
+    "逐项对照批准时的任务范围、验收标准和实际交付物。总体结论一栏只填「通过」或「未完成」。验收明细的状态填「通过」「未验证」或「已跳过」。只有用户登记跳过的项目才可标记「已跳过」。没有执行记录时可省略验收明细。"
 }
 
 export function councilMessages(session) {
@@ -275,17 +275,13 @@ export function councilMessages(session) {
       headings.push(
         `## ${table.title}\n| ${columns.join(" | ")} |\n| ${columns.map(() => "---").join(" | ")} |`
       )
-      if (table === dutyTable)
-        headings.push(
-          `职能编号必须各出现一次：${responsibility.map(({ id }) => id).join("、")}。`
-        )
     }
     return {
       ...member,
       phase,
       text: [
         instructions[phase],
-        `直接用 Markdown 回复。按下列标题填写正文，正文内的小标题用三级标题。${table ? "表格每项占一行，单元格内的竖线转义为 \\|。" : ""}\n\n${headings.join("\n\n")}`,
+        `直接用 Markdown 回复，可用下列标题组织内容。${table ? "表格每项占一行，单元格内的竖线转义为 \\|。" : ""}\n\n${headings.join("\n\n")}`,
         issue,
         ...inputs,
         responsibility
@@ -299,12 +295,20 @@ export function councilMessages(session) {
   if (stage === "framing") {
     // 分派回执依赖任务编号，网页提示词只提供每个编号的工作范围。
     const availableTasks = members.map(({ role }) => {
-      const scope = duties.filter((item) => item.owner === role)
-      return `${role}（${scope.map((item) => item.name).join("、")}）`
+      const scope = duties
+        .filter((item) => item.owner === role)
+        .map((item) => item.name)
+      return `| ${role} | ${scope.join("、")} |`
     })
     return [
       make("chair", stage, [
-        `任务编号和工作范围\n${availableTasks.join("\n")}`,
+        [
+          "### 任务编号和工作范围",
+          "",
+          "| 任务编号 | 工作范围 |",
+          "| --- | --- |",
+          ...availableTasks
+        ].join("\n"),
         summarize(session.revisionNotes, 2000)
       ])
     ]
@@ -338,7 +342,7 @@ export function councilMessages(session) {
     return tasks.map((item) =>
       make(item.role, stage, [
         summarize({ question: item.question, output: item.output }, 2400),
-        summarize(artifacts.memorial[item.respondTo], 5400)
+        summarize(artifacts.memorial[item.respondTo || item.role], 5400)
       ])
     )
   if (stage === "factcheck")
@@ -534,12 +538,20 @@ function readCouncilMarkdown(raw, phase) {
       if (type === "tableRow") row = null
       continue
     }
-    if (type === "atxHeading") {
-      const title = plainCouncilLabel(
-        raw.slice(start.offset, end.offset).replace(/^#+[ \t]+|[ \t]+#+$/g, "")
-      ).replace(/[：:]$/, "")
-      const key = titles.get(title)
-      if (key) headings.push({ key, start: start.offset, end: end.offset })
+    if (type === "atxHeading" || (type === "paragraph" && sections.verdict)) {
+      const line = raw
+        .slice(start.offset, end.offset)
+        .replace(/^#+[ \t]+|[ \t]+#+$/g, "")
+      // 同时识别「审核结论：通过」和标题下单列的结论。
+      const inline = /^(.+?)[：:][ \t]*(.+)$/.exec(line)
+      const value =
+        inline && plainCouncilLabel(inline[1]) === sections.verdict
+          ? inline[2]
+          : ""
+      const title = plainCouncilLabel(line).replace(/[：:]$/, "")
+      const key = value ? "verdict" : type === "atxHeading" && titles.get(title)
+      if (key)
+        headings.push({ key, start: start.offset, end: end.offset, value })
     } else if (type === "table") {
       readingTable = table && headings.at(-1)?.key === table.key && !rows.length
     } else if (readingTable && type === "tableRow") {
@@ -557,11 +569,11 @@ function readCouncilMarkdown(raw, phase) {
   if (!headings.length) return null
 
   const data = {}
-  for (const [index, { key, end }] of headings.entries()) {
+  for (const [index, { key, end, value }] of headings.entries()) {
     if (key === table?.key) continue
     const content = raw.slice(end, headings[index + 1]?.start).trim()
     if (key === "verdict") {
-      const label = plainCouncilLabel(content)
+      const label = plainCouncilLabel(value || content).replace(/[。.!！]$/, "")
       data[key] = markdownValues.verdict[label] ?? label
     } else {
       data[key] = content
@@ -576,14 +588,17 @@ function readCouncilMarkdown(raw, phase) {
     ])
     if (
       new Set(labels).size !== labels.length ||
-      columns.some(([, index]) => index < 0) ||
-      body.some((cells) => cells.length !== header.length)
-    )
-      throw new Error(`${table.title}表格缺少必填列，或有行的列数不完整。`)
+      body.some((cells) => cells.length > header.length)
+    ) {
+      // 只有立题表直接调度官员，其他表格无法对齐时保留回复原文。
+      if (phase === "framing")
+        throw new Error("任务分派表格有重复列或列数不匹配。")
+      return { verdict: data.verdict }
+    }
     data[table.key] = body.map((cells) =>
       Object.fromEntries(
         columns.map(([key, index]) => {
-          const content = cells[index]
+          const content = cells[index] ?? ""
           if (key === "status" || key === "kind") {
             const label = plainCouncilLabel(content)
             return [key, markdownValues[key][label] ?? label]
@@ -603,6 +618,7 @@ function readCouncilMarkdown(raw, phase) {
 export function readCouncilArtifact(session, message, text) {
   const phase = message.phase
   const raw = text.trim()
+  if (!raw) throw new Error("回复为空。")
   const markdown = readCouncilMarkdown(raw, phase)
   let data = markdown
   let payload
@@ -622,21 +638,31 @@ export function readCouncilArtifact(session, message, text) {
       }
     }
   }
-  if (!data || typeof data !== "object" || Array.isArray(data))
-    throw new Error("回复缺少可读取的议事内容，请按本阶段要求填写标题。")
   const valid = (value) => typeof value === "string" && Boolean(value.trim())
-  const requiredText = (object, fields) => {
-    const missing = fields.filter((key) => !valid(object?.[key]))
-    if (missing.length) {
-      const { sections, table } = councilMarkdownFormat(phase)
-      const labels = missing.map(
-        (key) => sections[key] || table?.columns[key] || artifactLabels[key]
-      )
-      throw new Error(`必填产物不完整（缺少${labels.join("、")}）`)
-    }
-    return Object.fromEntries(fields.map((key) => [key, object[key].trim()]))
+  const artifact = Object.fromEntries(
+    (artifactFields[phase] || [])
+      .filter((key) => valid(data?.[key]))
+      .map((key) => [key, data[key].trim()])
+  )
+  if (phase === "planning") {
+    const rows = Array.isArray(data?.tasks) ? data.tasks : []
+    const tasks = rows
+      .filter((item) => valid(item?.title) || valid(item?.scope))
+      .map((item, index) => ({
+        id: String(index + 1),
+        title: valid(item.title) ? item.title.trim() : `任务 ${index + 1}`,
+        scope: valid(item.scope) ? item.scope.trim() : "未注明",
+        acceptance: valid(item.acceptance) ? item.acceptance.trim() : "未注明",
+        // 只有明确标为文本的任务才进入 AI 授权执行流程。
+        kind: ["text", "文本"].includes(item.kind) ? "text" : "external"
+      }))
+    if (!tasks.length && (markdown || !Object.keys(artifact).length))
+      return { document: raw, tasks }
+    return { ...artifact, tasks }
   }
   if (phase === "framing") {
+    if (!Array.isArray(data?.tasks) || !data.tasks.length)
+      throw new Error("任务安排至少需要一项分派。")
     const fromMarkdown = data === markdown
     let document = fromMarkdown ? markdown.document : ""
     if (payload && !fromMarkdown)
@@ -653,161 +679,126 @@ export function readCouncilArtifact(session, message, text) {
           .map((value) => value.trim())
           .join("\n")
       : data?.constraints
-    if (fromMarkdown && !document)
-      throw new Error("必填产物不完整（缺少议题说明）")
-    const artifact = document
+    // 后续奏议会直接收到用户原始议题，立题说明只在回复有提供时保留。
+    const framing = document
       ? { document }
       : {
-          ...requiredText(data, ["brief"]),
+          brief: valid(data.brief) ? data.brief.trim() : "",
           constraints: typeof constraints === "string" ? constraints.trim() : ""
         }
-    const roles = new Set(session.members.map((member) => member.role))
-    if (!Array.isArray(data?.tasks) || data.tasks.length !== roles.size)
-      throw new Error("任务安排必须逐一覆盖所有在席官员。")
-    artifact.tasks = data.tasks.map((item) => {
-      const role = roles.has(item?.role) ? item.role : item?.speaker
-      if (
-        !roles.has(role) ||
-        !roles.has(item?.respondTo) ||
-        role === item.respondTo
-      )
-        throw new Error("任务安排的发言官员或回应对象无效。")
+    const taskIds = new Map(session.members.map(({ role }) => [role, role]))
+    if (fromMarkdown) {
+      // 旧回执可能在编号旁加上官职，数字引用仅按同一张分派表内的对应关系解析。
+      for (const { role: label } of data.tasks) {
+        const numbered = /^(\d+)\s*[（(]\s*([a-z]+)(?:\s+[^）)]*)?[）)]$/.exec(
+          label
+        )
+        if (!numbered) continue
+        const [, number, role] = numbered
+        if (!taskIds.has(role)) continue
+        taskIds.set(number, taskIds.has(number) ? "" : role)
+        taskIds.set(label, role)
+      }
+    }
+    const assignedRoles = new Set()
+    framing.tasks = data.tasks.map((item) => {
+      const role = taskIds.get(item?.role) ?? taskIds.get(item?.speaker)
+      if (!role)
+        throw new Error(`任务安排的任务编号「${item?.role || "空白"}」无效。`)
+      if (assignedRoles.has(role))
+        throw new Error(`任务安排的任务编号「${role}」重复。`)
+      assignedRoles.add(role)
+
+      const question = valid(item.question) ? item.question.trim() : ""
+      const output = valid(item.output) ? item.output.trim() : ""
+      if (!question && !output)
+        throw new Error(`任务安排中「${role}」缺少问题和交付要求。`)
       return {
         role,
-        respondTo: item.respondTo,
-        ...requiredText(item, ["question", "output"])
+        respondTo: taskIds.get(item.respondTo) || "",
+        question,
+        output
       }
     })
-    if (new Set(artifact.tasks.map((item) => item.role)).size !== roles.size)
-      throw new Error("任务安排必须逐一覆盖所有在席官员。")
-    return artifact
-  }
-  const artifact = requiredText(data, artifactFields[phase])
-  if (dutyPhases.has(phase)) {
-    const expected = session.duties.filter(
-      (item) => item.owner === message.role
-    )
-    const expectedIds = new Set(expected.map(({ id }) => id))
-    const label = ({ id, name }) => (name ? `${id}（${name}）` : id)
-    if (!Array.isArray(data.duties))
-      throw new Error(
-        `回复缺少职能结论，需覆盖 ${expected.map(label).join("、")}。`
-      )
-
-    const received = new Set()
-    const duplicates = new Set()
-    const unexpected = new Set()
-    let missingId = false
-    for (const item of data.duties) {
-      const id = item?.id
-      if (!valid(id)) {
-        missingId = true
-        continue
-      }
-      if (received.has(id)) duplicates.add(id)
-      if (!expectedIds.has(id)) unexpected.add(id)
-      received.add(id)
+    // 参考意见缺失时，会商沿用该官员自己的奏议。
+    for (const task of framing.tasks) {
+      if (task.respondTo === task.role || !assignedRoles.has(task.respondTo))
+        task.respondTo = ""
     }
-    const missing = expected.filter(({ id }) => !received.has(id))
-    const problems = [
-      missing.length && `缺少 ${missing.map(label).join("、")}`,
-      duplicates.size && `重复 ${[...duplicates].join("、")}`,
-      unexpected.size && `未分配 ${[...unexpected].join("、")}`,
-      missingId && "有职能结果缺少编号"
-    ].filter(Boolean)
-    if (problems.length)
-      throw new Error(`职能结论有误，${problems.join("，")}。`)
-
-    artifact.duties = data.duties.map((item) => {
-      if (!["addressed", "not_applicable"].includes(item.status))
-        throw new Error(`${item.id} 的状态须填写「已处理」或「不适用」。`)
-      if (!valid(item.finding))
-        throw new Error(`${item.id} 缺少结论或不适用理由。`)
-      return {
-        id: item.id,
-        status: item.status,
-        finding: item.finding.trim()
-      }
-    })
+    return framing
   }
-  if (phase === "factcheck") {
-    if (
-      !Array.isArray(data.facts) ||
-      !data.facts.length ||
-      data.facts.length > 24
+  if (dutyPhases.has(phase) && Array.isArray(data?.duties)) {
+    const assigned = session.duties.filter(
+      ({ owner }) => owner === message.role
     )
-      throw new Error("提交至少一条事实核查记录，或注明不适用及理由。")
+    const duties = data.duties
+      .filter(
+        (item) =>
+          valid(item?.finding) && assigned.some(({ id }) => id === item.id)
+      )
+      .map((item) => ({
+        id: item.id,
+        status:
+          item.status === "not_applicable" ? "not_applicable" : "addressed",
+        finding: item.finding.trim()
+      }))
+    if (duties.length) artifact.duties = duties
+  }
+  if (phase === "factcheck" && Array.isArray(data?.facts)) {
     const supplied = Object.values(session.decree).filter(
       (item) => typeof item === "string"
     )
-    artifact.facts = data.facts.map((item) => {
-      const fields = requiredText(item, ["claim", "note"])
-      if (!["verified", "unverified", "not_applicable"].includes(item.status))
-        throw new Error("事实核查状态无效。")
-      const source = typeof item.source === "string" ? item.source.trim() : ""
-      const supported = source && supplied.some((text) => text.includes(source))
-      return {
-        ...fields,
-        source,
-        status:
-          item.status === "verified" && !supported ? "unverified" : item.status
-      }
-    })
+    const facts = data.facts
+      .filter((item) => valid(item?.claim))
+      .map((item) => {
+        const source = typeof item.source === "string" ? item.source.trim() : ""
+        const supported =
+          source && supplied.some((text) => text.includes(source))
+        let status = "unverified"
+        if (item.status === "not_applicable") status = "not_applicable"
+        if (item.status === "verified" && supported) status = "verified"
+        return {
+          claim: item.claim.trim(),
+          note: valid(item.note) ? item.note.trim() : "",
+          source,
+          status
+        }
+      })
+    if (facts.length) artifact.facts = facts
   }
-  if (phase === "planning") {
-    if (
-      !Array.isArray(data.tasks) ||
-      !data.tasks.length ||
-      data.tasks.length > 12
-    )
-      throw new Error("实施计划需要 1～12 个有范围和验收标准的任务。")
-    artifact.tasks = data.tasks.map((item, index) => {
-      if (!["text", "external"].includes(item?.kind))
-        throw new Error("实施任务的执行方式无效。")
-      return {
-        id: String(index + 1),
-        kind: item.kind,
-        ...requiredText(item, ["title", "scope", "acceptance"])
-      }
-    })
-  }
-  if (["review", "archive"].includes(phase)) {
-    if (
-      !(
-        phase === "review" ? ["pass", "revise"] : ["pass", "incomplete"]
-      ).includes(data.verdict)
-    )
-      throw new Error("缺少有效的审核或验收结论。")
+  if (!Object.keys(artifact).length) artifact.document = raw
+  if (phase === "review") {
+    if (!["pass", "revise"].includes(data?.verdict))
+      throw new Error("请在「审核结论」中明确填写「通过」或「退回修改」。")
     artifact.verdict = data.verdict
   }
+  if (phase === "execution" && !artifact.delivery)
+    throw new Error("请在「交付物」中提供实际完成的内容。")
   if (phase === "archive") {
-    const results = new Map(
-      session.execution.results.map((item) => [item.id, item])
-    )
-    if (
-      !Array.isArray(data.tasks) ||
-      data.tasks.length !== results.size ||
-      new Set(data.tasks.map((item) => item?.id)).size !== results.size
-    ) {
-      throw new Error("验收报告必须逐项覆盖已登记的执行结果。")
+    const reports = new Map()
+    if (Array.isArray(data?.tasks)) {
+      for (const item of data.tasks) {
+        if (item?.id) reports.set(item.id, reports.has(item.id) ? null : item)
+      }
     }
-    artifact.tasks = data.tasks.map((item) => {
-      const recorded = results.get(item?.id)
-      if (
-        !recorded ||
-        !["accepted", "unverified", "skipped"].includes(item.status) ||
-        (recorded.status === "skipped") !== (item.status === "skipped")
-      ) {
-        throw new Error("验收项编号或状态与实际执行记录不符。")
-      }
-      return {
-        id: item.id,
-        status: item.status,
-        ...requiredText(item, ["note"])
-      }
+    // 以实际执行记录为准，缺失、重复或冲突的验收结果保留为未验证。
+    artifact.tasks = session.execution.results.map((recorded) => {
+      const report = reports.get(recorded.id)
+      let status = "unverified"
+      if (recorded.status === "skipped") status = "skipped"
+      if (recorded.status === "delivered" && report?.status === "accepted")
+        status = "accepted"
+      const note =
+        report?.status === status && valid(report.note)
+          ? report.note.trim()
+          : ""
+      return { id: recorded.id, status, note }
     })
-    if (artifact.tasks.some((item) => item.status === "unverified"))
-      artifact.verdict = "incomplete"
+    artifact.verdict =
+      data?.verdict === "pass" &&
+      artifact.tasks.every(({ status }) => status !== "unverified")
+        ? "pass"
+        : "incomplete"
   }
   return artifact
 }
@@ -862,16 +853,26 @@ export function councilArtifactText(artifact) {
             unverified: "未验证",
             not_applicable: "不适用"
           }[item.status]
-          return `- ${item.claim}（${status}） · ${item.note}${item.source ? `\n\n  证据摘录 ${item.source}` : ""}`
+          return `- ${item.claim}（${status}）${item.note ? ` · ${item.note}` : ""}${item.source ? `\n\n  证据摘录 ${item.source}` : ""}`
         })
         .join("\n")}`
     )
-  if (artifact.tasks)
+  if (artifact.tasks?.length)
     sections.push(
       `**任务清单**\n\n${artifact.tasks
         .map((item) => {
-          if (item.role)
-            return `- ${memberName(item.role)}回应${memberName(item.respondTo)} · ${item.question} · 产物 ${item.output}`
+          if (item.role) {
+            const reference = item.respondTo
+              ? `回应${memberName(item.respondTo)}`
+              : ""
+            const details = [
+              item.question,
+              item.output && `产物 ${item.output}`
+            ]
+              .filter(Boolean)
+              .join(" · ")
+            return `- ${memberName(item.role)}${reference} · ${details}`
+          }
           if (item.title)
             return `- ${item.title} · ${item.scope} · 验收 ${item.acceptance}`
           const status = {
@@ -879,7 +880,7 @@ export function councilArtifactText(artifact) {
             unverified: "未验证",
             skipped: "已跳过"
           }[item.status]
-          return `- 任务 ${item.id}（${status}） · ${item.note}`
+          return `- 任务 ${item.id}（${status}）${item.note ? ` · ${item.note}` : ""}`
         })
         .join("\n")}`
     )
@@ -887,7 +888,7 @@ export function councilArtifactText(artifact) {
 }
 
 export function advanceCouncil(session, phase) {
-  // 每个环节先完整提交产物，再推进状态。历轮原文由会话记录保留。
+  // 保存本阶段结果后推进状态，历轮原文由会话记录保留。
   session.artifacts[phase] = session.stageOutputs
   session.stageOutputs = {}
   if (phase === "reviewChecks") return

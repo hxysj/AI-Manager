@@ -31,7 +31,12 @@ const assignments = (document, rows) =>
     ])
   )}`
 
-// 所有编制共用同一剧本，重点验证兼任、独立审核、阶段门槛与授权执行。
+const selectedRoles = {
+  5: ["engineering", "planner"],
+  6: ["planner"]
+}
+
+// 同一剧本覆盖全员、部分官员和单个官员参与奏议的情况。
 for (let count = 3; count <= 9; count += 1) {
   const members = councilRoles
     .slice(0, count)
@@ -80,15 +85,30 @@ for (let count = 3; count <= 9; count += 1) {
   // 立题正文与分派单独读取，后续按原有议事环节和分派顺序发送。
   const framing =
     "# 立题\n确定方案，并检查预算约束。\n\n```md\n## 任务分派\n正文里的例子\n```"
-  const recipients = members.map(({ role }) => role).reverse()
+  const recipients =
+    selectedRoles[count] ?? members.map(({ role }) => role).reverse()
   const tasks = recipients.map((role, index) => ({
     role,
-    respondTo: recipients[(index + 1) % count],
+    respondTo:
+      recipients.length > 1 ? recipients[(index + 1) % recipients.length] : "",
     question: "分析边界 A \\| B",
     output: "交付检查结果"
   }))
   const message = councilMessages(session)[0]
-  assert.match(message.text, /chair（主持提案/)
+  assert.match(
+    message.text,
+    /### 任务编号和工作范围\n\n\| 任务编号 \| 工作范围 \|\n\| --- \| --- \|\n\| chair \| 主持提案/
+  )
+  const catalog = message.text
+    .split("### 任务编号和工作范围\n\n")[1]
+    .split("\n\n")[0]
+  assert.deepEqual(
+    catalog
+      .split("\n")
+      .slice(2)
+      .map((row) => row.split("|")[1].trim()),
+    members.map(({ role }) => role)
+  )
   assert.match(
     message.text,
     /## 任务分派\n\| 任务编号 \| 参考任务 \| 问题 \| 交付要求 \|/
@@ -99,14 +119,30 @@ for (let count = 3; count <= 9; count += 1) {
     ["chair"]
   )
   assert.throws(
-    () =>
-      readCouncilArtifact(
-        session,
-        message,
-        assignments(framing, tasks.slice(1))
-      ),
-    /覆盖所有/
+    () => readCouncilArtifact(session, message, assignments(framing, [])),
+    /至少.*一项/
   )
+  if (count === 5) {
+    const partial = readCouncilArtifact(
+      session,
+      message,
+      assignments(framing, [
+        tasks[0],
+        { ...tasks[1], respondTo: "chair", output: "" }
+      ])
+    )
+    assert.equal(partial.tasks[1].respondTo, "")
+    assert.equal(partial.tasks[1].question, "分析边界 A | B")
+    assert.throws(
+      () =>
+        readCouncilArtifact(
+          session,
+          message,
+          assignments(framing, [tasks[0], tasks[0]])
+        ),
+      /engineering.*重复/
+    )
+  }
   complete("framing", () => reply)
   assert.equal(session.artifacts.framing.chair.document, framing)
   assert.equal(
@@ -136,32 +172,14 @@ for (let count = 3; count <= 9; count += 1) {
     依据: "依据",
     待核实事项: "待确认"
   })
-  assert.ok(
-    dutyMessage.text.includes(
-      `职能编号必须各出现一次：${items.map(([id]) => id).join("、")}。`
-    )
+  const dutyRows = readCouncilArtifact(
+    session,
+    dutyMessage,
+    `${response}\n\n${dutyTable([items[0], ["unexpected", "已处理", "已分析"]])}`
   )
-  assert.throws(
-    () => readCouncilArtifact(session, dutyMessage, response),
-    /缺少职能结论.*planner/
-  )
-  assert.throws(
-    () =>
-      readCouncilArtifact(
-        session,
-        dutyMessage,
-        `${response}\n\n${dutyTable(items.concat([items.at(-1)]))}`
-      ),
-    new RegExp(`重复.*${items.at(-1)[0]}`)
-  )
-  assert.throws(
-    () =>
-      readCouncilArtifact(
-        session,
-        dutyMessage,
-        `${response}\n\n${dutyTable([...items.slice(1), ["unexpected", "已处理", "已分析"]])}`
-      ),
-    /缺少.*planner.*未分配.*unexpected/
+  assert.deepEqual(
+    dutyRows.duties.map(({ id }) => id),
+    [items[0][0]]
   )
   assert.equal(
     readCouncilArtifact(
@@ -171,13 +189,15 @@ for (let count = 3; count <= 9; count += 1) {
     ).duties[0].status,
     "not_applicable"
   )
-  complete("memorial", (item) => `${response}\n\n${dutyTable(coverage(item))}`)
+  complete("memorial", (item) => `${item.role} 初步意见：先确认预算，再推进。`)
   assert.deepEqual(
     councilMessages(session).map((item) => item.role),
     recipients
   )
   assert.ok(
-    councilMessages(session).every((item) => item.text.includes("初步意见"))
+    councilMessages(session).every((item, index) =>
+      item.text.includes(`${tasks[index].respondTo || item.role} 初步意见`)
+    )
   )
   complete(
     "conference",
@@ -249,9 +269,7 @@ for (let count = 3; count <= 9; count += 1) {
       )}`
   )
   const decision = "### 方案\n\n完整正文\n\n### 验收\n\n检查条款"
-  complete("decision", () =>
-    sections({ 议决书: decision, 待核实与能力限制: "待验证" })
-  )
+  complete("decision", () => decision)
   assert.equal(session.artifacts.decision.chair.document, decision)
   assert.equal(session.stage, "approval")
   assert.deepEqual(councilMessages(session), [])
@@ -268,13 +286,7 @@ for (let count = 3; count <= 9; count += 1) {
   session.execution.activeId = "1"
   assert.deepEqual(councilMessages(session), [])
   session.execution.authorized = [{ id: "1" }]
-  complete("execution", () =>
-    sections({
-      交付物: "文档正文",
-      执行日志: "完成草拟",
-      待核实与能力限制: "待审核"
-    })
-  )
+  complete("execution", () => sections({ 交付物: "文档正文" }))
   session.stage = "archive"
   session.execution.results.push({ id: "2", status: "skipped" })
   complete(
@@ -295,6 +307,112 @@ for (let count = 3; count <= 9; count += 1) {
     councilSteps.map(([id]) => id)
   )
 }
+
+// 计划按实际需要拆分，缺少执行细节时也保留可用内容。
+const planningMessage = { phase: "planning" }
+const longPlan = readCouncilArtifact(
+  {},
+  planningMessage,
+  `${sections({ 实施路径: "分批推进", 资源安排: "按需申请" })}\n\n${table(
+    "实施任务",
+    ["任务", "范围", "验收标准", "执行方式"],
+    [
+      ["起草方案", "", "", "文本"],
+      ["现场核对", "检查设备", "", "现场"],
+      ...Array.from({ length: 12 }, (_, i) => [`后续任务 ${i + 1}`, "", "", ""])
+    ]
+  )}`
+)
+assert.equal(longPlan.tasks.length, 14)
+assert.deepEqual(longPlan.tasks[0], {
+  id: "1",
+  title: "起草方案",
+  scope: "未注明",
+  acceptance: "未注明",
+  kind: "text"
+})
+assert.ok(longPlan.tasks.slice(1).every(({ kind }) => kind === "external"))
+const titleOnlyPlan = readCouncilArtifact(
+  {},
+  planningMessage,
+  table("实施任务", ["任务"], [["梳理需求"]])
+)
+assert.equal(titleOnlyPlan.tasks[0].title, "梳理需求")
+assert.equal(titleOnlyPlan.tasks[0].kind, "external")
+
+const prosePlan = "先评估需求，再由业务方确认实施范围。"
+assert.deepEqual(readCouncilArtifact({}, planningMessage, prosePlan), {
+  document: prosePlan,
+  tasks: []
+})
+const emptyArchive = readCouncilArtifact(
+  { execution: { results: [] } },
+  { phase: "archive" },
+  sections({ 验收结论: "无登记任务", 待处理事项: "无", 总体结论: "通过" })
+)
+assert.deepEqual(emptyArchive.tasks, [])
+
+const manyFacts = readCouncilArtifact(
+  { decree: { issue: "预算已登记" } },
+  { phase: "factcheck" },
+  table(
+    "事实核查",
+    ["待核实事实", "状态"],
+    Array.from({ length: 25 }, (_, index) => [`事实 ${index + 1}`, "待确认"])
+  )
+)
+assert.equal(manyFacts.facts.length, 25)
+assert.ok(manyFacts.facts.every(({ status }) => status === "unverified"))
+assert.equal(
+  readCouncilArtifact({}, { phase: "factcheck" }, "暂时没有可核查的事实。")
+    .document,
+  "暂时没有可核查的事实。"
+)
+
+// 遗漏或冲突的验收项仍保留执行记录，结果按未验证处理。
+const partialArchive = readCouncilArtifact(
+  {
+    execution: {
+      results: [
+        { id: "1", status: "delivered" },
+        { id: "2", status: "skipped" },
+        { id: "3", status: "delivered" },
+        { id: "4", status: "delivered" }
+      ]
+    }
+  },
+  { phase: "archive" },
+  `${sections({ 总体结论: "通过" })}\n\n${table(
+    "验收明细",
+    ["任务编号", "状态"],
+    [
+      ["1", "通过"],
+      ["2", "通过"],
+      ["3", "通过"],
+      ["3", "未验证"],
+      ["99", "通过"]
+    ]
+  )}`
+)
+assert.equal(partialArchive.verdict, "incomplete")
+assert.deepEqual(
+  partialArchive.tasks.map(({ id, status }) => [id, status]),
+  [
+    ["1", "accepted"],
+    ["2", "skipped"],
+    ["3", "unverified"],
+    ["4", "unverified"]
+  ]
+)
+assert.throws(
+  () =>
+    readCouncilArtifact(
+      {},
+      { phase: "execution" },
+      sections({ 执行日志: "任务尚未完成" })
+    ),
+  /交付物/
+)
 
 const securityRoster = ["chair", "critic", "planner", "risk"].map((role) => ({
   role,
@@ -342,7 +460,7 @@ for (const reply of [
 }
 assert.throws(
   () => readCouncilArtifact({}, reviewMessage, "审核通过，理由见上文。"),
-  /缺少可读取的议事内容/
+  /审核结论/
 )
 assert.throws(
   () =>
@@ -351,16 +469,30 @@ assert.throws(
       reviewMessage,
       `审核说明\n${reviewJson.slice(0, -1)}`
     ),
-  /缺少可读取的议事内容/
+  /审核结论/
+)
+assert.equal(
+  readCouncilArtifact({}, reviewMessage, sections({ 审核结论: "通过" }))
+    .verdict,
+  "pass"
+)
+assert.equal(
+  readCouncilArtifact({}, reviewMessage, "审核结论：通过。").verdict,
+  "pass"
+)
+assert.equal(
+  readCouncilArtifact({}, reviewMessage, "## **审核结论**：**退回修改**")
+    .verdict,
+  "revise"
 )
 assert.throws(
-  () => readCouncilArtifact({}, reviewMessage, sections({ 审核结论: "通过" })),
-  /缺少审核理由/
+  () => readCouncilArtifact({}, reviewMessage, "```md\n审核结论：通过\n```"),
+  /审核结论/
 )
 assert.throws(
   () =>
     readCouncilArtifact({}, reviewMessage, sections({ 审核理由: "待审核" })),
-  /缺少有效的审核或验收结论/
+  /审核结论/
 )
 assert.throws(
   () =>
@@ -369,7 +501,7 @@ assert.throws(
       reviewMessage,
       '审核说明\n```json\n{"reason":"待审核"}\n```\n补充说明'
     ),
-  /缺少有效的审核或验收结论/
+  /审核结论/
 )
 
 // 旧回复中的约束数组和 speaker 可转换成原议事流程使用的字段。
@@ -440,14 +572,85 @@ const markdownSession = { ...oldSession, stage: "framing", artifacts: {} }
 const markdownAnswer = {
   role: "chair",
   status: "error",
-  error: "回复缺少可读取的议事内容，请按本阶段要求填写标题。",
-  text: assignments("已写立题正文", recoveredTasks)
+  error: "必填产物不完整（缺少议题说明）",
+  text: assignments("", recoveredTasks).trim()
 }
 restoreCouncilFraming(markdownSession, [
   { stage: "framing", answers: [markdownAnswer] }
 ])
 assert.equal(markdownSession.stage, "memorial")
 assert.equal(markdownAnswer.status, "done")
+const memorialMessages = councilMessages(markdownSession)
+assert.equal(memorialMessages.length, recoveredTasks.length)
+assert.ok(
+  memorialMessages.every(({ text }) =>
+    text.includes(`<用户需求>\n${markdownSession.decree.issue}`)
+  )
+)
+
+// 数字参考列应按回复中的显式对应关系解析，和在席官员的顺序无关。
+const numberedSession = {
+  ...oldSession,
+  stage: "framing",
+  members: councilRoles
+    .slice(0, 5)
+    .map(({ id }) => ({ role: id, provider: "chatgpt" })),
+  artifacts: {},
+  stageOutputs: {}
+}
+numberedSession.duties = assignDuties(numberedSession.members)
+const numberedRows = [
+  ["01（product 礼部尚书）", "05", "梳理需求", "需求清单"],
+  ["02（engineering 工部尚书）", "01", "评估技术路线", "工程方案"],
+  ["03（critic 侍中）", "02", "独立审核", "审核报告"],
+  ["04（planner 尚书令）", "03", "拟定实施计划", "执行方案"],
+  ["05（chair 中书令）", "04", "汇总方案", "最终提案"]
+]
+const numberedReply = (rows) =>
+  `# 议题说明\n\n明确建设方案。\n\n${table(
+    "任务分派",
+    ["任务编号", "参考任务", "问题", "交付要求"],
+    rows
+  )}`
+for (const changed of [
+  ["03（critic 侍中）", "99", "独立审核", "审核报告"],
+  ["03（critic 侍中）", "03", "独立审核", "审核报告"],
+  ["02（critic 侍中）", "02", "独立审核", "审核报告"]
+]) {
+  const rows = numberedRows.slice()
+  rows[2] = changed
+  const result = readCouncilArtifact(
+    numberedSession,
+    { phase: "framing" },
+    numberedReply(rows)
+  )
+  assert.equal(result.tasks[2].role, "critic")
+  assert.equal(result.tasks[2].respondTo, "")
+}
+const numberedAnswer = {
+  role: "chair",
+  status: "error",
+  error: "任务安排的发言官员或回应对象无效。",
+  text: numberedReply(numberedRows)
+}
+restoreCouncilFraming(numberedSession, [
+  { stage: "framing", answers: [numberedAnswer] }
+])
+assert.equal(numberedSession.stage, "memorial")
+assert.equal(numberedAnswer.status, "done")
+assert.deepEqual(
+  numberedSession.artifacts.framing.chair.tasks.map(({ role, respondTo }) => [
+    role,
+    respondTo
+  ]),
+  [
+    ["product", "chair"],
+    ["engineering", "product"],
+    ["critic", "engineering"],
+    ["planner", "critic"],
+    ["chair", "planner"]
+  ]
+)
 
 oldSession.artifacts.framing.chair.document = "字".repeat(24000)
 const longMessage = councilMessages(oldSession)[0].text

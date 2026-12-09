@@ -1194,8 +1194,7 @@ export function useZhishuWorkspace() {
           answer,
           profile: profileId,
           turn,
-          work,
-          message: messages[index]
+          work
         })
         try {
           const memberId = answer.role || answer.provider
@@ -1332,10 +1331,8 @@ export function useZhishuWorkspace() {
               answer.document = councilArtifactText(
                 session.stageOutputs[answer.role]
               )
-              if (answer.completionStatus) answer.artifactStatus = "parsed"
             } catch (error) {
               answer.status = "error"
-              if (answer.completionStatus) answer.artifactStatus = "invalid"
               answer.error = String(error?.message || error)
             }
           }
@@ -1625,7 +1622,7 @@ export function useZhishuWorkspace() {
         ({ requestId, data }) => {
           const request = activeRequests.get(requestId)
           if (!request || !data) return
-          const { answer, turn, work, message } = request
+          const { answer, turn, work } = request
           if (data.recoveryState) answer.recoveryStatus = data.recoveryState
           if (data.diagnostics) answer.diagnostics = data.diagnostics
           if (data.responseState) answer.completionStatus = data.responseState
@@ -1634,14 +1631,6 @@ export function useZhishuWorkspace() {
           answer.text = data.text
           if (data.text) turn.lastMessageAt = Date.now()
           if (!data.responseState) return
-          if (work.council && message.phase) {
-            try {
-              readCouncilArtifact(work.council, message, data.text)
-              answer.artifactStatus = "parsed"
-            } catch {
-              answer.artifactStatus = "pending"
-            }
-          }
           // 首份正文立即进史馆，连续流式更新合并保存。
           if (first && !responseSaveTimers.has(work)) {
             saveHistory(work)
