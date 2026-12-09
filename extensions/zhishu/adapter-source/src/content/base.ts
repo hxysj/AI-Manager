@@ -50,6 +50,8 @@ export interface ContentScriptConfig {
   userMessageKey?: (element: Element) => string | null
   userMessageText?: (element: Element) => string
   createSubmissionTracker?: (text: string) => (() => Element | null) | null
+  turnLocator?: (userMessage: Element) => string | undefined
+  recoverTurn?: (text: string, locator: string) => Element | null
   sendConfirmation?: "heuristic" | "matching-user-message" | "single-activation"
   readInputText?: (element: Element) => string
   inputMatchesPrompt?: (element: Element, text: string) => boolean
@@ -67,6 +69,11 @@ export interface ContentScriptConfig {
   completeAfterIdle?: boolean
   readTurnResponse?: (userMessage: Element) => string | null
   readTurnThinking?: (userMessage: Element) => string
+  readTurnDiagnostics?: (userMessage: Element) => {
+    userAnchorCount: number
+    assistantRowCount: number
+    bodyRootCount: number
+  }
   readTurnStability?: (userMessage: Element) => (Element | string)[]
   deferUnconfirmedCompletion?: boolean
   stopButtonSelectors?: string[]
@@ -190,6 +197,7 @@ export function createContentScript(config: ContentScriptConfig): void {
   let findSubmittedUserMessage: (() => Element | null) | undefined
   let waitingForResponse = false
   let lastResponseText = ""
+  let lastResponseUrl = ""
   let idleResponseText: string | null = null
   let idleTurnState: (Element | string)[] = []
   let lastChunkTime = 0
@@ -394,6 +402,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     sendDispatched = false
     submissionAccepted = false
     lastResponseText = ""
+    lastResponseUrl = ""
     sawGenerationActivity = false
     responseWaitStartedAt = Date.now()
     activePromptText = text
@@ -500,6 +509,8 @@ export function createContentScript(config: ContentScriptConfig): void {
                   : {})
               })
             }
+            // 已有单次点击证据时继续观察豆包的延迟挂载，由任务上限返回实际阶段。
+            if (config.turnLocator) return
             finishWithError(
               encodeError(
                 findSubmittedUserMessage
@@ -724,7 +735,9 @@ export function createContentScript(config: ContentScriptConfig): void {
         return {
           ok: false,
           path: "button-click",
-          errorKey: "error.send_unconfirmed"
+          errorKey: config.turnLocator
+            ? "error.input_readback_mismatch"
+            : "error.send_unconfirmed"
         }
       }
       // 查找期间页面可能重挂载按钮，点击前重新确认它仍是当前输入区的唯一候选。
@@ -1158,6 +1171,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     sawGenerationActivity = true
     reportRequestState("generating", "submitted")
     lastResponseText = currentText
+    lastResponseUrl = location.href
     const now = Date.now()
     if (now - lastChunkTime >= chunkDebounce) {
       lastChunkTime = now
@@ -1166,7 +1180,16 @@ export function createContentScript(config: ContentScriptConfig): void {
         provider,
         requestId: activeRequestId,
         workflowId: activeWorkflowId,
-        payload: currentText
+        payload: currentText,
+        ...(matchingUserMessageElement && config.turnLocator
+          ? {
+              turnLocator: config.turnLocator(matchingUserMessageElement),
+              responseState: "in_progress",
+              diagnostics: config.readTurnDiagnostics?.(
+                matchingUserMessageElement
+              )
+            }
+          : {})
       })
     }
     if (!config.completeAfterIdle)
@@ -1545,6 +1568,50 @@ export function createContentScript(config: ContentScriptConfig): void {
     sendResponse: (response?: unknown) => void
   ) => {
     if (sender.id && sender.id !== chrome.runtime.id) return false
+    if (
+      message.action === "RESUME_RESPONSE" &&
+      message.provider === provider &&
+      config.recoverTurn
+    ) {
+      const { text, turnLocator, pathname } = (message.payload ?? {}) as {
+        text?: string
+        turnLocator?: string
+        pathname?: string
+      }
+      if (
+        waitingForResponse ||
+        !text ||
+        !turnLocator ||
+        pathname !== location.pathname ||
+        !message.requestId ||
+        !message.workflowId
+      ) {
+        sendResponse({ ok: false })
+        return false
+      }
+      // 新文档只恢复读取，不调用发送入口。
+      clearCancelledRequestCleanup()
+      responseGeneration += 1
+      waitingForResponse = true
+      activeRequestId = message.requestId
+      activeWorkflowId = message.workflowId
+      activePromptText = text
+      lastResponseText = ""
+      lastResponseUrl = ""
+      lastChunkTime = 0
+      responseWaitStartedAt = Date.now()
+      sendDispatched = true
+      submissionAccepted = true
+      findSubmittedUserMessage = () =>
+        pathname === location.pathname
+          ? config.recoverTurn!(text, turnLocator)
+          : null
+      reportRequestState("submission_accepted", "submitted")
+      startResponsePolling()
+      updateResponse()
+      sendResponse({ ok: true })
+      return false
+    }
     if (message.action === "CHECK_COMPOSER" && message.provider === provider) {
       const input = queryInput()
       const stopButton = queryFirst(
@@ -1638,8 +1705,11 @@ export function createContentScript(config: ContentScriptConfig): void {
             : sendDispatched
               ? "submission_pending"
               : "prompt_inserting")
-        const response = config.deferUnconfirmedCompletion
+        const fresh = config.deferUnconfirmedCompletion
           ? getLatestResponseText()
+          : null
+        const response = config.deferUnconfirmedCompletion
+          ? (fresh ?? lastResponseText)
           : ""
         const thinking =
           response && matchingUserMessageElement
@@ -1648,7 +1718,32 @@ export function createContentScript(config: ContentScriptConfig): void {
         sendResponse({
           state,
           submission: submissionEvidenceForState(state),
-          ...(response ? { response, pageUrl: location.href, thinking } : {})
+          ...(response
+            ? {
+                response,
+                pageUrl: fresh ? location.href : lastResponseUrl,
+                thinking
+              }
+            : {}),
+          ...(config.turnLocator
+            ? {
+                responseState: response
+                  ? "in_progress"
+                  : submissionAccepted
+                    ? "body_unavailable"
+                    : "turn_unconfirmed",
+                recoveryState: matchingUserMessageElement
+                  ? "bound"
+                  : "awaiting_turn",
+                diagnostics: matchingUserMessageElement
+                  ? config.readTurnDiagnostics?.(matchingUserMessageElement)
+                  : {
+                      userAnchorCount: 0,
+                      assistantRowCount: 0,
+                      bodyRootCount: 0
+                    }
+              }
+            : {})
         })
         return true
       }

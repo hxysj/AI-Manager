@@ -1,3 +1,6 @@
+import { parse, postprocess, preprocess } from "micromark"
+import { gfm } from "micromark-extension-gfm"
+
 // 官职标识用于已保存的组合，核心三席沿用已有标识。
 export const councilRoles = [
   {
@@ -153,29 +156,108 @@ const artifactFields = {
   archive: ["acceptance", "openIssues"]
 }
 
+const dutyPhases = new Set(["memorial", "conference"])
+
+const dutyTable = {
+  key: "duties",
+  title: "职能结论",
+  columns: { id: "职能编号", status: "状态", finding: "结论" }
+}
+
+const markdownTables = {
+  framing: {
+    key: "tasks",
+    title: "任务分派",
+    columns: {
+      role: "任务编号",
+      respondTo: "参考任务",
+      question: "问题",
+      output: "交付要求"
+    }
+  },
+  factcheck: {
+    key: "facts",
+    title: "事实核查",
+    columns: {
+      claim: "待核实事实",
+      status: "状态",
+      source: "证据摘录",
+      note: "说明"
+    }
+  },
+  planning: {
+    key: "tasks",
+    title: "实施任务",
+    columns: {
+      title: "任务",
+      scope: "范围",
+      acceptance: "验收标准",
+      kind: "执行方式"
+    }
+  },
+  archive: {
+    key: "tasks",
+    title: "验收明细",
+    columns: { id: "任务编号", status: "状态", note: "说明" }
+  }
+}
+
+const markdownValues = {
+  verdict: {
+    通过: "pass",
+    退回修改: "revise",
+    未完成: "incomplete"
+  },
+  status: {
+    已处理: "addressed",
+    不适用: "not_applicable",
+    已验证: "verified",
+    未验证: "unverified",
+    通过: "accepted",
+    已跳过: "skipped"
+  },
+  kind: {
+    文本: "text",
+    外部: "external"
+  }
+}
+
+function councilMarkdownFormat(phase) {
+  // 提示词与解析共用标题和列名，复用下面各阶段的校验规则。
+  const sections = Object.fromEntries(
+    (artifactFields[phase] || []).map((field) => [
+      field,
+      field === "document" ? "议决书" : artifactLabels[field]
+    ])
+  )
+  if (phase === "review") sections.verdict = "审核结论"
+  if (phase === "archive") sections.verdict = "总体结论"
+  const table = dutyPhases.has(phase) ? dutyTable : markdownTables[phase]
+  return { sections, table }
+}
+
 const instructions = {
   framing:
-    '先用 Markdown 正文梳理议题、目标、约束和待讨论的问题。正文后另起一个 json 代码块，只放 {"tasks":[...]}。按执行顺序为每个任务编号安排一项工作，每项包括 role（任务编号）、respondTo（需要参考的另一个任务编号）、question（要解决的问题）和 output（交付要求）。',
+    "先写正文，梳理议题、目标、约束和待讨论的问题。再按执行顺序为每个任务编号安排一项工作，参考任务必须是另一个已列出的任务编号。",
   memorial:
-    "独立提交 position、evidence、uncertainty。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）、finding（结论或不适用理由）。",
+    "独立给出观点和依据。逐项覆盖分配给你的职能，状态填「已处理」或「不适用」，并写清结论或不适用理由。",
   conference:
-    "提交 arguments、objections、comparison。结合提供的前序意见回答讨论问题。duties 必须逐项覆盖分配给你的职能，每项含 id、status（addressed 或 not_applicable）和 finding。",
+    "结合提供的前序意见回答讨论问题。逐项覆盖分配给你的职能，状态填「已处理」或「不适用」，并写清结论或不适用理由。",
   factcheck:
-    "提交 summary 和 facts。facts 每项包含 claim、status（verified、unverified 或 not_applicable）、source（用户提供的原文证据摘录）和 note。没有可引用的原文证据时用 unverified。",
-  deliberation:
-    "提交 proposal、alternatives、rationale、disagreements 和 limitations。保留争议及待核实事实，按取舍形成候选方案。",
+    "核查事实并给出结论。状态填「已验证」「未验证」或「不适用」。证据摘录只能使用用户提供的原文，没有可引用证据时填「未验证」，证据摘录留空。",
+  deliberation: "保留争议及待核实事实，按取舍形成候选方案。",
   reviewChecks:
-    "提交 assessment 和 mitigation。逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对同一事项的专项分析。",
+    "逐项交付分配给你的风险或合规复核任务，记录问题、适用条件和整改措施。交叉复核时核对同一事项的专项分析。",
   review:
-    "独立审核候选方案，结合专项复核核对事实、风险、合规和异议。提交 verdict（pass 或 revise）和 reason。需要修改时指出具体问题。",
+    "独立审核候选方案，结合专项复核核对事实、风险、合规和异议。审核结论一栏只填「通过」或「退回修改」，在审核理由中指出具体问题。",
   planning:
-    "提交 sequence、resources 和 tasks（1～12 项）。每项包含 title、scope、acceptance、kind，kind 为 text（可以产出实际文本交付物）或 external（需使用外部工具或环境）。",
+    "列出实施路径、资源安排和 1～12 项任务。执行方式填「文本」（可以产出实际文本交付物）或「外部」（需使用外部工具或环境）。",
   decision:
-    "提交 document（完整 Markdown 议决书）和 limitations（待验证事实、专业能力缺口及未解决风险）。议决书应包含方案、异议、证据、风险、审核意见、实施计划和验收标准。",
+    "写出完整议决书，包含方案、异议、证据、风险、审核意见、实施计划和验收标准。另列待验证事实、专业能力缺口及未解决风险。",
   execution:
-    "只执行下列用户授权的文本任务。提交 delivery（实际文本交付物）、log（实际完成的内容）和 limitations（限制与未完成内容）。禁止声称已操作外部系统。",
+    "只执行下列用户授权的文本任务，提供实际交付物、完成日志和限制。禁止声称已操作外部系统。",
   archive:
-    "逐项对照批准时的 scope、acceptance 和实际交付物。提交 acceptance、openIssues、verdict（pass 或 incomplete）和 tasks。tasks 每项含 id、status（accepted、unverified、skipped）和 note。只有用户登记跳过的项目才可标记 skipped。"
+    "逐项对照批准时的任务范围、验收标准和实际交付物。总体结论一栏只填「通过」或「未完成」。验收明细的状态填「通过」「未验证」或「已跳过」。只有用户登记跳过的项目才可标记「已跳过」。"
 }
 
 export function councilMessages(session) {
@@ -186,15 +268,24 @@ export function councilMessages(session) {
   const make = (role, phase, inputs = []) => {
     const member = members.find((item) => item.role === role)
     const responsibility = duties.filter((item) => item.owner === role)
+    const { sections, table } = councilMarkdownFormat(phase)
+    const headings = Object.values(sections).map((title) => `## ${title}`)
+    if (table) {
+      const columns = Object.values(table.columns)
+      headings.push(
+        `## ${table.title}\n| ${columns.join(" | ")} |\n| ${columns.map(() => "---").join(" | ")} |`
+      )
+      if (table === dutyTable)
+        headings.push(
+          `职能编号必须各出现一次：${responsibility.map(({ id }) => id).join("、")}。`
+        )
+    }
     return {
       ...member,
       phase,
       text: [
-        `${instructions[phase]}${
-          phase === "framing"
-            ? ""
-            : " 将产物字段放在同一个 JSON 对象中，文本字段使用字符串。"
-        }`,
+        instructions[phase],
+        `直接用 Markdown 回复。按下列标题填写正文，正文内的小标题用三级标题。${table ? "表格每项占一行，单元格内的竖线转义为 \\|。" : ""}\n\n${headings.join("\n\n")}`,
         issue,
         ...inputs,
         responsibility
@@ -338,8 +429,9 @@ export function councilMessages(session) {
 
 export function restoreCouncilFraming(session, turns) {
   if (session.stage !== "framing") return
-  // 兼容以前因 JSON 格式被拒绝、但已保存原文的立题回复。
-  const rejectedFormat = /^(必填产物不完整|任务安排|回复缺少可读取的 JSON 产物)/
+  // 旧记录和新记录都可用已保存的原文重新读取分派。
+  const rejectedFormat =
+    /^(必填产物不完整|任务安排|任务分派|回复缺少可读取的(?: JSON 产物|议事内容))/
   for (let index = turns.length - 1; index >= 0; index -= 1) {
     const turn = turns[index]
     if (turn.stage !== "framing") continue
@@ -398,38 +490,162 @@ function findCouncilJson(raw) {
   return payload
 }
 
+const councilMarkdownExtensions = [gfm()]
+const nestedMarkdownBlocks = new Set([
+  "blockQuote",
+  "listOrdered",
+  "listUnordered",
+  "gfmFootnoteDefinition"
+])
+
+function plainCouncilLabel(value) {
+  return value
+    .trim()
+    .replace(/^(`+|\*{1,2}|_{1,2})(.+)\1$/, "$2")
+    .trim()
+}
+
+function readCouncilMarkdown(raw, phase) {
+  const { sections, table } = councilMarkdownFormat(phase)
+  const titles = new Map(
+    Object.entries(sections).map(([key, title]) => [title, key])
+  )
+  if (table) titles.set(table.title, table.key)
+
+  // 使用项目已有的 Markdown 和 GFM 解析器，保留正文源码并跳过代码块内的示例。
+  const events = postprocess(
+    parse({ extensions: councilMarkdownExtensions })
+      .document()
+      .write(preprocess()(raw, undefined, true))
+  )
+  const headings = []
+  const rows = []
+  let nested = 0
+  let readingTable = false
+  let row
+  for (const [event, { type, start, end }] of events) {
+    if (nestedMarkdownBlocks.has(type)) {
+      nested += event === "enter" ? 1 : -1
+      continue
+    }
+    if (nested) continue
+    if (event === "exit") {
+      if (type === "table") readingTable = false
+      if (type === "tableRow") row = null
+      continue
+    }
+    if (type === "atxHeading") {
+      const title = plainCouncilLabel(
+        raw.slice(start.offset, end.offset).replace(/^#+[ \t]+|[ \t]+#+$/g, "")
+      ).replace(/[：:]$/, "")
+      const key = titles.get(title)
+      if (key) headings.push({ key, start: start.offset, end: end.offset })
+    } else if (type === "table") {
+      readingTable = table && headings.at(-1)?.key === table.key && !rows.length
+    } else if (readingTable && type === "tableRow") {
+      row = []
+      rows.push(row)
+    } else if (row && (type === "tableHeader" || type === "tableData")) {
+      // 先保留空单元格，避免空的证据摘录导致后续列错位。
+      row.push("")
+    } else if (row && type === "tableContent") {
+      row[row.length - 1] = raw
+        .slice(start.offset, end.offset)
+        .replace(/\\([\\|])/g, "$1")
+    }
+  }
+  if (!headings.length) return null
+
+  const data = {}
+  for (const [index, { key, end }] of headings.entries()) {
+    if (key === table?.key) continue
+    const content = raw.slice(end, headings[index + 1]?.start).trim()
+    if (key === "verdict") {
+      const label = plainCouncilLabel(content)
+      data[key] = markdownValues.verdict[label] ?? label
+    } else {
+      data[key] = content
+    }
+  }
+  if (rows.length) {
+    const [header, ...body] = rows
+    const labels = header.map(plainCouncilLabel)
+    const columns = Object.entries(table.columns).map(([key, title]) => [
+      key,
+      labels.indexOf(title)
+    ])
+    if (
+      new Set(labels).size !== labels.length ||
+      columns.some(([, index]) => index < 0) ||
+      body.some((cells) => cells.length !== header.length)
+    )
+      throw new Error(`${table.title}表格缺少必填列，或有行的列数不完整。`)
+    data[table.key] = body.map((cells) =>
+      Object.fromEntries(
+        columns.map(([key, index]) => {
+          const content = cells[index]
+          if (key === "status" || key === "kind") {
+            const label = plainCouncilLabel(content)
+            return [key, markdownValues[key][label] ?? label]
+          }
+          if (["id", "role", "respondTo"].includes(key))
+            return [key, plainCouncilLabel(content)]
+          return [key, content]
+        })
+      )
+    )
+  }
+  if (phase === "framing")
+    data.document = raw.slice(0, headings[0].start).trim()
+  return data
+}
+
 export function readCouncilArtifact(session, message, text) {
   const phase = message.phase
   const raw = text.trim()
-  const fence = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  let data
+  const markdown = readCouncilMarkdown(raw, phase)
+  let data = markdown
   let payload
-  try {
-    data = JSON.parse(fence?.[1] ?? raw)
-  } catch {
-    payload = findCouncilJson(raw)
-    if (payload) {
-      try {
-        data = JSON.parse(payload.json)
-      } catch {
-        // 不从语法有误或未写完的对象中推断缺失字段。
+  if (!data || (phase === "framing" && !data.tasks)) {
+    // 保留旧式纯 JSON 和正文混排产物的读取方式。
+    const fence = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+    try {
+      data = JSON.parse(fence?.[1] ?? raw)
+    } catch {
+      payload = findCouncilJson(raw)
+      if (payload) {
+        try {
+          data = JSON.parse(payload.json)
+        } catch {
+          // 不从语法有误或未写完的对象中推断缺失字段。
+        }
       }
     }
   }
   if (!data || typeof data !== "object" || Array.isArray(data))
-    throw new Error("回复缺少可读取的 JSON 产物，请重试该官员的任务。")
+    throw new Error("回复缺少可读取的议事内容，请按本阶段要求填写标题。")
   const valid = (value) => typeof value === "string" && Boolean(value.trim())
   const requiredText = (object, fields) => {
-    if (!object || fields.some((key) => !valid(object[key])))
-      throw new Error(`必填产物不完整（${fields.join("、")}）`)
+    const missing = fields.filter((key) => !valid(object?.[key]))
+    if (missing.length) {
+      const { sections, table } = councilMarkdownFormat(phase)
+      const labels = missing.map(
+        (key) => sections[key] || table?.columns[key] || artifactLabels[key]
+      )
+      throw new Error(`必填产物不完整（缺少${labels.join("、")}）`)
+    }
     return Object.fromEntries(fields.map((key) => [key, object[key].trim()]))
   }
   if (phase === "framing") {
-    const document = payload
-      ? [raw.slice(0, payload.start).trim(), raw.slice(payload.end).trim()]
-          .filter(Boolean)
-          .join("\n\n")
-      : ""
+    const fromMarkdown = data === markdown
+    let document = fromMarkdown ? markdown.document : ""
+    if (payload && !fromMarkdown)
+      document = [
+        raw.slice(0, payload.start).trim(),
+        raw.slice(payload.end).trim()
+      ]
+        .filter(Boolean)
+        .join("\n\n")
     // 兼容旧回复把约束写成数组、把官员 ID 放在 speaker 的格式。
     const constraints = Array.isArray(data?.constraints)
       ? data.constraints
@@ -437,6 +653,8 @@ export function readCouncilArtifact(session, message, text) {
           .map((value) => value.trim())
           .join("\n")
       : data?.constraints
+    if (fromMarkdown && !document)
+      throw new Error("必填产物不完整（缺少议题说明）")
     const artifact = document
       ? { document }
       : {
@@ -465,27 +683,50 @@ export function readCouncilArtifact(session, message, text) {
     return artifact
   }
   const artifact = requiredText(data, artifactFields[phase])
-  if (["memorial", "conference"].includes(phase)) {
-    const ids = session.duties
-      .filter((item) => item.owner === message.role)
-      .map((item) => item.id)
-    if (
-      !Array.isArray(data.duties) ||
-      data.duties.length !== ids.length ||
-      new Set(data.duties.map((item) => item?.id)).size !== ids.length
+  if (dutyPhases.has(phase)) {
+    const expected = session.duties.filter(
+      (item) => item.owner === message.role
     )
-      throw new Error("报告缺少分配给该官员的职能产物。")
-    artifact.duties = data.duties.map((item) => {
-      if (
-        !item ||
-        !ids.includes(item.id) ||
-        !["addressed", "not_applicable"].includes(item.status)
+    const expectedIds = new Set(expected.map(({ id }) => id))
+    const label = ({ id, name }) => (name ? `${id}（${name}）` : id)
+    if (!Array.isArray(data.duties))
+      throw new Error(
+        `回复缺少职能结论，需覆盖 ${expected.map(label).join("、")}。`
       )
-        throw new Error("职能状态无效，请说明处理结论或不适用理由。")
+
+    const received = new Set()
+    const duplicates = new Set()
+    const unexpected = new Set()
+    let missingId = false
+    for (const item of data.duties) {
+      const id = item?.id
+      if (!valid(id)) {
+        missingId = true
+        continue
+      }
+      if (received.has(id)) duplicates.add(id)
+      if (!expectedIds.has(id)) unexpected.add(id)
+      received.add(id)
+    }
+    const missing = expected.filter(({ id }) => !received.has(id))
+    const problems = [
+      missing.length && `缺少 ${missing.map(label).join("、")}`,
+      duplicates.size && `重复 ${[...duplicates].join("、")}`,
+      unexpected.size && `未分配 ${[...unexpected].join("、")}`,
+      missingId && "有职能结果缺少编号"
+    ].filter(Boolean)
+    if (problems.length)
+      throw new Error(`职能结论有误，${problems.join("，")}。`)
+
+    artifact.duties = data.duties.map((item) => {
+      if (!["addressed", "not_applicable"].includes(item.status))
+        throw new Error(`${item.id} 的状态须填写「已处理」或「不适用」。`)
+      if (!valid(item.finding))
+        throw new Error(`${item.id} 缺少结论或不适用理由。`)
       return {
         id: item.id,
         status: item.status,
-        ...requiredText(item, ["finding"])
+        finding: item.finding.trim()
       }
     })
   }

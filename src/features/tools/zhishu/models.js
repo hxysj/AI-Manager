@@ -41,8 +41,12 @@ export function statusLabel(status) {
 
 export function answerLabel(status) {
   return (
-    { running: "生成中", done: "已完成", error: "失败", interrupted: "已中断" }[
-      status
-    ] || ""
+    {
+      running: "生成中",
+      done: "已完成",
+      unconfirmed: "完成未确认",
+      error: "失败",
+      interrupted: "已中断"
+    }[status] || ""
   )
 }

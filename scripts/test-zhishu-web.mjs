@@ -732,6 +732,66 @@ try {
       1
     )
   }
+  ask("doubao-reload", { ...doubaoSession, provider: "doubao" })
+  await settled(() => sent.some((item) => item.requestId === "doubao-reload"))
+  const beforeReload = documentFor(doubaoTab.id)
+  runtimeMessages.fire(
+    {
+      action: "RESPONSE_CHUNK",
+      provider: "doubao",
+      requestId: "doubao-reload",
+      workflowId: "doubao-reload",
+      payload: "刷新前的正文",
+      turnLocator: "1:123",
+      responseState: "in_progress"
+    },
+    { tab: doubaoTab, frameId: 0, documentId: beforeReload, url: doubaoTab.url }
+  )
+  navigateTab(doubaoTab.id)
+  tabEvents.onUpdated.fire(doubaoTab.id, { status: "complete" }, doubaoTab)
+  await settled(() => sent.some((item) => item.action === "RESUME_RESPONSE"))
+  const resumed = sent.find((item) => item.action === "RESUME_RESPONSE")
+  assert.equal(resumed.payload.pathname, "/chat/fixture")
+  assert.equal(resumed.payload.turnLocator, "1:123")
+  assert.equal(
+    sent.filter(
+      (item) =>
+        item.requestId === "doubao-reload" && item.action === "SEND_MESSAGE"
+    ).length,
+    1
+  )
+  assert.equal(resultFor("doubao-reload"), undefined)
+  reply(
+    "doubao-reload",
+    doubaoTab,
+    beforeReload,
+    "RESPONSE_CHUNK",
+    "旧文档重复事件"
+  )
+  reply(
+    "doubao-reload",
+    doubaoTab,
+    documentFor(doubaoTab.id),
+    "RESPONSE_CHUNK",
+    "恢复后的正文"
+  )
+  assert.equal(
+    output
+      .filter(
+        (item) => item.type === "web-progress" && item.id === "doubao-reload"
+      )
+      .at(-1).data.text,
+    "恢复后的正文"
+  )
+  assert.ok(output.every((item) => item.data?.text !== "旧文档重复事件"))
+  reply(
+    "doubao-reload",
+    doubaoTab,
+    documentFor(doubaoTab.id),
+    "RESPONSE_DONE",
+    "最后正文"
+  )
+  assert.equal(resultFor("doubao-reload").data.text, "最后正文")
   console.log(
     "智枢网页适配验证通过：勾选打开、连接窗口复用与重建、标签页隔离、流式转发和取消"
   )

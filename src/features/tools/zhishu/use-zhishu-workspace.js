@@ -229,6 +229,7 @@ export function useZhishuWorkspace() {
   const working = computed(() => Boolean(workingMode.value))
   const opening = ref(false)
   const activeRequests = new Map()
+  const responseSaveTimers = new Map()
   let unlisten
   let interval
   let disposed = false
@@ -1189,7 +1190,13 @@ export function useZhishuWorkspace() {
     const turn = work.turns.at(-1)
     await Promise.all(
       turn.answers.map(async (answer, index) => {
-        activeRequests.set(answer.id, { answer, profile: profileId, turn })
+        activeRequests.set(answer.id, {
+          answer,
+          profile: profileId,
+          turn,
+          work,
+          message: messages[index]
+        })
         try {
           const memberId = answer.role || answer.provider
           const result = await browser("web-send", {
@@ -1204,6 +1211,21 @@ export function useZhishuWorkspace() {
             requestId: answer.id,
             text: messages[index].text
           })
+          if (result.responseState)
+            answer.completionStatus = result.responseState
+          if (result.recoveryState) answer.recoveryStatus = result.recoveryState
+          if (result.diagnostics) answer.diagnostics = result.diagnostics
+          if (
+            result.responseState === "turn_unconfirmed" ||
+            result.responseState === "body_unavailable"
+          ) {
+            answer.status = "error"
+            answer.error =
+              result.responseState === "turn_unconfirmed"
+                ? "暂未确认本轮用户消息，请在网页核对。"
+                : "已确认本轮发送，但网页正文暂不可读取。"
+            return
+          }
           if (!result.session?.sessionId)
             throw new Error("网页未返回任务会话，请重新加载智枢扩展")
           answer.binding = { ...result.session, profile: profileId }
@@ -1212,7 +1234,7 @@ export function useZhishuWorkspace() {
             answer.thinking = result.thinking
           if (answer.text) turn.lastMessageAt = Date.now()
           if (result.completionUnconfirmed) {
-            answer.status = "error"
+            answer.status = "unconfirmed"
             answer.error =
               "完成未确认，已保留最近一次读取的正文，请在网页核对。"
             return
@@ -1222,6 +1244,8 @@ export function useZhishuWorkspace() {
             answer.error = "本地显示已截断，完整回答可在网页查看。"
         } catch (error) {
           answer.status = "error"
+          if (answer.completionStatus === "in_progress")
+            answer.completionStatus = "completion_unconfirmed"
           answer.error = String(error?.message || error)
         } finally {
           activeRequests.delete(answer.id)
@@ -1232,6 +1256,8 @@ export function useZhishuWorkspace() {
   }
 
   function finishRound(work) {
+    clearTimeout(responseSaveTimers.get(work))
+    responseSaveTimers.delete(work)
     workingMode.value = ""
     saveHistory(work)
     if (!disposed) void refresh()
@@ -1291,7 +1317,8 @@ export function useZhishuWorkspace() {
             session.taskId
           )
           for (const [index, answer] of answers.entries()) {
-            if (answer.status !== "done") continue
+            if (answer.status !== "done" && answer.status !== "unconfirmed")
+              continue
             const member = session.members.find(
               (item) => item.role === answer.role
             )
@@ -1305,8 +1332,10 @@ export function useZhishuWorkspace() {
               answer.document = councilArtifactText(
                 session.stageOutputs[answer.role]
               )
+              if (answer.completionStatus) answer.artifactStatus = "parsed"
             } catch (error) {
               answer.status = "error"
+              if (answer.completionStatus) answer.artifactStatus = "invalid"
               answer.error = String(error?.message || error)
             }
           }
@@ -1595,13 +1624,35 @@ export function useZhishuWorkspace() {
         "zhishu:web-progress",
         ({ requestId, data }) => {
           const request = activeRequests.get(requestId)
-          if (
-            request &&
-            typeof data?.text === "string" &&
-            request.answer.text !== data.text
-          ) {
-            request.answer.text = data.text
-            if (data.text) request.turn.lastMessageAt = Date.now()
+          if (!request || !data) return
+          const { answer, turn, work, message } = request
+          if (data.recoveryState) answer.recoveryStatus = data.recoveryState
+          if (data.diagnostics) answer.diagnostics = data.diagnostics
+          if (data.responseState) answer.completionStatus = data.responseState
+          if (typeof data.text !== "string" || answer.text === data.text) return
+          const first = !answer.text
+          answer.text = data.text
+          if (data.text) turn.lastMessageAt = Date.now()
+          if (!data.responseState) return
+          if (work.council && message.phase) {
+            try {
+              readCouncilArtifact(work.council, message, data.text)
+              answer.artifactStatus = "parsed"
+            } catch {
+              answer.artifactStatus = "pending"
+            }
+          }
+          // 首份正文立即进史馆，连续流式更新合并保存。
+          if (first && !responseSaveTimers.has(work)) {
+            saveHistory(work)
+          } else if (!responseSaveTimers.has(work)) {
+            responseSaveTimers.set(
+              work,
+              setTimeout(() => {
+                responseSaveTimers.delete(work)
+                saveHistory(work)
+              }, 1000)
+            )
           }
         }
       )
@@ -1625,6 +1676,8 @@ export function useZhishuWorkspace() {
   onBeforeUnmount(() => {
     disposed = true
     clearInterval(interval)
+    for (const timer of responseSaveTimers.values()) clearTimeout(timer)
+    responseSaveTimers.clear()
     unlisten?.()
     stopAll()
   })

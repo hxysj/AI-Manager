@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { once } from "node:events"
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
-import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { build } from "esbuild"
 
@@ -12,6 +13,14 @@ const root = await mkdtemp(join(temp, "zhishu-doubao-"))
 const executable =
   process.env.CHROME_PATH ||
   "C:/Program Files/Google/Chrome/Application/chrome.exe"
+const server = createServer(async (request, response) => {
+  const script = request.url === "/adapter.js"
+  response.setHeader(
+    "content-type",
+    script ? "text/javascript" : "text/html; charset=utf-8"
+  )
+  response.end(await readFile(join(root, script ? "adapter.js" : "index.html")))
+})
 
 try {
   const { outputFiles } = await build({
@@ -45,7 +54,7 @@ try {
         sendMessage(event) { events.push(event); return Promise.resolve() }
       }
     </script>
-    <script src="adapter.js"></script>
+    <script src="/adapter.js"></script>
     <script>
       const $ = (selector) => document.querySelector(selector)
       const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -81,7 +90,7 @@ try {
         sendButton.hidden = true
       })
       const turn = (type, html) =>
-        '<div data-testid="union_message"><div data-testid="message-block-container">' +
+        '<div data-testid="union_message" data-target-id="shared"><div data-testid="message-block-container">' +
         '<div data-testid="' + type + '">' + html + '</div></div></div>'
 
       ;(async () => {
@@ -131,6 +140,10 @@ try {
         expect(status() === true, "主富文本恢复后应判为就绪")
         pane.style.visibility = "hidden"
 
+        history.pushState({}, "", "/chat/fixture")
+        $("main").insertAdjacentHTML("beforeend",
+          turn("send_message", '<div data-testid="message_text_content">旧问题</div>') +
+          turn("receive_message", '<div data-testid="message_text_content">旧回答</div>'))
         input.value = "待替换草稿"
         await send("ask", prompt)
         await delay(150)
@@ -144,7 +157,7 @@ try {
         expect(events.some((event) => event.requestId === "ask" &&
           event.action === "PROVIDER_REQUEST_STATE" &&
           event.payload.state === "submission_accepted"), "多行用户气泡未确认提交")
-        const bubble = $('[data-testid="send_message"]')
+        const bubble = $("main").lastElementChild.querySelector('[data-testid="send_message"]')
         bubble.replaceWith(bubble.cloneNode(true))
 
         // 网页没有停止键和加载标志，首段仍可在点击四秒后出现。
@@ -156,6 +169,10 @@ try {
           '<div id="steps" style="content-visibility:hidden"><p>公开步骤一</p><p>公开步骤二</p></div>' +
           '</div></div><div data-testid="message_text_content"><div>第一段</div></div>'))
         await delay(4900)
+        const firstChunk = events.find((event) =>
+          event.requestId === "ask" && event.action === "RESPONSE_CHUNK")
+        expect(firstChunk?.payload === "第一段" && firstChunk.responseState === "in_progress",
+          "解析未完成时也应直接回传本轮正文")
         expect(!done("ask") && snapshot("ask")?.response === "第一段",
           "专家模式停更近五秒时应保留当前正文并继续等待")
         expect(snapshot("ask")?.thinking === "已完成思考", "折叠后的挂载步骤应被排除")
@@ -164,7 +181,7 @@ try {
           "展开后的公开步骤应独立读取")
         $("#steps").style.contentVisibility = "hidden"
         expect(snapshot("ask")?.thinking === "已完成思考", "再收起后只保留思考标题")
-        const body = $('[data-testid="receive_message"] [data-testid="message_text_content"]')
+        const body = $("main").lastElementChild.querySelector('[data-testid="message_text_content"]')
         body.insertAdjacentHTML("beforeend",
           '<div data-testid="message_text_content" id="middle">第二段继续更新</div>' +
           '<div id="removed">网页随后删除的暂存片段</div>' +
@@ -182,12 +199,47 @@ try {
         expect(!done("ask") && current?.submission === "submitted" &&
           current.response === '第一段\\n\\n第二段继续更新\\n\\n正文中的引用段\\n\\n正文中的引用段\\n\\n\`\`\`python\\nif True:\\n    print("海风")\\n\`\`\`\\n\\nDOUBAO-END',
           "到期复读应保留去重、分轮和网页删减后的正文 " + JSON.stringify(current))
+        const savedList = $("main").innerHTML
+        $("main").replaceChildren()
+        await delay(100)
+        expect(snapshot("ask")?.response === current.response &&
+          snapshot("ask")?.recoveryState === "awaiting_turn", "节点卸载时应保留快照")
+        $("main").innerHTML = savedList
+        await delay(100)
+        expect(snapshot("ask")?.response === current.response &&
+          snapshot("ask")?.recoveryState === "bound", "重挂后应找回原轮次")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "ask", requestId: "ask" }, {}, () => {})
+        const resumed = await new Promise((resolve) => listener({
+          action: "RESUME_RESPONSE", provider: "doubao", requestId: "ask", workflowId: "ask",
+          payload: { text: prompt, turnLocator: firstChunk.turnLocator, pathname: location.pathname }
+        }, {}, resolve))
+        expect(resumed.ok && snapshot("ask")?.response === current.response,
+          "恢复命令应在已有会话定位同一轮正文")
+        const json = '{"position":"方案","evidence":"依据","uncertainty":"待验证","duties":[]}'
+        const responses = $("main").querySelectorAll('[data-testid="receive_message"]')
+        responses[1].innerHTML = '<div data-testid="message_content"><div></div></div>'
+        responses[1].querySelector('[data-testid="message_content"] div').textContent = json
+        responses[2].replaceChildren()
+        await delay(50)
+        expect(snapshot("ask")?.response === json && !done("ask"),
+          "普通 div 的 JSON 应作为原始正文回传")
+        // 旧版气泡没有正文根标记，仍须保留分派所需的独立标题和表格。
+        responses[1].innerHTML = '<div data-testid="message_content">' +
+          '<h1>议题说明</h1><p>先检查预算</p><h2>任务分派</h2>' +
+          '<table><thead><tr><th>任务编号</th><th>参考任务</th></tr></thead>' +
+          '<tbody><tr><td>chair</td><td>critic</td></tr></tbody></table></div>'
+        await delay(50)
+        expect(snapshot("ask")?.response === '# 议题说明\\n\\n先检查预算\\n\\n## 任务分派\\n\\n' +
+          '| 任务编号 | 参考任务 |\\n| --- | --- |\\n| chair | critic |',
+          "旧版气泡的 Markdown 标题和表格应完整回传")
         expect(clicks === 1 && editClicks === 0, "发生额外发送")
         $("#result").textContent = "通过"
       })().catch((error) => { $("#result").textContent = error.message })
     </script>`
   )
 
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
   const { stdout } = await promisify(execFile)(
     executable,
     [
@@ -198,7 +250,7 @@ try {
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
       "--virtual-time-budget=19000",
-      pathToFileURL(html).href
+      `http://127.0.0.1:${server.address().port}/chat`
     ],
     { windowsHide: true, timeout: 45000 }
   )
@@ -208,6 +260,7 @@ try {
     "智枢豆包适配验证通过，覆盖登录、弹窗阻断、原生输入框、多行气泡和正文收尾"
   )
 } finally {
+  server.close()
   const resolved = await realpath(root)
   assert.equal(dirname(resolved).toLowerCase(), temp.toLowerCase())
   assert.match(basename(resolved), /^zhishu-doubao-/)

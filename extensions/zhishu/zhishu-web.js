@@ -251,7 +251,25 @@ export function attachZhishuWeb(port) {
         text,
         truncated: text.length < snapshot.text.length,
         ...(thinking ? { thinking } : {}),
-        ...(completionUnconfirmed ? { completionUnconfirmed: true } : {}),
+        ...(completionUnconfirmed
+          ? {
+              completionUnconfirmed: true,
+              responseState: "completion_unconfirmed",
+              recoveryState: snapshot.recoveryState ?? "bound"
+            }
+          : websites[entry.provider].preserveUnconfirmedResponse
+            ? { responseState: "completed" }
+            : {}),
+        ...(websites[entry.provider].preserveUnconfirmedResponse
+          ? {
+              diagnostics: {
+                ...snapshot.diagnostics,
+                completionEvidence: completionUnconfirmed
+                  ? "end_unconfirmed"
+                  : "response_done"
+              }
+            }
+          : {}),
         session: {
           sessionId: entry.sessionId,
           taskId: entry.session.taskId,
@@ -262,6 +280,15 @@ export function attachZhishuWeb(port) {
         }
       }
     })
+  }
+
+  function finishWithSnapshot(id, entry, message) {
+    const snapshot = entry.partialResponse
+    if (snapshot) {
+      finishPageResponse(id, entry, snapshot.page, snapshot, true)
+    } else {
+      finish(id, { error: message })
+    }
   }
 
   async function expireRequest(id, entry) {
@@ -302,7 +329,12 @@ export function attachZhishuWeb(port) {
             id,
             entry,
             page,
-            { text: current.response, thinking: current.thinking },
+            {
+              text: current.response,
+              thinking: current.thinking,
+              recoveryState: current.recoveryState,
+              diagnostics: current.diagnostics
+            },
             true
           )
           return
@@ -313,6 +345,19 @@ export function attachZhishuWeb(port) {
         finishPageResponse(id, entry, partial.page, partial, true)
         return
       }
+      stopPage(id, entry)
+      finish(id, {
+        data: {
+          text: "",
+          responseState:
+            current?.submission === "submitted"
+              ? "body_unavailable"
+              : "turn_unconfirmed",
+          recoveryState: current?.recoveryState ?? "awaiting_turn",
+          diagnostics: current?.diagnostics
+        }
+      })
+      return
     }
     stopPage(id, entry)
     finish(id, { error: "等待网页回答超时，请在浏览器核对是否已发送" })
@@ -394,12 +439,42 @@ export function attachZhishuWeb(port) {
         page.pathname !== "/chat" &&
         page.pathname !== "/chat/" &&
         (!entry.partialResponse ||
-          entry.partialResponse.page.pathname === page.pathname)
+          (entry.partialResponse.page.pathname === page.pathname &&
+            entry.partialResponse.page.origin === page.origin))
       )
-        entry.partialResponse = { page, text: message.payload }
-      send({ type: "web-progress", id: requestId, data: { text, truncated } })
+        entry.partialResponse = {
+          page,
+          text: message.payload,
+          turnLocator:
+            entry.partialResponse?.turnLocator ?? message.turnLocator,
+          recoveryState: "bound",
+          diagnostics: message.diagnostics
+        }
+      if (
+        websites[provider].preserveUnconfirmedResponse &&
+        entry.partialResponse?.page.pathname !== page.pathname
+      )
+        return
+      send({
+        type: "web-progress",
+        id: requestId,
+        data: {
+          text,
+          truncated,
+          ...(message.responseState
+            ? {
+                responseState: message.responseState,
+                recoveryState: "bound",
+                diagnostics: {
+                  ...message.diagnostics,
+                  completionEvidence: "awaiting_verified_end"
+                }
+              }
+            : {})
+        }
+      })
     } else if (text.startsWith("[Error:")) {
-      finish(requestId, { error: providerError(text) })
+      finishWithSnapshot(requestId, entry, providerError(text))
     } else if (text.trim()) {
       finishPageResponse(requestId, entry, page, {
         text: message.payload,
@@ -414,7 +489,11 @@ export function attachZhishuWeb(port) {
     bindings.delete(tabId)
     for (const [id, entry] of pending) {
       if (entry.binding.tabId === tabId)
-        finish(id, { error: "任务标签页已关闭，请在浏览器核对这轮回答" })
+        finishWithSnapshot(
+          id,
+          entry,
+          "任务标签页已关闭，请在浏览器核对这轮回答"
+        )
     }
     for (const [id, session] of taskSessions) {
       if (session.tabId === tabId) taskSessions.delete(id)
@@ -449,8 +528,47 @@ export function attachZhishuWeb(port) {
     )
       bindings.delete(tabId)
     for (const [id, entry] of requests) {
-      if (pending.get(id) === entry && entry.binding.documentId !== documentId)
-        finish(id, { error: "标签页已重新加载，请先核对网页会话" })
+      if (pending.get(id) !== entry || entry.binding.documentId === documentId)
+        continue
+      const snapshot = entry.partialResponse
+      const url = frames[0]?.result
+      if (
+        snapshot?.turnLocator &&
+        documentId &&
+        url &&
+        new URL(url).origin === snapshot.page.origin &&
+        new URL(url).pathname === snapshot.page.pathname
+      ) {
+        snapshot.recoveryState = "awaiting_turn"
+        send({
+          type: "web-progress",
+          id,
+          data: { recoveryState: "awaiting_turn" }
+        })
+        // 当前标签沿用同一会话时，在新文档恢复读取。
+        entry.binding = { ...entry.binding, documentId }
+        try {
+          const state = await check(provider, tab)
+          if (pending.get(id) !== entry) continue
+          if (state.documentId === documentId) {
+            const reply = await sendToPage(entry.binding, {
+              action: "RESUME_RESPONSE",
+              provider,
+              requestId: id,
+              workflowId: id,
+              payload: {
+                text: entry.prompt,
+                turnLocator: snapshot.turnLocator,
+                pathname: snapshot.page.pathname
+              }
+            })
+            if (reply?.ok) continue
+          }
+        } catch {
+          // 恢复失败时保留已读正文。
+        }
+      }
+      finishWithSnapshot(id, entry, "标签页已重新加载，请先核对网页会话")
     }
   }
 
@@ -866,7 +984,16 @@ export function attachZhishuWeb(port) {
       const entry = pending.get(id)
       if (entry) void expireRequest(id, entry)
     }, 600000)
-    pending.set(id, { provider, binding, timer, session, sessionId })
+    pending.set(id, {
+      provider,
+      binding,
+      timer,
+      session,
+      sessionId,
+      ...(websites[provider].preserveUnconfirmedResponse
+        ? { prompt: text }
+        : {})
+    })
     try {
       if (provider === "gemini")
         await chrome.tabs.update(binding.tabId, { active: true })

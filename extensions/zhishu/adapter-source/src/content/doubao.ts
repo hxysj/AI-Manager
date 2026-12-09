@@ -3,6 +3,7 @@ import { focusWithoutScroll } from "./focusWithoutScroll"
 import { readStructuredComposerText as readStructuredText } from "./composerText"
 import { serializeResponseText } from "./responseSerializer"
 import { distinctSemanticResponseTurns } from "./responseTracking"
+import { contentMatchesPrompt } from "./sendConfirmation"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const inputRoot = "#input-engine-container"
@@ -23,12 +24,16 @@ const turns =
 const user = '[data-testid="send_message"]'
 const assistant = '[data-testid="receive_message"]'
 const body = '[data-testid="message_text_content"]'
+const messageContent = '[data-testid="message_content"]'
+const freshPath = /^\/chat\/?$/
+const conversationPath = /^\/chat\/[^/]+\/?$/
 const thinkingBox = '[class~="group/thinking-box-root"]'
 const thinkingContent = '[data-thinking-box="content"]'
 const thinkingTitle = '[data-thinking-box="title"]'
 const responseUi = [
   thinkingBox,
   '[data-testid="message_action_bar"]',
+  '[data-testid="suggested_questions"]',
   ".message-action-bar",
   ".free-plan-cta",
   '[data-testid="free_plan_cta"]'
@@ -42,6 +47,100 @@ function rendered(element: Element): boolean {
       checkVisibilityCSS: true
     }) !== false
   )
+}
+
+function userRows(): Element[] {
+  return Array.from(document.querySelectorAll(turns)).flatMap((row) => {
+    const bubble = row.matches(user) ? row : row.querySelector(user)
+    return bubble && rendered(bubble) ? [bubble] : []
+  })
+}
+
+function userText(row: Element): string {
+  const root = row.querySelector<HTMLElement>(body)
+  return root?.innerText || readStructuredText(root ?? row)
+}
+
+function matchesUser(row: Element, text: string): boolean {
+  const root = row.querySelector(body)
+  return (
+    contentMatchesPrompt(userText(row), text) ||
+    Boolean(root && contentMatchesPrompt(serializeResponseText(root), text))
+  )
+}
+
+function turnLocator(anchor: Element): string | undefined {
+  const rows = userRows()
+  const index = rows.indexOf(anchor)
+  if (index < 0) return
+  // 复用可观测的消息顺序和历史正文校验，重复的 data-target-id 不作轮次键。
+  let hash = 2166136261
+  for (const row of rows.slice(0, index)) {
+    const text = userText(row)
+    for (const character of `${text.length}:${text}\n`)
+      hash = Math.imul(hash ^ character.charCodeAt(0), 16777619)
+  }
+  return `${index}:${hash >>> 0}`
+}
+
+function createSubmissionTracker(text: string): (() => Element | null) | null {
+  const initialPath = location.pathname
+  const initialRows = userRows()
+  const fresh = freshPath.test(initialPath)
+  if (fresh ? initialRows.length > 0 : !initialRows.length) return null
+  const baseline = initialRows.map(userText)
+  const knownPaths = new Set(
+    Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))
+      .filter(
+        (link) =>
+          link.origin === location.origin &&
+          conversationPath.test(link.pathname)
+      )
+      .map((link) => link.pathname)
+  )
+  let pathname = fresh ? "" : initialPath
+  let bound: Element | undefined
+  let locator: string | undefined
+  let changed = false
+  return () => {
+    if (changed) return null
+    const current = location.pathname
+    if (!pathname && current === initialPath) return null
+    if (!pathname && conversationPath.test(current) && !knownPaths.has(current))
+      pathname = current
+    if (pathname !== current) {
+      changed = true
+      return null
+    }
+    const rows = userRows()
+    if (bound && rows.includes(bound) && matchesUser(bound, text)) return bound
+    if (locator) {
+      const recovered = rows.filter(
+        (row) => matchesUser(row, text) && turnLocator(row) === locator
+      )
+      if (recovered.length === 1) {
+        bound = recovered[0]
+        return bound
+      }
+      return null
+    }
+    const previous = initialRows.at(-1)
+    const visibleTail = previous ? rows.indexOf(previous) : -1
+    if (
+      visibleTail < 0 &&
+      baseline.some(
+        (value, index) => !rows[index] || userText(rows[index]) !== value
+      )
+    )
+      return null
+    const candidates = rows
+      .slice(visibleTail < 0 ? baseline.length : visibleTail + 1)
+      .filter((row) => !initialRows.includes(row) && matchesUser(row, text))
+    if (candidates.length !== 1) return null
+    bound = candidates[0]
+    locator = turnLocator(bound)
+    return bound
+  }
 }
 
 function assistantRows(anchor: Element): Element[] {
@@ -85,6 +184,21 @@ function readResponse(root: Element): string {
   return serializeResponseText(copy)
 }
 
+function responseRoots(row: Element): Element[] {
+  const usable = (node: Element) => rendered(node) && !node.closest(responseUi)
+  const roots = Array.from(row.querySelectorAll(body)).filter(usable)
+  if (roots.length) return roots
+  // 旧布局未标记正文根时，仅接受消息内容区内有明确结构的正文块。
+  const plainJson = Array.from(
+    row.querySelectorAll<HTMLElement>(messageContent)
+  ).filter((node) => usable(node) && /^\s*\{/.test(node.innerText))
+  if (plainJson.length) return plainJson
+  return Array.from(
+    row.querySelectorAll(
+      `${messageContent} :is(.markdown, h1, h2, h3, h4, h5, h6, p, pre, ul, ol, table, blockquote)`
+    )
+  ).filter(usable)
+}
 function readThinking(rows: Element[]): string {
   const parts: string[] = []
   for (const row of rows) {
@@ -267,14 +381,17 @@ createContentScript({
   sendConfirmation: "single-activation",
   requireMatchingUserMessageForGenerationSignals: true,
   anchorSemanticResponsesAfterMatchingUserMessage: true,
-  userMessageTracking: "semantic-count",
+  createSubmissionTracker,
+  turnLocator: (anchor) => turnLocator(anchor),
+  recoverTurn: (text, locator) => {
+    const matches = userRows().filter(
+      (row) => matchesUser(row, text) && turnLocator(row) === locator
+    )
+    return matches.length === 1 ? matches[0] : null
+  },
   userMessageSelectors: [`${turns} ${user}`, `${turns}${user}`],
   userMessageFilter: isVisible,
-  userMessageText: (element) => {
-    const content = element.querySelector<HTMLElement>(body)
-    // 展示层可能用多级 div 渲染正文，按可见换行读取可避免把两段拼成一个词。
-    return content?.innerText || readStructuredText(content ?? element)
-  },
+  userMessageText: userText,
   sendButtonSelectors: [sendControls],
   sendButtonFilter: isSend,
   stopButtonSelectors: [sendControls],
@@ -283,11 +400,7 @@ createContentScript({
   responseFilter: isVisible,
   responseTracking: "semantic-latest",
   readTurnResponse: (anchor) => {
-    const roots = assistantRows(anchor).flatMap((row) =>
-      Array.from(row.querySelectorAll(body)).filter(
-        (element) => rendered(element) && !element.closest(responseUi)
-      )
-    )
+    const roots = assistantRows(anchor).flatMap(responseRoots)
     return (
       distinctSemanticResponseTurns(roots)
         .map(readResponse)
@@ -296,6 +409,15 @@ createContentScript({
     )
   },
   readTurnThinking: (anchor) => readThinking(assistantRows(anchor)),
+  readTurnDiagnostics: (anchor) => {
+    const rows = assistantRows(anchor)
+    return {
+      userAnchorCount: 1,
+      assistantRowCount: rows.length,
+      bodyRootCount: distinctSemanticResponseTurns(rows.flatMap(responseRoots))
+        .length
+    }
+  },
   readTurnStability: (anchor) => {
     const rows = assistantRows(anchor)
     return [...rows, readThinking(rows)]
@@ -341,8 +463,10 @@ createContentScript({
   acknowledgeOnRequestStart: true,
   immediateSendAfterInsertion: true,
   sendConfirmationTimeoutMs: 30_000,
+  logSubmissionDiagnostics: true,
   streamWhileThinking: true,
   completeAfterIdle: true,
   deferUnconfirmedCompletion: true,
+  chunkDebounce: 0,
   doneDelay: 4000
 })

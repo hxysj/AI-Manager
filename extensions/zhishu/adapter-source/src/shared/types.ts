@@ -178,6 +178,7 @@ export type MessageAction =
   | "CHECK_COMPOSER"
   | "STATUS_REPORT"
   | "SEND_MESSAGE"
+  | "RESUME_RESPONSE"
   | "RESPONSE_CHUNK"
   | "RESPONSE_DONE"
   | "OPEN_LOGIN"
@@ -207,4 +208,11 @@ export interface ExtensionMessage {
   workflowId?: string
   payload?: unknown
   thinking?: string
+  turnLocator?: string
+  responseState?: "in_progress"
+  diagnostics?: {
+    userAnchorCount: number
+    assistantRowCount: number
+    bodyRootCount: number
+  }
 }
