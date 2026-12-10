@@ -70,6 +70,7 @@
     <ScreenshotView
       v-if="showSettings"
       settings-only
+      :service-mode="serviceMode"
       :providers="providers"
       :codex-accounts="codexAccounts"
       :runtime-models="runtimeModels"
@@ -86,6 +87,7 @@ import { screenshotApi } from "@/api/modules/screenshot"
 import { subscribeReady } from "@/api/request"
 
 defineProps({
+  serviceMode: { type: Boolean, default: false },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] }

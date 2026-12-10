@@ -75,170 +75,191 @@
         {{ message }}
       </div>
     </template>
-    <BaseModal
+    <FeatureConfigModal
       v-if="showSettings"
-      class="screenshot-settings-modal"
-      title="截图贴图设置"
-      description="设置快捷键、文字识别、历史数量和贴图恢复方式。"
+      title="截图贴图配置"
+      description="配置文字识别、全局快捷键及截图历史"
       @close="closeSettings"
     >
       <div v-if="!ready && !error" class="screenshot-warning" role="status">
         正在读取截图设置…
       </div>
       <form class="screenshot-settings" @submit.prevent="saveSettings">
-        <label class="setting-row"
-          ><input
-            v-model="settingsDraft.hotkeys"
-            type="checkbox"
-            :disabled="busy || !ready"
-          />启用全局快捷键</label
-        >
-        <label
-          v-for="shortcut in shortcutFields"
-          :key="shortcut.id"
-          class="setting-row"
-          >{{ shortcut.label }}
-          <input
-            class="setting-input"
-            :value="settingsDraft.shortcuts[shortcut.id]"
-            :aria-label="shortcut.label"
-            placeholder="点击后按下快捷键"
-            readonly
-            :disabled="busy || !ready || !settingsDraft.hotkeys"
-            @keydown="recordShortcut($event, shortcut.id)"
-            @keyup="
-              $event.key === 'PrintScreen' &&
-              recordShortcut($event, shortcut.id)
-            "
-          />
-        </label>
-        <label class="setting-row">
-          <input
-            v-model="settingsDraft.ocr.useLargeModel"
-            type="checkbox"
-            :disabled="busy || !ready"
-          />启用大模型 OCR
-        </label>
-        <template v-if="settingsDraft.ocr.useLargeModel">
-          <label class="setting-row">
-            OCR 来源
-            <select
-              v-model="settingsDraft.ocr.targetId"
-              class="setting-input"
-              aria-label="OCR 来源"
-              :disabled="busy || !ready"
-              required
-              @change="selectOcrTarget"
-            >
-              <option value="" disabled>
-                请选择本地模型、服务商或官方账号
-              </option>
-              <optgroup
-                v-for="group in ocrTargetGroups"
-                :key="group.label"
-                :label="group.label"
-              >
-                <option
-                  v-for="target in group.items"
-                  :key="target.id"
-                  :value="target.id"
-                >
-                  {{ target.name }}
-                </option>
-              </optgroup>
-            </select>
-          </label>
-          <label class="setting-row">
-            OCR 模型
-            <el-select
-              :model-value="settingsDraft.ocr.model"
-              class="setting-model-select"
-              aria-label="OCR 模型"
-              placeholder="选择或输入支持图片识别的模型"
-              filterable
-              :allow-create="settingsDraft.ocr.targetId !== 'local'"
-              default-first-option
-              :disabled="busy || !ready || !settingsDraft.ocr.targetId"
-              @update:model-value="settingsDraft.ocr.model = $event.trim()"
-            >
-              <el-option
-                v-for="model in ocrModelOptions"
-                :key="model"
-                :label="
-                  localModels.find((item) => item.id === model)?.name || model
-                "
-                :value="model"
+        <section class="settings-section">
+          <div class="settings-section-header">
+            <h3>文字识别</h3>
+            <label class="setting-toggle">
+              <input
+                v-model="settingsDraft.ocr.useLargeModel"
+                type="checkbox"
+                :disabled="busy || !ready"
               />
-            </el-select>
+              启用大模型 OCR
+            </label>
+          </div>
+          <template v-if="settingsDraft.ocr.useLargeModel">
+            <label class="setting-field">
+              <span>模型来源</span>
+              <el-select
+                :model-value="settingsDraft.ocr.targetId"
+                :placeholder="
+                  serviceMode
+                    ? '选择本地模型或共享服务商'
+                    : '选择本地模型、服务商或账号'
+                "
+                filterable
+                popper-class="feature-config-select-popper"
+                :disabled="busy || !ready"
+                @update:model-value="selectOcrTarget"
+              >
+                <el-option-group
+                  v-for="group in ocrTargetGroups"
+                  :key="group.label"
+                  :label="group.label"
+                >
+                  <el-option
+                    v-for="target in group.items"
+                    :key="target.id"
+                    :label="target.name"
+                    :value="target.id"
+                    :disabled="target.disabled"
+                  />
+                </el-option-group>
+              </el-select>
+            </label>
+            <label class="setting-field">
+              <span>OCR 模型</span>
+              <el-select
+                :model-value="settingsDraft.ocr.model"
+                placeholder="选择支持图片识别的模型"
+                filterable
+                :allow-create="
+                  settingsDraft.ocr.targetId !== 'local' && !serviceMode
+                "
+                default-first-option
+                popper-class="feature-config-select-popper"
+                :disabled="busy || !ready || !settingsDraft.ocr.targetId"
+                @update:model-value="settingsDraft.ocr.model = $event.trim()"
+              >
+                <el-option
+                  v-for="model in ocrModelOptions"
+                  :key="model"
+                  :label="
+                    localModels.find((item) => item.id === model)?.name || model
+                  "
+                  :value="model"
+                />
+              </el-select>
+            </label>
+            <p v-if="invalidOcrTarget" class="settings-error" role="alert">
+              已配置的 OCR 服务商不存在或已禁用，请重新选择。
+            </p>
+            <p
+              v-else-if="invalidSharedModel"
+              class="settings-error"
+              role="alert"
+            >
+              所选模型已不在共享服务商目录中，请重新选择。
+            </p>
+            <p
+              v-if="
+                settingsDraft.ocr.targetId === 'local' &&
+                (localModelsError || invalidLocalModel)
+              "
+              class="settings-error"
+              role="alert"
+            >
+              {{ localModelsError || "请选择已下载的本地 OCR 模型。" }}
+            </p>
+            <p v-else-if="settingsDraft.ocr.targetId" class="setting-hint">
+              {{
+                settingsDraft.ocr.targetId === "local"
+                  ? "本地 OCR 模型可在“本地大模型”中下载。"
+                  : "截图将发送至所选服务商，请选择支持图片识别的模型。"
+              }}
+            </p>
+          </template>
+          <p v-else class="setting-hint">使用内置 OCR，在本地识别文字。</p>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-header">
+            <h3>全局快捷键</h3>
+            <label class="setting-toggle">
+              <input
+                v-model="settingsDraft.hotkeys"
+                type="checkbox"
+                :disabled="busy || !ready"
+              />
+              启用全局快捷键
+            </label>
+          </div>
+          <div class="settings-grid">
+            <label
+              v-for="shortcut in shortcutFields"
+              :key="shortcut.id"
+              class="setting-field"
+            >
+              <span>{{ shortcut.label }}</span>
+              <input
+                class="setting-input"
+                :value="settingsDraft.shortcuts[shortcut.id]"
+                placeholder="点击后按下快捷键"
+                readonly
+                :disabled="busy || !ready || !settingsDraft.hotkeys"
+                @keydown="recordShortcut($event, shortcut.id)"
+                @keyup="
+                  $event.key === 'PrintScreen' &&
+                  recordShortcut($event, shortcut.id)
+                "
+              />
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-header"><h3>历史与贴图</h3></div>
+          <label class="setting-field history-limit">
+            <span>历史记录上限（1–500 张）</span>
+            <input
+              v-model.number="settingsDraft.historyLimit"
+              class="setting-input"
+              type="number"
+              min="1"
+              max="500"
+              step="1"
+              required
+              :disabled="busy || !ready"
+            />
           </label>
-          <span v-if="invalidOcrTarget" class="settings-error" role="alert">
-            已配置的 OCR 服务商不存在或已禁用，请重新选择。
-          </span>
-          <span
-            v-if="
-              settingsDraft.ocr.targetId === 'local' &&
-              (localModelsError || invalidLocalModel)
-            "
-            class="settings-error"
-            role="alert"
-          >
-            {{
-              localModelsError || "所选本地模型尚未下载或已被删除，请重新选择。"
-            }}
-          </span>
-          <span
-            v-if="
-              settingsDraft.ocr.targetId === 'local' &&
-              !localModels.length &&
-              !localModelsError
-            "
-            class="setting-hint"
-            >请先在本地大模型列表中下载 OCR 模型。</span
-          >
-          <span
-            v-else-if="settingsDraft.ocr.targetId !== 'local'"
-            class="setting-hint"
-            >截图将发送至所选服务商，请选择支持图片识别的模型。</span
-          >
-        </template>
-        <span v-else class="setting-hint"
-          >默认使用内置 OCR 模型，本地识别，无需配置服务商。</span
-        >
-        <label class="setting-row"
-          >历史记录上限
-          <input
-            v-model.number="settingsDraft.historyLimit"
-            class="setting-input"
-            aria-label="历史记录上限"
-            type="number"
-            min="1"
-            max="500"
-            step="1"
-            required
-            :disabled="busy || !ready"
-          /><span>张（1–500）</span>
-        </label>
-        <span class="setting-hint"
-          >包含截图和贴图；超过上限自动删除最旧记录及文件，并关闭对应贴图。降低上限会立即清理，无法撤销。</span
-        >
-        <label class="setting-row"
-          ><input
-            v-model="settingsDraft.restorePins"
-            type="checkbox"
-            :disabled="busy || !ready"
-          />启动时恢复打开的贴图</label
-        >
-        <button
-          class="screenshot-button"
-          type="button"
-          :disabled="busy || !ready || !settings.enabled"
-          @click="run('reset-input')"
-        >
-          取消全部鼠标穿透
-        </button>
-        <span class="setting-path">数据目录：{{ dataPath }}</span>
-        <div v-if="error" class="settings-error" role="alert">{{ error }}</div>
-        <div class="settings-actions">
+          <p class="setting-hint">
+            降低上限会删除最旧的截图文件并关闭对应贴图，无法撤销。
+          </p>
+          <label class="setting-toggle">
+            <input
+              v-model="settingsDraft.restorePins"
+              type="checkbox"
+              :disabled="busy || !ready"
+            />
+            启动时恢复打开的贴图
+          </label>
+          <div class="settings-section-header">
+            <span class="setting-path" :title="dataPath"
+              >数据目录：{{ dataPath }}</span
+            >
+            <button
+              class="screenshot-button"
+              type="button"
+              :disabled="busy || !ready || !settings.enabled"
+              @click="run('reset-input')"
+            >
+              取消全部鼠标穿透
+            </button>
+          </div>
+        </section>
+
+        <p v-if="error" class="settings-error" role="alert">{{ error }}</p>
+        <footer class="settings-actions">
           <button
             class="screenshot-button"
             type="button"
@@ -252,7 +273,6 @@
             class="screenshot-button"
             type="button"
             :disabled="busy"
-            aria-label="取消截图设置"
             @click="closeSettings"
           >
             取消
@@ -264,9 +284,9 @@
           >
             保存设置
           </button>
-        </div>
+        </footer>
       </form>
-    </BaseModal>
+    </FeatureConfigModal>
     <template v-if="!settingsOnly">
       <div class="screenshot-history-head">
         <span class="history-title">截图与贴图</span>
@@ -394,12 +414,14 @@ import { localModelsApi } from "@/api/modules/local-models"
 import { systemApi } from "@/api/modules/system"
 import { subscribeReady } from "@/api/request"
 import { createMessage } from "@/utils/message"
-import { ElOption, ElSelect } from "element-plus"
+import { ElOption, ElOptionGroup, ElSelect } from "element-plus"
 import "element-plus/es/components/select/style/css"
-import BaseModal from "@/components/BaseModal.vue"
+import FeatureConfigModal from "@/features/settings/components/FeatureConfigModal.vue"
+import { sharedModelSources } from "@/features/assistant/model-options"
 
 const props = defineProps({
   settingsOnly: { type: Boolean, default: false },
+  serviceMode: { type: Boolean, default: false },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] }
@@ -430,26 +452,34 @@ const settings = ref(defaultSettings())
 const settingsDraft = ref(defaultSettings())
 const localModels = ref([])
 const localModelsError = ref("")
+const sharedSources = computed(() =>
+  props.serviceMode ? sharedModelSources(props) : []
+)
+const legacyOcrGroups = computed(() => [
+  {
+    label: "Codex Provider",
+    items: props.providers
+      .filter(
+        (provider) => provider.cli === "codex" && provider.enabled !== false
+      )
+      .map((provider) => ({ id: provider.id, name: provider.name }))
+  },
+  {
+    label: "Codex 官方账号",
+    items: props.codexAccounts
+      .filter((account) => !account.disabled)
+      .map((account) => ({
+        id: `account:${account.id}`,
+        name: account.email || account.accountId || account.id
+      }))
+  }
+])
 const ocrTargetGroups = computed(() =>
   [
     { label: "本地模型", items: [{ id: "local", name: "本地模型" }] },
-    {
-      label: "Codex Provider",
-      items: props.providers
-        .filter(
-          (provider) => provider.cli === "codex" && provider.enabled !== false
-        )
-        .map((provider) => ({ id: provider.id, name: provider.name }))
-    },
-    {
-      label: "Codex 官方账号",
-      items: props.codexAccounts
-        .filter((account) => !account.disabled)
-        .map((account) => ({
-          id: `account:${account.id}`,
-          name: account.email || account.accountId || account.id
-        }))
-    }
+    ...(props.serviceMode
+      ? [{ label: "共享服务商", items: sharedSources.value }]
+      : legacyOcrGroups.value)
   ].filter((group) => group.items.length)
 )
 const invalidOcrTarget = computed(
@@ -457,7 +487,7 @@ const invalidOcrTarget = computed(
     settingsDraft.value.ocr.targetId &&
     !ocrTargetGroups.value.some((group) =>
       group.items.some(
-        (target) => target.id === settingsDraft.value.ocr.targetId
+        (target) => target.id === settingsDraft.value.ocr.targetId && !target.disabled
       )
     )
 )
@@ -471,6 +501,8 @@ const invalidLocalModel = computed(
 const ocrModelOptions = computed(() => {
   const targetId = settingsDraft.value.ocr.targetId
   if (targetId === "local") return localModels.value.map((model) => model.id)
+  if (props.serviceMode)
+    return sharedSources.value.find((item) => item.id === targetId)?.models || []
   const providers = props.providers.filter((provider) =>
     targetId.startsWith("account:")
       ? provider.cli === "codex" && provider.enabled !== false
@@ -500,9 +532,17 @@ const ocrModelOptions = computed(() => {
     )
   ]
 })
+const invalidSharedModel = computed(
+  () =>
+    props.serviceMode &&
+    settingsDraft.value.ocr.targetId !== "local" &&
+    settingsDraft.value.ocr.model &&
+    !ocrModelOptions.value.includes(settingsDraft.value.ocr.model)
+)
 
-function selectOcrTarget() {
+function selectOcrTarget(targetId) {
   // 切换服务商后重置模型，避免沿用另一个服务商的模型名称。
+  settingsDraft.value.ocr.targetId = targetId
   settingsDraft.value.ocr.model = ""
   settingsDraft.value.ocr.model = ocrModelOptions.value[0] || ""
 }
@@ -697,9 +737,12 @@ async function saveSettings() {
   }
   if (
     draft.ocr.useLargeModel &&
-    (!draft.ocr.targetId || !draft.ocr.model.trim() || invalidOcrTarget.value)
+    (!draft.ocr.targetId ||
+      !draft.ocr.model.trim() ||
+      invalidOcrTarget.value ||
+      invalidSharedModel.value)
   ) {
-    error.value = "启用大模型 OCR 时请选择有效服务商并填写模型"
+    error.value = "启用大模型 OCR 时请选择可用的模型来源和模型"
     return
   }
   if (
@@ -850,56 +893,119 @@ onBeforeUnmount(() => {
   }
   .screenshot-settings {
     display: flex;
-    align-items: stretch;
     flex-direction: column;
-    overflow-y: auto;
-    gap: 12px 22px;
-    padding: 14px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-    .setting-row {
+    gap: 14px;
+
+    .settings-section {
       display: flex;
-      align-items: center;
-      gap: 7px;
-      font-size: var(--font-size-sm);
-      .setting-input {
-        margin-left: auto;
-        width: 230px;
-        padding: 5px;
-        border: 1px solid var(--color-line);
-        border-radius: 5px;
-        background: var(--color-panel);
-        color: inherit;
-        font-size: inherit;
+      flex-direction: column;
+      gap: 10px;
+
+      & + .settings-section {
+        padding-top: 14px;
+        border-top: 1px solid var(--color-line);
       }
-      .setting-model-select {
-        margin-left: auto;
-        width: 230px;
+
+      .settings-section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+
+        h3 {
+          margin: 0;
+          font-size: var(--font-size-base);
+          color: var(--color-text);
+        }
+      }
+
+      .setting-toggle {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: var(--font-size-sm);
+
+        input {
+          margin: 0;
+          accent-color: #2563eb;
+        }
+      }
+
+      .settings-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px 12px;
+
+        @media (max-width: 520px) {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .setting-field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        font-size: 13px;
+
+        .setting-input {
+          box-sizing: border-box;
+          width: 100%;
+          height: 36px;
+          padding: 0 10px;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel);
+          color: inherit;
+          font: inherit;
+
+          &:focus-visible {
+            border-color: #2563eb;
+            outline: 1px solid #2563eb;
+          }
+
+          &:disabled {
+            opacity: 0.55;
+          }
+        }
+
+        &.history-limit {
+          max-width: 230px;
+        }
+      }
+
+      .setting-hint,
+      .setting-path {
+        margin: 0;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+        line-height: 1.5;
+      }
+
+      .setting-path {
+        overflow-wrap: anywhere;
       }
     }
-    .setting-hint,
-    .setting-path {
-      color: var(--color-text-muted);
-      font-size: var(--font-size-xs);
-    }
-    .setting-path {
-      overflow-wrap: anywhere;
-    }
+
     .settings-error {
+      margin: 0;
       color: var(--color-danger);
       font-size: var(--font-size-sm);
     }
+
     .settings-actions {
       display: flex;
-      gap: 8px;
+      flex-wrap: wrap;
       align-items: center;
-    }
-  }
-  .screenshot-settings-modal {
-    :deep(.base-modal__panel) {
-      width: 600px;
-      max-width: 100%;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--color-line);
+
+      .screenshot-primary {
+        background: var(--color-primary-solid);
+        color: #fff;
+        border-color: transparent;
+      }
     }
   }
   .screenshot-history-head {

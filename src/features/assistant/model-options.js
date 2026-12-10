@@ -78,6 +78,23 @@ export function assistantModelGroups({
   })
 }
 
+// 设置页共用共享目录，官方账号只取自己的模型。
+export function sharedModelSources(catalog) {
+  return assistantModelGroups(catalog)
+    .filter((group) => group.value !== "local")
+    .map((group) => {
+      const models = group.children
+        .filter((model) => !model.disabled)
+        .map((model) => model.value)
+      return {
+        id: group.value,
+        name: group.label,
+        models,
+        disabled: !models.length
+      }
+    })
+}
+
 // 按发送时保存的名称显示切换记录，同名模型切换服务商也保留来源。
 export function assistantModelSwitch({ from, to }, catalog = {}) {
   const models = [from, to].map(({ model, targetId, providerName }) => {

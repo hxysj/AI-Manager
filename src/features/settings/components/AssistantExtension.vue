@@ -62,7 +62,11 @@
             <span>模型来源</span>
             <el-select
               :model-value="modelValue.targetId"
-              placeholder="选择 Provider 或本地模型"
+              :placeholder="
+                serviceMode
+                  ? '选择共享服务商或本地模型'
+                  : '选择 Provider 或本地模型'
+              "
               filterable
               :disabled="pending"
               @update:model-value="selectTarget"
@@ -86,9 +90,9 @@
             <span>助手模型</span>
             <el-select
               :model-value="modelValue.model"
-              placeholder="选择或输入模型名"
+              :placeholder="serviceMode ? '选择模型' : '选择或输入模型名'"
               filterable
-              :allow-create="!local"
+              :allow-create="!local && !serviceMode"
               default-first-option
               :disabled="
                 pending ||
@@ -152,6 +156,9 @@
         </p>
         <p v-if="invalidTarget" class="assistant-extension-error">
           模型来源已删除或停用，请重新选择。
+        </p>
+        <p v-else-if="invalidSharedModel" class="assistant-extension-error">
+          所选模型已不在共享服务商目录中，请重新选择。
         </p>
         <div class="assistant-extension-context">
           <label class="assistant-context-toggle">
@@ -237,9 +244,11 @@ import BaseModal from "@/components/BaseModal.vue"
 import { assistantApi } from "@/api"
 import { shortcutFromEvent } from "@/utils/shortcuts"
 import { useAssistantLocalModels } from "@/features/assistant/local-models"
+import { sharedModelSources } from "@/features/assistant/model-options"
 
 const props = defineProps({
   modelValue: { type: Object, required: true },
+  serviceMode: { type: Boolean, default: false },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] },
@@ -296,8 +305,10 @@ const local = computed(() => props.modelValue.targetId === "local")
 const provider = computed(() =>
   props.providers.find((item) => item.id === props.modelValue.targetId)
 )
-// 模型配置统一由设置保存，对话窗口和桌宠读取同一份已保存配置。
-const targetGroups = computed(() => [
+const sharedSources = computed(() =>
+  props.serviceMode ? sharedModelSources(props) : []
+)
+const legacyTargetGroups = computed(() => [
   ...["codex", "claude"].map((cli) => ({
     label: `${cli === "codex" ? "Codex" : "Claude"} Provider`,
     items: props.providers
@@ -315,7 +326,13 @@ const targetGroups = computed(() => [
       name: item.email || item.accountId || item.id,
       disabled: item.disabled === true
     }))
-  },
+  }
+])
+// 模型配置统一由设置保存，对话窗口和桌宠读取同一份已保存配置。
+const targetGroups = computed(() => [
+  ...(props.serviceMode
+    ? [{ label: "共享服务商", items: sharedSources.value }]
+    : legacyTargetGroups.value),
   {
     label: "本地运行",
     items: [
@@ -325,38 +342,51 @@ const targetGroups = computed(() => [
 ])
 const protocolOptions = computed(() => [
   { id: "auto", name: "自动" },
-  ...(provider.value?.cli === "claude"
+  ...(props.serviceMode || provider.value?.cli !== "claude"
+    ? [{ id: "responses", name: "OpenAI Responses" }]
+    : []),
+  ...(props.serviceMode ||
+  (provider.value?.cli !== "claude" &&
+    !props.modelValue.targetId?.startsWith("account:"))
+    ? [{ id: "chat", name: "OpenAI Chat" }]
+    : []),
+  ...(props.serviceMode || provider.value?.cli === "claude"
     ? [{ id: "messages", name: "Anthropic Messages" }]
-    : [
-        { id: "responses", name: "OpenAI Responses" },
-        ...(!props.modelValue.targetId?.startsWith("account:")
-          ? [{ id: "chat", name: "OpenAI Chat" }]
-          : [])
-      ])
+    : [])
 ])
-const modelOptions = computed(() =>
-  local.value
-    ? localModels.value.map((model) => model.id)
-    : [
-        ...new Set(
-          [
-            provider.value?.runtimeConfig?.mainModel,
-            ...props.runtimeModels
-              .filter(
-                (item) =>
-                  item.providerId === props.modelValue.targetId ||
-                  (props.modelValue.targetId?.startsWith("account:") &&
-                    props.providers.some(
-                      (provider) =>
-                        provider.id === item.providerId &&
-                        provider.cli === "codex"
-                    ))
-              )
-              .map((item) => item.name || item.id),
-            props.modelValue.model
-          ].filter(Boolean)
-        )
-      ]
+const modelOptions = computed(() => {
+  const { targetId, model } = props.modelValue
+  if (local.value) return localModels.value.map((item) => item.id)
+  if (props.serviceMode)
+    return (
+      sharedSources.value.find((item) => item.id === targetId)?.models || []
+    )
+  return [
+    ...new Set(
+      [
+        provider.value?.runtimeConfig?.mainModel,
+        ...props.runtimeModels
+          .filter(
+            (item) =>
+              item.providerId === targetId ||
+              (targetId?.startsWith("account:") &&
+                props.providers.some(
+                  (source) =>
+                    source.id === item.providerId && source.cli === "codex"
+                ))
+          )
+          .map((item) => item.name || item.id),
+        model
+      ].filter(Boolean)
+    )
+  ]
+})
+const invalidSharedModel = computed(
+  () =>
+    props.serviceMode &&
+    !local.value &&
+    props.modelValue.model &&
+    !modelOptions.value.includes(props.modelValue.model)
 )
 const invalidTarget = computed(
   () =>
@@ -379,13 +409,11 @@ function selectTarget(targetId) {
     })
     return
   }
-  emit("save", {
-    targetId,
-    model:
-      props.providers.find((item) => item.id === targetId)?.runtimeConfig
-        ?.mainModel || "",
-    protocol: "auto"
-  })
+  const model = props.serviceMode
+    ? sharedSources.value.find((item) => item.id === targetId)?.models[0]
+    : props.providers.find((item) => item.id === targetId)?.runtimeConfig
+        ?.mainModel
+  emit("save", { targetId, model: model || "", protocol: "auto" })
 }
 watch(
   () => props.openRequest,

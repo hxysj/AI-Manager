@@ -1,32 +1,10 @@
 <template>
-  <BaseModal
+  <FeatureConfigModal
     class="translation-config-modal"
-    role="dialog"
-    aria-modal="true"
+    title="划词翻译配置"
+    description="配置用于划词翻译的模型、账号、快捷键及目标语言"
     @close="$emit('close')"
   >
-    <template #header>
-      <div class="translation-modal-header">
-        <div class="translation-modal-title">
-          <div class="translation-modal-icon">
-            <Settings :size="18" />
-          </div>
-          <div>
-            <h3>划词翻译配置</h3>
-            <p>配置用于划词翻译的模型、账号、快捷键及目标语言</p>
-          </div>
-        </div>
-        <button
-          class="translation-modal-close"
-          type="button"
-          aria-label="关闭"
-          @click="$emit('close')"
-        >
-          <X :size="18" />
-        </button>
-      </div>
-    </template>
-
     <div class="translation-config-body">
       <div class="translation-section">
         <div class="translation-fields">
@@ -34,9 +12,13 @@
             <span class="translation-field-label">模型来源</span>
             <el-select
               :model-value="modelValue.targetId"
-              placeholder="选择本地模型、Provider 或账号"
+              :placeholder="
+                serviceMode
+                  ? '选择本地模型或共享服务商'
+                  : '选择本地模型、Provider 或账号'
+              "
               filterable
-              popper-class="translation-select-popper"
+              popper-class="feature-config-select-popper"
               @update:model-value="selectTarget"
             >
               <el-option-group
@@ -61,12 +43,16 @@
               <el-select
                 :model-value="modelValue.model"
                 :placeholder="
-                  local ? '选择已下载的翻译模型' : '选择或输入模型名称'
+                  local
+                    ? '选择已下载的翻译模型'
+                    : serviceMode
+                      ? '选择翻译模型'
+                      : '选择或输入模型名称'
                 "
                 filterable
-                :allow-create="!local"
+                :allow-create="!local && !serviceMode"
                 default-first-option
-                popper-class="translation-select-popper"
+                popper-class="feature-config-select-popper"
                 :disabled="!modelValue.targetId"
                 @update:model-value="selectModel"
               >
@@ -82,7 +68,7 @@
               <span class="translation-field-label">目标语言</span>
               <el-select
                 :model-value="modelValue.targetLanguage"
-                popper-class="translation-select-popper"
+                popper-class="feature-config-select-popper"
                 @update:model-value="update({ targetLanguage: $event })"
               >
                 <el-option
@@ -99,7 +85,7 @@
             <el-select
               :model-value="modelValue.sourceLanguage || 'auto'"
               filterable
-              popper-class="translation-select-popper"
+              popper-class="feature-config-select-popper"
               @update:model-value="update({ sourceLanguage: $event })"
             >
               <el-option label="自动识别" value="auto" />
@@ -182,6 +168,9 @@
         <p v-if="invalidTarget" class="translation-error">
           所选模型来源不可用，或本地模型已删除，请重新选择。
         </p>
+        <p v-else-if="invalidSharedModel" class="translation-error">
+          所选模型已不在共享服务商目录中，请重新选择。
+        </p>
         <p v-if="localModelsError" class="translation-error">
           {{ localModelsError }}
         </p>
@@ -207,22 +196,24 @@
         </button>
       </footer>
     </div>
-  </BaseModal>
+  </FeatureConfigModal>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import { RotateCcw, Settings, X } from "lucide-vue-next"
+import { RotateCcw } from "lucide-vue-next"
 import { translationApi } from "@/api"
 import { localModelsApi } from "@/api/modules/local-models"
 import { subscribeReady } from "@/api/request"
 import { shortcutFromEvent } from "@/utils/shortcuts"
 import { ElOption, ElOptionGroup, ElSelect } from "element-plus"
 import "element-plus/es/components/select/style/css"
-import BaseModal from "@/components/BaseModal.vue"
+import FeatureConfigModal from "./FeatureConfigModal.vue"
+import { sharedModelSources } from "@/features/assistant/model-options"
 
 const props = defineProps({
   modelValue: { type: Object, required: true },
+  serviceMode: { type: Boolean, default: false },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
   runtimeModels: { type: Array, default: () => [] }
@@ -285,6 +276,27 @@ async function loadDesktopStatus() {
   }
 }
 
+const sharedSources = computed(() =>
+  props.serviceMode ? sharedModelSources(props) : []
+)
+
+const legacyTargetGroups = computed(() => [
+  {
+    label: "Codex Provider",
+    items: props.providers
+      .filter((item) => item.cli === "codex" && item.enabled !== false)
+      .map((item) => ({ id: item.id, name: item.name }))
+  },
+  {
+    label: "Codex 官方账号",
+    items: props.codexAccounts
+      .filter((item) => item.disabled !== true)
+      .map((item) => ({
+        id: `account:${item.id}`,
+        name: item.email || item.accountId || item.id
+      }))
+  }
+])
 const targetGroups = computed(() =>
   [
     {
@@ -297,24 +309,9 @@ const targetGroups = computed(() =>
         }
       ]
     },
-    {
-      label: "Codex Provider",
-      items: props.providers
-        .filter((item) => item.cli === "codex" && item.enabled !== false)
-        .map((item) => ({
-          id: item.id,
-          name: item.name
-        }))
-    },
-    {
-      label: "Codex 官方账号",
-      items: props.codexAccounts
-        .filter((item) => item.disabled !== true)
-        .map((item) => ({
-          id: `account:${item.id}`,
-          name: item.email || item.accountId || item.id
-        }))
-    }
+    ...(props.serviceMode
+      ? [{ label: "共享服务商", items: sharedSources.value }]
+      : legacyTargetGroups.value)
   ].filter((group) => group.items.length > 0)
 )
 
@@ -334,43 +331,46 @@ const invalidTarget = computed(
     (local.value
       ? !localModels.value.some((model) => model.id === props.modelValue.model)
       : !targetGroups.value.some((group) =>
-          group.items.some((item) => item.id === props.modelValue.targetId)
+          group.items.some(
+            (item) => item.id === props.modelValue.targetId && !item.disabled
+          )
         ))
 )
 
-const modelOptions = computed(() =>
-  local.value
-    ? localModels.value
-    : [
-        ...new Set(
-          [
-            selectedProvider.value?.runtimeConfig?.mainModel,
-            ...props.runtimeModels
-              .filter(
-                (item) =>
-                  item.providerId === props.modelValue.targetId ||
-                  (official.value &&
-                    (props.codexAccounts.find(
-                      (account) =>
-                        `account:${account.id}` === props.modelValue.targetId
-                    )?.serviceManaged
-                      ? item.providerId ===
-                        props.codexAccounts.find(
-                          (account) =>
-                            `account:${account.id}` ===
-                            props.modelValue.targetId
-                        )?.serviceProviderId
-                      : props.providers.some(
-                          (provider) =>
-                            provider.id === item.providerId &&
-                            provider.cli === "codex"
-                        )))
-              )
-              .map((item) => item.name || item.id),
-            props.modelValue.model
-          ].filter(Boolean)
-        )
-      ].map((model) => ({ id: model, name: model }))
+const modelOptions = computed(() => {
+  const { targetId, model } = props.modelValue
+  if (local.value) return localModels.value
+  if (props.serviceMode) {
+    const models =
+      sharedSources.value.find((item) => item.id === targetId)?.models || []
+    return models.map((name) => ({ id: name, name }))
+  }
+  return [
+    ...new Set(
+      [
+        selectedProvider.value?.runtimeConfig?.mainModel,
+        ...props.runtimeModels
+          .filter(
+            (item) =>
+              item.providerId === targetId ||
+              (official.value &&
+                props.providers.some(
+                  (provider) =>
+                    provider.id === item.providerId && provider.cli === "codex"
+                ))
+          )
+          .map((item) => item.name || item.id),
+        model
+      ].filter(Boolean)
+    )
+  ].map((name) => ({ id: name, name }))
+})
+const invalidSharedModel = computed(
+  () =>
+    props.serviceMode &&
+    !local.value &&
+    props.modelValue.model &&
+    !modelOptions.value.some((item) => item.id === props.modelValue.model)
 )
 
 function update(changes) {
@@ -395,6 +395,12 @@ function selectTarget(targetId) {
       localModels.value[0]
     if (!model) return
     selectModel(model.id, targetId)
+    return
+  }
+  if (props.serviceMode) {
+    const model = sharedSources.value.find((item) => item.id === targetId)
+      ?.models[0]
+    if (model) update({ targetId, model })
     return
   }
   const provider = props.providers.find((item) => item.id === targetId)
@@ -464,107 +470,10 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less">
 .translation-config-modal {
-  :deep(.base-modal__panel) {
-    width: 600px;
-    max-width: calc(100vw - 32px);
-    border-radius: 12px;
-    overflow: hidden;
-  }
-
-  :deep(.base-modal__header) {
-    padding: 0;
-    border-bottom: none;
-  }
-
-  :deep(.base-modal__content) {
-    padding: 0;
-    overflow: visible;
-  }
-
-  .translation-modal-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-    padding: 16px 22px 14px;
-    border-bottom: 1px solid var(--color-line);
-
-    .translation-modal-title {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-
-      .translation-modal-icon {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 36px;
-        height: 36px;
-        border-radius: 8px;
-        background: #eff6ff;
-        color: #2563eb;
-      }
-
-      h3 {
-        margin: 0;
-        font-size: 16px;
-        font-weight: 600;
-        color: var(--color-text);
-      }
-
-      p {
-        margin: 2px 0 0;
-        font-size: 12.5px;
-        color: var(--color-text-muted);
-      }
-    }
-
-    .translation-modal-close {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 30px;
-      height: 30px;
-      border: none;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--color-text-muted);
-      cursor: pointer;
-      transition:
-        background 0.15s ease,
-        color 0.15s ease;
-
-      &:hover {
-        background: var(--color-panel-soft);
-        color: var(--color-text);
-      }
-    }
-  }
-
   .translation-config-body {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 16px 22px 18px;
-    max-height: calc(88vh - 70px);
-    overflow-y: auto;
-    overflow-x: hidden;
-
-    &::-webkit-scrollbar {
-      width: 6px;
-    }
-    &::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    &::-webkit-scrollbar-thumb {
-      background: var(--color-line);
-      border-radius: 3px;
-      &:hover {
-        background: var(--color-line-strong);
-      }
-    }
-    scrollbar-width: thin;
-    scrollbar-color: var(--color-line) transparent;
 
     .translation-section {
       display: flex;
@@ -641,53 +550,6 @@ onBeforeUnmount(() => {
           font-size: 11px;
           font-weight: 400;
           color: var(--color-text-muted);
-        }
-      }
-
-      :deep(.el-select) {
-        width: 100%;
-        --el-select-input-focus-border-color: #2563eb;
-        --el-input-focus-border-color: #2563eb;
-
-        .el-select__wrapper {
-          min-height: 36px;
-          border-radius: 7px;
-          background: var(--color-panel);
-          box-shadow: 0 0 0 1px var(--color-line) inset;
-          transition:
-            box-shadow 0.15s ease,
-            background 0.15s ease;
-
-          &:hover {
-            box-shadow: 0 0 0 1px var(--color-line-strong) inset;
-          }
-
-          &.is-focused {
-            box-shadow: 0 0 0 1.5px #2563eb inset !important;
-          }
-
-          .el-select__placeholder {
-            color: var(--color-text-muted);
-            font-size: 13px;
-          }
-
-          .el-select__selected-item {
-            color: var(--color-text);
-            font-size: 13px;
-          }
-
-          input,
-          .el-select__input,
-          .el-select__input-wrapper {
-            border: none !important;
-            outline: none !important;
-            box-shadow: none !important;
-            background: transparent !important;
-            height: auto !important;
-            padding: 0 !important;
-            margin: 0 !important;
-            color: inherit !important;
-          }
         }
       }
 
@@ -807,87 +669,6 @@ onBeforeUnmount(() => {
         }
       }
     }
-  }
-}
-</style>
-
-<!-- 下拉弹出层挂载到 body，用专属类名限定美化样式 -->
-<style lang="less">
-.translation-select-popper.el-popper {
-  border-radius: 10px !important;
-  border: 1px solid var(--color-line) !important;
-  background: var(--color-panel) !important;
-  box-shadow:
-    0 10px 25px -5px rgba(0, 0, 0, 0.15),
-    0 8px 10px -6px rgba(0, 0, 0, 0.1) !important;
-  --el-bg-color-overlay: var(--color-panel);
-  --el-border-color-light: var(--color-line);
-  --el-text-color-regular: var(--color-text);
-  --el-text-color-primary: var(--color-text);
-  --el-text-color-placeholder: var(--color-text-muted);
-
-  .el-popper__arrow {
-    display: none;
-  }
-
-  .el-select-dropdown {
-    padding: 4px 0;
-  }
-
-  .el-select-group__wrap:not(:last-child) {
-    border-bottom: 1px solid var(--color-line);
-    padding-bottom: 4px;
-    margin-bottom: 4px;
-  }
-
-  .el-select-group__title {
-    padding: 8px 14px 4px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--color-text-muted);
-    letter-spacing: 0.05em;
-  }
-
-  .el-select-dropdown__item {
-    height: 34px;
-    line-height: 34px;
-    margin: 2px 6px;
-    padding: 0 12px;
-    border-radius: 6px;
-    font-size: 13px;
-    color: var(--color-text);
-    transition:
-      background-color 0.12s ease,
-      color 0.12s ease;
-
-    &.is-hovering:not(.is-disabled):not(.is-selected) {
-      background: var(--color-panel-soft);
-      color: var(--color-text);
-    }
-
-    &.is-selected {
-      background: #eff6ff;
-      color: #2563eb;
-      font-weight: 600;
-    }
-
-    &.is-disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-  }
-
-  .el-select-dropdown__empty {
-    padding: 16px;
-    color: var(--color-text-muted);
-    font-size: 13px;
-  }
-}
-
-html[data-theme="dark"] .translation-select-popper.el-popper {
-  .el-select-dropdown__item.is-selected {
-    background: rgba(37, 99, 235, 0.2);
-    color: #60a5fa;
   }
 }
 </style>

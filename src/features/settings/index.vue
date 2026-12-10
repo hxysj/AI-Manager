@@ -555,6 +555,7 @@
           <LocalModelExtension />
           <AssistantExtension
             :model-value="draft.agents.assistant"
+            :service-mode="serviceProviders.backend === 'service'"
             :providers="assistantCatalog?.providers || providers"
             :codex-accounts="assistantCatalog?.codexAccounts || codexAccounts"
             :runtime-models="assistantCatalog?.runtimeModels || runtimeModels"
@@ -563,6 +564,7 @@
             @save="saveChanges({ agents: { assistant: $event } })"
           />
           <ScreenshotExtension
+            :service-mode="serviceProviders.backend === 'service'"
             :providers="providers"
             :codex-accounts="codexAccounts"
             :runtime-models="runtimeModels"
@@ -676,6 +678,7 @@
     <TranslationConfigModal
       v-if="showTranslationConfigModal"
       v-model="draft.agents.translation"
+      :service-mode="serviceProviders.backend === 'service'"
       :providers="providers"
       :codex-accounts="codexAccounts"
       :runtime-models="runtimeModels"
