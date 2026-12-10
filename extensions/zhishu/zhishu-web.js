@@ -64,6 +64,18 @@ function allowedUrl(provider, url) {
   }
 }
 
+function supportsDeepSeekModeSync(reply) {
+  if (reply?.ok !== true) return false
+  // 早期适配器回传状态对象（或空值），但已支持发送前应用指定模式。
+  return (
+    reply.supportsDeepSeekModes === true ||
+    reply.deepSeekModes === true ||
+    (Object.hasOwn(reply, "deepSeekModes") &&
+      typeof reply.deepSeekModes === "object" &&
+      !Array.isArray(reply.deepSeekModes))
+  )
+}
+
 function matchesResponsePage(provider, snapshotPage, page) {
   if (!snapshotPage) return true
   if (snapshotPage.origin !== page.origin) return false
@@ -679,7 +691,7 @@ export function attachZhishuWeb(port) {
       let result = await sendToPage(binding, message).catch(() => null)
       if (
         !result?.ok ||
-        (provider === "deepseek" && typeof result.deepSeekModes !== "object")
+        (provider === "deepseek" && !supportsDeepSeekModeSync(result))
       ) {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id, documentIds: [frame.documentId] },
@@ -698,13 +710,8 @@ export function attachZhishuWeb(port) {
         url: page.href,
         pathname: page.pathname,
         origin: page.origin,
-        ...(provider === "deepseek"
-          ? {
-              deepSeekModes:
-                typeof result?.deepSeekModes === "object"
-                  ? result.deepSeekModes
-                  : null
-            }
+        ...(provider === "deepseek" && supportsDeepSeekModeSync(result)
+          ? { supportsDeepSeekModes: true }
           : {}),
         fresh:
           (!page.search || page.search === website.newSearch) &&
@@ -868,21 +875,10 @@ export function attachZhishuWeb(port) {
               ["ready", "login-required", "checking", "unavailable"].find(
                 (value) => results.some((item) => item.status === value)
               ) || "closed"
-            // 通政司读到的状态与切换命令使用同一个标签页。
-            const readyTab =
-              provider === "deepseek"
-                ? results.find((item) => item.status === "ready")
-                : null
             return {
               memberId,
               provider,
               status,
-              ...(provider === "deepseek"
-                ? {
-                    tabId: readyTab?.tabId,
-                    deepSeekModes: readyTab?.deepSeekModes ?? null
-                  }
-                : {}),
               workspaceProtocol,
               deliberationProtocol: 3
             }
@@ -929,41 +925,6 @@ export function attachZhishuWeb(port) {
           return { ...state, memberId: member.id }
         })
       )
-    }
-    if (method === "web-set-deepseek-modes") {
-      const { tabId, mode } = params || {}
-      if (mode !== "deepThinking" && mode !== "smartSearch")
-        throw new Error("DeepSeek 网页模式参数无效")
-      const connection = await getConnectionWindow()
-      const tab = connection?.tabs.find(
-        (page) => page.provider === "deepseek" && page.tab.id === tabId
-      )?.tab
-      if (!tab) throw new Error("请先打开并登录可用的 DeepSeek 网页")
-      const state = await check("deepseek", tab)
-      if (state.status !== "ready")
-        throw new Error("DeepSeek 网页尚未就绪，请检查网页后重试")
-      if (
-        startingTabs.has(tabId) ||
-        Array.from(pending.values()).some(
-          ({ binding }) => binding.tabId === tabId
-        )
-      )
-        throw new Error("DeepSeek 网页正在回答，请等回复结束后切换模式")
-      startingTabs.add(tabId)
-      try {
-        const reply = await sendToPage(state, {
-          action: "SET_DEEPSEEK_MODES",
-          provider: "deepseek",
-          payload: mode
-        })
-        if (!reply?.ok || !reply.deepSeekModes)
-          throw new Error(
-            `暂未确认 DeepSeek 网页的${mode === "deepThinking" ? "深度思考" : "智能搜索"}开关，请检查网页后重试`
-          )
-        return { tabId, deepSeekModes: reply.deepSeekModes }
-      } finally {
-        startingTabs.delete(tabId)
-      }
     }
     const provider = params?.provider
     if (method === "web-stop") {
@@ -1103,8 +1064,12 @@ export function attachZhishuWeb(port) {
     }
     if (!starting.delete(id)) return
     if (closed || state?.status !== "ready") throw new Error("网页会话尚未就绪")
-    if (provider === "deepseek" && params.deepSeekModes && !state.deepSeekModes)
-      throw new Error("DeepSeek 网页适配尚未更新，请重新加载智枢扩展")
+    if (
+      provider === "deepseek" &&
+      params.deepSeekModes &&
+      !state.supportsDeepSeekModes
+    )
+      throw new Error("当前 DeepSeek 标签页无法同步模式，请刷新该网页后重试")
     const binding = bindings.get(session.tabId)
     if (
       !binding ||

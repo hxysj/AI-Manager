@@ -93,18 +93,6 @@ function modeControl(input: Element, label: string): HTMLElement | undefined {
   if (controls.length === 1) return controls[0]
 }
 
-// 两个开关独立回读，某个控件缺失时仍可操作另一个。
-function readModes(input: Element): DeepSeekModes {
-  const thinking = modeControl(input, "深度思考")?.getAttribute("aria-pressed")
-  const search = modeControl(input, "智能搜索")?.getAttribute("aria-pressed")
-  const modes: DeepSeekModes = {}
-  if (thinking === "true" || thinking === "false")
-    modes.deepThinking = thinking === "true"
-  if (search === "true" || search === "false")
-    modes.smartSearch = search === "true"
-  return modes
-}
-
 async function applyModes(
   input: Element,
   modes: DeepSeekModes,
@@ -506,7 +494,6 @@ createContentScript({
     input.value === "" &&
     Boolean(replyRow(user)),
   readTurnError,
-  readDeepSeekModes: readModes,
   applyDeepSeekModes: applyModes,
   verifyDeepSeekModes: modesMatch,
   turnLocator,

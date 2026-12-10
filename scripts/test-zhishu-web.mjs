@@ -167,7 +167,12 @@ globalThis.chrome = {
           { tab: target, frameId: 0, documentId, url: target.url }
         )
         if (message.provider === "deepseek")
-          return { ok: true, deepSeekModes: target.deepSeekModes ?? {} }
+          return (
+            target.deepSeekStatusReply ?? {
+              ok: true,
+              supportsDeepSeekModes: true
+            }
+          )
       } else if (message.action === "CHECK_COMPOSER") {
         return {
           ok: true,
@@ -177,15 +182,6 @@ globalThis.chrome = {
         }
       } else if (message.action === "QUERY_PROVIDER_REQUEST_STATE") {
         return requestSnapshots.get(message.requestId)
-      } else if (message.action === "SET_DEEPSEEK_MODES") {
-        sent.push({ ...message, tabId })
-        const enabled = target.deepSeekModes?.[message.payload]
-        if (typeof enabled !== "boolean") return { ok: false }
-        target.deepSeekModes = {
-          ...target.deepSeekModes,
-          [message.payload]: !enabled
-        }
-        return { ok: true, deepSeekModes: target.deepSeekModes }
       } else {
         sent.push({ ...message, tabId })
       }
@@ -647,40 +643,22 @@ try {
     if (provider === "kimi") target.url += "?chat_enter_method=new_chat"
     const initialUrl = target.url
     if (provider === "deepseek") {
+      // 旧标签页的脚本支持发送前同步，使用早期字段报告能力。
+      target.deepSeekStatusReply = { ok: true, deepSeekModes: {} }
+      const priorMessages = sent.length
       bridge.handle({
-        id: "read-deepseek-modes",
+        id: "deepseek-availability",
         method: "web-status",
         params: {
           availabilityOnly: true,
           members: [{ id: provider, provider }]
         }
       })
-      await settled(() => resultFor("read-deepseek-modes"))
-      const state = resultFor("read-deepseek-modes").data[0]
+      await settled(() => resultFor("deepseek-availability"))
+      const state = resultFor("deepseek-availability").data[0]
       assert.equal(state.status, "ready")
-      assert.equal(state.tabId, target.id)
-      assert.deepEqual(state.deepSeekModes, {})
-      // 控件稍晚挂载时，点击仍应发到状态对应的标签页。
-      target.deepSeekModes = { smartSearch: true }
-      bridge.handle({
-        id: "sync-deepseek-mode",
-        method: "web-set-deepseek-modes",
-        params: { tabId: state.tabId, mode: "smartSearch" }
-      })
-      await settled(() => resultFor("sync-deepseek-mode"))
-      assert.deepEqual(resultFor("sync-deepseek-mode").data, {
-        tabId: target.id,
-        deepSeekModes: { smartSearch: false }
-      })
-      assert.deepEqual(
-        sent.find((item) => item.action === "SET_DEEPSEEK_MODES"),
-        {
-          action: "SET_DEEPSEEK_MODES",
-          provider: "deepseek",
-          payload: "smartSearch",
-          tabId: target.id
-        }
-      )
+      assert.equal(Object.hasOwn(state, "deepSeekModes"), false)
+      assert.equal(sent.length, priorMessages)
     }
     const deepSeekModes = { deepThinking: true, smartSearch: false }
     ask(provider, {
@@ -690,7 +668,11 @@ try {
       text: prompt,
       deepSeekModes
     })
-    await settled(() => sent.some((item) => item.requestId === provider))
+    await settled(
+      () =>
+        resultFor(provider) || sent.some((item) => item.requestId === provider)
+    )
+    assert.equal(resultFor(provider)?.error, undefined)
     assert.equal(
       sent.find((item) => item.requestId === provider).payload.text,
       prompt

@@ -9,13 +9,9 @@
       :key="key"
       type="button"
       class="workspace-btn small mode-toggle"
-      :role="typeof modes?.[key] === 'boolean' ? 'switch' : undefined"
-      :aria-checked="modes?.[key]"
-      :title="
-        typeof modes?.[key] === 'boolean'
-          ? undefined
-          : label + '状态待检测，点击后读取并切换'
-      "
+      role="switch"
+      :aria-checked="modes[key]"
+      :title="label + '，发送时应用到 DeepSeek 网页'"
       :disabled="disabled"
       @click="$emit('toggle', key)"
     >
@@ -26,7 +22,7 @@
 
 <script setup>
 defineProps({
-  modes: { type: Object, default: null },
+  modes: { type: Object, required: true },
   disabled: Boolean
 })
 defineEmits(["toggle"])

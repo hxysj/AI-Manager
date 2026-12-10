@@ -142,7 +142,7 @@
                 <DeepSeekModeSwitches
                   v-if="member.provider === 'deepseek'"
                   :modes="deepSeekModes"
-                  :disabled="working || opening || updatingDeepSeekModes"
+                  :disabled="working || opening"
                   @toggle="toggleDeepSeekMode"
                 />
                 <button
@@ -159,6 +159,12 @@
             </div>
           </div>
         </ElPopover>
+        <DeepSeekModeSwitches
+          v-if="mode === 'consultation' && followup?.provider === 'deepseek'"
+          :modes="deepSeekModes"
+          :disabled="working || opening"
+          @toggle="toggleDeepSeekMode"
+        />
         <button
           v-if="working"
           class="workspace-btn primary"
@@ -212,7 +218,6 @@ const {
   selected,
   scopeMembers,
   deepSeekModes,
-  updatingDeepSeekModes,
   toggleDeepSeekMode,
   connected,
   opening,

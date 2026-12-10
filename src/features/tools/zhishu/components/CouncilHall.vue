@@ -84,13 +84,24 @@
           </button>
           <span class="official-label">
             <span>{{ seat.name.split("（")[0] }}</span>
+            <button
+              v-if="canConfigureDeepSeek && seat.provider === 'deepseek'"
+              type="button"
+              class="official-model"
+              aria-haspopup="dialog"
+              :aria-label="`设置 ${seat.name} 的 DeepSeek`"
+              @click.stop="$emit('open-model-settings', seat.id)"
+            >
+              {{ seat.model }}
+            </button>
             <select
+              v-else
               class="official-model"
               :aria-label="`切换 ${seat.name} 的模型`"
               :title="`切换模型 · ${seat.model}`"
               :value="seat.provider"
               :disabled="!canSwitchModel"
-              @click.stop
+              @click.stop="$emit('select', seat.id)"
               @change="$emit('change-model', seat.role, $event.target.value)"
             >
               <option
@@ -129,10 +140,11 @@ const props = defineProps({
   activeSeat: { type: String, default: "" },
   topic: { type: String, default: "" },
   readyModels: { type: Array, required: true },
-  canSwitchModel: Boolean
+  canSwitchModel: Boolean,
+  canConfigureDeepSeek: Boolean
 })
 
-defineEmits(["select", "change-model"])
+defineEmits(["select", "change-model", "open-model-settings"])
 
 // 从正上方开始按角度均分席位。
 function seatPosition(index) {

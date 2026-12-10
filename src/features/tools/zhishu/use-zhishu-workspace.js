@@ -70,6 +70,7 @@ export function useZhishuWorkspace() {
   const historyKey = "zhishu:web-consultations"
   const presetsKey = "zhishu:council-presets"
   const consultationSelectionKey = "zhishu:last-consultation-providers"
+  const deepSeekModesKey = "zhishu:deepseek-workspace-modes"
   const defaultPresetId = "__default__"
   const extensionUpdateNotice =
     "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.3.0。"
@@ -83,9 +84,6 @@ export function useZhishuWorkspace() {
     models.filter((model) => isModelReady(model.id))
   )
   const connectionProviders = ref([])
-  const deepSeekModeState = ref(null)
-  const deepSeekModes = computed(() => deepSeekModeState.value?.deepSeekModes)
-  const updatingDeepSeekModes = ref(false)
   const connectionPresetId = ref("")
   const openedTabs = new Map()
   const historyOpen = ref(false)
@@ -96,6 +94,13 @@ export function useZhishuWorkspace() {
     consultation: createWorkState("consultation", defaultPresetId),
     council: createWorkState("council", defaultPresetId)
   }
+  // 工作区保留各自的发问设置，新建议题时沿用当前工作区的选项。
+  const deepSeekModesByWork = reactive({
+    consultation: { deepThinking: false, smartSearch: true },
+    council: { deepThinking: false, smartSearch: true },
+    councilSeats: {}
+  })
+  const deepSeekModes = computed(() => deepSeekModesByWork[mode.value])
   const currentWork = computed(() => workByMode[mode.value])
   // 页面读写当前模式，异步任务保留启动时的会话状态。
   const workField = (key) =>
@@ -259,11 +264,9 @@ export function useZhishuWorkspace() {
             council.value.profile === profile.value
           : validCouncilRoster(scopeMembers.value) &&
             scopeMembers.value.every((member) => isModelReady(member.provider))
-        : (!updatingDeepSeekModes.value ||
-            !composingProviders.value.includes("deepseek")) &&
-          (followup.value
-            ? followup.value.binding.profile === profile.value
-            : selected.value.length > 0))
+        : followup.value
+          ? followup.value.binding.profile === profile.value
+          : selected.value.length > 0)
   )
   const emptyMessage = computed(() => {
     if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
@@ -456,11 +459,9 @@ export function useZhishuWorkspace() {
       if (!connected.value) {
         states.value = {}
         modelStates.value = {}
-        deepSeekModeState.value = null
         return
       }
       const current = profile.value
-      const previousModes = deepSeekModeState.value
       const members = scopeMembers.value
       const providers = provider
         ? [provider]
@@ -488,27 +489,7 @@ export function useZhishuWorkspace() {
       if (disposed || current !== profile.value) return
       for (const item of availability)
         modelStates.value[item.provider] = item.status
-      const deepSeek = availability.find((item) => item.provider === "deepseek")
-      // 刷新可能早于点击确认开始，避免用旧读数覆盖刚确认的状态。
-      if (
-        deepSeek &&
-        !updatingDeepSeekModes.value &&
-        deepSeekModeState.value === previousModes
-      )
-        deepSeekModeState.value =
-          deepSeek.status === "ready" && Number.isInteger(deepSeek.tabId)
-            ? { tabId: deepSeek.tabId, deepSeekModes: deepSeek.deepSeekModes }
-            : null
-      if (
-        deepSeek?.status === "ready" &&
-        !Object.hasOwn(deepSeek, "deepSeekModes")
-      )
-        notice.value = extensionUpdateNotice
-      else if (
-        providers.length &&
-        (deepSeek || !isModelReady("deepseek")) &&
-        notice.value.endsWith(extensionUpdateNotice)
-      )
+      if (providers.length && notice.value.endsWith(extensionUpdateNotice))
         notice.value = ""
       if (members === scopeMembers.value) {
         states.value = Object.fromEntries(
@@ -552,37 +533,39 @@ export function useZhishuWorkspace() {
     return openModels([{ id: provider, provider }], false)
   }
 
-  async function toggleDeepSeekMode(key) {
-    const state = deepSeekModeState.value
+  function councilDeepSeekModes(role) {
+    // 未设置的席位沿用升级前的政事堂选项。
+    return deepSeekModesByWork.councilSeats[role] ?? deepSeekModesByWork.council
+  }
+
+  function toggleDeepSeekMode(key, role) {
     if (
-      !isModelReady("deepseek") ||
       working.value ||
       opening.value ||
-      updatingDeepSeekModes.value ||
       (key !== "deepThinking" && key !== "smartSearch")
     )
       return
-    if (!state) {
-      notice.value = extensionUpdateNotice
-      void refresh("deepseek")
-      return
+    if (role) {
+      if (
+        mode.value !== "council" ||
+        !scopeMembers.value.some(
+          (member) => member.role === role && member.provider === "deepseek"
+        )
+      )
+        return
+      const modes = councilDeepSeekModes(role)
+      deepSeekModesByWork.councilSeats[role] = { ...modes, [key]: !modes[key] }
+    } else {
+      const modes = deepSeekModes.value
+      modes[key] = !modes[key]
     }
-    updatingDeepSeekModes.value = true
-    const currentProfile = profile.value
-    notice.value = ""
     try {
-      const result = await browser("web-set-deepseek-modes", {
-        profile: currentProfile,
-        tabId: state.tabId,
-        mode: key
-      })
-      if (profile.value === currentProfile && deepSeekModeState.value === state)
-        deepSeekModeState.value = result
-    } catch (error) {
-      if (profile.value === currentProfile)
-        notice.value = String(error?.message || error)
-    } finally {
-      updatingDeepSeekModes.value = false
+      localStorage.setItem(
+        deepSeekModesKey,
+        JSON.stringify(deepSeekModesByWork)
+      )
+    } catch {
+      notice.value = "无法保存 DeepSeek 网页模式，本次仍可使用。"
     }
   }
 
@@ -1090,9 +1073,15 @@ export function useZhishuWorkspace() {
             provider,
             requestId,
             ...(deliberationMessage ? { councilProtocol: 3 } : {}),
-            ...(provider === "deepseek" &&
-            Object.keys(deepSeekModes.value ?? {}).length
-              ? { deepSeekModes: { ...deepSeekModes.value } }
+            // 后台议事按发起任务的工作模式取值。
+            ...(provider === "deepseek"
+              ? {
+                  deepSeekModes: {
+                    ...(work.mode === "council"
+                      ? councilDeepSeekModes(role)
+                      : deepSeekModesByWork.consultation)
+                  }
+                }
               : {}),
             text: messages[index].text
           })
@@ -1273,7 +1262,6 @@ export function useZhishuWorkspace() {
 
   watch(profile, () => {
     modelStates.value = {}
-    deepSeekModeState.value = null
     deliberationAvailable.value = false
     connectionProviders.value = []
     choosePreset()
@@ -1286,6 +1274,28 @@ export function useZhishuWorkspace() {
       if (Array.isArray(savedRecords))
         records.value = savedRecords.filter((item) => !item.council)
       if (Array.isArray(savedPresets)) presets.value = savedPresets
+      const savedModes = JSON.parse(
+        localStorage.getItem(deepSeekModesKey) || "null"
+      )
+      for (const workMode of ["consultation", "council"]) {
+        const modes = deepSeekModesByWork[workMode]
+        const saved = savedModes?.[workMode]
+        if (typeof saved?.deepThinking === "boolean")
+          modes.deepThinking = saved.deepThinking
+        if (typeof saved?.smartSearch === "boolean")
+          modes.smartSearch = saved.smartSearch
+      }
+      for (const { id } of councilRoles) {
+        const saved = savedModes?.councilSeats?.[id]
+        if (
+          typeof saved?.deepThinking === "boolean" &&
+          typeof saved?.smartSearch === "boolean"
+        )
+          deepSeekModesByWork.councilSeats[id] = {
+            deepThinking: saved.deepThinking,
+            smartSearch: saved.smartSearch
+          }
+      }
       const savedSelection = JSON.parse(
         localStorage.getItem(consultationSelectionKey) || "null"
       )
@@ -1428,7 +1438,7 @@ export function useZhishuWorkspace() {
     decisionNote,
     defaultPresetId,
     deepSeekModes,
-    updatingDeepSeekModes,
+    councilDeepSeekModes,
     toggleDeepSeekMode,
     deleteConsultation,
     deleteCouncilHistory,

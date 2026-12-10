@@ -102,15 +102,24 @@ try {
       let clicks = 0
       let uploadClicks = 0
       let deliveredText
+      let deliveredModes
       const toggles = [...document.querySelectorAll(".ds-toggle-button")]
       let modeClicks = 0
+      let modeReads = 0
       let allowModeChange = true
-      toggles.forEach((toggle) => toggle.addEventListener("click", () => {
-        modeClicks++
-        if (allowModeChange)
-          setTimeout(() => toggle.setAttribute("aria-pressed",
-            String(toggle.getAttribute("aria-pressed") !== "true")), 60)
-      }))
+      toggles.forEach((toggle) => {
+        const getAttribute = toggle.getAttribute.bind(toggle)
+        toggle.getAttribute = (name) => {
+          if (name === "aria-pressed") modeReads++
+          return getAttribute(name)
+        }
+        toggle.addEventListener("click", () => {
+          modeClicks++
+          if (allowModeChange)
+            setTimeout(() => toggle.setAttribute("aria-pressed",
+              String(toggle.getAttribute("aria-pressed") !== "true")), 60)
+        })
+      })
       const list = $(".ds-virtual-list-visible-items")
       const userRow = (key, text) => {
         const row = document.createElement("div")
@@ -133,6 +142,7 @@ try {
       sendButton.addEventListener("click", () => {
         clicks++
         deliveredText = input.value
+        deliveredModes = toggles.map((toggle) => toggle.getAttribute("aria-pressed")).join(",")
         input.value = ""
         sendButton.setAttribute("aria-label", "停止生成")
         if (location.pathname === "/") {
@@ -156,36 +166,13 @@ try {
         $('[role="dialog"]').remove()
         expect(status() === true, "关闭弹窗后应恢复就绪")
 
-        const readModes = () => new Promise((resolve) => listener({
+        const adapterStatus = await new Promise((resolve) => listener({
           action: "CHECK_STATUS", provider: "deepseek"
         }, {}, resolve))
-        const setMode = (payload) => new Promise((resolve) => listener({
-          action: "SET_DEEPSEEK_MODES", provider: "deepseek", payload
-        }, {}, resolve))
-        const initialModes = (await readModes()).deepSeekModes
-        expect(initialModes.deepThinking === false && initialModes.smartSearch === true,
-          "检测状态应回读网页开关")
-
-        // 模拟另一个开关暂未渲染，当前开关仍能独立开启和关闭。
-        toggles[0].hidden = true
-        const partialModes = (await readModes()).deepSeekModes
-        expect(partialModes.deepThinking === undefined && partialModes.smartSearch === true,
-          "缺少深度思考时仍应读取智能搜索")
-        const searchOff = await setMode("smartSearch")
-        expect(searchOff.ok && searchOff.deepSeekModes.smartSearch === false &&
-          searchOff.deepSeekModes.deepThinking === undefined &&
-          toggles[1].getAttribute("aria-pressed") === "false",
-          "另一项未读到时也能独立关闭智能搜索")
-        expect((await setMode("smartSearch")).deepSeekModes.smartSearch === true,
-          "智能搜索再次点击应开启")
-        toggles[0].hidden = false
-        expect((await setMode("deepThinking")).deepSeekModes.deepThinking === true &&
-          toggles[0].getAttribute("aria-pressed") === "true" && clicks === 0,
-          "深度思考应立即开启")
-        expect((await setMode("deepThinking")).deepSeekModes.deepThinking === false &&
-          toggles[0].getAttribute("aria-pressed") === "false",
-          "深度思考再次点击应关闭")
-        modeClicks = 0
+        expect(adapterStatus.supportsDeepSeekModes === true &&
+          Object.keys(adapterStatus.deepSeekModes).length === 0 &&
+          modeReads === 0 && modeClicks === 0,
+          "普通状态检查只报告适配能力")
 
         input.value = ""
         await send("disabled", prompt)
@@ -200,8 +187,8 @@ try {
         await delay(1300)
         expect(clicks === 1 && uploadClicks === 0 && deliveredText === prompt,
           "应完整替换草稿，并且只点击一次发送键：" + JSON.stringify({ clicks, uploadClicks, modeClicks, error: done("send")?.payload }))
-        expect(modeClicks === 2 && toggles[0].getAttribute("aria-pressed") === "true" &&
-          toggles[1].getAttribute("aria-pressed") === "false", "发送前应核对两个模式")
+        expect(modeClicks === 2 && deliveredModes === "true,false",
+          "发送时必须已经应用两项设置")
         expect(!accepted(), "侧栏消息、历史气泡重挂载或停止信号造成假提交")
 
         const wrong = userRow("-4", prompt.replace("/original", "/different"))
@@ -289,7 +276,7 @@ try {
         sendButton.removeAttribute("aria-label")
 
         history.pushState({}, "", "/")
-        await send("fresh", prompt, { deepThinking: true })
+        await send("fresh", prompt, { deepThinking: true, smartSearch: false })
         await delay(700)
         list.append(userRow("-2", prompt))
         list.insertAdjacentHTML("beforeend",
@@ -316,7 +303,7 @@ try {
           clicks === 4, "首段延迟超过两分钟后仍应读取本轮回复")
 
         allowModeChange = false
-        await send("blocked-mode", prompt, { smartSearch: true })
+        await send("blocked-mode", prompt, { deepThinking: true, smartSearch: true })
         await delay(1800)
         expect(done("blocked-mode")?.payload.includes("error.deepseek_mode_unconfirmed") &&
           clicks === 4 && modeClicks === 3, "开关回读失败时应停止发送")

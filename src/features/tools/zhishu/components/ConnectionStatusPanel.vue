@@ -99,14 +99,6 @@
                 <small class="site-domain">{{ model.site }}</small>
               </span>
             </label>
-            <DeepSeekModeSwitches
-              v-if="
-                model.id === 'deepseek' && modelStatus(model.id) === 'ready'
-              "
-              :modes="deepSeekModes"
-              :disabled="working || opening || updatingDeepSeekModes"
-              @toggle="$emit('toggle-deep-seek-mode', $event)"
-            />
             <div class="site-controls">
               <span class="site-login">
                 <span
@@ -155,7 +147,6 @@ import geminiLogo from "../assets/site-icons/gemini.png"
 import grokLogo from "../assets/site-icons/grok.png"
 import kimiLogo from "../assets/site-icons/kimi.ico"
 import { models, statusLabel } from "../models"
-import DeepSeekModeSwitches from "./DeepSeekModeSwitches.vue"
 
 // ChatGPT、Gemini 和 Grok 使用官方发布的应用图标，其余使用官网站点图标。
 const modelLogos = {
@@ -176,23 +167,14 @@ const connectionProviders = defineModel("providers", {
 const props = defineProps({
   profiles: { type: Array, required: true },
   modelStates: { type: Object, required: true },
-  deepSeekModes: { type: Object, default: null },
   onlineModelCount: { type: Number, required: true },
   notice: { type: String, default: "" },
   connected: Boolean,
-  working: Boolean,
-  updatingDeepSeekModes: Boolean,
   linking: Boolean,
   opening: Boolean,
   refreshing: Boolean
 })
-defineEmits([
-  "connect",
-  "open-model",
-  "check-model",
-  "open-selected",
-  "toggle-deep-seek-mode"
-])
+defineEmits(["connect", "open-model", "check-model", "open-selected"])
 
 const activeProfile = computed(() =>
   props.profiles.find((item) => item.id === profile.value)

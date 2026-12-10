@@ -59,7 +59,6 @@ export interface ContentScriptConfig {
     input: Element | null
   ) => boolean
   readTurnError?: (userMessage: Element) => string | undefined
-  readDeepSeekModes?: (input: Element) => DeepSeekModes
   applyDeepSeekModes?: (
     input: Element,
     modes: DeepSeekModes,
@@ -1750,50 +1749,15 @@ export function createContentScript(config: ContentScriptConfig): void {
         })
       return !acknowledgedEarly
     }
-    if (message.action === "SET_DEEPSEEK_MODES" && provider === "deepseek") {
-      const input = queryInput()
-      const href = location.href
-      const available = () =>
-        isContextValid() &&
-        !waitingForResponse &&
-        !isThinking() &&
-        location.href === href &&
-        queryInput() === input
-      const key = message.payload
-      const current = input && config.readDeepSeekModes?.(input)
-      if (
-        !input ||
-        !available() ||
-        !config.applyDeepSeekModes ||
-        (key !== "deepThinking" && key !== "smartSearch") ||
-        typeof current?.[key] !== "boolean"
-      ) {
-        sendResponse({ ok: false })
-        return false
-      }
-      // 在原对话读取当前值，再切换并回读网页状态。
-      void config
-        .applyDeepSeekModes(input, { [key]: !current[key] }, available)
-        .then(
-          (ok) => {
-            const modes = ok && available() && config.readDeepSeekModes?.(input)
-            sendResponse(
-              modes ? { ok: true, deepSeekModes: modes } : { ok: false }
-            )
-          },
-          () => sendResponse({ ok: false })
-        )
-      return true
-    }
     if (message.action === "CHECK_STATUS") {
       // A service worker can restart while this content script survives. Always answer its
       // explicit probe even when our locally observed status has not changed.
       reportStatus(true)
-      const input = config.readDeepSeekModes && queryInput()
       sendResponse({
         ok: true,
-        ...(config.readDeepSeekModes
-          ? { deepSeekModes: input ? config.readDeepSeekModes(input) : null }
+        // 状态检查只声明能力，开关状态在发送前读取。
+        ...(config.applyDeepSeekModes
+          ? { supportsDeepSeekModes: true, deepSeekModes: {} }
           : {})
       })
       return true

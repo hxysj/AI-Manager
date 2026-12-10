@@ -45,8 +45,6 @@
     <ConnectionStatusPanel
       v-model:profile="profile"
       v-model:providers="connectionProviders"
-      :deep-seek-modes="deepSeekModes"
-      :updating-deep-seek-modes="updatingDeepSeekModes"
       :profiles="profiles"
       :model-states="modelStates"
       :online-model-count="onlineModelCount"
@@ -55,11 +53,9 @@
       :linking="linking"
       :opening="opening"
       :refreshing="refreshing"
-      :working="working"
       @connect="connectProfile"
       @open-model="openModelPage"
       @check-model="refresh"
-      @toggle-deep-seek-mode="toggleDeepSeekMode"
       @open-selected="openConnectionPages"
     />
   </main>
@@ -81,10 +77,6 @@ const {
   refresh,
   profile,
   connectionProviders,
-  deepSeekModes,
-  updatingDeepSeekModes,
-  toggleDeepSeekMode,
-  working,
   profiles,
   modelStates,
   onlineModelCount,
