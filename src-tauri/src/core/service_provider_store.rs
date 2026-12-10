@@ -1268,6 +1268,7 @@ pub fn usage(c: &Connection) -> Result<Value, ManagerError> {
         sum(input_tokens) AS inputTokens,sum(output_tokens) AS outputTokens,sum(cached_input_tokens) AS cachedInputTokens
         FROM service_gateway_attempts",&[])?.pop().unwrap_or(json!({}));
     let logs=query(c,"SELECT r.id,r.created_at AS createdAt,r.agent_type AS agentType,r.instance_id AS instanceId,
+        r.request_path AS requestPath,r.protocol_in AS protocolIn,
         r.requested_model AS requestedModel,r.state,r.status_code AS statusCode,r.error_message AS errorMessage,
         r.requested_reasoning_effort AS requestedReasoningEffort,a.sent_reasoning_effort AS sentReasoningEffort,
         a.sent_reasoning_budget AS sentReasoningBudget,

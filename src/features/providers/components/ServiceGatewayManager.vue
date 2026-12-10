@@ -285,6 +285,7 @@
                         ]
                       : [
                           '时间 / Agent',
+                          '请求接口',
                           '服务商 / Key',
                           '模型',
                           '结果',
@@ -339,9 +340,12 @@
                       formatDateTime(log.createdAt)
                     }}</span
                     ><span class="cell-secondary">{{
-                      agentLabel(log.agentType)
+                      log.protocolIn === "probe"
+                        ? "连通性探测"
+                        : agentLabel(log.agentType)
                     }}</span>
                   </td>
+                  <td class="table-cell">{{ log.requestPath || "—" }}</td>
                   <td class="table-cell">
                     <span class="cell-main">{{
                       log.providerName || "未路由"
@@ -392,15 +396,21 @@
                     >
                   </td>
                   <td class="table-cell table-number">
-                    {{ log.inputTokens ?? "未知" }} /
-                    {{ log.outputTokens ?? "未知" }}
+                    <template v-if="log.protocolIn === 'probe'">—</template>
+                    <template v-else>
+                      {{ log.inputTokens ?? "未知" }} /
+                      {{ log.outputTokens ?? "未知" }}
+                    </template>
                   </td>
                   <td class="table-cell table-number">
-                    {{
-                      log.estimatedCostMicros == null
-                        ? "未知"
-                        : `${log.estimatedCostMicros / 1000000} ${log.currency}`
-                    }}
+                    <template v-if="log.protocolIn === 'probe'">—</template>
+                    <template v-else>
+                      {{
+                        log.estimatedCostMicros == null
+                          ? "未知"
+                          : `${log.estimatedCostMicros / 1000000} ${log.currency}`
+                      }}
+                    </template>
                   </td>
                 </tr>
               </tbody>

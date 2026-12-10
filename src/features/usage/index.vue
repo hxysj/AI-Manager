@@ -244,6 +244,7 @@
             <div class="usage-view__table-head">
               <span>时间</span>
               <span>应用</span>
+              <span>请求接口</span>
               <span>Provider</span>
               <span>请求来源</span>
               <span>来源</span>
@@ -262,6 +263,9 @@
             >
               <span>{{ formatDateTime(item.createdAt) }}</span>
               <span>{{ formatAppName(item.appType) }}</span>
+              <span :title="item.requestPath">{{
+                item.requestPath || "—"
+              }}</span>
               <span :title="item.providerName">{{ item.providerName }}</span>
               <span :title="formatRequestSource(item)">
                 {{ formatRequestSource(item) }}
@@ -795,6 +799,7 @@ const pricingCsvHeaders = [
 const usageLogCsvColumns = [
   ["时间", (item) => formatExportDateTime(item.createdAt)],
   ["应用", (item) => formatAppName(item.appType)],
+  ["请求接口", (item) => item.requestPath],
   ["Provider", (item) => item.providerName],
   ["请求来源", (item) => formatRequestSource(item)],
   ["来源", (item) => formatDataSource(item.dataSource)],
@@ -3352,9 +3357,9 @@ function formatSessionLabel(item) {
   &__table-row {
     display: grid;
     grid-template-columns:
-      100px 72px 150px 150px 92px 130px minmax(160px, 1fr)
+      100px 72px 160px 150px 150px 92px 130px minmax(160px, 1fr)
       86px 86px 86px 92px 92px;
-    min-width: 1420px;
+    min-width: 1600px;
     gap: 10px;
     align-items: center;
     min-height: 34px;

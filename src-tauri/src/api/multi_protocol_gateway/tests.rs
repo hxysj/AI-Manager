@@ -796,6 +796,10 @@ fn service_gateway_matrix_routes_only_new_sources_and_records_usage(){
                 }
             }
             let client=Client::builder().no_proxy().build().unwrap();
+            let probe = client.get(format!("{base}/api/hello")).send().await.unwrap();
+            assert_eq!(probe.status(), StatusCode::OK);
+            assert!(probe.bytes().await.unwrap().is_empty());
+            assert!(captures.try_recv().is_err());
             for protocol in [Protocol::Chat,Protocol::Responses,Protocol::Claude,Protocol::Gemini]{
                 for streaming in [false,true]{
                     let (path,body)=input(protocol,streaming);
@@ -825,17 +829,24 @@ fn service_gateway_matrix_routes_only_new_sources_and_records_usage(){
                 .json(&json!({"model":"alias","input":"test"})).send().await.unwrap();
             assert_eq!(rejected.status(),401);
             let usage=store::usage(&c).unwrap();
-            assert_eq!(usage["requests"]["requestCount"],10);
-            assert_eq!(usage["requests"]["successCount"],8);
+            assert_eq!(usage["requests"]["requestCount"],11);
+            assert_eq!(usage["requests"]["successCount"],9);
             assert_eq!(usage["attempts"]["attemptCount"],8);
             assert_eq!(usage["attempts"]["inputTokens"],96);
             assert_eq!(usage["attempts"]["outputTokens"],48);
             assert_eq!(usage["byProvider"][0]["groupKey"],provider);
             assert!(usage["logs"].as_array().unwrap().iter().all(|r|!r.to_string().contains("private-upstream-key")));
+            let probe_log = usage["logs"].as_array().unwrap().iter()
+                .find(|log| log["requestPath"] == "/api/hello").unwrap();
+            assert_eq!(probe_log["protocolIn"], "probe");
+            assert_eq!(probe_log["statusCode"], 200);
             // 请求结束即可从原 Usage 接口读取；无需任何会话日志或同步导入。
             let stats = crate::api::usage::get_stats(&fixture.paths,json!({"includeAllLogs":true})).await.unwrap();
             assert_eq!(stats["data"]["summary"]["requestCount"],10);
             assert_eq!(stats["data"]["logTotalCount"],10);
+            assert!(stats["data"]["logs"].as_array().unwrap().iter().any(|log|
+                log["requestPath"] == "/v1/responses" && log["statusCode"] == 401
+            ));
             assert_eq!(stats["data"]["logs"].as_array().unwrap().iter()
                 .filter(|log|log["usageKnown"]==true).count(),8);
             // 显式别名优先于同名物理模型；目标禁用后不能绕过别名转发。

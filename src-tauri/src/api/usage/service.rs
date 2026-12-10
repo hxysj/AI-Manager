@@ -48,7 +48,7 @@ fn read_snapshot(
     let parameters: &[&dyn rusqlite::ToSql] = if range.is_some() { &[&start, &end] } else { &[] };
     let logs = store::query(&c, &format!("SELECT r.id,r.agent_type AS appType,r.created_at AS createdAt,
         r.finished_at AS finishedAt,r.state,r.status_code AS statusCode,r.error_message AS errorMessage,
-        r.requested_model AS requestModel,r.client_request_id AS clientRequestId,
+        r.request_path AS requestPath,r.requested_model AS requestModel,r.client_request_id AS clientRequestId,
         coalesce(a.provider_id,i.provider_id,'') AS providerId,
         coalesce(a.provider_name,p.name,'未路由请求') AS providerName,p.kind AS providerKind,
         a.actual_model AS actualModel,a.upstream_model AS model,a.upstream_response_id AS responseId,
@@ -61,7 +61,7 @@ fn read_snapshot(
             SELECT max(x.attempt_no) FROM service_gateway_attempts x WHERE x.request_id=r.id)
         LEFT JOIN service_agent_instances i ON i.id=r.instance_id
         LEFT JOIN service_provider_configs p ON p.id=coalesce(a.provider_id,i.provider_id)
-        WHERE r.finished_at IS NOT NULL {date_condition} ORDER BY r.created_at DESC,r.id"), parameters)?;
+        WHERE r.finished_at IS NOT NULL AND r.protocol_in<>'probe' {date_condition} ORDER BY r.created_at DESC,r.id"), parameters)?;
     if range.is_some() {
         // 会话和网关的记账时间可能跨过日期边界，按身份索引查找区间外的重复项。
         let mut duplicate = c.prepare("SELECT EXISTS(

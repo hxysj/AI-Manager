@@ -208,6 +208,23 @@ pub(super) async fn handle_request(
             json!({"ok":store::active(&context.paths).unwrap_or(false),"service":"service-provider-gateway"}),
         );
     }
+    if request.method() == Method::GET && path == "/api/hello" {
+        // Claude Code 的连通性探测不需要 Token，也不发起模型调用。
+        let log_probe = || -> Result<(), ManagerError> {
+            let c = database::open(&context.paths)?;
+            c.execute(
+                "INSERT INTO service_gateway_requests
+                 (id,generation,protocol_in,request_path,state,status_code,created_at,finished_at)
+                 VALUES(?1,?2,'probe',?3,'completed',200,?4,?4)",
+                params![store::id(), store::generation(&c)?, path, store::now()],
+            )?;
+            Ok(())
+        };
+        if let Err(error) = log_probe() {
+            eprintln!("共享网关探测记录保存失败：{error}");
+        }
+        return Response::new(Full::new(Bytes::new()).boxed_unsync());
+    }
     let secret = request
         .headers()
         .get("authorization")
