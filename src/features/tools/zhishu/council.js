@@ -5,6 +5,7 @@ export const councilRoles = [
     name: "中书令（兼宰相）",
     duty: "主持提案",
     detail: "议事调度、方案制定、汇总与成文",
+    deliverable: "初案和议决书",
     required: true
   },
   {
@@ -12,6 +13,7 @@ export const councilRoles = [
     name: "侍中",
     duty: "质疑审核",
     detail: "事实核查、独立审核与封驳",
+    deliverable: "通过或退回复议的审核意见及依据",
     required: true
   },
   {
@@ -19,43 +21,56 @@ export const councilRoles = [
     name: "尚书令",
     duty: "执行统筹",
     detail: "实施规划、任务统筹与验收",
+    deliverable: "执行方案、分工和验收标准",
     required: true
   },
   {
     id: "engineering",
     name: "工部尚书",
     duty: "技术工程",
-    detail: "技术架构、工程实现与技术测试"
+    detail: "技术架构、工程实现与技术测试",
+    deliverable: "技术方案和验证清单",
+    deputy: "planner"
   },
   {
     id: "product",
     name: "礼部尚书",
     duty: "需求产品",
-    detail: "需求分析、产品体验与规范"
+    detail: "需求分析、产品体验与规范",
+    deliverable: "需求清单和体验验收项",
+    deputy: "chair"
   },
   {
     id: "resources",
     name: "户部尚书",
     duty: "成本资源",
-    detail: "费用、工期、预算与资源"
+    detail: "费用、工期、预算与资源",
+    deliverable: "资源估算、依据与约束",
+    deputy: "planner"
   },
   {
     id: "risk",
     name: "兵部尚书",
     duty: "风险安全",
-    detail: "战略、安全、风险与异常恢复"
+    detail: "战略、安全、风险与异常恢复",
+    deliverable: "风险清单及应急、回滚建议",
+    deputy: "critic"
   },
   {
     id: "compliance",
     name: "刑部尚书",
     duty: "法律合规",
-    detail: "法律、隐私、版权与平台规则"
+    detail: "法律、隐私、版权与平台规则",
+    deliverable: "合规意见及待核实项",
+    deputy: "critic"
   },
   {
     id: "organization",
     name: "吏部尚书",
     duty: "组织分工",
-    detail: "分工、职责、权限与交接"
+    detail: "分工、职责、权限与交接",
+    deliverable: "分工、权限与交接表",
+    deputy: "chair"
   }
 ]
 
@@ -118,19 +133,110 @@ export function councilTaskStatus(session) {
 }
 
 export function validCouncilRoster(members) {
-  return (
-    members.length >= 3 &&
-    members.length <= councilRoles.length &&
-    new Set(members.map((member) => member.role)).size === members.length &&
-    members.every(
+  return resolveCouncilRoster(members) !== null
+}
+
+export function resolveCouncilRoster(members) {
+  const seats = new Map(members.map((member) => [member.role, member]))
+  if (
+    seats.size !== members.length ||
+    members.some(
       (member) =>
-        member.provider && councilRoles.some((role) => role.id === member.role)
-    ) &&
-    councilRoles.every(
-      (role) =>
-        !role.required || members.some((member) => member.role === role.id)
+        !member.provider ||
+        !councilRoles.some((role) => role.id === member.role)
+    ) ||
+    councilRoles.some((role) => role.required && !seats.has(role.id))
+  )
+    return null
+
+  // 职责按目标官职保留，兼任关系按已配置席位确定。
+  return councilRoles.map((role) => {
+    const seat = seats.get(role.id) ?? seats.get(role.deputy)
+    return {
+      ...role,
+      seatId: seat.role,
+      provider: seat.provider,
+      sameSeatOpinion: seat.role !== role.id && seat.role === "critic"
+    }
+  })
+}
+
+// 先确认完整的调用边界，再从正文提取各工具的业务参数。
+export function parseCouncilCall(
+  text,
+  nonce,
+  { allowOpenStatus = false } = {}
+) {
+  const lines = text.trimEnd().split(/\r?\n/)
+  const outerFence = /^(`{3,}|~{3,})(?:[ \t]*[\w+-]+)?[ \t]*$/.exec(lines[0])
+  if (outerFence && lines.length > 2 && lines.at(-1) === outerFence[1]) {
+    lines.shift()
+    lines.pop()
+  }
+
+  const [marker, token, tool, ...args] = lines[0].trimEnd().split(/\s+/)
+  if (
+    marker !== "@@COUNCIL" ||
+    token !== nonce ||
+    !/^[a-z_]+$/.test(tool ?? "")
+  )
+    throw new Error("中书令没有提交有效的工具调用。")
+
+  let fence
+  let end = -1
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index]
+    const boundary = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (boundary?.[1].startsWith(fence) && !boundary[2].trim()) fence = null
+      continue
+    }
+    if (/^@@COUNCIL(?:\s|$)/.test(line))
+      throw new Error("每轮只能提交一个工具调用。")
+    if (/^@@COUNCIL_END(?:\s|$)/.test(line)) {
+      if (end !== -1) throw new Error("每轮只能提交一个工具调用。")
+      if (line.trimEnd() !== `@@COUNCIL_END ${nonce}`)
+        throw new Error("工具调用结束行的轮次编号无效。")
+      end = index
+    }
+    if (boundary) fence = boundary[1]
+  }
+  if (end === -1 && !(allowOpenStatus && tool === "set_task_status"))
+    throw new Error("工具调用缺少结束行或正文截断。")
+  if (end !== -1 && lines.slice(end + 1).some((line) => line.trim()))
+    throw new Error("工具调用结束行之后有额外内容。")
+
+  const body = lines
+    .slice(1, end === -1 ? undefined : end)
+    .join("\n")
+    .trim()
+  if (tool !== "submit_proposal") return { tool, args, body }
+
+  const scope = args[0]?.match(/^roles=(.+)$/)?.[1]
+  if (args.length !== 1 || !scope || !body)
+    throw new Error("提交初案时必须填写 roles 和初案正文。")
+  if (scope === "none") {
+    const [title, ...draft] = body.split("\n")
+    const label = title
+      .replace(/^#{1,6}[ \t]+/, "")
+      .replace(/^(\*\*|__)(免专项理由[：:]?)\1/, "$2")
+    const heading = /^免专项理由(?:[ \t]*[：:][ \t]*(.*))?$/.exec(label)
+    const exemptionReason =
+      heading && (heading[1]?.trim() || draft.shift()?.trim())
+    const proposal = draft.join("\n").trim()
+    if (!exemptionReason || /^#{1,6}\s/.test(exemptionReason) || !proposal)
+      throw new Error("免专项初案需要同时提供免专项理由和初案正文。")
+    return { tool, args, body: proposal, roles: [], exemptionReason }
+  }
+  const roles = scope.split(",")
+  if (
+    new Set(roles).size !== roles.length ||
+    roles.some(
+      (id) => !councilRoles.some((role) => role.id === id && role.deputy)
     )
   )
+    throw new Error("请选择有效且不重复的六部官职。")
+  return { tool, args, body, roles }
 }
 
 export async function runDeliberation(session, { send, save, available }) {
@@ -160,7 +266,6 @@ export async function runDeliberation(session, { send, save, available }) {
   while (!session.paused && !councilTaskStatus(session) && available()) {
     const nonce = crypto.randomUUID()
     const footer = `@@COUNCIL_END ${nonce}`
-    const callEnd = new RegExp(`\\r?\\n${footer}(?=\\r?\\n|$)`)
     const lastAction = messages.findLastIndex((message) => message.action)
     const previous = messages[lastAction]
     // 加载工具时误写的咨询内容只作为下一轮的参考草稿。
@@ -272,41 +377,23 @@ export async function runDeliberation(session, { send, save, available }) {
     save()
 
     let toolRun
-    const submitCall = (text, completed = false) => {
+    const submitCall = (text) => {
       if (host.action || session.paused || !available()) return
-      let name, body, source, offset, names
+      let name, body, args, source, offset, names
       let targets = []
-      const newline = text.indexOf("\n")
-      const [marker, token, tool, ...args] = (
-        newline < 0 ? text : text.slice(0, newline)
-      )
-        .trimEnd()
-        .split(/\s+/)
-      const end = callEnd.exec(text)?.index
-      const setStatus = tool === "set_task_status"
-      if (!completed && (setStatus || end === undefined)) return
+      const firstToken = /^\S+/.exec(text)?.[0]
+      if (Object.hasOwn(councilTools, firstToken)) {
+        host.status = "error"
+        host.error = "中书令的工具调用首行缺少 @@COUNCIL 和本轮编号。"
+        return "missing-header"
+      }
 
       try {
-        if (
-          marker !== "@@COUNCIL" ||
-          token !== nonce ||
-          !Object.hasOwn(councilTools, tool)
-        ) {
-          // 只纠正直接以工具名开头的完整回复，原回复不执行任何动作。
-          if (completed && Object.hasOwn(councilTools, marker)) {
-            host.status = "error"
-            host.error = "中书令的工具调用首行缺少 @@COUNCIL 和本轮编号。"
-            return "missing-header"
-          }
+        const call = parseCouncilCall(text, nonce, { allowOpenStatus: true })
+        if (!Object.hasOwn(councilTools, call.tool))
           throw new Error("中书令没有提交有效的工具调用。")
-        }
-        if (!setStatus && end === undefined)
-          throw new Error("中书令的工具调用缺少结束行。")
-        name = tool
-        body =
-          newline < 0 ? "" : text.slice(newline + 1, end).replace(/^\r?\n/, "")
-        if (end !== undefined) body = body.replace(/\r?\n$/, "")
-        if (setStatus) {
+        ;({ tool: name, args, body } = call)
+        if (name === "set_task_status") {
           if (
             args.length !== 1 ||
             !["awaiting_input", "ready_to_archive"].includes(args[0]) ||
@@ -325,11 +412,8 @@ export async function runDeliberation(session, { send, save, available }) {
             )
           )
             throw new Error("请选择工具目录中的有效工具名。")
-          if (body.trim()) {
-            if (!completed) return
-            if (args.every((name) => loadedTools.has(name)))
-              throw new Error("这些工具已加载，请用咨询工具提交任务正文。")
-          }
+          if (body.trim() && args.every((name) => loadedTools.has(name)))
+            throw new Error("这些工具已加载，请用咨询工具提交任务正文。")
           names = args
         } else if (!loadedTools.has(name)) {
           throw new Error(`请先加载工具 ${name}。`)
@@ -396,16 +480,15 @@ export async function runDeliberation(session, { send, save, available }) {
         )
           throw new Error("原文偏移无效，请使用上次返回的后续偏移。")
       } catch (error) {
-        if (!completed) return
         host.status = "error"
         host.error = error.message
         throw error
       }
 
-      // 网页进度可能重复回放，先记下调用，再启动其他席位。
+      // 完整回复校验通过后，先记录调用再发往其他席位。
       host.action = name
       host.text = body
-      if (setStatus) host.taskStatus = args[0]
+      if (name === "set_task_status") host.taskStatus = args[0]
       if (names) {
         host.toolNames = names
         for (const name of names) loadedTools.add(name)
@@ -451,12 +534,12 @@ export async function runDeliberation(session, { send, save, available }) {
         )
       )
     }
-    await send(chair, host, instructions + blocks.join(""), submitCall)
+    await send(chair, host, instructions + blocks.join(""))
     if (
       !session.paused &&
       available() &&
       host.status === "done" &&
-      submitCall(host.text, true) === "missing-header"
+      submitCall(host.text) === "missing-header"
     ) {
       if (retryingCallHeader) throw new Error(host.error)
       retryingCallHeader = true

@@ -3,6 +3,8 @@ import {
   councilRoles,
   councilTaskStatus,
   councilTools,
+  parseCouncilCall,
+  resolveCouncilRoster,
   runDeliberation,
   validCouncilRoster
 } from "../src/features/tools/zhishu/council.js"
@@ -14,6 +16,80 @@ assert.ok(validCouncilRoster(members))
 assert.ok(
   !validCouncilRoster(members.filter((member) => member.role !== "chair"))
 )
+
+// 核心三席补齐六部，已配置的独立席位仍按自身职责履职。
+const roster = Object.fromEntries(
+  resolveCouncilRoster(members).map((role) => [role.id, role])
+)
+assert.equal(roster.engineering.seatId, "engineering")
+assert.equal(roster.resources.seatId, "planner")
+assert.equal(roster.product.seatId, "chair")
+assert.equal(roster.compliance.seatId, "critic")
+assert.equal(roster.compliance.sameSeatOpinion, true)
+assert.equal(roster.critic.sameSeatOpinion, false)
+assert.ok(Object.values(roster).every(({ deliverable }) => deliverable))
+assert.equal(resolveCouncilRoster([...members, members[0]]), null)
+
+// 同一轮仅执行完整调用，外层围栏和初案理由支持网页常见格式。
+const token = "fixture-round"
+const footer = `@@COUNCIL_END ${token}`
+const proposal = "## 初案\n\n先验证需求。"
+const reason = "当前议题范围明确"
+for (const heading of [
+  `**免专项理由**：${reason}`,
+  `### 免专项理由\n${reason}`,
+  `免专项理由: ${reason}`
+]) {
+  const reply = `\`\`\`text\n@@COUNCIL ${token} submit_proposal roles=none\n\n${heading}\n\n${proposal}\n\n${footer}\n\`\`\``
+  assert.deepEqual(parseCouncilCall(reply.replace(/\n/g, "\r\n"), token), {
+    tool: "submit_proposal",
+    args: ["roles=none"],
+    body: proposal,
+    roles: [],
+    exemptionReason: reason
+  })
+}
+assert.deepEqual(
+  parseCouncilCall(
+    `@@COUNCIL ${token} submit_proposal roles=engineering,resources\n\n${proposal}\n\n${footer}`,
+    token
+  ).roles,
+  ["engineering", "resources"]
+)
+const dispatch = `@@COUNCIL ${token} dispatch_task engineering wait=true`
+const quoted = `讨论格式示例\n\`\`\`text\n${dispatch}\n${footer}\n\`\`\``
+assert.equal(
+  parseCouncilCall(`${dispatch}\n\n${quoted}\n\n${footer}`, token).body,
+  quoted
+)
+for (const [reply, message] of [
+  [`${dispatch}\n\n请评估`, /缺少结束行/],
+  [`${dispatch}\n\n请评估\n@@COUNCIL_END stale`, /轮次编号无效/],
+  [
+    `${dispatch}\n\n任务一\n${footer}\n\n${dispatch}\n任务二\n${footer}`,
+    /只能提交一个/
+  ],
+  [`${dispatch}\n\n任务\n${footer}\n另一段说明`, /额外内容/],
+  [
+    `@@COUNCIL ${token} submit_proposal\n\n${proposal}\n\n${footer}`,
+    /必须填写 roles/
+  ],
+  [
+    `@@COUNCIL ${token} submit_proposal roles=chair\n\n${proposal}\n\n${footer}`,
+    /六部官职/
+  ],
+  [
+    `@@COUNCIL ${token} submit_proposal roles=none\n\n免专项理由\n${proposal}\n\n${footer}`,
+    /免专项理由和初案正文/
+  ],
+  [
+    `@@COUNCIL ${token} submit_proposal roles=none\n\n免专项理由：${reason}\n\n${footer}`,
+    /免专项理由和初案正文/
+  ]
+]) {
+  assert.throws(() => parseCouncilCall(reply, token), message)
+}
+
 const topic = { id: "1", senderId: "user", text: "原始议题", status: "done" }
 const session = { members, messages: [topic] }
 const advice =
@@ -57,13 +133,14 @@ await runDeliberation(session, {
         assert.match(prompt, /ask_multiple_officials <模型编号1>/)
         assert.doesNotMatch(prompt, /@@COUNCIL [\w-]+ forward_to_official/)
         const partial = `@@COUNCIL ${nonce} ask_multiple_officials M3 M1\n\n分别独立分析`
-        progress(partial)
+        progress?.(partial)
         assert.equal(pending, 0)
-        progress(partial + footer)
-        assert.equal(pending, 2)
+        progress?.(partial + footer)
+        assert.equal(pending, 0)
         assert.equal(message.status, "running")
-        progress(partial + footer)
-        assert.equal(pending, 2)
+        progress?.(partial + footer)
+        assert.equal(pending, 0)
+        message.text = partial + footer
       }
       if (turn === 2) {
         assert.ok(prompt.includes(advice))
@@ -82,7 +159,7 @@ await runDeliberation(session, {
       if (turn === 6)
         message.text = `@@COUNCIL ${nonce} ask_official M2\n\n检查实施条件${footer}`
       if (turn === 7) {
-        progress(
+        progress?.(
           `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n尚未写完${footer}`
         )
         assert.equal(message.action, undefined)
@@ -161,7 +238,7 @@ for (const binding of [null, { sessionId: "load-draft" }]) {
       if (chairTurns === 0) {
         assert.match(prompt, /load_tools 只用于加载工具/)
         message.text = `@@COUNCIL ${nonce} load_tools ${tools}\n\n${draft}${footer}`
-        progress(message.text)
+        progress?.(message.text)
         assert.equal(message.action, undefined)
         assert.deepEqual(sentTo, [])
       } else if (chairTurns === 1) {
@@ -214,7 +291,7 @@ for (const correctsHeader of [true, false]) {
         nonces.length === 2 && correctsHeader
           ? `@@COUNCIL ${nonce} set_task_status ready_to_archive\n\n${decision}`
           : "set_task_status awaiting_input\n\n请补充项目需求。"
-      progress(message.text)
+      progress?.(message.text)
       assert.equal(message.action, undefined)
       message.status = "done"
     }
@@ -281,7 +358,7 @@ for (const invalid of [
           missing_body: `@@COUNCIL ${nonce} set_task_status awaiting_input`
         }[invalid]
         message.text = text + (invalid === "unfinished" ? "" : footer)
-        progress(message.text)
+        progress?.(message.text)
         message.status = "done"
       }
     }),
@@ -300,7 +377,7 @@ await runDeliberation(paused, {
     message.text = `@@COUNCIL ${nonce} load_tools ask_official\n\n@@COUNCIL_END ${nonce}`
     message.status = "done"
     paused.paused = true
-    progress(message.text)
+    progress?.(message.text)
   }
 })
 assert.equal(paused.messages.length, 2)
@@ -325,7 +402,7 @@ const conversation = {
     if (greetingSends === 1) {
       assert.match(prompt, /仅有问候.*awaiting_input/)
       message.text = `@@COUNCIL ${nonce} set_task_status awaiting_input\n\n请告诉我具体议题。`
-      progress(message.text)
+      progress?.(message.text)
       assert.equal(councilTaskStatus(greeting), "")
       member.binding = greetingBinding
     } else {
@@ -364,4 +441,6 @@ const legacy = {
 assert.equal(councilTaskStatus(legacy), "awaiting_input")
 legacy.ruling = { verdict: "approved" }
 assert.equal(councilTaskStatus(legacy), "archived")
-console.log("政事堂回归通过：按需加载、流式调用、并行咨询、等待补充与确认归档")
+console.log(
+  "政事堂回归通过：兼任名册、文本调用、确认完成后派发、并行咨询与确认归档"
+)

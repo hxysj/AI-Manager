@@ -166,6 +166,8 @@ globalThis.chrome = {
           },
           { tab: target, frameId: 0, documentId, url: target.url }
         )
+        if (message.provider === "deepseek")
+          return { ok: true, deepSeekModes: target.deepSeekModes ?? {} }
       } else if (message.action === "CHECK_COMPOSER") {
         return {
           ok: true,
@@ -175,6 +177,15 @@ globalThis.chrome = {
         }
       } else if (message.action === "QUERY_PROVIDER_REQUEST_STATE") {
         return requestSnapshots.get(message.requestId)
+      } else if (message.action === "SET_DEEPSEEK_MODES") {
+        sent.push({ ...message, tabId })
+        const enabled = target.deepSeekModes?.[message.payload]
+        if (typeof enabled !== "boolean") return { ok: false }
+        target.deepSeekModes = {
+          ...target.deepSeekModes,
+          [message.payload]: !enabled
+        }
+        return { ok: true, deepSeekModes: target.deepSeekModes }
       } else {
         sent.push({ ...message, tabId })
       }
@@ -635,11 +646,58 @@ try {
     const target = created.at(-1)
     if (provider === "kimi") target.url += "?chat_enter_method=new_chat"
     const initialUrl = target.url
-    ask(provider, { provider, taskId: "group-2", startNew: true, text: prompt })
+    if (provider === "deepseek") {
+      bridge.handle({
+        id: "read-deepseek-modes",
+        method: "web-status",
+        params: {
+          availabilityOnly: true,
+          members: [{ id: provider, provider }]
+        }
+      })
+      await settled(() => resultFor("read-deepseek-modes"))
+      const state = resultFor("read-deepseek-modes").data[0]
+      assert.equal(state.status, "ready")
+      assert.equal(state.tabId, target.id)
+      assert.deepEqual(state.deepSeekModes, {})
+      // 控件稍晚挂载时，点击仍应发到状态对应的标签页。
+      target.deepSeekModes = { smartSearch: true }
+      bridge.handle({
+        id: "sync-deepseek-mode",
+        method: "web-set-deepseek-modes",
+        params: { tabId: state.tabId, mode: "smartSearch" }
+      })
+      await settled(() => resultFor("sync-deepseek-mode"))
+      assert.deepEqual(resultFor("sync-deepseek-mode").data, {
+        tabId: target.id,
+        deepSeekModes: { smartSearch: false }
+      })
+      assert.deepEqual(
+        sent.find((item) => item.action === "SET_DEEPSEEK_MODES"),
+        {
+          action: "SET_DEEPSEEK_MODES",
+          provider: "deepseek",
+          payload: "smartSearch",
+          tabId: target.id
+        }
+      )
+    }
+    const deepSeekModes = { deepThinking: true, smartSearch: false }
+    ask(provider, {
+      provider,
+      taskId: "group-2",
+      startNew: true,
+      text: prompt,
+      deepSeekModes
+    })
     await settled(() => sent.some((item) => item.requestId === provider))
     assert.equal(
       sent.find((item) => item.requestId === provider).payload.text,
       prompt
+    )
+    assert.deepEqual(
+      sent.find((item) => item.requestId === provider).payload.deepSeekModes,
+      provider === "deepseek" ? deepSeekModes : undefined
     )
     if (provider === "kimi")
       assert.equal(target.url, initialUrl, "Kimi 带新建参数的首页应直接发送")

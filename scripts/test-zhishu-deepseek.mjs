@@ -41,16 +41,20 @@ try {
       <a class="_546d736" href="/a/chat/s/history">会话历史</a>
     </aside>
     <main class="_2bd7b35"><div class="ds-virtual-list-visible-items">
-      <div class="_9663006" data-virtual-list-item-key="old-user"><div class="ds-message">
+      <div class="_9663006" data-virtual-list-item-key="-2"><div class="ds-message">
         <div class="ds-collapsible-text"><div><span style="white-space:pre-wrap">旧问题</span></div></div>
       </div><button>复制问题</button></div>
-      <div data-virtual-list-item-key="old-answer"><div class="ds-assistant-message-main-content">旧回答</div></div>
+      <div data-virtual-list-item-key="2"><div class="ds-assistant-message-main-content">旧回答</div><button aria-label="朗读"></button></div>
     </div></main>
     <div class="_77cefa5">
       <div class="_020ab5b"><div class="_24fad49">
         <textarea class="ds-scroll-area"></textarea>
       </div></div>
       <div>
+        <div class="_58b31c9">
+          <div class="ds-toggle-button" tabindex="0" aria-pressed="false">深度思考</div>
+          <div class="ds-toggle-button ds-toggle-button--selected" tabindex="0" aria-pressed="true">智能搜索</div>
+        </div>
         <div class="f02f0e25 ds-button--iconLabelPrimary" tabindex="0"><svg></svg>　</div>
         <input type="file" multiple hidden>
         <div class="_52c986b ds-button--disabled"><svg></svg>　</div>
@@ -82,9 +86,9 @@ try {
         listener({ action: "CHECK_STATUS" }, {}, () => {})
         return events.findLast((event) => event.action === "STATUS_REPORT")?.payload.loggedIn
       }
-      const send = (id, text) => new Promise((resolve) => listener({
+      const send = (id, text, deepSeekModes) => new Promise((resolve) => listener({
         action: "SEND_MESSAGE", provider: "deepseek", requestId: id, workflowId: id,
-        payload: { text }
+        payload: { text, deepSeekModes }
       }, {}, resolve))
       const done = (id) => events.find((event) => event.action === "RESPONSE_DONE" && event.requestId === id)
       const accepted = (id = "send") => events.some((event) =>
@@ -98,6 +102,15 @@ try {
       let clicks = 0
       let uploadClicks = 0
       let deliveredText
+      const toggles = [...document.querySelectorAll(".ds-toggle-button")]
+      let modeClicks = 0
+      let allowModeChange = true
+      toggles.forEach((toggle) => toggle.addEventListener("click", () => {
+        modeClicks++
+        if (allowModeChange)
+          setTimeout(() => toggle.setAttribute("aria-pressed",
+            String(toggle.getAttribute("aria-pressed") !== "true")), 60)
+      }))
       const list = $(".ds-virtual-list-visible-items")
       const userRow = (key, text) => {
         const row = document.createElement("div")
@@ -143,6 +156,37 @@ try {
         $('[role="dialog"]').remove()
         expect(status() === true, "关闭弹窗后应恢复就绪")
 
+        const readModes = () => new Promise((resolve) => listener({
+          action: "CHECK_STATUS", provider: "deepseek"
+        }, {}, resolve))
+        const setMode = (payload) => new Promise((resolve) => listener({
+          action: "SET_DEEPSEEK_MODES", provider: "deepseek", payload
+        }, {}, resolve))
+        const initialModes = (await readModes()).deepSeekModes
+        expect(initialModes.deepThinking === false && initialModes.smartSearch === true,
+          "检测状态应回读网页开关")
+
+        // 模拟另一个开关暂未渲染，当前开关仍能独立开启和关闭。
+        toggles[0].hidden = true
+        const partialModes = (await readModes()).deepSeekModes
+        expect(partialModes.deepThinking === undefined && partialModes.smartSearch === true,
+          "缺少深度思考时仍应读取智能搜索")
+        const searchOff = await setMode("smartSearch")
+        expect(searchOff.ok && searchOff.deepSeekModes.smartSearch === false &&
+          searchOff.deepSeekModes.deepThinking === undefined &&
+          toggles[1].getAttribute("aria-pressed") === "false",
+          "另一项未读到时也能独立关闭智能搜索")
+        expect((await setMode("smartSearch")).deepSeekModes.smartSearch === true,
+          "智能搜索再次点击应开启")
+        toggles[0].hidden = false
+        expect((await setMode("deepThinking")).deepSeekModes.deepThinking === true &&
+          toggles[0].getAttribute("aria-pressed") === "true" && clicks === 0,
+          "深度思考应立即开启")
+        expect((await setMode("deepThinking")).deepSeekModes.deepThinking === false &&
+          toggles[0].getAttribute("aria-pressed") === "false",
+          "深度思考再次点击应关闭")
+        modeClicks = 0
+
         input.value = ""
         await send("disabled", prompt)
         await delay(1100)
@@ -152,21 +196,23 @@ try {
         input.value = "已有草稿"
         $("main ._9663006 span").textContent = prompt
         canEnableSend = true
-        await send("send", prompt)
-        await delay(700)
+        await send("send", prompt, { deepThinking: true, smartSearch: false })
+        await delay(1300)
         expect(clicks === 1 && uploadClicks === 0 && deliveredText === prompt,
-          "应完整替换草稿，并且只点击一次发送键")
+          "应完整替换草稿，并且只点击一次发送键：" + JSON.stringify({ clicks, uploadClicks, modeClicks, error: done("send")?.payload }))
+        expect(modeClicks === 2 && toggles[0].getAttribute("aria-pressed") === "true" &&
+          toggles[1].getAttribute("aria-pressed") === "false", "发送前应核对两个模式")
         expect(!accepted(), "侧栏消息、历史气泡重挂载或停止信号造成假提交")
 
-        const wrong = userRow("wrong", prompt.replace("/original", "/different"))
+        const wrong = userRow("-4", prompt.replace("/original", "/different"))
         list.append(wrong)
         await delay(50)
         expect(!accepted(), "链接目标不同的气泡不应确认提交")
         wrong.remove()
-        const missing = userRow("missing-root", prompt)
+        const missing = userRow("-4", prompt)
         missing.replaceChildren(document.createTextNode(prompt))
-        const repeated = userRow("repeated-key", prompt)
-        const conflicting = userRow("repeated-key", "另一条正文")
+        const repeated = userRow("-4", prompt)
+        const conflicting = userRow("-4", "另一条正文")
         list.append(missing)
         await delay(50)
         expect(!accepted(), "新版用户行缺少正文根时不应确认提交")
@@ -177,18 +223,20 @@ try {
         repeated.remove()
         conflicting.remove()
         // 旧同文气泡移出虚拟列表，只保留旧答案和新增气泡，可见同文数没有增加。
-        $('[data-virtual-list-item-key="old-user"]').remove()
-        const originalAnswer = $('[data-virtual-list-item-key="old-answer"]')
+        $('[data-virtual-list-item-key="-2"]').remove()
+        const originalAnswer = $('[data-virtual-list-item-key="2"]')
         const remountedAnswer = originalAnswer.cloneNode(true)
         const duplicateAnswer = originalAnswer.cloneNode(true)
         originalAnswer.replaceWith(remountedAnswer, duplicateAnswer)
-        const newUser = userRow("new-user", prompt)
+        const newUser = userRow("-6", prompt)
         list.append(newUser)
         await delay(50)
         expect(!accepted(), "旧用户行已卸载且旧助手键重复时不应恢复锚点")
         duplicateAnswer.remove()
+        await delay(500)
+        expect(!accepted(), "只有本轮用户行，还不能确认网页接收")
         list.insertAdjacentHTML("beforeend",
-          '<div class="bubble-message-wrap" data-virtual-list-item-key="streaming">' +
+          '<div class="bubble-message-wrap" data-virtual-list-item-key="7">' +
           '<div class="ds-think-content"><div class="ds-markdown">思考过程</div></div>' +
           '<div class="content"><div class="ds-markdown ds-assistant-message-main-content"><p>本轮正文</p>' +
           '<div class="message-action-bar">操作栏</div></div><p>外层容器附加文本</p></div></div>')
@@ -198,14 +246,19 @@ try {
         sendButton.removeAttribute("aria-label")
         sendButton.classList.add("ds-button--disabled")
         sendButton.removeAttribute("tabindex")
-        const answer = $('[data-virtual-list-item-key="streaming"]')
+        const answer = $('[data-virtual-list-item-key="7"]')
+        answer.insertAdjacentHTML("afterend", '<div data-virtual-list-item-key="8"><div class="ds-assistant-message-main-content">其他版本</div><button aria-label="朗读"></button></div>')
+        await delay(1500)
+        expect(!done("send"), "没有本版本结束信号时，静默和其他版本的操作栏不能结束任务")
         const finalAnswer = answer.cloneNode(true)
-        finalAnswer.setAttribute("data-virtual-list-item-key", "complete")
+        finalAnswer.querySelector(".ds-think-content").remove()
         finalAnswer.querySelector(".ds-assistant-message-main-content").insertAdjacentHTML("beforeend", "<p>结束标记</p>")
+        finalAnswer.insertAdjacentHTML("beforeend", '<button aria-label="朗读"></button>')
         answer.replaceWith(finalAnswer)
         await delay(6800)
         expect(done("send")?.payload === "本轮正文\\n\\n结束标记",
           "回复应来自本轮正文：" + JSON.stringify(done("send")?.payload))
+        expect(done("send")?.thinking === "思考过程", "折叠后仍保留本轮已读思考")
         expect(clicks === 1 && uploadClicks === 0, "测试期间发生额外点击")
 
         list.replaceChildren()
@@ -213,7 +266,7 @@ try {
         await delay(3200)
         expect(done("loading")?.payload.includes("error.conversation_loading") &&
           clicks === 1, "历史未挂载时应等待基线，且不能点击发送")
-        list.append(userRow("old-user", prompt))
+        list.append(userRow("-2", prompt))
         await delay(50)
         expect(!accepted("loading"), "历史恢复后不能确认已结束的请求")
 
@@ -236,30 +289,49 @@ try {
         sendButton.removeAttribute("aria-label")
 
         history.pushState({}, "", "/")
-        await send("fresh", prompt)
+        await send("fresh", prompt, { deepThinking: true })
         await delay(700)
-        list.append(userRow("fresh-user", prompt))
+        list.append(userRow("-2", prompt))
         list.insertAdjacentHTML("beforeend",
-          '<div><div class="ds-assistant-message-main-content">首发回答</div></div>')
+          '<div data-virtual-list-item-key="2"><div class="ds-assistant-message-main-content">首发回答</div><button aria-label="朗读"></button></div>')
         sendButton.removeAttribute("aria-label")
         await delay(5500)
         expect(accepted("fresh") && done("fresh")?.payload === "首发回答" &&
-          clicks === 3, "空白首发应绑定新会话并读取本轮回复")
+          clicks === 3 && modeClicks === 2, "空白首发应绑定新会话，不重复点击已开启的模式")
 
         // 用户消息已确认，但网页没有提供生成信号，首段可以晚于旧的空正文期限。
         const slowPrompt = "请回复慢速首段"
         await send("slow-first", slowPrompt)
         await delay(700)
-        list.append(userRow("slow-user", slowPrompt))
+        list.append(userRow("-4", slowPrompt))
+        list.insertAdjacentHTML("beforeend", '<div data-virtual-list-item-key="4"><div class="ds-assistant-message-main-content"></div></div>')
         sendButton.removeAttribute("aria-label")
         await delay(126000)
         expect(accepted("slow-first") && !done("slow-first") && clicks === 4,
           "已确认的慢速回复应继续等待正文，且不重复点击")
-        list.insertAdjacentHTML("beforeend",
-          '<div><div class="ds-assistant-message-main-content">延迟出现的回答</div></div>')
+        $('[data-virtual-list-item-key="4"]').innerHTML =
+          '<div class="ds-assistant-message-main-content">延迟出现的回答</div><button aria-label="朗读"></button>'
         await delay(5500)
         expect(done("slow-first")?.payload === "延迟出现的回答" &&
           clicks === 4, "首段延迟超过两分钟后仍应读取本轮回复")
+
+        allowModeChange = false
+        await send("blocked-mode", prompt, { smartSearch: true })
+        await delay(1800)
+        expect(done("blocked-mode")?.payload.includes("error.deepseek_mode_unconfirmed") &&
+          clicks === 4 && modeClicks === 3, "开关回读失败时应停止发送")
+
+        await send("network", prompt)
+        await delay(700)
+        const failedRow = userRow("-5", prompt)
+        failedRow.insertAdjacentHTML("beforeend", '<div>请检查网络后重试</div>')
+        list.append(failedRow)
+        sendButton.className = "_52c986b ds-button--warning ds-button--circle"
+        sendButton.setAttribute("role", "button")
+        sendButton.removeAttribute("aria-label")
+        await delay(200)
+        expect(!accepted("network") && done("network")?.payload.includes("error.deepseek_send_network") &&
+          clicks === 5, "失败用户气泡和网络重试按钮应直接报告失败")
 
         $("._77cefa5").insertAdjacentHTML("afterend",
           '<form><div class="ds-textarea-wrapper"><textarea name="search"></textarea></div><button>发送</button></form>')
@@ -281,7 +353,7 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=195000",
+      "--virtual-time-budget=215000",
       `http://127.0.0.1:${server.address().port}/a/chat/s/fixture`
     ],
     { windowsHide: true, timeout: 45000 }

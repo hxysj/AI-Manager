@@ -156,7 +156,7 @@ impl BrowserGuide {
                     .collect::<std::collections::BTreeSet<_>>();
                 Ok(json!(online))
             }
-            "web-status" | "web-open" | "web-send" | "web-stop" if self.target == Target::Zhishu => {
+            "web-status" | "web-open" | "web-send" | "web-stop" | "web-set-deepseek-modes" if self.target == Target::Zhishu => {
                 self.web_command(action, payload).await
             }
             "status" => Ok(json!({

@@ -517,9 +517,10 @@ watch(
       flex: 1;
       gap: 12px;
       min-height: 0;
-      grid-template:
-        "hall review" minmax(0, 1fr) / minmax(min(400px, 52%), min(43%, 480px))
-        minmax(0, 1fr);
+      grid-template: "hall review" minmax(0, 1fr) / min(54%, 600px) minmax(
+          0,
+          1fr
+        );
 
       &.has-composer {
         grid-template-areas: "hall review" "composer review";

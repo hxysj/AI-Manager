@@ -83,6 +83,9 @@ export function useZhishuWorkspace() {
     models.filter((model) => isModelReady(model.id))
   )
   const connectionProviders = ref([])
+  const deepSeekModeState = ref(null)
+  const deepSeekModes = computed(() => deepSeekModeState.value?.deepSeekModes)
+  const updatingDeepSeekModes = ref(false)
   const connectionPresetId = ref("")
   const openedTabs = new Map()
   const historyOpen = ref(false)
@@ -256,9 +259,11 @@ export function useZhishuWorkspace() {
             council.value.profile === profile.value
           : validCouncilRoster(scopeMembers.value) &&
             scopeMembers.value.every((member) => isModelReady(member.provider))
-        : followup.value
-          ? followup.value.binding.profile === profile.value
-          : selected.value.length > 0)
+        : (!updatingDeepSeekModes.value ||
+            !composingProviders.value.includes("deepseek")) &&
+          (followup.value
+            ? followup.value.binding.profile === profile.value
+            : selected.value.length > 0))
   )
   const emptyMessage = computed(() => {
     if (!connected.value) return "连接 Chrome，并打开你要使用的 AI 网页。"
@@ -320,7 +325,7 @@ export function useZhishuWorkspace() {
   }
 
   async function fetchModelStates(profileId, providers) {
-    if (!providers.length) return {}
+    if (!providers.length) return []
     const result = await browser("web-status", {
       profile: profileId,
       availabilityOnly: true,
@@ -337,9 +342,7 @@ export function useZhishuWorkspace() {
       deliberationAvailable.value = result.every(
         (item) => item.deliberationProtocol === 3
       )
-    return Object.fromEntries(
-      result.map((item) => [item.provider, item.status])
-    )
+    return result
   }
 
   function openWorkspacePage(next) {
@@ -453,9 +456,11 @@ export function useZhishuWorkspace() {
       if (!connected.value) {
         states.value = {}
         modelStates.value = {}
+        deepSeekModeState.value = null
         return
       }
       const current = profile.value
+      const previousModes = deepSeekModeState.value
       const members = scopeMembers.value
       const providers = provider
         ? [provider]
@@ -481,8 +486,29 @@ export function useZhishuWorkspace() {
         fetchModelStates(current, providers)
       ])
       if (disposed || current !== profile.value) return
-      Object.assign(modelStates.value, availability)
-      if (providers.length && notice.value.endsWith(extensionUpdateNotice))
+      for (const item of availability)
+        modelStates.value[item.provider] = item.status
+      const deepSeek = availability.find((item) => item.provider === "deepseek")
+      // 刷新可能早于点击确认开始，避免用旧读数覆盖刚确认的状态。
+      if (
+        deepSeek &&
+        !updatingDeepSeekModes.value &&
+        deepSeekModeState.value === previousModes
+      )
+        deepSeekModeState.value =
+          deepSeek.status === "ready" && Number.isInteger(deepSeek.tabId)
+            ? { tabId: deepSeek.tabId, deepSeekModes: deepSeek.deepSeekModes }
+            : null
+      if (
+        deepSeek?.status === "ready" &&
+        !Object.hasOwn(deepSeek, "deepSeekModes")
+      )
+        notice.value = extensionUpdateNotice
+      else if (
+        providers.length &&
+        (deepSeek || !isModelReady("deepseek")) &&
+        notice.value.endsWith(extensionUpdateNotice)
+      )
         notice.value = ""
       if (members === scopeMembers.value) {
         states.value = Object.fromEntries(
@@ -524,6 +550,40 @@ export function useZhishuWorkspace() {
   function openModelPage(provider) {
     // 状态列表只有模型标识，打开网页时明确传入扩展使用的 provider。
     return openModels([{ id: provider, provider }], false)
+  }
+
+  async function toggleDeepSeekMode(key) {
+    const state = deepSeekModeState.value
+    if (
+      !isModelReady("deepseek") ||
+      working.value ||
+      opening.value ||
+      updatingDeepSeekModes.value ||
+      (key !== "deepThinking" && key !== "smartSearch")
+    )
+      return
+    if (!state) {
+      notice.value = extensionUpdateNotice
+      void refresh("deepseek")
+      return
+    }
+    updatingDeepSeekModes.value = true
+    const currentProfile = profile.value
+    notice.value = ""
+    try {
+      const result = await browser("web-set-deepseek-modes", {
+        profile: currentProfile,
+        tabId: state.tabId,
+        mode: key
+      })
+      if (profile.value === currentProfile && deepSeekModeState.value === state)
+        deepSeekModeState.value = result
+    } catch (error) {
+      if (profile.value === currentProfile)
+        notice.value = String(error?.message || error)
+    } finally {
+      updatingDeepSeekModes.value = false
+    }
   }
 
   async function openModels(members, trackSeats = true) {
@@ -1030,6 +1090,10 @@ export function useZhishuWorkspace() {
             provider,
             requestId,
             ...(deliberationMessage ? { councilProtocol: 3 } : {}),
+            ...(provider === "deepseek" &&
+            Object.keys(deepSeekModes.value ?? {}).length
+              ? { deepSeekModes: { ...deepSeekModes.value } }
+              : {}),
             text: messages[index].text
           })
           if (!deliberationMessage && result.responseState)
@@ -1064,6 +1128,7 @@ export function useZhishuWorkspace() {
           if (result.completionUnconfirmed) {
             answer.status = "unconfirmed"
             answer.error =
+              result.completionError ||
               "完成未确认，已保留最近一次读取的正文，请在网页核对。"
             return
           }
@@ -1208,6 +1273,7 @@ export function useZhishuWorkspace() {
 
   watch(profile, () => {
     modelStates.value = {}
+    deepSeekModeState.value = null
     deliberationAvailable.value = false
     connectionProviders.value = []
     choosePreset()
@@ -1269,6 +1335,12 @@ export function useZhishuWorkspace() {
             answer.diagnostics = data.diagnostics
           if (!work.council && data.responseState)
             answer.completionStatus = data.responseState
+          if (
+            !work.council &&
+            typeof data.thinking === "string" &&
+            data.thinking
+          )
+            answer.thinking = data.thinking
           // 完整调用已经交给议事循环后，不用网页快照覆盖已记录的任务正文。
           if (
             answer.action ||
@@ -1355,6 +1427,9 @@ export function useZhishuWorkspace() {
     currentPresets,
     decisionNote,
     defaultPresetId,
+    deepSeekModes,
+    updatingDeepSeekModes,
+    toggleDeepSeekMode,
     deleteConsultation,
     deleteCouncilHistory,
     deletePreset,

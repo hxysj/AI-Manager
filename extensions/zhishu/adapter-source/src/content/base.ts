@@ -1,4 +1,8 @@
-import type { AIProvider, ExtensionMessage } from "../shared/types"
+import type {
+  AIProvider,
+  DeepSeekModes,
+  ExtensionMessage
+} from "../shared/types"
 import {
   submissionEvidenceForState,
   type ProviderRequestDiagnostics,
@@ -50,6 +54,18 @@ export interface ContentScriptConfig {
   userMessageKey?: (element: Element) => string | null
   userMessageText?: (element: Element) => string
   createSubmissionTracker?: (text: string) => (() => Element | null) | null
+  confirmTrackedSubmission?: (
+    userMessage: Element,
+    input: Element | null
+  ) => boolean
+  readTurnError?: (userMessage: Element) => string | undefined
+  readDeepSeekModes?: (input: Element) => DeepSeekModes
+  applyDeepSeekModes?: (
+    input: Element,
+    modes: DeepSeekModes,
+    isActive: () => boolean
+  ) => Promise<boolean>
+  verifyDeepSeekModes?: (input: Element, modes: DeepSeekModes) => boolean
   turnLocator?: (userMessage: Element) => string | undefined
   recoverTurn?: (text: string, locator: string) => Element | null
   sendConfirmation?: "heuristic" | "matching-user-message" | "single-activation"
@@ -365,7 +381,8 @@ export function createContentScript(config: ContentScriptConfig): void {
     requestId?: string,
     workflowId?: string,
     pathname?: string,
-    requireEmptyThread?: boolean
+    requireEmptyThread?: boolean,
+    deepSeekModes?: DeepSeekModes
   ): Promise<void> {
     if (!text.trim()) throw new Error(encodeError("error.empty_message"))
     const initialError = conversationError(pathname, requireEmptyThread)
@@ -425,6 +442,26 @@ export function createContentScript(config: ContentScriptConfig): void {
       finishWithError(reason, requestId, workflowId, generation)
       throw new Error(reason)
     }
+    if (deepSeekModes && config.applyDeepSeekModes) {
+      const stillInComposer = () =>
+        isActiveRequest(requestId, generation) &&
+        !conversationError(pathname, requireEmptyThread) &&
+        queryInput() === input &&
+        !isThinking()
+      if (
+        !(await config.applyDeepSeekModes(
+          input,
+          deepSeekModes,
+          stillInComposer
+        ))
+      ) {
+        const reason = encodeError("error.deepseek_mode_unconfirmed", {
+          provider
+        })
+        finishWithError(reason, requestId, workflowId, generation)
+        throw new Error(reason)
+      }
+    }
     const injectionStartedAt = Date.now()
     try {
       if (!isActiveRequest(requestId, generation))
@@ -460,7 +497,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         requestId,
         generation,
         pathname,
-        requireEmptyThread
+        requireEmptyThread,
+        deepSeekModes
       )
       if (!isActiveRequest(requestId, generation)) return
       if (sendConfirmation !== "heuristic") {
@@ -508,7 +546,7 @@ export function createContentScript(config: ContentScriptConfig): void {
               })
             }
             // 已有单次点击证据时继续观察豆包的延迟挂载，由任务上限返回实际阶段。
-            if (config.turnLocator) return
+            if (config.turnLocator && !config.confirmTrackedSubmission) return
             finishWithError(
               encodeError(
                 findSubmittedUserMessage
@@ -674,7 +712,8 @@ export function createContentScript(config: ContentScriptConfig): void {
     requestId: string | undefined,
     generation: number,
     pathname?: string,
-    requireEmptyThread?: boolean
+    requireEmptyThread?: boolean,
+    deepSeekModes?: DeepSeekModes
   ): Promise<SendActivationResult> {
     let input: Element | null
     try {
@@ -760,6 +799,16 @@ export function createContentScript(config: ContentScriptConfig): void {
           errorKey: "error.conversation_loading"
         }
       if (sendConfirmation === "single-activation") {
+        if (
+          deepSeekModes &&
+          config.verifyDeepSeekModes &&
+          !config.verifyDeepSeekModes(input, deepSeekModes)
+        )
+          return {
+            ok: false,
+            path: "button-click",
+            errorKey: "error.deepseek_mode_unconfirmed"
+          }
         if (isThinking())
           return {
             ok: false,
@@ -964,6 +1013,26 @@ export function createContentScript(config: ContentScriptConfig): void {
 
   function sendStarted(): boolean {
     if (!waitingForResponse) return true
+    if (sendDispatched && config.confirmTrackedSubmission) {
+      if (!hasNewMatchingUserMessage() || !matchingUserMessageElement)
+        return submissionAccepted
+      const errorKey = config.readTurnError?.(matchingUserMessageElement)
+      if (errorKey) {
+        finishWithError(encodeError(errorKey, { provider }))
+        return false
+      }
+      if (
+        !submissionAccepted &&
+        config.confirmTrackedSubmission(
+          matchingUserMessageElement,
+          queryInput()
+        )
+      ) {
+        sawGenerationActivity = true
+        reportRequestState("submission_accepted", "submitted")
+      }
+      return submissionAccepted
+    }
     if (submissionAccepted) return true
     if (sendConfirmation === "matching-user-message") {
       const accepted = hasNewMatchingUserMessage()
@@ -1040,6 +1109,7 @@ export function createContentScript(config: ContentScriptConfig): void {
 
   function getLatestResponseText(): string | null {
     if (sendConfirmation === "single-activation" && !sendDispatched) return null
+    if (config.confirmTrackedSubmission && !submissionAccepted) return null
     const currentTurnConfirmed =
       !requireMatchingUserMessageForGenerationSignals ||
       hasNewMatchingUserMessage()
@@ -1144,6 +1214,7 @@ export function createContentScript(config: ContentScriptConfig): void {
             attributeFilter: [
               "class",
               "style",
+              "aria-label",
               "aria-hidden",
               "aria-busy",
               "data-streaming",
@@ -1204,6 +1275,9 @@ export function createContentScript(config: ContentScriptConfig): void {
         requestId: activeRequestId,
         workflowId: activeWorkflowId,
         payload: currentText,
+        ...(config.confirmTrackedSubmission && matchingUserMessageElement
+          ? { thinking: config.readTurnThinking?.(matchingUserMessageElement) }
+          : {}),
         ...(matchingUserMessageElement && config.turnLocator
           ? {
               turnLocator: config.turnLocator(matchingUserMessageElement),
@@ -1624,9 +1698,15 @@ export function createContentScript(config: ContentScriptConfig): void {
       const {
         text = "",
         pathname,
-        requireEmptyThread
+        requireEmptyThread,
+        deepSeekModes
       } = (message.payload as
-        | { text?: string; pathname?: string; requireEmptyThread?: boolean }
+        | {
+            text?: string
+            pathname?: string
+            requireEmptyThread?: boolean
+            deepSeekModes?: DeepSeekModes
+          }
         | undefined) ?? {}
       const previousGeneration = responseGeneration
       const sending = sendMessage(
@@ -1634,7 +1714,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         message.requestId,
         message.workflowId,
         pathname,
-        requireEmptyThread
+        requireEmptyThread,
+        deepSeekModes
       )
       const acknowledgedEarly = Boolean(
         config.acknowledgeOnRequestStart &&
@@ -1669,11 +1750,52 @@ export function createContentScript(config: ContentScriptConfig): void {
         })
       return !acknowledgedEarly
     }
+    if (message.action === "SET_DEEPSEEK_MODES" && provider === "deepseek") {
+      const input = queryInput()
+      const href = location.href
+      const available = () =>
+        isContextValid() &&
+        !waitingForResponse &&
+        !isThinking() &&
+        location.href === href &&
+        queryInput() === input
+      const key = message.payload
+      const current = input && config.readDeepSeekModes?.(input)
+      if (
+        !input ||
+        !available() ||
+        !config.applyDeepSeekModes ||
+        (key !== "deepThinking" && key !== "smartSearch") ||
+        typeof current?.[key] !== "boolean"
+      ) {
+        sendResponse({ ok: false })
+        return false
+      }
+      // 在原对话读取当前值，再切换并回读网页状态。
+      void config
+        .applyDeepSeekModes(input, { [key]: !current[key] }, available)
+        .then(
+          (ok) => {
+            const modes = ok && available() && config.readDeepSeekModes?.(input)
+            sendResponse(
+              modes ? { ok: true, deepSeekModes: modes } : { ok: false }
+            )
+          },
+          () => sendResponse({ ok: false })
+        )
+      return true
+    }
     if (message.action === "CHECK_STATUS") {
       // A service worker can restart while this content script survives. Always answer its
       // explicit probe even when our locally observed status has not changed.
       reportStatus(true)
-      sendResponse({ ok: true })
+      const input = config.readDeepSeekModes && queryInput()
+      sendResponse({
+        ok: true,
+        ...(config.readDeepSeekModes
+          ? { deepSeekModes: input ? config.readDeepSeekModes(input) : null }
+          : {})
+      })
       return true
     }
     if (

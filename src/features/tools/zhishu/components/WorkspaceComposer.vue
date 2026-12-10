@@ -137,22 +137,25 @@
                   {{ modelName(member.provider) }}
                   <small>{{ scholarName(member.provider) }}</small>
                 </span>
-                <span
-                  class="workspace-pill workspace-connection-state"
-                  :data-connection-state="memberStatus(member)"
-                  >{{ statusLabel(memberStatus(member)) }}</span
-                >
               </label>
-              <button
-                type="button"
-                class="workspace-btn small scholar-open"
-                :aria-label="`打开 ${modelName(member.provider)} 网页`"
-                title="打开网页"
-                :disabled="!connected || working || opening"
-                @click="openModels([member])"
-              >
-                <ExternalLink :size="14" aria-hidden="true" />
-              </button>
+              <div class="scholar-picker-actions">
+                <DeepSeekModeSwitches
+                  v-if="member.provider === 'deepseek'"
+                  :modes="deepSeekModes"
+                  :disabled="working || opening || updatingDeepSeekModes"
+                  @toggle="toggleDeepSeekMode"
+                />
+                <button
+                  type="button"
+                  class="workspace-btn small scholar-open"
+                  :aria-label="`打开 ${modelName(member.provider)} 网页`"
+                  title="打开网页"
+                  :disabled="!connected || working || opening"
+                  @click="openModels([member])"
+                >
+                  <ExternalLink :size="14" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </div>
         </ElPopover>
@@ -190,7 +193,8 @@ import { ref, toRefs } from "vue"
 import { ElPopover } from "element-plus"
 import "element-plus/es/components/popover/style/css"
 import { ChevronDown, ExternalLink, Send } from "lucide-vue-next"
-import { modelName, scholarName, statusLabel } from "../models"
+import { modelName, scholarName } from "../models"
+import DeepSeekModeSwitches from "./DeepSeekModeSwitches.vue"
 import ScholarPortrait from "./ScholarPortrait.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
@@ -207,7 +211,9 @@ const {
   composingProviders,
   selected,
   scopeMembers,
-  memberStatus,
+  deepSeekModes,
+  updatingDeepSeekModes,
+  toggleDeepSeekMode,
   connected,
   opening,
   openModels,
@@ -388,6 +394,7 @@ function restoreScholarPickerFocus() {
     }
     .scholar-picker-row {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 5px;
       padding: 3px 4px;
@@ -400,7 +407,7 @@ function restoreScholarPickerFocus() {
       .scholar-choice {
         display: flex;
         min-width: 0;
-        flex: 1;
+        flex: 1 1 108px;
         align-items: center;
         gap: 8px;
         padding: 4px 2px;
@@ -431,12 +438,22 @@ function restoreScholarPickerFocus() {
             font-size: 12px;
           }
         }
-        .workspace-pill {
-          font-size: 12px;
-        }
       }
-      .scholar-open {
-        flex: none;
+      .scholar-picker-actions {
+        display: flex;
+        max-width: 100%;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 5px;
+        margin-inline-start: auto;
+
+        .scholar-open {
+          flex: none;
+          height: var(--workspace-control-height);
+          justify-content: center;
+          padding-block: 0;
+        }
       }
     }
   }

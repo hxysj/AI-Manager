@@ -197,9 +197,15 @@ export type MessageAction =
   | "RESOLVE_STEP_RECOVERY"
   | "PROVIDER_REQUEST_STATE"
   | "QUERY_PROVIDER_REQUEST_STATE"
+  | "SET_DEEPSEEK_MODES"
   | "CANCEL_WORKFLOW"
   | "STOP_GENERATION"
   | "PUBLISH_HACKMD"
+
+export interface DeepSeekModes {
+  deepThinking?: boolean
+  smartSearch?: boolean
+}
 
 export interface ExtensionMessage {
   action: MessageAction
