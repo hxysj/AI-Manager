@@ -1389,16 +1389,39 @@ try {
       name: "inspect_page",
       args: {}
     })),
+    { type: "tool", name: "inspect_page", args: { fresh: true } },
     { text: "网页长任务全部完成。" }
   )
   const browserTurn = {
     ...turn(browserThread.id, "检查网页并完成长任务"),
     ...browserScope,
-    surface: "browser"
+    surface: "browser",
+    sentAt: Date.now()
   }
   const browserResult = await rpc("run", browserTurn)
   assert.equal(browserResult.text, "网页长任务全部完成。")
-  assert.equal(tools.length - beforeBrowserTools, 56)
+  assert.equal(
+    browserResult.replyTiming.at - browserTurn.sentAt,
+    browserResult.replyTiming.durationMs
+  )
+  const timedBrowserHistory = await rpc("messages", {
+    ...browserScope,
+    threadId: browserThread.id
+  })
+  assert.equal(
+    timedBrowserHistory.messages.find(({ role }) => role === "user")?.content
+      .metadata.sentAt,
+    browserTurn.sentAt
+  )
+  assert.deepEqual(
+    timedBrowserHistory.messages.find(({ role }) => role === "assistant")
+      ?.content.metadata.replyTiming,
+    browserResult.replyTiming
+  )
+  assert.equal(tools.length - beforeBrowserTools, 57)
+  assert.ok(
+    tools.slice(beforeBrowserTools).every((tool) => !("fresh" in tool.args))
+  )
   // 上游不保存响应，续答必须携带完整函数调用及其结果。
   const browserRequests = requests.slice(beforeBrowserRequests)
   assert.ok(browserRequests.length > 1)
@@ -1424,14 +1447,14 @@ try {
       .at(-1)
       .payload.tools.some(({ name }) => name === "execute_page_script")
   )
-  assert.ok(
-    events.some(
-      (event) =>
-        event.runId === browserTurn.runId &&
-        event.type === "tool-end" &&
-        event.output?.observation === "unchanged"
-    )
+  const pageObservations = events.filter(
+    (event) => event.runId === browserTurn.runId && event.type === "tool-end"
   )
+  assert.equal(pageObservations[0].output.html, "<main>测试网页</main>")
+  assert.equal(pageObservations[1].output.observation, "unchanged")
+  assert.equal(pageObservations[1].output.html, undefined)
+  assert.equal(pageObservations[1].output.text, undefined)
+  assert.equal(pageObservations.at(-1).output.html, "<main>测试网页</main>")
   plans.push({ text: "新来源已完成回答。" })
   const switchedBrowserTurn = {
     ...browserTurn,

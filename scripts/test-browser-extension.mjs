@@ -51,8 +51,13 @@ const server = createServer((req, res) => {
       <input type="password" value="private-password">
       <textarea>private-value</textarea>
       <a href="/details?token=private-query">Details</a>
+      <a id="open-linked" href="http://localhost:${server.address().port}/linked" target="_blank" rel="opener">Open linked page</a>
       <input id="input" value="old">
       <button id="save">Save</button>
+      <button id="dialog">Open dialog</button>
+      <table id="sales"><thead><tr><th colspan="2">Sales</th></tr></thead>
+        <tbody><tr><td rowspan="2">North</td><td>2</td></tr><tr><td>7</td></tr></tbody>
+      </table>
       <div id="shadow"></div>
       <iframe src="/frame"></iframe>
       <p id="status">Pending</p>
@@ -62,6 +67,9 @@ const server = createServer((req, res) => {
         '<button id="shadow-button">Shadow button</button>';
       document.querySelector("#input").addEventListener("input", (e) =>
         document.querySelector("#input").dataset.trusted = String(e.isTrusted));
+      document.querySelector("#dialog").addEventListener("click", () => {
+        document.querySelector("#status").textContent = confirm("Proceed?") ? "accepted" : "dismissed";
+      });
       document.querySelector("#save").addEventListener("click", async (e) => {
         const result = await fetch("/submit?token=private-query", {
           method: "POST",
@@ -112,7 +120,7 @@ try {
     let receive, active;
     const pending = new Map();
     const runs = new Map();
-    const threads = new Map([["site-history", "同站点的历史消息"]]);
+    const threads = new Map([["site-history", [{ role: "user", content: "同站点的历史消息" }]]]);
     const reply = (id, data) => queueMicrotask(() => receive({ type: "response", id, data }));
     const openSidePanel = chrome.sidePanel.open.bind(chrome.sidePanel);
     chrome.sidePanel.open = async options => {
@@ -137,13 +145,16 @@ try {
           runs.set(message.id, message);
           if (message.params.message) {
             const threadId = message.params.threadId || crypto.randomUUID();
-            threads.set(threadId, message.params.message);
+            message.threadId = threadId;
+            threads.set(threadId, [{ role: "user", content: {
+              content: message.params.message, metadata: { sentAt: message.params.sentAt }
+            } }]);
             queueMicrotask(() => receive({ type: "event", runId: message.id, event: { type: "thread", threadId } }));
           }
         } else if (message.method === "threads") {
           reply(message.id, { threads: Array.from(threads.keys(), id => ({ id, title: id })) });
         } else if (message.method === "messages") {
-          reply(message.id, { messages: [{ role: "user", content: threads.get(message.params.threadId) }] });
+          reply(message.id, { messages: threads.get(message.params.threadId) || [] });
         } else if (message.method === "pair-profile") {
           queueMicrotask(() => receive({ type: "response", id: message.id, data: { profileKey: "fixture-profile-key" } }));
         } else {
@@ -159,7 +170,14 @@ try {
     });
     globalThis.fixtureRun = id => runs.get(id)?.params;
     globalThis.fixtureDelta = (id, text) => receive({ type: "event", runId: id, event: { type: "text-delta", text } });
-    globalThis.fixtureFinish = (data = {}, id = active.id) => receive({ type: "response", id, data });
+    globalThis.fixtureFinish = (data = {}, id = active.id) => {
+      if (data.replyTiming && runs.get(id)?.threadId) {
+        threads.get(runs.get(id).threadId).push({
+          role: "assistant", content: { content: data.text, metadata: { replyTiming: data.replyTiming } }
+        });
+      }
+      receive({ type: "response", id, data });
+    };
     globalThis.fixtureEmptyInjection = () => {
       const executeScript = chrome.scripting.executeScript;
       chrome.scripting.executeScript = async (...args) => {
@@ -283,6 +301,10 @@ try {
     (async () => {
       await chrome.storage.local.set({ autoExecute: true });
       const port = globalThis.fixturePort = chrome.runtime.connect({ name: "browser-guide" });
+      port.onMessage.addListener(message => {
+        if (message.type === "approval") globalThis.fixtureApproval = message;
+        if (message.type === "native-dialog") globalThis.fixtureDialog = message.open;
+      });
       const response = await new Promise(resolve => {
         const id = crypto.randomUUID();
         port.onMessage.addListener(message => { if (message.id === id) resolve(message); });
@@ -413,6 +435,41 @@ try {
   assert.equal(first.tabId, binding.id)
   const listing = await tool("inspect_page")
   assert.match(listing.html, /<html/)
+  assert.equal(
+    await inPage(
+      `getComputedStyle(document.querySelector("[data-simo-control]")).pointerEvents`
+    ),
+    "none"
+  )
+  assert.doesNotMatch(listing.html, /data-simo-control/)
+  const fields = await tool("read_fields", {
+    fields: [
+      { name: "状态", selector: "#status", field: "text" },
+      { name: "详情", selector: 'a[href^="/details"]', field: "href" },
+      { name: "敏感字段", selector: "input[type=password]", field: "exists" }
+    ]
+  })
+  assert.deepEqual(fields.fields, [
+    { name: "状态", matches: 1, values: ["Pending"], truncated: false },
+    {
+      name: "详情",
+      matches: 1,
+      values: [`${origin}/details`],
+      truncated: false
+    },
+    { name: "敏感字段", matches: 0, value: false }
+  ])
+  const table = await tool("read_table", { selector: "#sales", limit: 2 })
+  assert.equal(table.rowCount, 3)
+  assert.equal(table.nextOffset, 2)
+  assert.equal(table.rows[0].cells[0].colSpan, 2)
+  assert.equal(table.rows[1].cells[0].rowSpan, 2)
+  const lastRow = await tool("read_table", {
+    selector: "#sales",
+    offset: table.nextOffset
+  })
+  assert.equal(lastRow.rows[0].cells[0].text, "7")
+  assert.equal(lastRow.nextOffset, null)
   assert.doesNotMatch(listing.html, /private-/)
   assert.ok(
     listing.elements.some((node) => node.name === "Shadow button" && node.ref)
@@ -466,17 +523,93 @@ try {
     0
   )
   assert.equal(sentRequests, 1)
+  // 仿真页面复用节点及人工切换焦点，确认后的旧操作必须在派发前中止。
+  await inWorker("chrome.storage.local.set({ autoExecute: false })")
+  const waitForApproval = () =>
+    waitFor(() =>
+      evaluate(
+        panelSession,
+        `(() => {
+        const approval = globalThis.fixtureApproval;
+        delete globalThis.fixtureApproval;
+        return approval?.id;
+      })()`
+      )
+    )
+  const approve = (id) =>
+    evaluate(
+      panelSession,
+      `fixturePort.postMessage({
+      id: crypto.randomUUID(), method: "approve",
+      params: { id: ${JSON.stringify(id)}, approved: true }
+    })`
+    )
+  const staleClick = assert.rejects(
+    tool("click_element", { target: { selector: "#save" } }),
+    /确认后目标元素或焦点已变化/
+  )
+  const clickApproval = await waitForApproval()
+  await inPage('document.querySelector("#save").textContent = "Replace"')
+  await approve(clickApproval)
+  await staleClick
+  assert.equal(sentRequests, 1)
+  await inPage('document.querySelector("#save").textContent = "Save"')
+
+  await inPage('document.querySelector("#input").focus()')
+  const staleKey = assert.rejects(
+    tool("press_key", { key: "x" }),
+    /确认后目标元素或焦点已变化/
+  )
+  const keyApproval = await waitForApproval()
+  await inPage('document.querySelector("textarea").focus()')
+  await approve(keyApproval)
+  await staleKey
+  assert.equal(
+    await inPage('document.querySelector("textarea").value'),
+    "private-value"
+  )
+  await inWorker("chrome.storage.local.set({ autoExecute: true })")
+
   const waited = await tool("wait_for_page", {
     state: "visible",
     selector: "#status"
   })
   assert.equal(waited.ready, true)
   assert.match(waited.html, /true:201/)
+  await inPage(`(() => {
+    const button = document.querySelector("#save");
+    button.disabled = true;
+    setTimeout(() => { button.disabled = false }, 300);
+  })()`)
+  assert.equal(
+    (await tool("wait_for_page", { state: "enabled", selector: "#save" }))
+      .ready,
+    true
+  )
+  assert.equal(
+    (await tool("wait_for_page", { state: "detached", selector: ".missing" }))
+      .ready,
+    true
+  )
   const script = await tool("execute_page_script", {
     script:
       "const title = await Promise.resolve(document.title); return { title }"
   })
   assert.deepEqual(script.result, { title: "SIMO fixture" })
+  await send("Page.enable", {}, pageSession)
+  const dialog = tool("click_element", {
+    target: { selector: "#dialog" }
+  }).catch((error) => ({ error: error.message }))
+  await waitFor(() =>
+    evaluate(panelSession, "globalThis.fixtureDialog === true")
+  )
+  await send("Page.handleJavaScriptDialog", { accept: false }, pageSession)
+  await waitFor(() =>
+    evaluate(panelSession, "globalThis.fixtureDialog === false")
+  )
+  const dialogResult = await dialog
+  assert.equal(dialogResult.error, undefined)
+  assert.match(dialogResult.verification.page.html, /dismissed/)
   await assert.rejects(
     tool("execute_page_script", {
       script:
@@ -487,11 +620,106 @@ try {
   assert.equal(await inPage("window.fixtureFailures"), 1)
   const otherSite = new URL(origin)
   otherSite.hostname = "localhost"
-  const opened = await tool("open_tab", { url: otherSite.href })
+  const hasAccess = async (url) =>
+    (await tool("list_tabs")).tabs.find((tab) => tab.url === url)
+  const manualUrl = new URL("/manual-share", otherSite).href
+  const { targetId: manualTarget } = await send("Target.createTarget", {
+    url: manualUrl
+  })
+  await waitFor(async () =>
+    (
+      await send("Target.getTargets", { filter: [{ type: "tab" }] })
+    ).targetInfos.some((target) => target.url === manualUrl)
+  )
+  const automaticTab = await waitFor(() => hasAccess(manualUrl))
+  assert.equal(
+    (await tool("read_page", { tabId: automaticTab.tabId })).url,
+    manualUrl
+  )
+  await inWorker("chrome.storage.local.set({ autoExecute: false })")
+  assert.equal(await hasAccess(manualUrl), undefined)
+  await assert.rejects(
+    tool("read_page", { tabId: automaticTab.tabId }),
+    /没有这个已授权的标签页/
+  )
+  await toolbarClick(manualUrl)
+  const sharedTab = await waitFor(async () =>
+    (await tool("list_tabs")).tabs.find((tab) => tab.url === manualUrl)
+  )
+  assert.equal(sharedTab.scope, "shared")
+  assert.equal(
+    (await tool("read_page", { tabId: sharedTab.tabId })).url,
+    manualUrl
+  )
+  await send("Target.closeTarget", { targetId: manualTarget })
+
+  await send("Target.activateTarget", { targetId: pageTarget.targetId })
+  const clickingLink = tool("click_element", {
+    target: { selector: "#open-linked" }
+  })
+  await approve(await waitForApproval())
+  const linked = await clickingLink
+  assert.equal(
+    linked.verification.page?.url,
+    new URL("/linked", otherSite).href,
+    JSON.stringify(
+      (await inWorker("chrome.tabs.query({})")).map(
+        ({ url, id, openerTabId }) => ({ url, id, openerTabId })
+      )
+    )
+  )
+  assert.equal(
+    (await tool("read_page", { tabId: linked.tabId })).url,
+    linked.verification.page.url
+  )
+
+  const opening = tool("open_tab", {
+    url: otherSite.href,
+    disposition: "window",
+    tabId: binding.id
+  })
+  await approve(await waitForApproval())
+  const opened = await opening
   assert.equal(opened.opened, true)
-  assert.equal(opened.verification.page, undefined)
-  assert.match(opened.verification.issue, /授权/)
+  assert.ok(opened.tabId)
+  const taskTabs = await tool("list_tabs")
+  const taskTab = taskTabs.tabs.find((tab) => tab.tabId === opened.tabId)
+  assert.equal(taskTab.scope, "task")
+  assert.notEqual(taskTab.windowId, binding.windowId)
+  assert.equal(
+    await inPage('document.querySelector("[data-simo-control]") === null'),
+    true
+  )
+  assert.match(
+    (await tool("read_page", { tabId: opened.tabId })).url,
+    /^http:\/\/localhost:/
+  )
+  assert.equal(
+    (
+      await tool("read_fields", {
+        tabId: opened.tabId,
+        fields: [{ name: "状态", selector: "#status", field: "text" }]
+      })
+    ).fields[0].values[0],
+    "Pending"
+  )
+  assert.match((await tool("inspect_page")).url, /^http:\/\/localhost:/)
+  assert.match(
+    (await tool("inspect_page", { tabId: binding.id })).url,
+    /^http:\/\/127\.0\.0\.1:/
+  )
+  assert.equal(
+    (await tool("switch_tab", { tabId: opened.tabId })).targetTabId,
+    opened.tabId
+  )
+  await inWorker("chrome.storage.local.set({ autoExecute: true })")
+  await tool("close_tab", { tabId: opened.tabId })
+  await tool("close_tab", { tabId: linked.tabId })
+  await tool("inspect_page", { tabId: binding.id })
   await inWorker("fixtureFinish(); true")
+  await waitFor(() =>
+    inPage('document.querySelector("[data-simo-control]") === null')
+  )
   const secondRun = await evaluate(panelSession, "fixtureSend()")
   await waitFor(() =>
     inWorker(`fixtureReady() === ${JSON.stringify(secondRun)}`)
@@ -645,19 +873,48 @@ try {
   const firstThread = await waitFor(() => inWorker(remembered(firstTab)))
   const secondThread = await waitFor(() => inWorker(remembered(secondTab)))
   assert.notEqual(firstThread, secondThread)
+  const sentAt = (
+    await inWorker(`fixtureRun(${JSON.stringify(secondConversation)})`)
+  ).sentAt
+  const replyTiming = { at: sentAt + 1234, durationMs: 1234 }
   await inWorker(
-    `fixtureFinish({ text: "第二个标签的最终结果" }, ${JSON.stringify(secondConversation)}); true`
+    `fixtureFinish({ text: "第二个标签的最终结果", replyTiming: ${JSON.stringify(replyTiming)} }, ${JSON.stringify(secondConversation)}); true`
   )
   await waitFor(() =>
     inSecondChat(
       `document.querySelector("#messages").textContent.includes("第二个标签的最终结果")`
     )
   )
+  const userMessage = '.message[data-role="user"]'
+  const assistantMessage = '.message[data-role="assistant"]'
+  assert.equal(
+    await inSecondChat(
+      `document.querySelector(${JSON.stringify(`${userMessage} time`)}).dateTime`
+    ),
+    new Date(sentAt).toISOString()
+  )
+  assert.match(
+    await inSecondChat(
+      `document.querySelector(${JSON.stringify(`${assistantMessage} .message-actions`)}).textContent`
+    ),
+    /耗时 1\.2 秒/
+  )
+  assert.equal(
+    await inSecondChat(`(async () => {
+      Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async (value) => { globalThis.copiedText = value; }
+      }});
+      document.querySelector(${JSON.stringify(`${userMessage} button[aria-label="复制消息"]`)}).click();
+      return globalThis.copiedText;
+    })()`),
+    "第二个标签的独立问题"
+  )
   assert.equal(await inPanel('document.querySelector("#stop").hidden'), false)
   await send("Page.reload", { ignoreCache: true }, secondChatSession)
   await waitFor(() =>
     inSecondChat(
-      `document.querySelector("#messages")?.textContent.includes("第二个标签的独立问题")`
+      `document.querySelector("#messages")?.textContent.includes("第二个标签的独立问题")
+        && document.querySelector(${JSON.stringify(`${assistantMessage} time`)})?.dateTime === ${JSON.stringify(new Date(replyTiming.at).toISOString())}`
     )
   )
   await send("Target.closeTarget", { targetId: secondChat })

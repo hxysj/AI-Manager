@@ -10,7 +10,7 @@ export function pageTool(method, args) {
     const state = globalThis.__webGuidePage
     if (!state) throw new Error("页面授权已失效")
     const privateNodes =
-      'input[type=password],input[type=hidden],[autocomplete*="password"],[autocomplete="one-time-code"],[data-private]'
+      'input[type=password],input[type=hidden],[autocomplete*="password"],[autocomplete="one-time-code"],[data-private],[data-simo-control]'
     const visible = (element) =>
       element?.nodeType === Node.ELEMENT_NODE &&
       element.isConnected &&
@@ -118,7 +118,12 @@ export function pageTool(method, args) {
       return true
     }
     if (method === "press_key" && !args.target && !args.confirmed)
-      return { label: "当前网页焦点" }
+      return {
+        label: "当前网页焦点",
+        focusRef: document.activeElement
+          ? remember(document.activeElement)
+          : null
+      }
     const xpathOf = (element) => {
       const parts = []
       for (let node = element; node; node = node.parentElement) {
@@ -387,11 +392,90 @@ export function pageTool(method, args) {
         truncated: end < html.length
       }
     }
+    if (method === "read_fields") {
+      // 所有字段使用同一份文档，敏感控件与输入值不进入结果。
+      const fields = args.fields.map(({ name, selector, field }) => {
+        const nodes = [...document.querySelectorAll(selector)].filter(
+          (node) =>
+            visible(node) && !node.closest("[hidden],[aria-hidden=true]")
+        )
+        if (field === "exists")
+          return { name, matches: nodes.length, value: nodes.length > 0 }
+        const values = nodes.slice(0, 20).map((node) => {
+          if (field === "href")
+            return attributes(node).href?.slice(0, 200) || null
+          if (field === "checked") {
+            if (node.matches("input[type=checkbox],input[type=radio]"))
+              return node.checked
+            const checked = node.getAttribute("aria-checked")
+            if (checked === "mixed") return "mixed"
+            return checked === "true"
+              ? true
+              : checked === "false"
+                ? false
+                : null
+          }
+          return node.closest(excluded) ? null : visibleText(node).slice(0, 200)
+        })
+        return {
+          name,
+          matches: nodes.length,
+          values,
+          truncated: nodes.length > values.length
+        }
+      })
+      return { ...source, fields }
+    }
+    if (method === "read_table") {
+      const table = resolve({ selector: args.selector })
+      if (table.localName !== "table") throw new Error("目标不是 HTML 表格")
+      const rows = [...table.rows].filter(
+        (row) => visible(row) && !row.closest(excluded)
+      )
+      const offset = args.offset ?? 0
+      const limit = args.limit ?? 20
+      const page = rows.slice(offset, offset + limit).map((row, index) => {
+        const cells = [...row.cells].filter(
+          (cell) => visible(cell) && !cell.closest(excluded)
+        )
+        return {
+          index: offset + index,
+          cellsTruncated: cells.length > 20,
+          cells: cells.slice(0, 20).map((cell) => {
+            const content = visibleText(cell)
+            return {
+              text: content.slice(0, 120),
+              header: cell.localName === "th",
+              rowSpan: cell.rowSpan,
+              colSpan: cell.colSpan,
+              truncated: content.length > 120
+            }
+          })
+        }
+      })
+      return {
+        ...source,
+        rows: page,
+        rowCount: rows.length,
+        nextOffset:
+          offset + page.length < rows.length ? offset + page.length : null
+      }
+    }
     if (method === "wait_for_page") {
       if (!args.state || args.state === "loaded")
         return document.readyState === "complete"
       if (!args.selector) throw new Error("等待元素时请提供 CSS 选择器")
-      const found = [...document.querySelectorAll(args.selector)].some(visible)
+      const matches = [...document.querySelectorAll(args.selector)].filter(
+        (node) => !node.closest(privateNodes)
+      )
+      if (args.state === "detached") return matches.length === 0
+      if (args.state === "enabled")
+        return (
+          matches.length === 1 &&
+          visible(matches[0]) &&
+          !matches[0].closest(":disabled,[aria-disabled=true],[inert]")
+        )
+      const found = matches.some(visible)
       return args.state === "visible" ? found : !found
     }
     if (method === "scroll_page") {
@@ -427,14 +511,20 @@ export function pageTool(method, args) {
       throw new Error("不支持填写此元素")
     if (method === "select_option" && element.localName !== "select")
       throw new Error("此元素不是原生下拉框")
-    if (method !== "hover_element" && !args.confirmed)
+    if (method !== "hover_element" && !args.confirmed) {
+      const link =
+        method === "click_element" ? element.closest("a[href]") : null
       return {
         ...describe(element),
         ref: remember(element),
+        ...(/^https?:/.test(link?.origin || "")
+          ? { destinationOrigin: link.origin }
+          : {}),
         ...(destination
           ? { to: label(destination), toRef: remember(destination) }
           : {})
       }
+    }
     if (method === "select_option") {
       const options = [...element.options]
       if (

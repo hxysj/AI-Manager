@@ -30,6 +30,8 @@ const toolLabels = {
   inspect_network: "查看网页网络请求",
   execute_page_script: "执行页面 JavaScript",
   read_page: "读取网页内容",
+  read_fields: "读取网页字段",
+  read_table: "读取网页表格",
   inspect_page: "检查页面元素",
   scroll_page: "滚动页面",
   click_element: "点击元素",
@@ -163,6 +165,11 @@ function connect() {
         updateToolStep(run, event)
         scrollToBottom()
       }
+    } else if (message.type === "native-dialog" && run?.id === message.runId) {
+      run.trace.title.textContent = message.open
+        ? "请在目标网页处理浏览器弹窗"
+        : "正在执行"
+      scrollToBottom()
     } else if (message.type === "approval") {
       if (run?.id === message.runId) showApproval(run, message)
     } else if (message.type === "approval-end") {
@@ -388,7 +395,8 @@ function addMessage(
   text,
   parent = ui.messages,
   images = [],
-  streaming = false
+  streaming = false,
+  timing
 ) {
   const note = document.createElement("article")
   note.className = "message"
@@ -396,6 +404,8 @@ function addMessage(
   const content = document.createElement("div")
   content.className =
     role === "assistant" ? "message-content markdown" : "message-content"
+  const actions = document.createElement("div")
+  actions.className = "message-actions"
   if (role === "assistant") {
     // 头像独占左侧一列，过程、正文和消息操作都在右侧对齐。
     const avatar = document.createElement("img")
@@ -410,8 +420,6 @@ function addMessage(
     answerLabel.className = "message-answer-label"
     answerLabel.textContent = "最终回答"
     answerLabel.hidden = true
-    const actions = document.createElement("div")
-    actions.className = "message-actions"
     actions.append(copyButton("复制回复", () => content.markdownText))
     column.append(answerLabel, content, actions)
     note.append(avatar, column)
@@ -420,7 +428,8 @@ function addMessage(
     content.hidden = !text?.trim()
     renderReply(content, text)
   } else {
-    note.append(content)
+    if (text?.trim()) actions.append(copyButton("复制消息", () => text))
+    note.append(content, actions)
     content.textContent = text
     if (images.length) {
       const gallery = document.createElement("div")
@@ -429,9 +438,37 @@ function addMessage(
       content.prepend(gallery)
     }
   }
+  setMessageTime(actions, timing)
+  if (role === "user") actions.hidden = !actions.childElementCount
   parent.append(note)
   ui["empty-chat"].hidden = true
   return content
+}
+
+function setMessageTime(actions, { at, durationMs } = {}) {
+  if (at == null) return
+  const date = new Date(at)
+  if (!Number.isFinite(date.getTime())) return
+  const time = document.createElement("time")
+  time.dateTime = date.toISOString()
+  time.textContent = date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  })
+  time.title = date.toLocaleString("zh-CN")
+  actions.prepend(time)
+  if (Number.isFinite(durationMs) && durationMs >= 0) {
+    const duration = document.createElement("span")
+    const seconds = durationMs / 1000
+    duration.textContent =
+      seconds < 60
+        ? `耗时 ${seconds.toFixed(1)} 秒`
+        : `耗时 ${Math.floor(seconds / 60)} 分 ${Math.floor(seconds % 60)} 秒`
+    time.after(duration)
+  }
 }
 
 function showModelSwitch(message, change) {
@@ -713,15 +750,22 @@ function updateToolStep(turn, event) {
       : "正在整理结果"
 }
 
-function finishReply(turn, status, finalText = "") {
+function finishReply(turn, status, finalText = "", timing) {
   const hasFinal = Boolean(finalText.trim())
   if (!hasFinal && turn.text.trim()) traceNote(turn.trace, turn.text)
   turn.output.hidden = !hasFinal
   if (hasFinal) renderReply(turn.output, finalText)
   const message = turn.output.closest(".message")
   delete message.dataset.streaming
-  message.querySelector(".message-actions").hidden =
-    !hasFinal || status !== "done"
+  const actions = message.querySelector(".message-actions")
+  if (hasFinal && status === "done") {
+    const now = Date.now()
+    setMessageTime(
+      actions,
+      timing || { at: now, durationMs: now - turn.sentAt }
+    )
+    actions.hidden = false
+  }
   turn.trace.title.textContent =
     status === "done"
       ? turn.trace.steps.childElementCount
@@ -799,13 +843,18 @@ async function openThread(id, older = false) {
             .join("")
         : text
     if ((typeof text === "string" && text) || images.length || calls.length) {
+      const metadata = message.content?.metadata
       const output = addMessage(
         message.role,
         (typeof finalText === "string" ? finalText : "").split(
           "\n\n[本轮用户点选的元素引用]"
         )[0],
         history,
-        images
+        images,
+        false,
+        message.role === "user"
+          ? { at: metadata?.sentAt ?? message.createdAt }
+          : metadata?.replyTiming || { at: message.createdAt }
       )
       if (message.content?.metadata?.modelSwitch)
         showModelSwitch(
@@ -1679,6 +1728,7 @@ ui.compose.onsubmit = async (event) => {
   event.preventDefault()
   const message = ui.prompt.value.trim()
   if (ui.submit.disabled) return
+  const sentAt = Date.now()
   const bindingId = current.id
   const previousTarget = ui.provider.value
   const previousModel = ui.model.value
@@ -1721,6 +1771,7 @@ ui.compose.onsubmit = async (event) => {
     .map(({ id }) => id)
   const turn = {
     id,
+    sentAt,
     hostname: current.hostname,
     threadId,
     revision: historyRevision,
@@ -1739,9 +1790,9 @@ ui.compose.onsubmit = async (event) => {
     modelChoice: stored.modelChoice,
     modelChoices: stored.modelChoices
   })
-  turn.question = addMessage("user", message, ui.messages, images).closest(
-    ".message"
-  )
+  turn.question = addMessage("user", message, ui.messages, images, false, {
+    at: turn.sentAt
+  }).closest(".message")
   turn.output = addMessage("assistant", "", ui.messages, [], true)
   turn.trace = startTrace(turn.output)
   ui.prompt.value = ""
@@ -1756,6 +1807,7 @@ ui.compose.onsubmit = async (event) => {
       {
         threadId: threadId || null,
         message,
+        sentAt: turn.sentAt,
         targetId,
         model,
         reasoningEffort: effort,
@@ -1768,7 +1820,8 @@ ui.compose.onsubmit = async (event) => {
     finishReply(
       turn,
       result.cancelled ? "stopped" : "done",
-      result.cancelled ? "" : result.text || ""
+      result.cancelled ? "" : result.text || "",
+      result.replyTiming
     )
     if (turn.revision === historyRevision) {
       selected = []

@@ -112,6 +112,7 @@ export async function browserDebugger(page) {
       try {
         await chrome.debugger.attach(target, "1.3")
         attached = true
+        await current.send("Page.enable")
         await current.send("Network.enable", {
           maxTotalBufferSize: 4 * 1024 * 1024,
           maxResourceBufferSize: 512 * 1024,

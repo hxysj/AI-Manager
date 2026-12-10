@@ -4,6 +4,46 @@ export function pageCommand(method, args = {}) {
     elements: new Map(),
     picker: null
   })
+  if (method === "control") {
+    // 使用封闭的 Shadow DOM 和穿透样式，提示接管状态而不影响网页交互。
+    page.controlRuns ??= new Set()
+    if (args.active) page.controlRuns.add(args.runId)
+    else page.controlRuns.delete(args.runId)
+    if (!page.controlRuns.size) {
+      page.controlMarker?.remove()
+      page.controlMarker = null
+    } else if (!page.controlMarker?.isConnected) {
+      const marker = document.createElement("div")
+      marker.setAttribute("data-simo-control", "")
+      marker.setAttribute("aria-hidden", "true")
+      marker.inert = true
+      marker.style.cssText =
+        "all:initial!important;position:fixed!important;inset:0!important;z-index:2147483646!important;pointer-events:none!important"
+      const frame = document.createElement("div")
+      frame.style.cssText =
+        "position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 0 2px #32c7b7"
+      const badge = document.createElement("span")
+      badge.style.cssText =
+        "position:absolute;top:12px;right:12px;max-width:calc(100vw - 24px);padding:6px 11px;border:1px solid #57cbbd;border-radius:7px;background:#102f2c;color:#e6fffb;box-shadow:0 3px 12px #102f2c46;font:13px/1.4 system-ui,sans-serif;letter-spacing:.015em"
+      badge.textContent = "SIMO 正在使用此页"
+      frame.append(badge)
+      marker.attachShadow({ mode: "closed" }).append(frame)
+      document.documentElement.append(marker)
+      page.controlMarker = marker
+      window.addEventListener(
+        "pagehide",
+        () => {
+          marker.remove()
+          if (page.controlMarker === marker) {
+            page.controlMarker = null
+            page.controlRuns.clear()
+          }
+        },
+        { once: true }
+      )
+    }
+    return true
+  }
   const clean = (value) =>
     String(value || "")
       .replace(/\s+/g, " ")

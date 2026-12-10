@@ -218,6 +218,13 @@ async function runTurn(params, compress = false) {
     throw new Error("已有任务正在执行，请先停止或等待完成")
   if (cancelledRuns.delete(params.runId)) return { cancelled: true }
   const controller = new AbortController()
+  const startedAt = Date.now()
+  const sentAt =
+    Number.isSafeInteger(params.sentAt) &&
+    params.sentAt > 0 &&
+    params.sentAt <= startedAt
+      ? params.sentAt
+      : startedAt
   // 工具窗口需要知道任务来自主面板还是桌面悬浮窗。
   const run = {
     runId: params.runId,
@@ -238,6 +245,8 @@ async function runTurn(params, compress = false) {
   let scope
   let modelRequested = false
   let completedToolCount = 0
+  let replyTiming
+  let replyMessage
   try {
     scope = await historyScope(params, true)
     const resourceId = scope
@@ -497,7 +506,14 @@ async function runTurn(params, compress = false) {
           id: params.runId,
           role: "user",
           // 与用户消息一起持久化，模型切换提示不作为对话正文发送。
-          ...(modelSwitch ? { metadata: { modelSwitch } } : {}),
+          ...(modelSwitch || browserGuide
+            ? {
+                metadata: {
+                  ...(modelSwitch ? { modelSwitch } : {}),
+                  ...(browserGuide ? { sentAt } : {})
+                }
+              }
+            : {}),
           content: params.images?.length
             ? [
                 ...(params.message
@@ -575,7 +591,13 @@ async function runTurn(params, compress = false) {
       throw new Error(
         "模型返回了空回复，请重试或更换模型；已执行的操作可在工具记录中查看。"
       )
-    return { text }
+    if (!browserGuide) return { text }
+    const at = Date.now()
+    replyTiming = { at, durationMs: Math.max(0, at - sentAt) }
+    replyMessage = (await output.response).dbMessages?.findLast(
+      (message) => message.role === "assistant"
+    )
+    return { text, replyTiming }
   } catch (error) {
     if (!modelRequested) throw error
     const phase = completedToolCount
@@ -588,6 +610,20 @@ async function runTurn(params, compress = false) {
         threadId: params.threadId,
         resourceId: scope
       })
+      if (replyMessage && replyTiming) {
+        // 写入本轮回复的元数据，历史分页也能读到时间和耗时。
+        const domain = await store.getStore("memory")
+        await domain.updateMessages({
+          messages: [
+            {
+              id: replyMessage.id,
+              content: {
+                metadata: { ...replyMessage.content.metadata, replyTiming }
+              }
+            }
+          ]
+        })
+      }
     } finally {
       activeRuns.delete(params.runId)
     }

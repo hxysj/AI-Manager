@@ -545,6 +545,7 @@ impl BrowserGuide {
                     };
                     let payload = json!({
                         "runId":id,"threadId":thread_id,"hostname":hostname,"profileId":profile_id,"message":prompt,"images":images,
+                        "sentAt":params["sentAt"],
                         "targetId":context.settings.target_id,"model":context.settings.model,
                         "providerName":provider_name,"api":api,"baseURL":llm.base_url,"token":llm.token,
                         "settings":context.settings,"surface":"browser",
@@ -679,7 +680,7 @@ impl BrowserGuide {
             }
             return Ok(json!({"id":skill_id,"instructions":instructions}));
         }
-        if !matches!(method, "list_tabs" | "switch_tab" | "read_page" | "inspect_page" | "wait_for_page" | "scroll_page")
+        if !matches!(method, "list_tabs" | "switch_tab" | "read_page" | "read_fields" | "read_table" | "inspect_page" | "wait_for_page" | "scroll_page")
             && !(run.operate.load(Ordering::Relaxed) && matches!(method,
                 "open_tab" | "close_tab" | "navigate_page" | "click_element" | "fill_element" |
                 "hover_element" | "select_option" | "press_key" | "drag_element" | "capture_page" |

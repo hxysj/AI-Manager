@@ -11,11 +11,12 @@ metadata:
 
 ## 读取有效内容
 
-- 用 `list_tabs` 定位网页；用 `inspect_page` 获取结构和位置。用 `read_page` 读取当前 DOM 的 HTML 或唯一 CSS 子树，只有存在 `nextOffset` 才继续翻页。
+- 用 `list_tabs` 定位网页，多页比对时在读取工具中传入对应的 `tabId`。用 `inspect_page` 获取结构和位置，`read_page` 读取 DOM HTML 或唯一 CSS 子树，有 `nextOffset` 时继续翻页。
 - 区分主体内容与导航、广告、评论、隐藏模板和脚本。检查页面标题、网址、时间、正文结构以及文本截断标记；内容不完整时继续读取相关片段。
 - 动态页面可滚动、展开或等待内容加载后重读。看到摘要、登录提示或访问限制时，如实报告当前可见范围，不补全不可见的资料。
-- 获得本轮网页操作权限时，提取列表或表格可用 `execute_page_script` 返回所需字段，并保留对应链接；对缺失值和重复条目采用明确的处理方式。
-- 当返回 `observation=unchanged` 或选择器失败时，根据已有快照调整范围，有足够证据时直接回答。
+- 提取可见文本、链接、勾选状态或存在性时优先用 `read_fields`，核对 `matches` 与 `truncated`，保留每组字段的来源。
+- HTML 表格使用 `read_table`，按 `nextOffset` 翻页。表头和合并单元格分别由 `header`、`rowSpan` 和 `colSpan` 标记。
+- 返回 `observation=unchanged` 时沿用本轮同目标同参数的观察。需要重新取得完整内容时使用 `fresh=true`。
 
 ## 合并证据
 

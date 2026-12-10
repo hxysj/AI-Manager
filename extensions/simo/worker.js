@@ -31,6 +31,7 @@ let retryTimer
 
 const storeKey = (tabId) => `page-${tabId}`
 const pauseKey = (tabId) => `paused-${tabId}`
+const sharedKey = (tabId) => `shared-origin-${tabId}`
 const send = (panel, value) => {
   if (panels.has(panel)) panel.postMessage(value)
 }
@@ -42,7 +43,7 @@ async function binding(tabId) {
 }
 
 async function invokePage(page, method, args) {
-  const command = ["bind", "pick", "cancel_pick"].includes(method)
+  const command = ["bind", "pick", "cancel_pick", "control"].includes(method)
   const [frame] = await chrome.scripting.executeScript({
     target: { tabId: page.tabId, documentIds: [page.documentId] },
     func: command ? pageCommand : pageTool,
@@ -66,10 +67,38 @@ async function revoke(tabId, paused = false) {
     if (pending.bindingId === current.id) pending.resolve(false)
   }
   for (const run of requests.values()) {
-    if (paused && run.method === "send" && run.page.tabId === tabId)
+    if (
+      paused &&
+      run.method === "send" &&
+      (run.page.tabId === tabId ||
+        run.targetPage?.tabId === tabId ||
+        run.controlPage?.tabId === tabId ||
+        run.openedTabs.has(tabId))
+    ) {
       run.cancel.abort()
+      void setControl(run, null)
+    }
   }
   broadcast({ type: "scope", tabId })
+}
+
+async function setControl(run, page) {
+  const previous = run.controlPage
+  if (previous?.id === page?.id) return
+  run.controlPage = page
+  if (previous)
+    await invokePage(previous, "control", {
+      runId: run.id,
+      active: false
+    }).catch(() => {})
+  if (!page || run.cancel.signal.aborted || run.controlPage !== page) return
+  await invokePage(page, "control", { runId: run.id, active: true }).catch(
+    () => {}
+  )
+  if (run.cancel.signal.aborted || run.controlPage !== page)
+    await invokePage(page, "control", { runId: run.id, active: false }).catch(
+      () => {}
+    )
 }
 
 async function scopeFor(tab) {
@@ -116,6 +145,7 @@ async function bindPage(tab) {
       id: crypto.randomUUID(),
       tabId: tab.id,
       windowId: tab.windowId,
+      incognito: tab.incognito,
       location: current.url,
       documentId: frame.documentId
     }
@@ -143,17 +173,47 @@ chrome.action.onClicked.addListener(async (tab) => {
     console.warn(error)
     return
   }
-  void chrome.storage.session
-    .remove(pauseKey(tab.id))
+  const origin = /^https?:/.test(tab.url || "") ? new URL(tab.url).origin : ""
+  void Promise.all([
+    chrome.storage.session.remove(pauseKey(tab.id)),
+    chrome.storage.session.set({ [sharedKey(tab.id)]: origin })
+  ])
     .then(() => scopeFor(tab))
+    .catch(console.warn)
     .finally(() => broadcast({ type: "scope", tabId: tab.id }))
 })
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void chrome.storage.session.remove([pauseKey(tabId), `threads-${tabId}`])
+  void chrome.storage.session.remove([
+    pauseKey(tabId),
+    sharedKey(tabId),
+    `threads-${tabId}`
+  ])
   void closeDebugger(tabId)
   void revoke(tabId)
 })
-chrome.tabs.onUpdated.addListener((tabId, change) => {
+chrome.debugger.onEvent.addListener(({ tabId }, method) => {
+  if (
+    !Number.isInteger(tabId) ||
+    !["Page.javascriptDialogOpening", "Page.javascriptDialogClosed"].includes(
+      method
+    )
+  )
+    return
+  for (const run of requests.values()) {
+    if (
+      run.method !== "send" ||
+      run.controlPage?.tabId !== tabId ||
+      run.cancel.signal.aborted
+    )
+      continue
+    send(run.panel, {
+      type: "native-dialog",
+      runId: run.id,
+      open: method === "Page.javascriptDialogOpening"
+    })
+  }
+})
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url) void closeDebuggerAfterNavigation(tabId, change.url)
   if (change.status === "loading") {
     // 同地址刷新也会换文档，串行撤销旧绑定后才允许绑定新页面。
@@ -170,6 +230,17 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
     broadcast({ type: "scope", tabId })
   } else if (change.status === "complete" || change.url) {
     broadcast({ type: "scope", tabId })
+    if (change.status === "complete" && /^https?:/.test(tab.url || "")) {
+      const key = sharedKey(tabId)
+      void chrome.storage.session
+        .get(key)
+        .then(async (stored) => {
+          if (stored[key] !== new URL(tab.url).origin) return
+          await scopeFor(tab)
+          broadcast({ type: "scope", tabId })
+        })
+        .catch(console.warn)
+    }
   }
 })
 
@@ -203,6 +274,10 @@ function connect() {
     if (message.type === "response") {
       const request = requests.get(message.id)
       requests.delete(message.id)
+      if (request?.method === "send") {
+        request.cancel.abort()
+        void setControl(request, null)
+      }
       if (request?.method === "catalog" && !message.error) {
         ready = true
         broadcast({
@@ -227,6 +302,7 @@ function connect() {
     ready = false
     for (const [id, request] of requests) {
       request.cancel?.abort()
+      if (request.method === "send") void setControl(request, null)
       request.complete?.({ error: "与 AI-Manager 的连接已断开" })
       if (request.panel)
         send(request.panel, {
@@ -263,11 +339,13 @@ function requestNative(
   if (!native) throw new Error("请先在 AI-Manager 的工具页连接 Chrome")
   const cancel = method === "send" ? new AbortController() : undefined
   requests.set(id, {
+    id,
     method,
     panel,
     page,
     bindingId: page?.id,
-    cancel
+    cancel,
+    ...(cancel ? { openedTabs: new Map() } : {})
   })
   native.postMessage({ type: "request", id, method, params })
 }
@@ -306,39 +384,69 @@ async function runPage(run, tabId, origin) {
 
 async function executeTool(run, { id, runId, method, args, toolCallId }) {
   run.cancel.signal.throwIfAborted()
-  if (
-    method !== "close_tab" &&
-    (await binding(run.page.tabId))?.id !== run.page.id
-  ) {
-    const next = await runPage(run, run.page.tabId, run.page.origin)
-    if (!next.page) throw new Error(next.issue)
-    run.page = next.page
+  const { autoExecute } = await chrome.storage.local.get("autoExecute")
+  if (method === "list_tabs") {
+    // 重新发现已加载的任务页。自动执行时也检查当前配置中的其他标签。
+    const tabs = await chrome.tabs.query({})
+    await Promise.allSettled(
+      tabs
+        .filter(
+          (tab) =>
+            Boolean(tab.incognito) === Boolean(run.page.incognito) &&
+            /^https?:/.test(tab.url || "") &&
+            (autoExecute === true ||
+              run.openedTabs.get(tab.id) === new URL(tab.url).origin)
+        )
+        .map((tab) => scopeFor(tab))
+    )
   }
-  const pages = Object.values(await chrome.storage.session.get(null)).filter(
-    (page) =>
-      page?.origin === run.page.origin && page.windowId === run.page.windowId
-  )
-  const targetId =
-    (args.tabId === run.bindingId ? run.page.id : args.tabId) ||
-    (pages.some((item) => item.id === run.targetId)
-      ? run.targetId
-      : run.page.id)
-  let page = pages.find((item) => item.id === targetId)
-  if (!page) throw new Error("当前站点没有这个已授权的标签页")
-  if (["read_page", "inspect_page"].includes(method)) {
-    const next = await runPage(run, page.tabId, page.origin)
-    if (!next.page) throw new Error(next.issue)
-    if (page.tabId === run.page.tabId) run.page = next.page
-    if (run.targetId === page.id) run.targetId = next.page.id
-    page = next.page
-  }
+  // 手动授权与本轮打开的网页各自按来源检查。
+  const stored = await chrome.storage.session.get(null)
+  const canAccess = (page) =>
+    page?.id &&
+    Boolean(page.incognito) === Boolean(run.page.incognito) &&
+    (autoExecute === true ||
+      page.origin === run.page.origin ||
+      stored[sharedKey(page.tabId)] === page.origin ||
+      run.openedTabs.get(page.tabId) === page.origin)
+  const pages = Object.values(stored).filter(canAccess)
+  let target = run.targetPage || run.page
+  if (method === "list_tabs" && !canAccess(target)) target = run.page
+  if (args.tabId === run.bindingId) target = run.page
+  else if (args.tabId && args.tabId !== target.id)
+    target = pages.find((item) => item.id === args.tabId)
+  if (!canAccess(target)) throw new Error("当前任务没有这个已授权的标签页")
+  if (method === "list_tabs")
+    return {
+      targetTabId: target.id,
+      contextTabId: run.page.id,
+      activeTabId: run.page.id,
+      tabs: pages.map((item) => ({
+        tabId: item.id,
+        title: item.title,
+        url: item.url,
+        scope: run.openedTabs.has(item.tabId)
+          ? "task"
+          : item.origin === run.page.origin
+            ? "site"
+            : stored[sharedKey(item.tabId)] === item.origin
+              ? "shared"
+              : "auto",
+        windowId: item.windowId
+      }))
+    }
+  const next = await runPage(run, target.tabId, target.origin)
+  if (!next.page) throw new Error(next.issue)
+  const page = next.page
+  if (target.tabId === run.page.tabId) run.page = page
+  if (target.tabId === run.targetPage?.tabId) run.targetPage = page
   const verify = (...params) => {
     send(run.panel, {
       type: "event",
       runId,
       event: { type: "tool-verification", id: toolCallId, name: method }
     })
-    return verifyPage(run, snapshot, ...params)
+    return verifyPage(run, snapshot, autoExecute === true, ...params)
   }
   const requireGrant = async () => {
     if (
@@ -374,20 +482,10 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
         data.elementsTruncated || selected.length < elements.length
     }
   }
-  if (method === "list_tabs")
-    return {
-      targetTabId: targetId,
-      contextTabId: run.page.id,
-      activeTabId: run.page.id,
-      tabs: pages.map((item) => ({
-        tabId: item.id,
-        title: item.title,
-        url: item.url,
-        scope: "window"
-      }))
-    }
+  await setControl(run, page)
+  run.cancel.signal.throwIfAborted()
   if (method === "switch_tab") {
-    run.targetId = page.id
+    run.targetPage = page
     return { ...(await snapshot(page)), targetTabId: page.id }
   }
   if (method === "wait_for_page") {
@@ -443,7 +541,6 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
           ? { label: url || page.title || page.hostname }
           : await invokePage(page, method, { ...args, confirmed: false })
     // 以扩展保存的权限为准，侧栏缓存和工具参数不能决定是否确认。
-    const { autoExecute } = await chrome.storage.local.get("autoExecute")
     if (autoExecute !== true) {
       const approved = await askApproval(run, {
         id,
@@ -469,7 +566,8 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       const next = await runPage(run, page.tabId, page.origin)
       if (!next.page) throw new Error(next.issue)
       if (next.page.tabId === run.page.tabId) run.page = next.page
-      run.targetId = next.page.id
+      run.targetPage = next.page
+      await setControl(run, next.page)
       return { action: method, result, page: await snapshot(next.page) }
     } catch (error) {
       return {
@@ -481,26 +579,33 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   }
   if (method === "open_tab") {
     const origin = new URL(url).origin
-    const tab = await chrome.tabs.create({
-      url,
-      active: false,
-      windowId: page.windowId
-    })
-    if (origin !== page.origin)
-      return {
-        opened: true,
-        url,
-        verification: {
-          status: "unverified",
-          issue: "请在新站点发起授权后读取页面"
-        }
-      }
-    const verification = await verify({ ...page, tabId: tab.id }, null)
-    return { opened: true, url, verification }
+    const tab =
+      args.disposition === "window"
+        ? (
+            await chrome.windows.create({
+              url,
+              focused: false,
+              incognito: (await chrome.tabs.get(page.tabId)).incognito
+            })
+          )?.tabs?.[0]
+        : await chrome.tabs.create({
+            url,
+            active: false,
+            windowId: page.windowId
+          })
+    if (!Number.isInteger(tab?.id)) throw new Error("未能打开任务页面")
+    run.openedTabs.set(tab.id, origin)
+    const verification = await verify(
+      { tabId: tab.id, windowId: tab.windowId, origin },
+      null
+    )
+    return { opened: true, url, tabId: verification.page?.tabId, verification }
   }
   if (method === "close_tab") {
     await chrome.tabs.remove(page.tabId)
-    if (run.targetId === page.id) run.targetId = null
+    run.openedTabs.delete(page.tabId)
+    if (run.targetPage?.tabId === page.tabId) run.targetPage = null
+    await setControl(run, null)
     return {
       closed: true,
       tabId: page.id,
@@ -579,10 +684,17 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     values: args.values
   }
   const before = await invokePage(page, "observe_page", observation)
-  const opened = new Set(
-    (await chrome.tabs.query({ windowId: page.windowId })).map((tab) => tab.id)
-  )
+  const opened = new Set((await chrome.tabs.query({})).map((tab) => tab.id))
   await requireGrant()
+  if (info) {
+    // 固定引用后复查用户看到的目标及键盘焦点，防止动态页面复用同一节点。
+    const current = await invokePage(page, method, {
+      ...finalArgs,
+      confirmed: false
+    })
+    if (JSON.stringify(current) !== JSON.stringify(info))
+      throw new Error("确认后目标元素或焦点已变化，请重新观察页面")
+  }
   let data
   let actionError
   try {
@@ -604,12 +716,19 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     // 页面切换可能先于脚本返回，检查实际结果后报告。
     actionError = error.message
   }
-  const verification = await verify(page, before, observation, false, opened)
+  const verification = await verify(
+    page,
+    before,
+    observation,
+    false,
+    opened,
+    info?.destinationOrigin
+  )
   if (actionError && ["unchanged", "unverified"].includes(verification.status))
     throw new Error(actionError)
   return {
     ...data,
-    tabId: run.targetId || page.id,
+    tabId: run.targetPage?.id || page.id,
     actionError,
     verification
   }
@@ -618,11 +737,13 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
 async function verifyPage(
   run,
   snapshot,
+  autoExecute,
   original,
   before,
   observation = {},
   navigation = false,
-  opened
+  opened,
+  destinationOrigin
 ) {
   let verified
   let issue
@@ -633,13 +754,19 @@ async function verifyPage(
     try {
       const child =
         opened &&
-        (await chrome.tabs.query({ windowId: original.windowId })).find(
+        (await chrome.tabs.query({})).find(
           (tab) => tab.openerTabId === original.tabId && !opened.has(tab.id)
         )
+      const childOrigin =
+        child?.url && /^https?:/.test(child.url)
+          ? new URL(child.url).origin
+          : null
+      const followChild =
+        childOrigin && (autoExecute || childOrigin === destinationOrigin)
       const next = await runPage(
         run,
         child?.id ?? original.tabId,
-        original.origin
+        followChild ? childOrigin : original.origin
       )
       if (next.page) {
         const newest = next.page
@@ -656,10 +783,10 @@ async function verifyPage(
         )
           changes.push("可见元素已变化")
         if (before && after.text !== before.text) changes.push("可见文本已变化")
-        if (newest.origin === run.page.origin) {
-          if (newest.tabId === run.page.tabId) run.page = newest
-          run.targetId = newest.id
-        }
+        if (child && (followChild || run.openedTabs.has(original.tabId)))
+          run.openedTabs.set(newest.tabId, newest.origin)
+        if (newest.tabId === run.page.tabId) run.page = newest
+        run.targetPage = newest
         // 给跳转和异步渲染留出时间，再提交实际读取到的页面证据。
         const status =
           after.matches === true
@@ -674,6 +801,7 @@ async function verifyPage(
           (!before && !navigation) ||
           (before && now - start >= 3000)
         ) {
+          await setControl(run, newest)
           // 页面在验证后继续跳转时，仍保留本次已经取得的证据。
           verified.page = await snapshot(newest).catch(() => after)
           return verified
@@ -778,6 +906,7 @@ chrome.runtime.onConnect.addListener((panel) => {
     for (const [id, run] of requests) {
       if (run.panel !== panel || run.method !== "send") continue
       run.cancel.abort()
+      void setControl(run, null)
       for (const tabId of run.debugTabs || []) void closeDebugger(tabId)
       if (native) requestNative("cancel", { runId: id })
     }
@@ -806,6 +935,7 @@ async function handlePanel(panel, tabId, { id, method, params = {} }) {
     const run = requests.get(params.runId)
     if (run?.panel === panel && run.method === "send") {
       run.cancel.abort()
+      void setControl(run, null)
       for (const tabId of run.debugTabs || []) void closeDebugger(tabId)
       if (native) requestNative("cancel", { runId: params.runId })
     }
@@ -836,7 +966,10 @@ async function handlePanel(panel, tabId, { id, method, params = {} }) {
   if (!page || page.id !== params.bindingId || page.location !== tab.url)
     throw new Error("请先在当前网页点击扩展图标授权")
   if (method === "revoke") {
-    await chrome.storage.session.set({ [pauseKey(page.tabId)]: true })
+    await Promise.all([
+      chrome.storage.session.remove(sharedKey(page.tabId)),
+      chrome.storage.session.set({ [pauseKey(page.tabId)]: true })
+    ])
     await revoke(page.tabId, true)
     return respond({})
   }

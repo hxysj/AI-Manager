@@ -313,7 +313,12 @@ button:disabled {
 .message-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 4px;
+  color: var(--subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .message-actions .icon-button {
   width: 26px;
