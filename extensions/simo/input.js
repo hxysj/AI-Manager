@@ -5,11 +5,19 @@ export async function pageInput(
   method,
   args,
   signal,
-  requireDocument
+  requireDocument,
+  beforeDispatch = async () => {}
 ) {
-  const send = async (command, params) => {
+  let started = false
+  const send = async (command, params, mutates = true, onDispatch) => {
     signal.throwIfAborted()
     await requireDocument()
+    if (mutates && !started) {
+      await beforeDispatch()
+      signal.throwIfAborted()
+      started = true
+    }
+    onDispatch?.()
     return session.send(command, params)
   }
   const point = async (target, scroll = true) => {
@@ -26,13 +34,14 @@ export async function pageInput(
     const command = "Input.dispatchMouseEvent"
     let pending
     const buttons = { left: 1, right: 2, middle: 4 }[button]
-    await send(command, { ...from, type: "mouseMoved" })
+    await send(command, { ...from, type: "mouseMoved" }, hover)
     if (hover) return
     try {
       for (let clickCount = 1; clickCount <= count; clickCount++) {
         const event = { ...from, button, buttons, clickCount }
-        pending = { ...event, type: "mouseReleased", buttons: 0 }
-        await send(command, { ...event, type: "mousePressed" })
+        await send(command, { ...event, type: "mousePressed" }, true, () => {
+          pending = { ...event, type: "mouseReleased", buttons: 0 }
+        })
         if (to) {
           for (let step = 1; step <= 12; step++) {
             const end = {
@@ -103,10 +112,14 @@ export async function pageInput(
         : key.length === 1
           ? key
           : undefined
+    let pressed = false
     try {
-      await send(command, { ...event, type: "keyDown", text })
+      await send(command, { ...event, type: "keyDown", text }, true, () => {
+        pressed = true
+      })
     } finally {
-      await session.send(command, { ...event, type: "keyUp" }).catch(() => {})
+      if (pressed)
+        await session.send(command, { ...event, type: "keyUp" }).catch(() => {})
     }
   }
   if (method === "drag_element") {

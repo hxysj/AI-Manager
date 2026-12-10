@@ -221,7 +221,7 @@ impl AssistantService {
                             tauri::async_runtime::spawn(async move {
                                 let id = message["id"].clone();
                                 let result = if service.browser_profile {
-                                    app.state::<browser::BrowserGuide>().execute(&message).await
+                                    app.state::<browser::BrowserGuide>().execute(&app, &message).await
                                 } else {
                                     tools::execute(&service, &app, &message).await
                                 };

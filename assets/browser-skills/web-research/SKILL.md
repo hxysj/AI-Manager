@@ -11,7 +11,7 @@ metadata:
 
 ## 读取有效内容
 
-- 用 `list_tabs` 定位网页，多页比对时在读取工具中传入对应的 `tabId`。用 `inspect_page` 获取结构和位置，`read_page` 读取 DOM HTML 或唯一 CSS 子树，有 `nextOffset` 时继续翻页。
+- 用 `list_tabs` 定位网页，多页比对时在读取工具中传入对应的 `tabId`。用 `inspect_page` 获取结构和位置。`read_page` 分页时传回 `captureId` 和 `nextOffset`，继续同一份 DOM 快照。
 - 区分主体内容与导航、广告、评论、隐藏模板和脚本。检查页面标题、网址、时间、正文结构以及文本截断标记；内容不完整时继续读取相关片段。
 - 动态页面可滚动、展开或等待内容加载后重读。看到摘要、登录提示或访问限制时，如实报告当前可见范围，不补全不可见的资料。
 - 提取可见文本、链接、勾选状态或存在性时优先用 `read_fields`，核对 `matches` 与 `truncated`，保留每组字段的来源。

@@ -4,6 +4,14 @@ export function pageCommand(method, args = {}) {
     elements: new Map(),
     picker: null
   })
+  if (method === "capture_visibility") {
+    page.controlMarker?.style.setProperty(
+      "visibility",
+      args.hidden ? "hidden" : "visible",
+      "important"
+    )
+    return true
+  }
   if (method === "control") {
     // 使用封闭的 Shadow DOM 和穿透样式，提示接管状态而不影响网页交互。
     page.controlRuns ??= new Set()

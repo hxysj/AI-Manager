@@ -9,6 +9,12 @@ import {
   inspectNetwork
 } from "./debugger.js"
 import { pageInput } from "./input.js"
+import {
+  beginAction,
+  listActions,
+  reconcileAction,
+  settleAction
+} from "./action-journal.js"
 
 const host = "com.monkeythief.browser_guide"
 const panels = new Set()
@@ -25,6 +31,7 @@ const inputMethods = [
   "press_key",
   "drag_element"
 ]
+const planMethods = new Set(["click_element", "fill_element", "select_option"])
 let native
 let ready = false
 let retryTimer
@@ -43,7 +50,13 @@ async function binding(tabId) {
 }
 
 async function invokePage(page, method, args) {
-  const command = ["bind", "pick", "cancel_pick", "control"].includes(method)
+  const command = [
+    "bind",
+    "pick",
+    "cancel_pick",
+    "control",
+    "capture_visibility"
+  ].includes(method)
   const [frame] = await chrome.scripting.executeScript({
     target: { tabId: page.tabId, documentIds: [page.documentId] },
     func: command ? pageCommand : pageTool,
@@ -351,14 +364,17 @@ function requestNative(
 }
 
 async function performTool(message, port) {
-  const { id, runId, method, bindingId, args, toolCallId } = message
+  const { id, runId, method, bindingId, args, toolCallId, files } = message
   const run = requests.get(runId)
   try {
     if (!run?.page || run.bindingId !== bindingId || run.cancel.signal.aborted)
       throw new Error("网页授权已失效，请重新授权")
     // 同一轮串行执行浏览器指令，防止并行模型调用交错操作焦点或网络基线。
+    const call = { id, runId, method, args, toolCallId, files }
     const result = (run.execution || Promise.resolve()).then(() =>
-      executeTool(run, { id, runId, method, args, toolCallId })
+      method === "browser_plan"
+        ? executePlan(run, call)
+        : executeRecordedTool(run, call)
     )
     run.execution = result.catch(() => {})
     const data = await result
@@ -374,6 +390,89 @@ async function performTool(message, port) {
   }
 }
 
+async function executePlan(run, call) {
+  const { steps, tabId } = call.args
+  if (
+    !Array.isArray(steps) ||
+    !steps.length ||
+    steps.length > 20 ||
+    steps.some((step) => !planMethods.has(step.method))
+  )
+    throw new Error("网页步骤必须是 1 至 20 个已确定的点击、填写或选择动作")
+  const target = tabId || (run.targetPage || run.page).id
+  const results = []
+  for (const [index, step] of steps.entries()) {
+    const number = index + 1
+    const item = { step: number, method: step.method }
+    results.push(item)
+    try {
+      const action = await executeRecordedTool(run, {
+        ...call,
+        id: `${call.id}:${number}`,
+        method: step.method,
+        args: { ...step.args, tabId: target }
+      })
+      item.actionReceipt = action.actionReceipt
+      item.verification = action.verification?.status
+      if (action.actionError || action.actionReceipt?.state === "unknown")
+        throw new Error(action.actionError || "本步有待核对的操作")
+      // 等待失败只停止后面的步骤，前一步不会再执行。
+      if (step.waitAfter) {
+        const wait = await executeTool(run, {
+          ...call,
+          method: "wait_for_page",
+          args: { ...step.waitAfter, tabId: target }
+        })
+        item.ready = wait.ready
+        if (!wait.ready) throw new Error("未观察到本步指定的页面状态")
+      }
+    } catch (error) {
+      item.error = error.message
+      return { status: "stopped", stoppedAt: number, steps: results }
+    }
+  }
+  return { status: "completed", steps: results }
+}
+
+async function executeRecordedTool(run, call) {
+  let page
+  let receipt
+  let data
+  let error
+  try {
+    data = await executeTool(run, call, async (target) => {
+      run.cancel.signal.throwIfAborted()
+      receipt = await beginAction(target, call.id, call.method)
+      page = target
+    })
+  } catch (cause) {
+    if (!receipt) throw cause
+    error = cause.message
+  }
+  if (!receipt) return data
+  const unknown = Boolean(
+    error ||
+    data?.actionError ||
+    ["unverified", "stopped"].includes(data?.verification?.status)
+  )
+  try {
+    receipt = await settleAction(
+      page,
+      receipt.id,
+      unknown ? "unknown" : "settled"
+    )
+  } catch {
+    // 派发后结算失败时仍报告可能产生的副作用。
+    receipt = { ...receipt, state: "unknown" }
+    error ||= "网页操作已派发，结算记录暂时不可用"
+  }
+  return {
+    ...data,
+    ...(error ? { actionError: error } : {}),
+    actionReceipt: receipt
+  }
+}
+
 async function runPage(run, tabId, origin) {
   if (run.cancel.signal.aborted) throw new Error("任务已停止")
   const tab = await chrome.tabs.get(tabId)
@@ -382,8 +481,26 @@ async function runPage(run, tabId, origin) {
   return scopeFor(tab)
 }
 
-async function executeTool(run, { id, runId, method, args, toolCallId }) {
+async function executeTool(
+  run,
+  { id, runId, method, args, toolCallId, files },
+  recordDispatch
+) {
   run.cancel.signal.throwIfAborted()
+  if (method === "download_status") {
+    if (!run.downloads?.has(args.downloadId))
+      throw new Error("这个下载不属于当前任务")
+    const [item] = await chrome.downloads.search({ id: args.downloadId })
+    if (!item) throw new Error("找不到这条下载记录")
+    return {
+      downloadId: item.id,
+      name: item.filename.split(/[\\/]/).at(-1),
+      state: item.state,
+      bytesReceived: item.bytesReceived,
+      totalBytes: item.totalBytes,
+      error: item.error
+    }
+  }
   const { autoExecute } = await chrome.storage.local.get("autoExecute")
   if (method === "list_tabs") {
     // 重新发现已加载的任务页。自动执行时也检查当前配置中的其他标签。
@@ -459,6 +576,10 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     await requireGrant()
     await invokePage(page, "document_check")
   }
+  const checkExpectations = async () => {
+    if (args.expect?.length)
+      await invokePage(page, "check_expectations", { expect: args.expect })
+  }
   const debuggerForPage = async () => {
     await requireDocument()
     run.debugTabs ??= new Set()
@@ -502,6 +623,33 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     await requireGrant()
     return snapshot(page)
   }
+  if (method === "prepare_upload") {
+    await requireDocument()
+    await checkExpectations()
+    const { ref } = await invokePage(page, "file_input", args)
+    return {
+      tabId: page.id,
+      documentId: page.documentId,
+      hostname: page.hostname,
+      ref
+    }
+  }
+  if (
+    method === "upload_files" &&
+    args.uploadTarget?.documentId !== page.documentId
+  )
+    throw new Error("选择文件期间目标网页已变化，请重新定位上传控件")
+  if (method === "read_action_receipts") {
+    await requireGrant()
+    return { tabId: page.id, receipts: await listActions(page) }
+  }
+  if (method === "reconcile_action") {
+    await requireGrant()
+    const current = await snapshot(page)
+    await requireDocument()
+    const receipt = await reconcileAction(page, args.receiptId)
+    return { actionReceipt: receipt, page: current }
+  }
   if (method === "inspect_network") {
     const session = await debuggerForPage()
     await requireGrant()
@@ -516,7 +664,9 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       "select_option",
       "press_key",
       "drag_element",
-      "execute_page_script"
+      "execute_page_script",
+      "upload_files",
+      "download_file"
     ].includes(method)
   let url
   let info
@@ -533,13 +683,24 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
       throw new Error("只允许打开普通 HTTP 或 HTTPS 页面")
     url = destination.href
   }
+  let download
   if (requiresApproval) {
+    await checkExpectations()
+    if (method === "download_file")
+      download = await invokePage(page, "download_link", args)
     info =
       method === "execute_page_script"
         ? { label: "执行页面 JavaScript" }
-        : tabMethods.includes(method)
-          ? { label: url || page.title || page.hostname }
-          : await invokePage(page, method, { ...args, confirmed: false })
+        : method === "upload_files"
+          ? await invokePage(page, "file_input", {
+              ...args,
+              ref: args.uploadTarget.ref
+            })
+          : download
+            ? { label: `${download.label} · ${download.safeUrl}` }
+            : tabMethods.includes(method)
+              ? { label: url || page.title || page.hostname }
+              : await invokePage(page, method, { ...args, confirmed: false })
     // 以扩展保存的权限为准，侧栏缓存和工具参数不能决定是否确认。
     if (autoExecute !== true) {
       const approved = await askApproval(run, {
@@ -555,13 +716,72 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     }
   }
   await requireGrant()
+  if (method === "download_file") {
+    const next = await invokePage(page, "download_link", {
+      target: { ref: download.ref }
+    })
+    if (next.url !== download.url || next.label !== download.label)
+      throw new Error("确认后下载链接已变化，请重新观察")
+    await checkExpectations()
+    await recordDispatch(page)
+    await requireDocument()
+    let downloadId
+    try {
+      downloadId = await chrome.downloads.download({
+        url: download.url,
+        saveAs: args.saveAs === true,
+        conflictAction: "uniquify"
+      })
+    } catch {
+      throw new Error("浏览器未能确认是否已发起下载")
+    }
+    run.downloads ??= new Set()
+    run.downloads.add(downloadId)
+    return { tabId: page.id, downloadId, state: "requested" }
+  }
+  if (method === "upload_files") {
+    if (
+      !Array.isArray(files) ||
+      !files.length ||
+      files.length > 20 ||
+      files.some((file) => typeof file !== "string")
+    )
+      throw new Error("没有从系统选择器收到有效文件")
+    if (!info.multiple && files.length > 1)
+      throw new Error("目标文件输入框只接受一个文件")
+    const session = await debuggerForPage()
+    const { root } = await session.send("DOM.getDocument", { depth: 0 })
+    const { nodeId } = await session.send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: args.selector
+    })
+    if (!nodeId) throw new Error("未找到文件输入框")
+    const input = { ...args, ref: info.ref }
+    await invokePage(page, "file_input", input)
+    await checkExpectations()
+    await recordDispatch(page)
+    await requireDocument()
+    try {
+      await session.send("DOM.setFileInputFiles", { nodeId, files })
+    } catch {
+      throw new Error("浏览器未能确认文件是否已放入目标输入框")
+    }
+    const { fileCount } = await invokePage(page, "file_input", input)
+    return {
+      tabId: page.id,
+      fileCount,
+      verification: {
+        status: files.length === fileCount ? "matched" : "unverified"
+      }
+    }
+  }
   if (method === "execute_page_script") {
     const session = await debuggerForPage()
-    const result = await executePageScript(
-      session,
-      args.script,
-      requireDocument
-    )
+    const result = await executePageScript(session, args.script, async () => {
+      await requireDocument()
+      await checkExpectations()
+      await recordDispatch(page)
+    })
     try {
       const next = await runPage(run, page.tabId, page.origin)
       if (!next.page) throw new Error(next.issue)
@@ -579,6 +799,8 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   }
   if (method === "open_tab") {
     const origin = new URL(url).origin
+    await recordDispatch(page)
+    await requireGrant()
     const tab =
       args.disposition === "window"
         ? (
@@ -602,6 +824,8 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     return { opened: true, url, tabId: verification.page?.tabId, verification }
   }
   if (method === "close_tab") {
+    await recordDispatch(page)
+    await requireGrant()
     await chrome.tabs.remove(page.tabId)
     run.openedTabs.delete(page.tabId)
     if (run.targetPage?.tabId === page.tabId) run.targetPage = null
@@ -613,6 +837,8 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     }
   }
   if (method === "navigate_page") {
+    await recordDispatch(page)
+    await requireGrant()
     if (args.mode === "url") await chrome.tabs.update(page.tabId, { url })
     else if (args.mode === "back") await chrome.tabs.goBack(page.tabId)
     else if (args.mode === "forward") await chrome.tabs.goForward(page.tabId)
@@ -624,21 +850,24 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
     }
   }
   if (method === "capture_page") {
-    const [active] = await chrome.tabs.query({
-      windowId: page.windowId,
-      active: true
-    })
-    if (active?.id !== page.tabId) throw new Error("请切到待截图的页面后重试")
-    const dataUrl = await chrome.tabs.captureVisibleTab(page.windowId, {
-      format: "jpeg",
-      quality: 58
-    })
-    const [after] = await chrome.tabs.query({
-      windowId: page.windowId,
-      active: true
-    })
-    await requireGrant()
-    if (after?.id !== page.tabId) throw new Error("截图期间标签页已切换")
+    const session = await debuggerForPage()
+    await invokePage(page, "capture_visibility", { hidden: true })
+    let data
+    try {
+      await requireDocument()
+      const captured = await session.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 58,
+        captureBeyondViewport: false
+      })
+      data = captured.data
+      await requireDocument()
+    } finally {
+      await invokePage(page, "capture_visibility", { hidden: false }).catch(
+        () => {}
+      )
+    }
+    const dataUrl = `data:image/jpeg;base64,${data}`
     const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob())
     const scale = Math.min(1, 850 / Math.max(bitmap.width, bitmap.height))
     const canvas = new OffscreenCanvas(
@@ -673,6 +902,7 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   if (info?.toRef) finalArgs.to = { ref: info.toRef }
   const useBrowserInput = inputMethods.includes(method)
   if (!requiresApproval && !useBrowserInput) {
+    await checkExpectations()
     const data = await invokePage(page, method, finalArgs)
     return { ...data, tabId: page.id }
   }
@@ -686,15 +916,19 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
   const before = await invokePage(page, "observe_page", observation)
   const opened = new Set((await chrome.tabs.query({})).map((tab) => tab.id))
   await requireGrant()
-  if (info) {
+  const checkTarget = async () => {
     // 固定引用后复查用户看到的目标及键盘焦点，防止动态页面复用同一节点。
-    const current = await invokePage(page, method, {
-      ...finalArgs,
-      confirmed: false
-    })
-    if (JSON.stringify(current) !== JSON.stringify(info))
-      throw new Error("确认后目标元素或焦点已变化，请重新观察页面")
+    if (info) {
+      const current = await invokePage(page, method, {
+        ...finalArgs,
+        confirmed: false
+      })
+      if (JSON.stringify(current) !== JSON.stringify(info))
+        throw new Error("确认后目标元素或焦点已变化，请重新观察页面")
+    }
+    await checkExpectations()
   }
+  await checkTarget()
   let data
   let actionError
   try {
@@ -707,9 +941,18 @@ async function executeTool(run, { id, runId, method, args, toolCallId }) {
         method,
         finalArgs,
         run.cancel.signal,
-        requireGrant
+        requireGrant,
+        async () => {
+          await checkTarget()
+          if (method !== "hover_element") {
+            await recordDispatch(page)
+            await requireDocument()
+          }
+        }
       )
     } else {
+      await recordDispatch(page)
+      await requireDocument()
       data = await invokePage(page, method, finalArgs)
     }
   } catch (error) {

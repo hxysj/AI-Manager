@@ -5,6 +5,7 @@ use futures_util::future::{Either, select};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -664,7 +665,7 @@ impl BrowserGuide {
         }
     }
 
-    pub(super) async fn execute(&self, message: &Value) -> Result<Value, ManagerError> {
+    pub(super) async fn execute(&self, app: &AppHandle, message: &Value) -> Result<Value, ManagerError> {
         let id = message["runId"].as_str().unwrap_or_default();
         let run = self.active.lock().await.get(id).cloned()
             .filter(|run| !run.cancel.is_cancelled())
@@ -680,23 +681,77 @@ impl BrowserGuide {
             }
             return Ok(json!({"id":skill_id,"instructions":instructions}));
         }
-        if !matches!(method, "list_tabs" | "switch_tab" | "read_page" | "read_fields" | "read_table" | "inspect_page" | "wait_for_page" | "scroll_page")
+        if !matches!(method, "list_tabs" | "switch_tab" | "read_page" | "read_fields" | "read_table" | "inspect_page" | "wait_for_page" | "scroll_page" | "read_action_receipts" | "reconcile_action" | "download_status")
             && !(run.operate.load(Ordering::Relaxed) && matches!(method,
                 "open_tab" | "close_tab" | "navigate_page" | "click_element" | "fill_element" |
                 "hover_element" | "select_option" | "press_key" | "drag_element" | "capture_page" |
-                "inspect_network" | "execute_page_script"
+                "inspect_network" | "execute_page_script" | "browser_plan" | "upload_files" | "download_file"
             ))
         {
             return Err(error("请先为当前任务加载网页操作技能"));
         }
+        let mut args = message["args"].clone();
+        let files = if method == "upload_files" {
+            let target = Self::request_browser_tool(
+                &run, "prepare_upload", &args, &message["toolCallId"], None
+            ).await?;
+            args["tabId"] = target["tabId"].clone();
+            args["uploadTarget"] = target.clone();
+            let title = format!("选择要上传到 {} 的文件",
+                target["hostname"].as_str().unwrap_or("目标网页"));
+            let (selected, selection) = oneshot::channel();
+            app.dialog().file().set_title(title).pick_files(move |paths| {
+                let _ = selected.send(paths);
+            });
+            let paths = match select(Box::pin(run.cancel.cancelled()), selection).await {
+                Either::Left(_) => return Err(error("网页任务已停止")),
+                Either::Right((result, _)) => result.ok().flatten().filter(|paths| !paths.is_empty())
+                    .ok_or_else(|| error("用户取消了文件选择"))?,
+            };
+            if paths.len() > 20 {
+                return Err(error("每次最多上传 20 个文件"));
+            }
+            let mut files = Vec::with_capacity(paths.len());
+            let mut size = 0_u64;
+            for path in paths {
+                let path = path.into_path().map_err(|_| error("请选择本地普通文件"))?;
+                let metadata = tokio::fs::metadata(&path).await
+                    .map_err(|_| error("所选文件无法读取"))?;
+                if !metadata.is_file() || !path.is_absolute() {
+                    return Err(error("请选择本地普通文件"));
+                }
+                size = size.saturating_add(metadata.len());
+                if size > 512 * 1024 * 1024 {
+                    return Err(error("所选文件总大小不能超过 512 MiB"));
+                }
+                files.push(path);
+            }
+            // 路径只随原生消息传给扩展，模型参数和工具结果均不包含路径。
+            Some(files)
+        } else {
+            None
+        };
+        if run.cancel.is_cancelled() {
+            return Err(error("网页任务已停止"));
+        }
+        Self::request_browser_tool(&run, method, &args, &message["toolCallId"], files).await
+    }
+
+    async fn request_browser_tool(
+        run: &Run, method: &str, args: &Value, tool_call_id: &Value, files: Option<Vec<PathBuf>>,
+    ) -> Result<Value, ManagerError> {
         let id = Uuid::new_v4().to_string();
+        let payload = json!({
+            "type":"tool","runId":run.id,"id":id,"toolCallId":tool_call_id,
+            "method":method,"bindingId":run.binding,"args":args,"files":files
+        });
+        if serde_json::to_vec(&payload)?.len() > FRAME_LIMIT {
+            return Err(error("文件或网页操作参数超过传输上限"));
+        }
         let (tx, rx) = oneshot::channel();
         run.connection.pending.lock().await.insert(id.clone(), tx);
         let response = async {
-            run.connection.output.send(json!({
-                "type":"tool","runId":run.id,"id":id,"toolCallId":message["toolCallId"],
-                "method":method,"bindingId":run.binding,"args":message["args"]
-            })).await.map_err(|_| error("Chrome 连接已断开"))?;
+            run.connection.output.send(payload).await.map_err(|_| error("Chrome 连接已断开"))?;
             rx.await.map_err(|_| error("Chrome 连接已断开"))
         };
         let result = match select(Box::pin(run.cancel.cancelled()), Box::pin(response)).await {

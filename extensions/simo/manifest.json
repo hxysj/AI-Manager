@@ -8,6 +8,7 @@
   "permissions": [
     "activeTab",
     "debugger",
+    "downloads",
     "scripting",
     "sidePanel",
     "storage",

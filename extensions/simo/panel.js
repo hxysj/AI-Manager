@@ -32,6 +32,12 @@ const toolLabels = {
   read_page: "读取网页内容",
   read_fields: "读取网页字段",
   read_table: "读取网页表格",
+  read_action_receipts: "查看网页操作记录",
+  reconcile_action: "核对待确认操作",
+  browser_plan: "顺序执行网页步骤",
+  upload_files: "将所选文件放入网页",
+  download_file: "下载网页文件",
+  download_status: "检查下载进度",
   inspect_page: "检查页面元素",
   scroll_page: "滚动页面",
   click_element: "点击元素",
@@ -733,6 +739,10 @@ function updateToolStep(turn, event) {
       .filter(Boolean)
       .join(" · ")
     if (note.textContent) step.body.append(note)
+  }
+  if (event.output?.actionReceipt?.state === "unknown") {
+    step.state.textContent = "操作结果待核对"
+    turn.trace.title.textContent = "操作结果待核对"
   }
   if (!step.resultShown || failed) {
     traceSection(

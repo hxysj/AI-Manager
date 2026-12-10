@@ -23,6 +23,21 @@ let browser
 let serial = 0
 let sentRequests = 0
 const server = createServer((req, res) => {
+  if (req.url === "/sample-download.txt") {
+    res.writeHead(200, {
+      "content-type": "text/plain; charset=utf-8",
+      "content-disposition": 'attachment; filename="sample-download.txt"'
+    })
+    res.end("SIMO 下载测试")
+    return
+  }
+  if (req.url === "/capture-viewport") {
+    res.setHeader("content-type", "text/html; charset=utf-8")
+    res.end(
+      "<!doctype html><title>Capture viewport</title><style>html{background:#31ac57}</style>"
+    )
+    return
+  }
   if (req.url?.startsWith("/submit?")) {
     sentRequests++
     res.writeHead(201, {
@@ -51,10 +66,12 @@ const server = createServer((req, res) => {
       <input type="password" value="private-password">
       <textarea>private-value</textarea>
       <a href="/details?token=private-query">Details</a>
+      <a id="download-file" href="/sample-download.txt">Download fixture</a>
       <a id="open-linked" href="http://localhost:${server.address().port}/linked" target="_blank" rel="opener">Open linked page</a>
       <input id="input" value="old">
       <button id="save">Save</button>
       <button id="dialog">Open dialog</button>
+      <input id="upload" type="file" hidden>
       <table id="sales"><thead><tr><th colspan="2">Sales</th></tr></thead>
         <tbody><tr><td rowspan="2">North</td><td>2</td></tr><tr><td>7</td></tr></tbody>
       </table>
@@ -163,10 +180,10 @@ try {
       }
     });
     globalThis.fixtureReady = () => active?.id;
-    globalThis.fixtureTool = (method, args) => new Promise(resolve => {
+    globalThis.fixtureTool = (method, args, files) => new Promise(resolve => {
       const id = crypto.randomUUID();
       pending.set(id, resolve);
-      receive({ type: "tool", id, runId: active.id, bindingId: active.params.bindingId, method, args });
+      receive({ type: "tool", id, runId: active.id, bindingId: active.params.bindingId, method, args, files });
     });
     globalThis.fixtureRun = id => runs.get(id)?.params;
     globalThis.fixtureDelta = (id, text) => receive({ type: "event", runId: id, event: { type: "text-delta", text } });
@@ -408,9 +425,9 @@ try {
   assert.equal(rejected.response, undefined)
   assert.ok(rejected.error)
   await send("Target.closeTarget", { targetId: pairingTarget })
-  const tool = async (method, args = {}) => {
+  const tool = async (method, args = {}, files = null) => {
     const reply = await inWorker(
-      `fixtureTool(${JSON.stringify(method)}, ${JSON.stringify(args)})`
+      `fixtureTool(${JSON.stringify(method)}, ${JSON.stringify(args)}, ${JSON.stringify(files)})`
     )
     if (reply.error) throw new Error(reply.error)
     return reply.data
@@ -420,16 +437,24 @@ try {
     selector: "#facts",
     maxLength: 1000
   })
+  const beforeEdit = await inPage('document.querySelector("#facts").outerHTML')
+  await inPage('document.querySelector("#facts").append("后来添加的字段")')
   const next = await tool("read_page", {
-    selector: "#facts",
+    captureId: first.captureId,
     offset: first.nextOffset
   })
   assert.ok(
     first.html.startsWith('<section id="facts" data-testid="page-facts">')
   )
-  assert.equal(
-    first.html + next.html,
-    await inPage('document.querySelector("#facts").outerHTML')
+  assert.equal(first.html + next.html, beforeEdit)
+  assert.equal(next.captureId, first.captureId)
+  assert.match(
+    (await tool("read_page", { selector: "#facts" })).html,
+    /后来添加的字段/
+  )
+  await assert.rejects(
+    tool("read_page", { captureId: first.captureId, selector: "#input" }),
+    /范围不匹配/
   )
   assert.equal(next.nextOffset, null)
   assert.equal(first.tabId, binding.id)
@@ -523,6 +548,60 @@ try {
     0
   )
   assert.equal(sentRequests, 1)
+  const uploadFile = join(profile, "upload-fixture.txt")
+  await writeFile(uploadFile, "SIMO 上传测试")
+  const staleUpload = await tool("prepare_upload", { selector: "#upload" })
+  await inPage(`(() => {
+    const input = document.querySelector("#upload");
+    input.replaceWith(input.cloneNode());
+  })()`)
+  await assert.rejects(
+    tool("upload_files", { selector: "#upload", uploadTarget: staleUpload }, [
+      uploadFile
+    ]),
+    /文件输入框已变化/
+  )
+  const uploadTarget = await tool("prepare_upload", { selector: "#upload" })
+  const upload = await tool(
+    "upload_files",
+    { selector: "#upload", uploadTarget },
+    [uploadFile]
+  )
+  assert.equal(upload.fileCount, 1)
+  assert.equal(upload.verification.status, "matched")
+  assert.equal(upload.actionReceipt.state, "settled")
+  assert.ok(!JSON.stringify(upload).includes("upload-fixture.txt"))
+  assert.equal(
+    await inPage('document.querySelector("#upload").files[0].text()'),
+    "SIMO 上传测试"
+  )
+  const downloadDirectory = join(profile, "downloads")
+  await send("Browser.setDownloadBehavior", {
+    behavior: "allow",
+    downloadPath: downloadDirectory
+  })
+  const download = await tool("download_file", {
+    target: { selector: "#download-file" }
+  })
+  assert.equal(download.actionReceipt.state, "settled")
+  const saved = await waitFor(async () => {
+    const result = await tool("download_status", {
+      downloadId: download.downloadId
+    })
+    return result.state === "complete" ? result : null
+  })
+  assert.equal(saved.name, "sample-download.txt")
+  assert.equal(
+    await readFile(join(downloadDirectory, saved.name), "utf8"),
+    "SIMO 下载测试"
+  )
+  const unrelatedDownload = await inWorker(`chrome.downloads.download({
+    url: ${JSON.stringify(`${origin}/sample-download.txt`)}
+  })`)
+  await assert.rejects(
+    tool("download_status", { downloadId: unrelatedDownload }),
+    /不属于当前任务/
+  )
   // 仿真页面复用节点及人工切换焦点，确认后的旧操作必须在派发前中止。
   await inWorker("chrome.storage.local.set({ autoExecute: false })")
   const waitForApproval = () =>
@@ -554,6 +633,21 @@ try {
   await staleClick
   assert.equal(sentRequests, 1)
   await inPage('document.querySelector("#save").textContent = "Save"')
+  const staleCondition = assert.rejects(
+    tool("click_element", {
+      target: { selector: "#save" },
+      expect: [
+        { target: { selector: "#status" }, field: "text", equals: "true:201" }
+      ]
+    }),
+    /网页操作条件 1 已变化/
+  )
+  const conditionApproval = await waitForApproval()
+  await inPage('document.querySelector("#status").textContent = "金额已变化"')
+  await approve(conditionApproval)
+  await staleCondition
+  assert.equal(sentRequests, 1)
+  await inPage('document.querySelector("#status").textContent = "true:201"')
 
   await inPage('document.querySelector("#input").focus()')
   const staleKey = assert.rejects(
@@ -610,14 +704,80 @@ try {
   const dialogResult = await dialog
   assert.equal(dialogResult.error, undefined)
   assert.match(dialogResult.verification.page.html, /dismissed/)
+  const interrupted = await tool("execute_page_script", {
+    script:
+      'window.fixtureFailures = (window.fixtureFailures ?? 0) + 1; throw Error("fixture")'
+  })
+  assert.equal(interrupted.actionReceipt.state, "unknown")
+  assert.match(interrupted.actionError, /fixture/)
+  assert.equal(await inPage("window.fixtureFailures"), 1)
   await assert.rejects(
-    tool("execute_page_script", {
-      script:
-        'window.fixtureFailures = (window.fixtureFailures ?? 0) + 1; throw Error("fixture")'
-    }),
-    /fixture/
+    tool("click_element", { target: { selector: "#save" } }),
+    /尚未核对/
+  )
+  assert.equal(sentRequests, 1)
+  assert.equal(
+    (await tool("read_action_receipts")).receipts[0].id,
+    interrupted.actionReceipt.id
+  )
+  assert.equal(
+    (
+      await tool("reconcile_action", {
+        receiptId: interrupted.actionReceipt.id
+      })
+    ).actionReceipt.state,
+    "reconciled"
   )
   assert.equal(await inPage("window.fixtureFailures"), 1)
+
+  const orphaned = "76cd05a0-89b4-4af9-a541-68fa9ff3a148"
+  await inWorker(`(async () => {
+    const { simoActionJournal } = await chrome.storage.local.get("simoActionJournal");
+    await chrome.storage.local.set({
+      simoActionJournal: [...simoActionJournal, {
+        id: ${JSON.stringify(orphaned)}, origin: ${JSON.stringify(origin)},
+        method: "click_element", state: "dispatched", createdAt: Date.now()
+      }]
+    });
+  })()`)
+  assert.equal(
+    (await tool("read_action_receipts")).receipts[0].state,
+    "unknown"
+  )
+  await tool("reconcile_action", { receiptId: orphaned })
+  await inWorker(`(() => {
+    const set = chrome.storage.local.set;
+    chrome.storage.local.set = (items) => {
+      if (!items.simoActionJournal) return set.call(chrome.storage.local, items);
+      chrome.storage.local.set = set;
+      return Promise.reject(new Error("fixture：操作凭据无法写入"));
+    };
+  })()`)
+  await assert.rejects(
+    tool("click_element", { target: { selector: "#save" } }),
+    /操作凭据无法写入/
+  )
+  assert.equal(sentRequests, 1)
+  const plan = await tool("browser_plan", {
+    steps: [
+      {
+        method: "fill_element",
+        args: { target: { selector: "#input" }, clear: true, text: "预填一遍" },
+        waitAfter: { selector: "#impossible", state: "visible", timeoutMs: 100 }
+      },
+      { method: "click_element", args: { target: { selector: "#save" } } }
+    ]
+  })
+  assert.equal(plan.status, "stopped")
+  assert.equal(plan.stoppedAt, 1)
+  assert.equal(plan.steps.length, 1)
+  assert.equal(plan.steps[0].actionReceipt.state, "settled")
+  assert.equal(plan.steps[0].ready, false)
+  assert.equal(
+    await inPage('document.querySelector("#input").value'),
+    "预填一遍"
+  )
+  assert.equal(sentRequests, 1)
   const otherSite = new URL(origin)
   otherSite.hostname = "localhost"
   const hasAccess = async (url) =>
@@ -715,6 +875,23 @@ try {
   await inWorker("chrome.storage.local.set({ autoExecute: true })")
   await tool("close_tab", { tabId: opened.tabId })
   await tool("close_tab", { tabId: linked.tabId })
+  const background = await tool("open_tab", {
+    tabId: binding.id,
+    url: `${origin}/capture-viewport`
+  })
+  assert.notEqual(background.tabId, binding.id)
+  const screenshot = await tool("capture_page", { tabId: background.tabId })
+  assert.equal(screenshot.tabId, background.tabId)
+  const pixel = await inWorker(`(async () => {
+    const source = await fetch("data:image/jpeg;base64," + ${JSON.stringify(screenshot.data)});
+    const image = await createImageBitmap(await source.blob());
+    const canvas = new OffscreenCanvas(1, 1);
+    const context = canvas.getContext("2d");
+    context.drawImage(image, Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1, 0, 0, 1, 1);
+    return Array.from(context.getImageData(0, 0, 1, 1).data);
+  })()`)
+  assert.ok(pixel[1] > 140 && pixel[0] < 85 && pixel[2] < 120, pixel.join(","))
+  await tool("close_tab", { tabId: background.tabId })
   await tool("inspect_page", { tabId: binding.id })
   await inWorker("fixtureFinish(); true")
   await waitFor(() =>

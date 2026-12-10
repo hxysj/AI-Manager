@@ -36,12 +36,14 @@ export function pageTool(method, args) {
       title: document.title.slice(0, 200),
       url: `${location.origin}${location.pathname}`.slice(0, 1000)
     }
-    const resolve = (target) => {
+    const resolve = (target, allowMissing = false) => {
       if (!target) return null
       let element
       if (target.ref) element = state.elements.get(target.ref)
       else if (target.selector) {
         const matches = document.querySelectorAll(target.selector)
+        if (matches.length > 1 && allowMissing)
+          throw new Error("条件选择器必须唯一")
         if (matches.length === 1) element = matches[0]
       } else if (target.xpath) {
         const matches = document.evaluate(
@@ -50,9 +52,13 @@ export function pageTool(method, args) {
           null,
           XPathResult.ORDERED_NODE_SNAPSHOT_TYPE
         )
+        if (matches.snapshotLength > 1 && allowMissing)
+          throw new Error("条件 XPath 必须唯一")
         if (matches.snapshotLength === 1) element = matches.snapshotItem(0)
       } else if (Number.isFinite(target.x) && Number.isFinite(target.y))
         element = document.elementFromPoint(target.x, target.y)
+      if (allowMissing && !element?.isConnected) return null
+      if (allowMissing && !element.closest(privateNodes)) return element
       if (!visible(element)) throw new Error("页面元素已失效、不唯一或不可见")
       return element
     }
@@ -80,6 +86,73 @@ export function pageTool(method, args) {
       return { x, y, width, height }
     }
     if (method === "document_check") return true
+    if (method === "download_link") {
+      const element = resolve(args.target).closest("a[href]")
+      if (!element) throw new Error("下载目标需要是直接文件链接")
+      const url = new URL(element.href)
+      if (
+        !["http:", "https:"].includes(url.protocol) ||
+        url.username ||
+        url.password
+      )
+        throw new Error("此链接不能作为文件下载地址")
+      return {
+        ref: remember(element),
+        label: label(element) || "文件链接",
+        url: url.href,
+        safeUrl: `${url.origin}${url.pathname}`
+      }
+    }
+    if (method === "file_input") {
+      const matches = document.querySelectorAll(args.selector)
+      if (matches.length !== 1)
+        throw new Error("上传控件必须由唯一的 CSS 选择器定位")
+      const element = matches[0]
+      if (
+        !element.matches('input[type="file"]:not(:disabled)') ||
+        element.closest(privateNodes)
+      )
+        throw new Error("所选元素不是可用的文件输入框")
+      const ref = remember(element)
+      if (args.ref && ref !== args.ref)
+        throw new Error("确认后文件输入框已变化，请重新定位")
+      return {
+        ref,
+        label: label(element) || "文件输入框",
+        multiple: element.multiple,
+        fileCount: element.files.length
+      }
+    }
+    if (method === "check_expectations") {
+      for (const [index, condition] of args.expect.entries()) {
+        const { target, field, name, equals } = condition
+        const element = resolve(target, field === "exists")
+        let current
+        if (field === "exists") current = Boolean(element)
+        else if (field === "text") current = element.textContent
+        else if (
+          field === "value" &&
+          element.matches("input, textarea, select")
+        )
+          current = element.value
+        else if (
+          field === "checked" &&
+          element.matches("input[type=checkbox],input[type=radio]")
+        )
+          current = element.checked
+        else if (
+          field === "attribute" &&
+          /^(id|class|role|title|aria-[\w-]+|data-[\w-]+)$/i.test(name) &&
+          !/(token|secret|credential|password|cookie|key)/i.test(name)
+        )
+          current = element.getAttribute(name)
+        else throw new Error(`网页操作条件 ${index + 1} 不支持此字段`)
+        // 条件只用于核对，不把当前字段内容回传给模型。
+        if (current !== equals)
+          throw new Error(`网页操作条件 ${index + 1} 已变化，请重新观察页面`)
+      }
+      return true
+    }
     if (method === "input_target") {
       const element = resolve(args.target)
       if (!element || element.matches(":disabled,[aria-disabled=true]"))
@@ -354,42 +427,75 @@ export function pageTool(method, args) {
       }
     }
     if (method === "read_page") {
-      let element = args.elementId ? resolve({ ref: args.elementId }) : root
-      if (!args.elementId && args.selector) {
-        const matches = document.querySelectorAll(args.selector)
-        if (matches.length !== 1)
-          throw new Error(
-            `HTML 子树选择器匹配到 ${matches.length} 个节点，需要唯一匹配`
-          )
-        element = matches[0]
-        if (element.closest(privateNodes))
-          throw new Error("该节点不允许读取 HTML")
+      state.readCaptures ??= new Map()
+      let captureId = args.captureId
+      let capture = state.readCaptures.get(captureId)
+      if (captureId) {
+        if (
+          !capture ||
+          capture.location !== location.href ||
+          (args.selector != null && args.selector !== capture.selector) ||
+          (args.elementId != null && args.elementId !== capture.elementId)
+        )
+          throw new Error("页面快照已失效或范围不匹配，请从第一页重新读取")
+      } else {
+        let element = args.elementId ? resolve({ ref: args.elementId }) : root
+        if (!args.elementId && args.selector) {
+          const matches = document.querySelectorAll(args.selector)
+          if (matches.length !== 1)
+            throw new Error(
+              `HTML 子树选择器匹配到 ${matches.length} 个节点，需要唯一匹配`
+            )
+          element = matches[0]
+          if (element.closest(privateNodes))
+            throw new Error("该节点不允许读取 HTML")
+        }
+        const html = readHTML(element)
+        const limit = /[\uDC00-\uDFFF]/.test(html.charAt(512000))
+          ? 511999
+          : 512000
+        const selection = getSelection()
+        const anchor = selection?.anchorNode?.parentElement
+        const focus = selection?.focusNode?.parentElement
+        capture = {
+          html: html.slice(0, limit),
+          location: location.href,
+          selector: args.selector,
+          elementId: args.elementId,
+          meta: {
+            ...source,
+            ...(element !== root ? describe(element) : {}),
+            htmlLength: html.length,
+            captureTruncated: html.length > limit,
+            text: visibleText(element).slice(0, 8000),
+            selection:
+              element === root &&
+              visible(anchor) &&
+              visible(focus) &&
+              !anchor.closest(excluded) &&
+              !focus.closest(excluded)
+                ? String(selection).slice(0, 1500)
+                : ""
+          }
+        }
+        captureId = crypto.randomUUID()
+        // 只保存最近四份快照，后续分页在同一文档内使用固定的内容。
+        if (state.readCaptures.size >= 4)
+          state.readCaptures.delete(state.readCaptures.keys().next().value)
+        state.readCaptures.set(captureId, capture)
       }
-      const html = readHTML(element)
+      const { html } = capture
       const offset = Math.max(0, args.offset || 0)
       let end = Math.min(html.length, offset + (args.maxLength || 32000))
       // 不在 UTF-16 代理对中间截断分页。
       if (/[\uDC00-\uDFFF]/.test(html.charAt(end))) end--
-      const selection = getSelection()
-      const anchor = selection?.anchorNode?.parentElement
-      const focus = selection?.focusNode?.parentElement
       return {
-        ...source,
-        ...(element !== root ? describe(element) : {}),
+        ...capture.meta,
+        captureId,
         html: html.slice(offset, end),
-        htmlLength: html.length,
-        text: visibleText(element).slice(0, 8000),
         offset,
-        selection:
-          element === root &&
-          visible(anchor) &&
-          visible(focus) &&
-          !anchor.closest(excluded) &&
-          !focus.closest(excluded)
-            ? String(selection).slice(0, 1500)
-            : "",
         nextOffset: end < html.length ? end : null,
-        truncated: end < html.length
+        truncated: end < html.length || capture.meta.captureTruncated
       }
     }
     if (method === "read_fields") {
