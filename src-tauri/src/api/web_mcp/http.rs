@@ -376,7 +376,8 @@ pub(super) fn media_type(headers: &HeaderMap, expected: &str) -> bool {
 }
 
 pub(super) async fn read_body(body: Incoming) -> Result<Bytes, StatusCode> {
-    read_limited_body(body, 64 * 1024).await
+    // Supports the largest bounded batch edit payload plus JSON framing.
+    read_limited_body(body, 20 * 1024 * 1024).await
 }
 
 pub(super) async fn read_limited_body(body: Incoming, limit: usize) -> Result<Bytes, StatusCode> {

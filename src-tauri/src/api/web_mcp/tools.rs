@@ -199,6 +199,10 @@ fn integer(minimum: u64, maximum: u64) -> Value {
     json!({"type": "integer", "minimum": minimum, "maximum": maximum})
 }
 
+fn signed_integer(minimum: i64, maximum: i64) -> Value {
+    json!({"type": "integer", "minimum": minimum, "maximum": maximum})
+}
+
 fn array(items: Value, minimum: usize, maximum: usize) -> Value {
     json!({"type": "array", "items": items, "minItems": minimum, "maxItems": maximum})
 }
@@ -232,9 +236,10 @@ fn validates(schema: &Value, value: &Value) -> bool {
             len >= schema["minLength"].as_u64().unwrap_or(0)
                 && len <= schema["maxLength"].as_u64().unwrap_or(u64::MAX)
         }),
-        Some("integer") => value.as_u64().is_some_and(|number| {
-            number >= schema["minimum"].as_u64().unwrap_or(0)
-                && number <= schema["maximum"].as_u64().unwrap_or(u64::MAX)
+        Some("integer") => value.as_i64().is_some_and(|number| {
+            let minimum = schema["minimum"].as_i64().or_else(|| schema["minimum"].as_u64().and_then(|n| i64::try_from(n).ok())).unwrap_or(i64::MIN);
+            let maximum = schema["maximum"].as_i64().or_else(|| schema["maximum"].as_u64().and_then(|n| i64::try_from(n).ok())).unwrap_or(i64::MAX);
+            number >= minimum && number <= maximum
         }),
         Some("boolean") => value.is_boolean(),
         _ => false,
@@ -541,7 +546,8 @@ fn build_registry() -> Vec<Tool> {
     let paths = array(path, 1, 200);
     let steps = array(json!({"type":"object"}), 0, 100);
     let tags = array(string(128), 0, 64);
-    let edits = array(object(json!({"old_text":string(65536),"new_text":string(65536),"replace_all":flag}), &["old_text","new_text"]), 1, 128);
+    let edit_text = json!({"type":"string","maxLength":65536});
+    let edits = array(object(json!({"old_text":string(65536),"new_text":edit_text,"replace_all":flag}), &["old_text","new_text"]), 1, 128);
 
     add_native("git_status", "git", "读取授权目录范围内的 Git 分支和变更状态", json!({"project":project}), &["project"]);
     add_native("git_branches", "git", "列出 Git 分支及当前分支", json!({"project":project,"all":flag}), &["project"]);
@@ -550,7 +556,7 @@ fn build_registry() -> Vec<Tool> {
     add_native("read_git_diff_hunks", "git", "读取有界的 Git diff hunks", json!({"project":project,"path":path,"staged":flag,"max_hunks":integer(1,200)}), &["project"]);
     add_native("git_stage", "git", "暂存或取消暂存授权目录内的 Git 路径", json!({"project":project,"paths":paths,"all":flag,"unstage":flag}), &["project"]);
     add_native("git_commit", "git", "提交当前已暂存且位于授权目录范围内的变更", json!({"project":project,"message":string(2000),"stage_all":flag}), &["project","message"]);
-    add_native("git_checkout", "git", "切换或创建 Git 分支，也可还原指定授权路径", json!({"project":project,"branch":string(256),"create":flag,"paths":paths}), &["project","branch"]);
+    add_native("git_checkout", "git", "切换或创建 Git 分支，也可还原指定授权路径", json!({"project":project,"branch":string(256),"create":flag,"paths":paths}), &["project"]);
 
     add_native("apply_project_edits", "files", "按唯一匹配的旧文本编辑授权目录内的 UTF-8 文件", json!({"project":project,"path":path,"edits":edits}), &["project","path","edits"]);
     add_native("apply_unified_diff", "files", "将 unified diff 应用到授权目录", json!({"project":project,"diff":string(262144)}), &["project","diff"]);
@@ -589,7 +595,7 @@ fn build_registry() -> Vec<Tool> {
     add_native("browser_type", "browser", "向浏览器页面中的 CSS 选择器输入文本", json!({"selector":string(2048),"text":string(65536),"port":integer(1,65535),"tab_id":string(256)}), &["selector","text"]);
     add_native("browser_fetch_text", "browser", "读取浏览器页面标题、URL 和可见文本", json!({"max_chars":integer(500,100000),"port":integer(1,65535),"tab_id":string(256)}), &[]);
     add_native("observe_computer", "computer", "读取本机桌面截图、窗口和鼠标状态", json!({"include_image":flag,"max_width":integer(320,3840)}), &[]);
-    add_native("computer_action", "computer", "执行本机桌面鼠标、键盘或窗口操作", json!({"action":{"enum":["move","click","double_click","right_click","scroll","type_text","press_key","focus_window"]},"x":integer(0,100000),"y":integer(0,100000),"delta":integer(0,100000),"text":string(65536),"key":string(128),"hwnd":integer(0,9007199254740991)}), &["action"]);
+    add_native("computer_action", "computer", "执行本机桌面鼠标、键盘或窗口操作", json!({"action":{"enum":["move","click","double_click","right_click","scroll","type_text","press_key","focus_window"]},"x":signed_integer(-100000,100000),"y":signed_integer(-100000,100000),"delta":signed_integer(-100000,100000),"text":string(65536),"key":string(128),"hwnd":integer(0,9007199254740991)}), &["action"]);
 
     add_native("open_workbench", "apps", "打开 AI Manager Web MCP 工作台卡片", json!({}), &[]);
     add_native("present_work_result", "apps", "呈现任务摘要和变更文件结果卡片", json!({"project":project,"title":string(200),"summary":string(4000),"changed_files":array(string(1024),0,200)}), &["project"]);

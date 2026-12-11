@@ -739,12 +739,18 @@ pub(super) fn call(
     match result {
         Ok(value) => {
             state.last_tool_call = Some(chrono::Utc::now().to_rfc3339());
+            let mut text_value = value.clone();
+            if let Some(fields) = text_value.as_object_mut() {
+                for key in ["image_base64", "pdf_base64", "document_base64", "data_base64", "file_base64", "base64"] {
+                    fields.remove(key);
+                }
+            }
             let text = if tool == STATUS {
                 "AI Manager MCP 服务已就绪".to_owned()
             } else if tool == READ {
                 value["text"].as_str().unwrap_or_default().to_owned()
             } else {
-                value.to_string()
+                text_value.to_string()
             };
             let mut content = vec![json!({"type":"text","text":text})];
             if let Some(image) = value["image_base64"].as_str() {

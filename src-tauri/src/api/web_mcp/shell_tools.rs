@@ -346,36 +346,20 @@ pub(super) fn run_script(target: &Target<'_>, args: &Arguments) -> ToolResult {
     if Path::new(script).is_absolute() {
         return Err(("denied", "脚本必须位于当前项目授权目录内"));
     }
-    let script_rel = project_files::relative(script).map_err(|_| ("denied", "脚本路径必须位于当前项目授权目录内"))?;
-    let script_path = cwd.join(script_rel);
-    let script_path = if script_path.is_file() {
-        let canonical = fs::canonicalize(&script_path).map_err(|_| ("failed", "无法解析脚本路径"))?;
-        if !canonical.starts_with(&cwd) {
-            return Err(("denied", "脚本必须位于当前项目授权目录内"));
-        }
-        canonical
+    let has_separator = script.contains('/') || script.contains('\\');
+    let candidate = if has_separator {
+        Some(cwd.join(project_files::relative(script).map_err(|_| ("denied", "脚本路径必须位于当前项目授权目录内"))?))
     } else {
-        script_path
+        let direct = cwd.join(script);
+        direct.is_file().then_some(direct)
     };
-    let mut cmd = if script_path.is_file() {
-        let ext = script_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let mut c = match ext.as_str() {
-            "py" => { let mut c = Command::new("python"); c.arg(&script_path); c }
-            "js" | "mjs" | "cjs" => { let mut c = Command::new("node"); c.arg(&script_path); c }
-            "ps1" => {
-                #[cfg(windows)] let mut c = Command::new(windows_powershell());
-                #[cfg(not(windows))] let mut c = Command::new("pwsh");
-                c.args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script_path);
-                c
-            }
-            "sh" => { let mut c = Command::new("sh"); c.arg(&script_path); c }
-            "bat" | "cmd" => { let mut c = Command::new("cmd.exe"); c.args(["/d", "/c"]).arg(&script_path); c }
-            _ => Command::new(&script_path),
-        };
-        c.args(&extra);
-        apply_no_window(&mut c);
-        c
-    } else if cwd.join("package.json").is_file() {
+    let package_script = candidate.is_none()
+        && !has_separator
+        && cwd.join("package.json").is_file()
+        && !script.starts_with('-')
+        && script.len() <= 128
+        && !script.chars().any(char::is_control);
+    let mut cmd = if package_script {
         let pm = if cwd.join("pnpm-lock.yaml").is_file() { "pnpm" } else if cwd.join("yarn.lock").is_file() { "yarn" } else { "npm" };
         #[cfg(windows)] let prog = format!("{pm}.cmd");
         #[cfg(not(windows))] let prog = pm.to_owned();
@@ -385,7 +369,34 @@ pub(super) fn run_script(target: &Target<'_>, args: &Arguments) -> ToolResult {
         apply_no_window(&mut c);
         c
     } else {
-        build_shell_command(script, None)
+        let script_path = match candidate {
+            Some(path) => path,
+            None => cwd.join(project_files::relative(script).map_err(|_| ("denied", "脚本路径必须位于当前项目授权目录内"))?),
+        };
+        if !script_path.is_file() {
+            return Err(("invalid", "脚本文件不存在，且当前目录没有可运行的项目脚本"));
+        }
+        let canonical = fs::canonicalize(&script_path).map_err(|_| ("failed", "无法解析脚本路径"))?;
+        if !canonical.starts_with(&cwd) {
+            return Err(("denied", "脚本必须位于当前项目授权目录内"));
+        }
+        let ext = canonical.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mut c = match ext.as_str() {
+            "py" => { let mut c = Command::new("python"); c.arg(&canonical); c }
+            "js" | "mjs" | "cjs" => { let mut c = Command::new("node"); c.arg(&canonical); c }
+            "ps1" => {
+                #[cfg(windows)] let mut c = Command::new(windows_powershell());
+                #[cfg(not(windows))] let mut c = Command::new("pwsh");
+                c.args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&canonical);
+                c
+            }
+            "sh" => { let mut c = Command::new("sh"); c.arg(&canonical); c }
+            "bat" | "cmd" => { let mut c = Command::new("cmd.exe"); c.args(["/d", "/c"]).arg(&canonical); c }
+            _ => Command::new(&canonical),
+        };
+        c.args(&extra);
+        apply_no_window(&mut c);
+        c
     };
     apply_env(&mut cmd, args);
     let mut res = run_command_sync(cmd, &cwd, timeout, None)?;
