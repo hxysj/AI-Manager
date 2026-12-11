@@ -1,16 +1,22 @@
+mod apps;
 mod config;
 #[cfg(windows)]
 mod connector_files;
+mod device_tools;
 mod file_tools;
+mod git_ops;
 mod git_tools;
 mod http;
+mod lsp_tools;
 mod oauth;
+mod project_ops;
 pub(super) mod project_files;
-mod runtime_engine;
+mod shell_tools;
 #[cfg(test)]
 mod tests;
 mod tools;
 mod tunnel;
+mod workflow_tools;
 mod workspace;
 
 pub(crate) use config::{collect_backup, restore_backup, Backup};
@@ -23,7 +29,7 @@ use sha2::{Digest, Sha256};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex as SyncMutex, RwLock},
+    sync::{Arc, Mutex as SyncMutex},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -134,9 +140,9 @@ struct Runtime {
     state: SyncMutex<Observation>,
     oauth: SyncMutex<oauth::Store>,
     dcr: bool,
-    engine_mode: String,
-    engine_dir: String,
-    engine: RwLock<Option<Arc<runtime_engine::EngineEndpoint>>>,
+    pub(super) shell: shell_tools::ShellRuntime,
+    pub(super) browser: device_tools::BrowserManager,
+    pub(super) lsp: lsp_tools::LspManager,
 }
 
 #[derive(Default)]
@@ -190,7 +196,6 @@ impl Runtime {
     ) -> Result<Self, ManagerError> {
         let generation = Uuid::new_v4();
         let nonce = random()?;
-        let engine_cfg = config::read_runtime_engine(paths)?;
         let (state, oauth) = if let Ingress::Named(named) = &ingress {
             (
                 Observation {
@@ -210,9 +215,9 @@ impl Runtime {
             state: SyncMutex::new(state),
             oauth: SyncMutex::new(oauth),
             dcr,
-            engine_mode: engine_cfg.mode,
-            engine_dir: engine_cfg.runtime_dir,
-            engine: RwLock::new(None),
+            shell: shell_tools::ShellRuntime::default(),
+            browser: device_tools::BrowserManager::default(),
+            lsp: lsp_tools::LspManager::default(),
         })
     }
 
@@ -248,9 +253,7 @@ impl Runtime {
             "activityError": state.activity_error,
             "manualClient": self.oauth.lock().unwrap().manual_client(),
             "diagnostics": state.diagnostics,
-            "error": state.error,
-            "engineMode": self.engine_mode,
-            "engineReady": self.engine.read().unwrap().is_some()
+            "error": state.error
         })
     }
 }
@@ -268,7 +271,6 @@ impl WebMcp {
                 let profile = config::read(paths)?;
                 let api_key = profile.as_ref().and_then(|profile| profile.api_key().ok());
                 let gemini = config::read_gemini(paths)?;
-                let engine_cfg = config::read_runtime_engine(paths)?;
                 return Ok(json!({
                     "chatgpt": connections.chatgpt.as_ref().map(Launch::snapshot)
                         .unwrap_or_else(|| json!({"startRequested":false,"lifecycle":"stopped"})),
@@ -287,27 +289,8 @@ impl WebMcp {
                         "origin": gemini.named.as_ref().map(|named| named.origin.as_str().trim_end_matches('/')),
                         "port": gemini.named.as_ref().map_or(8788, |named| named.port),
                         "lastMcpUrl": config::saved_gemini_url(paths)?
-                    },
-                    "engineConfig": {
-                        "revision": engine_cfg.revision,
-                        "mode": engine_cfg.mode,
-                        "runtimeDir": engine_cfg.runtime_dir,
-                        "binaries": runtime_engine::inspect_binaries(paths, &engine_cfg.runtime_dir)
                     }
                 }));
-            }
-            "save-engine" => {
-                if connections.chatgpt.as_ref().is_some_and(Launch::is_active)
-                    || connections.gemini.as_ref().is_some_and(Launch::is_active)
-                {
-                    return Err(error("请先停止已启动的连接再切换运行引擎"));
-                }
-                config::save_runtime_engine(
-                    paths,
-                    serde_json::from_value(payload)
-                        .map_err(|_| error("运行引擎配置格式无效"))?,
-                )?;
-                return Ok(Value::Null);
             }
             "save-gemini" => {
                 if connections.gemini.as_ref().is_some_and(Launch::is_active) {
@@ -336,17 +319,12 @@ impl WebMcp {
             | "activity" => {
                 let uses_grants =
                     matches!(action, "projects" | "register-project" | "set-project-grant");
-                let sync_needed = matches!(
-                    action,
-                    "register-project" | "set-project-grant" | "unregister-project"
-                );
                 let profile = if uses_grants {
                     config::read(paths)?
                 } else {
                     None
                 };
                 let storage = config::directory(paths).join("workspace.sqlite");
-                let storage_sync = storage.clone();
                 let named = if uses_grants {
                     config::read_gemini(paths)?.named.map(|named| named.id)
                 } else {
@@ -364,25 +342,6 @@ impl WebMcp {
                 })
                 .await
                 .map_err(|_| error("项目或活动操作被中断"))??;
-                if sync_needed {
-                    for launch in [connections.chatgpt.as_ref(), connections.gemini.as_ref()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some(conn) = launch.connection() {
-                            if let Some(endpoint) = conn.runtime.engine.read().unwrap().clone() {
-                                let (provider, binding) = conn.runtime.binding();
-                                runtime_engine::sync_and_reload(
-                                    &endpoint,
-                                    &storage_sync,
-                                    provider,
-                                    binding,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }
                 return Ok(result);
             }
             _ => {}
@@ -407,8 +366,9 @@ impl WebMcp {
                 if launch.as_ref().is_some_and(Launch::is_active) {
                     return Err(error("连接已启动"));
                 }
-                let connection =
-                    Self::start(paths, request.provider, request.expected_revision, true).await?;
+                let connection = self
+                    .start(paths, request.provider, request.expected_revision, true)
+                    .await?;
                 *launch = Some(Launch {
                     revision: request.expected_revision.unwrap_or(0),
                     connection: Ok(connection),
@@ -454,6 +414,7 @@ impl WebMcp {
     }
 
     async fn start(
+        &self,
         paths: &AppPaths,
         provider: Provider,
         expected_revision: Option<u64>,
@@ -490,7 +451,12 @@ impl WebMcp {
             }
             Provider::Gemini => (gemini.named.map_or(Ingress::Public, Ingress::Named), None),
         };
-        let runtime = Arc::new(Runtime::configured(ingress, paths, gemini.dcr, gemini.revision)?);
+        let runtime = Arc::new(Runtime::configured(
+            ingress,
+            paths,
+            gemini.dcr,
+            gemini.revision,
+        )?);
         if remember {
             config::set_start_revision(paths, provider, Some(expected_revision.unwrap_or(0)))?;
         }
@@ -517,7 +483,8 @@ impl WebMcp {
             }
             match config::saved_start_revision(paths, provider) {
                 Ok(Some(revision)) => {
-                    let connection = Self::start(paths, provider, Some(revision), false)
+                    let connection = self
+                        .start(paths, provider, Some(revision), false)
                         .await
                         .map_err(|cause| cause.to_string());
                     *launch = Some(Launch { revision, connection });

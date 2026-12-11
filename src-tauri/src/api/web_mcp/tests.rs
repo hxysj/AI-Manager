@@ -16,6 +16,60 @@ fn fixture_client() -> Client {
         .unwrap()
 }
 
+fn test_auth(client_id: &str) -> oauth::TokenGrant {
+    oauth::TokenGrant {
+        client_id: client_id.to_owned(),
+        scopes: [
+            "runtime:read", "project:read", "project:write", "job:run",
+            "browser:read", "browser:control", "browser:launch",
+            "computer:read", "computer:control", "memory:read", "memory:manage",
+        ].into_iter().map(str::to_owned).collect(),
+    }
+}
+
+fn registered_tool(name: &str) -> &'static tools::Tool {
+    tools::registry().iter().find(|tool| tool.name == name).unwrap()
+}
+
+#[test]
+fn tool_scopes_match_webcodex_permission_requirements() {
+    let project_read = vec!["project:read".to_owned()];
+    let project_write = vec!["project:write".to_owned()];
+    let runtime_read = vec!["runtime:read".to_owned()];
+    let job_run = vec!["job:run".to_owned()];
+    let write_and_run = vec!["project:write".to_owned(), "job:run".to_owned()];
+    let browser_read = vec!["browser:read".to_owned()];
+    let browser_control = vec!["browser:control".to_owned()];
+    let browser_launch = vec!["browser:launch".to_owned()];
+    let computer_control = vec!["computer:control".to_owned()];
+    let memory_read = vec!["memory:read".to_owned()];
+    let memory_manage = vec!["memory:manage".to_owned()];
+    let memory_read_grant = vec!["project:read".to_owned(), "memory:read".to_owned()];
+    let memory_manage_grant = vec!["project:write".to_owned(), "memory:manage".to_owned()];
+
+    assert!(!registered_tool("git_commit").available(Some(&project_write)));
+    assert!(!registered_tool("git_commit").available(Some(&job_run)));
+    assert!(registered_tool("git_commit").available(Some(&write_and_run)));
+    assert!(registered_tool("git_stage").available(Some(&project_write)));
+    assert!(!registered_tool("project_format").available(Some(&job_run)));
+    assert!(registered_tool("project_format").available(Some(&write_and_run)));
+    assert!(!registered_tool("lsp_shutdown").available(Some(&project_read)));
+    assert!(registered_tool("lsp_shutdown").available(Some(&job_run)));
+    assert!(registered_tool("list_jobs").available(Some(&runtime_read)));
+    assert!(!registered_tool("list_jobs").available(Some(&job_run)));
+    assert!(registered_tool("read_job_output").available(Some(&runtime_read)));
+    assert!(registered_tool("list_shell_sessions").available(Some(&runtime_read)));
+    assert!(registered_tool("read_shell_output").available(Some(&runtime_read)));
+    assert!(!registered_tool("browser_navigate").available(Some(&browser_read)));
+    assert!(registered_tool("browser_navigate").available(Some(&browser_control)));
+    assert!(registered_tool("browser_open").available(Some(&browser_launch)));
+    assert!(registered_tool("computer_action").available(Some(&computer_control)));
+    assert!(!registered_tool("list_or_search_memory").available(Some(&memory_read)));
+    assert!(registered_tool("list_or_search_memory").available(Some(&memory_read_grant)));
+    assert!(!registered_tool("save_memory").available(Some(&memory_manage)));
+    assert!(registered_tool("save_memory").available(Some(&memory_manage_grant)));
+}
+
 async fn callback_url(response: reqwest::Response) -> Url {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -80,13 +134,14 @@ fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
         registered
     );
     let id = &registered["id"];
+    let auth = test_auth("verified-client");
     let projects = |runtime| workspace::call(runtime, None, Some(workspace::LIST), None);
     for runtime in [&gemini, &chatgpt] {
         let listed = projects(runtime);
         let grant = &listed["structuredContent"]["projects"][0];
         assert_eq!(grant["projectId"], *id);
         assert_eq!(grant["relativeRoot"], "");
-        assert_eq!(grant["allowWrite"], true);
+        assert_eq!(grant["permissions"], "full");
     }
     let edit = |provider, revision, scope: Value| {
         admin(
@@ -112,7 +167,7 @@ fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
     let read = |runtime, path: &str| {
         workspace::call(
             runtime,
-            Some("verified-client"),
+            Some(&auth),
             Some(workspace::READ),
             Some(&json!({"projectId":id,"path":path})),
         )
@@ -177,12 +232,12 @@ fn project_tools_share_the_manifest_grant_and_audit() {
     let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
     let registered = admin("register-project", json!({"path":root})).unwrap();
     let project = &registered["id"];
+    let auth = test_auth("client");
     let defaults = admin("projects", Value::Null).unwrap();
     assert_eq!(defaults[0]["chatgpt"], Value::Null);
     assert_eq!(defaults[0]["gemini"], "");
-    assert_eq!(defaults[0]["allowWrite"]["gemini"], true);
     let call =
-        |name, arguments| workspace::call(&runtime, Some("client"), Some(name), Some(&arguments));
+        |name, arguments| workspace::call(&runtime, Some(&auth), Some(name), Some(&arguments));
     let read = |item| call("read_files", json!({"project":project,"items":[item]}));
     let gateway = |tool, arguments| {
         call(
@@ -192,7 +247,7 @@ fn project_tools_share_the_manifest_grant_and_audit() {
     };
 
     let manifest = call("read_tool_manifest", json!({"tool_name":"read_files"}));
-    let listed = workspace::definitions();
+    let listed = workspace::definitions(None);
     let descriptor = listed["tools"]
         .as_array()
         .unwrap()
@@ -345,6 +400,7 @@ fn git_index_listing_filters_before_applying_the_page() {
     let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
     let registered = admin("register-project", json!({"path":root})).unwrap();
     let project = &registered["id"];
+    let auth = test_auth("client");
     admin(
         "set-project-grant",
         json!({
@@ -355,7 +411,7 @@ fn git_index_listing_filters_before_applying_the_page() {
     let list = |offset| {
         workspace::call(
             &runtime,
-            Some("client"),
+            Some(&auth),
             Some("list_project_tracked_files"),
             Some(&json!({"project":project,"limit":1,"offset":offset})),
         )
@@ -370,13 +426,61 @@ fn git_index_listing_filters_before_applying_the_page() {
 }
 
 #[test]
-fn project_file_writes_require_provider_grants_and_current_revisions() {
+fn workflow_goal_and_memory_ids_are_isolated_by_project() {
+    let fixture = WorkspaceFixture::new();
+    let root_a = fixture.0.join("project-a");
+    let root_b = fixture.0.join("project-b");
+    std::fs::create_dir_all(&root_a).unwrap();
+    std::fs::create_dir_all(&root_b).unwrap();
+    let runtime = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+    let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
+    let project_a = admin("register-project", json!({"path":root_a})).unwrap()["id"]
+        .as_str().unwrap().to_owned();
+    let project_b = admin("register-project", json!({"path":root_b})).unwrap()["id"]
+        .as_str().unwrap().to_owned();
+    let auth = test_auth("workflow-isolation-client");
+    let call = |name, arguments| {
+        workspace::call(&runtime, Some(&auth), Some(name), Some(&arguments))
+    };
+
+    let goal_a = call("create_goal", json!({"project":project_a,"title":"Private goal A"}));
+    assert_eq!(goal_a["isError"], false, "{goal_a}");
+    let goal_id = goal_a["structuredContent"]["goal_id"].as_str().unwrap().to_owned();
+    let memory_a = call("save_memory", json!({"project":project_a,"title":"Private memory A","content":"secret-a"}));
+    assert_eq!(memory_a["isError"], false, "{memory_a}");
+    let memory_id = memory_a["structuredContent"]["memory_id"].as_str().unwrap().to_owned();
+
+    let goals_b = call("list_goals", json!({"project":project_b}));
+    assert_eq!(goals_b["structuredContent"]["count"], 0);
+    assert_eq!(call("get_goal", json!({"project":project_b,"goal_id":goal_id}))["isError"], true);
+    assert_eq!(call("update_goal", json!({"project":project_b,"goal_id":goal_id,"title":"takeover"}))["isError"], true);
+    assert_eq!(call("checkpoint_goal", json!({"project":project_b,"goal_id":goal_id,"summary":"cross-project"}))["isError"], true);
+    assert_eq!(call("revise_goal_plan", json!({"project":project_b,"goal_id":goal_id,"steps":[]}))["isError"], true);
+    let delete_goal_b = call("delete_goal", json!({"project":project_b,"goal_id":goal_id}));
+    assert_eq!(delete_goal_b["structuredContent"]["deleted"], false);
+    assert_eq!(call("present_goal_plan", json!({"project":project_b,"goal_id":goal_id}))["isError"], true);
+
+    let memories_b = call("list_or_search_memory", json!({"project":project_b}));
+    assert_eq!(memories_b["structuredContent"]["count"], 0);
+    let overwrite_memory_b = call("save_memory", json!({"project":project_b,"memory_id":memory_id,"title":"takeover","content":"cross-project"}));
+    assert_eq!(overwrite_memory_b["isError"], true);
+    let delete_memory_b = call("delete_memory", json!({"project":project_b,"memory_id":memory_id}));
+    assert_eq!(delete_memory_b["structuredContent"]["deleted"], false);
+
+    assert_eq!(call("get_goal", json!({"project":project_a,"goal_id":goal_id}))["isError"], false);
+    let memories_a = call("list_or_search_memory", json!({"project":project_a}));
+    assert_eq!(memories_a["structuredContent"]["count"], 1);
+    assert_eq!(memories_a["structuredContent"]["memories"][0]["content"], "secret-a");
+}
+
+#[test]
+fn project_file_writes_are_full_after_project_authorization_and_revision_fenced() {
     use std::fs;
 
     let fixture = WorkspaceFixture::new();
     let root = fixture.0.join("project");
     let scope = root.join("docs");
-    fs::create_dir_all(&scope).unwrap();
+    fs::create_dir_all(scope.join("subdir")).unwrap();
     fs::write(root.join("private.txt"), "private").unwrap();
     fs::hard_link(root.join("private.txt"), scope.join("hard-link.txt")).unwrap();
     let link = scope.join("linked-directory");
@@ -404,24 +508,20 @@ fn project_file_writes_require_provider_grants_and_current_revisions() {
     };
     let registration = admin("register-project", json!({"path":root})).unwrap();
     let project = &registration["id"];
-    let grant = |provider, revision, relative_root: Value, allow_write| {
+    let auth = test_auth("client");
+    let grant = |provider, revision, relative_root: Value| {
         admin(
             "set-project-grant",
             json!({
                 "projectId":project,"expectedRevision":revision,"provider":provider,
-                "relativeRoot":relative_root,"allowWrite":allow_write,"tunnelId":"test-tunnel"
+                "relativeRoot":relative_root,"tunnelId":"test-tunnel"
             }),
         )
         .unwrap();
     };
-    grant("gemini", 1, json!("docs"), false);
-    // 模拟升级前已存在的授权表。
-    rusqlite::Connection::open(&gemini.workspace)
-        .unwrap()
-        .execute("ALTER TABLE project_grants DROP COLUMN allow_write", [])
-        .unwrap();
+    grant("gemini", 1, json!("docs"));
     let call = |runtime, name, arguments| {
-        workspace::call(runtime, Some("client"), Some(name), Some(&arguments))
+        workspace::call(runtime, Some(&auth), Some(name), Some(&arguments))
     };
     let write = |runtime, path, content, overwrite, expected: Option<u64>| {
         let mut arguments =
@@ -431,15 +531,12 @@ fn project_file_writes_require_provider_grants_and_current_revisions() {
         }
         call(runtime, "write_project_file", arguments)
     };
-    assert_eq!(
-        admin("projects", json!({})).unwrap()[0]["allowWrite"]["gemini"],
-        false
-    );
-    assert_eq!(write(&gemini, "note.txt", "denied", false, None)["isError"], true);
-    assert!(!scope.join("note.txt").exists());
-    grant("chatgpt", 2, json!("docs"), true);
-    assert_eq!(write(&other_tunnel, "note.txt", "denied", false, None)["isError"], true);
-    assert_eq!(write(&gemini, "note.txt", "denied", false, None)["isError"], true);
+    let project_info = call(&gemini, "work_on_project", json!({"project":project}));
+    assert_eq!(project_info["structuredContent"]["permissions"], "full");
+    assert_eq!(write(&gemini, "note.txt", "gemini", false, None)["isError"], false);
+    assert_eq!(write(&other_tunnel, "other.txt", "denied", false, None)["isError"], true);
+    grant("chatgpt", 2, json!("docs"));
+    assert_eq!(write(&chatgpt, "chat-note.txt", "chatgpt", false, None)["isError"], false);
     let escaped = write(&chatgpt, "../private.txt", "denied", false, None);
     assert_eq!(escaped["isError"], true);
     assert_eq!(write(&chatgpt, ".git/config", "denied", false, None)["isError"], true);
@@ -461,9 +558,7 @@ fn project_file_writes_require_provider_grants_and_current_revisions() {
     assert_eq!(create["structuredContent"]["read_revision"], revision);
     let arguments = json!({"project":project,"path":path,"old_text":"hello","new_text":"modified",
                            "expected_read_revision":revision});
-    let gateway = call(&chatgpt, "call_runtime_tool", json!({"tool":"apply_project_patch","arguments":arguments}));
-    assert_eq!(gateway["isError"], true);
-    let patch = call(&chatgpt, "apply_project_patch", arguments);
+    let patch = call(&chatgpt, "call_runtime_tool", json!({"tool":"apply_project_patch","arguments":arguments}));
     assert_eq!(patch["isError"], false, "{patch}");
     assert_eq!(write(&chatgpt, path, "stale", true, Some(revision))["isError"], true);
     let revision = patch["structuredContent"]["read_revision"].as_u64().unwrap();
@@ -476,11 +571,11 @@ fn project_file_writes_require_provider_grants_and_current_revisions() {
     assert_eq!(delete(&chatgpt, path, revision)["isError"], true);
     let disposable = write(&chatgpt, "notes/delete.txt", "temporary", false, None);
     let revision = disposable["structuredContent"]["read_revision"].as_u64().unwrap();
-    assert_eq!(delete(&gemini, "notes/delete.txt", revision)["isError"], true);
-    assert_eq!(delete(&chatgpt, "notes/delete.txt", revision)["isError"], false);
+    assert_eq!(delete(&gemini, "notes/delete.txt", revision)["isError"], false);
+    assert_eq!(delete(&chatgpt, "notes/delete.txt", revision)["isError"], true);
     assert!(!scope.join("notes/delete.txt").exists());
-    grant("chatgpt", 3, json!("docs"), false);
-    assert_eq!(write(&chatgpt, "revoked.txt", "denied", false, None)["isError"], true);
+    grant("chatgpt", 3, json!("docs/subdir"));
+    assert_eq!(write(&chatgpt, "../revoked.txt", "denied", false, None)["isError"], true);
     assert_eq!(fs::read_to_string(scope.join(path)).unwrap(), "new version");
     assert_eq!(fs::read_to_string(root.join("private.txt")).unwrap(), "private");
     assert!(!scope.join("revoked.txt").exists());
@@ -498,7 +593,7 @@ fn project_file_writes_require_provider_grants_and_current_revisions() {
         && entry["outcome"] == "success"
         && entry["summary"] == path));
     assert!(entries.iter().any(|entry| entry["tool"] == "write_project_file"
-        && entry["provider"] == "gemini" && entry["outcome"] == "denied"));
+        && entry["provider"] == "gemini" && entry["outcome"] == "success"));
 }
 
 #[test]
@@ -540,11 +635,12 @@ fn git_queries_are_bounded_by_the_granted_directory() {
     let admin = |action, payload| workspace::admin(&runtime.workspace, action, payload, None, "");
     let registered = admin("register-project", json!({"path":root})).unwrap();
     let project = &registered["id"];
+    let auth = test_auth("client");
     admin("set-project-grant", json!({
         "projectId":project,"expectedRevision":1,"provider":"gemini","relativeRoot":"docs"
     })).unwrap();
     let call = |name, arguments| {
-        workspace::call(&runtime, Some("client"), Some(name), Some(&arguments))
+        workspace::call(&runtime, Some(&auth), Some(name), Some(&arguments))
     };
     let log = call("git_log", json!({"project":project}));
     assert_eq!(log["isError"], false, "{log}");
@@ -897,7 +993,7 @@ fn gemini_oauth_pkce_exchange_refresh_and_revocation_are_bound_to_the_current_in
         assert_eq!(mcp().bearer_auth(access).send().await.unwrap().status(), StatusCode::OK);
         let rebuilt = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
         assert_ne!(rebuilt.generation, runtime.generation);
-        assert!(rebuilt.oauth.lock().unwrap().client_id(access).is_none());
+        assert!(rebuilt.oauth.lock().unwrap().token_grant(access).is_none());
         let activity = workspace::admin(&runtime.workspace, "activity", Value::Null, None, "").unwrap();
         assert_eq!(activity["items"][0]["clientId"], id);
         assert_eq!(activity["items"][0]["provider"], "gemini");
@@ -1007,7 +1103,7 @@ fn gemini_named_restores_grants_and_manual_client_replacement_revokes_them() {
         }
         server.abort();
         let restored = open();
-        assert_eq!(restored.oauth.lock().unwrap().client_id(access).as_deref(), Some(id));
+        assert_eq!(restored.oauth.lock().unwrap().token_grant(access).map(|grant| grant.client_id), Some(id.to_owned()));
         let (base, server) = serve(restored.clone()).await;
         let rotate = || client.post(format!("{base}/oauth/token")).header(header::HOST, "mcp.example.com").form(&[
             ("grant_type", "refresh_token"), ("client_id", id), ("client_secret", secret), ("refresh_token", refresh),
@@ -1016,13 +1112,13 @@ fn gemini_named_restores_grants_and_manual_client_replacement_revokes_them() {
         assert_eq!(response.status(), StatusCode::OK);
         let rotated: Value = response.json().await.unwrap();
         assert_eq!(rotate().send().await.unwrap().status(), StatusCode::BAD_REQUEST);
-        assert!(restored.oauth.lock().unwrap().client_id(access).is_none());
+        assert!(restored.oauth.lock().unwrap().token_grant(access).is_none());
         let new_access = rotated["access_token"].as_str().unwrap();
-        assert_eq!(restored.oauth.lock().unwrap().client_id(new_access).as_deref(), Some(id));
+        assert_eq!(restored.oauth.lock().unwrap().token_grant(new_access).map(|grant| grant.client_id), Some(id.to_owned()));
         let mut store = restored.oauth.lock().unwrap();
         let replacement = store.manage_client("replace-client", Some(redirect), Some(id)).unwrap();
         assert_ne!(replacement["clientId"], id);
-        assert!(store.client_id(new_access).is_none());
+        assert!(store.token_grant(new_access).is_none());
         store.manage_client("revoke-client", None, replacement["clientId"].as_str()).unwrap();
         assert!(store.manual_client().is_none());
         drop(store);

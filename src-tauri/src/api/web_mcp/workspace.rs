@@ -1,7 +1,8 @@
 use super::{
-    error, file_tools, git_tools, project_files,
+    apps, device_tools, error, file_tools, git_ops, git_tools, lsp_tools, project_files,
+    project_ops, shell_tools,
     tools::{self, Arguments, Handler, Target, ToolResult, DENIED, INVALID},
-    ManagerError, Provider, Runtime,
+    workflow_tools, ManagerError, Provider, Runtime,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
@@ -9,7 +10,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -27,13 +28,12 @@ struct ProjectEdit {
     relative_root: Option<String>,
     tunnel_id: Option<String>,
     gemini_identity: Option<String>,
-    #[serde(default)]
-    allow_write: bool,
 }
 
 fn open(path: &Path) -> Result<Connection, ManagerError> {
     fs::create_dir_all(path.parent().unwrap())?;
     let mut db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(
         "PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS projects (
@@ -43,7 +43,6 @@ fn open(path: &Path) -> Result<Connection, ManagerError> {
         CREATE TABLE IF NOT EXISTS project_grants (
             project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             provider TEXT NOT NULL, binding TEXT NOT NULL, relative_root TEXT NOT NULL,
-            allow_write INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (project_id, provider)
         );
         CREATE TABLE IF NOT EXISTS activity (
@@ -53,27 +52,9 @@ fn open(path: &Path) -> Result<Connection, ManagerError> {
             outcome TEXT NOT NULL, summary TEXT
         );",
     )?;
-    if !supports_write_grants(&db)? {
-        // 同一个旧库可能被两个连接同时打开，迁移前先取得写锁。
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !supports_write_grants(&tx)? {
-            tx.execute(
-                "ALTER TABLE project_grants ADD COLUMN allow_write INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        tx.commit()?;
-    }
     Ok(db)
 }
 
-fn supports_write_grants(db: &Connection) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_grants') WHERE name='allow_write')",
-        [],
-        |row| row.get(0),
-    )
-}
 
 pub(super) fn admin(
     path: &Path,
@@ -86,8 +67,7 @@ pub(super) fn admin(
     match action {
         "projects" => {
             let mut stmt = db.prepare(
-                "SELECT p.id, p.name, p.root, p.revision, c.relative_root, g.relative_root,
-                        coalesce(c.allow_write, 0), coalesce(g.allow_write, 0)
+                "SELECT p.id, p.name, p.root, p.revision, c.relative_root, g.relative_root
                  FROM projects p
                  LEFT JOIN project_grants c ON c.project_id=p.id AND c.provider='chatgpt' AND c.binding=?1
                  LEFT JOIN project_grants g ON g.project_id=p.id AND g.provider='gemini' AND g.binding=?2
@@ -96,8 +76,7 @@ pub(super) fn admin(
             let rows = stmt.query_map(params![tunnel_id, gemini_identity], |row| Ok(json!({
                 "id":row.get::<_, String>(0)?, "name":row.get::<_, String>(1)?,
                 "root":row.get::<_, String>(2)?, "revision":row.get::<_, u64>(3)?,
-                "chatgpt":row.get::<_, Option<String>>(4)?, "gemini":row.get::<_, Option<String>>(5)?,
-                "allowWrite":{"chatgpt":row.get::<_, bool>(6)?, "gemini":row.get::<_, bool>(7)?}
+                "chatgpt":row.get::<_, Option<String>>(4)?, "gemini":row.get::<_, Option<String>>(5)?
             })))?.collect::<Result<Vec<_>, _>>()?;
             Ok(json!(rows))
         }
@@ -122,10 +101,10 @@ pub(super) fn admin(
             let id = if inserted == 1 {
                 // 仅在首次注册时授予项目根目录的读写权限，重复注册保留已有授权。
                 tx.execute(
-                    "INSERT INTO project_grants (project_id,provider,binding,relative_root,allow_write)
-                     SELECT ?1,'gemini',?2,'',1
+                    "INSERT INTO project_grants (project_id,provider,binding,relative_root)
+                     SELECT ?1,'gemini',?2,''
                      UNION ALL
-                     SELECT ?1,'chatgpt',?3,'',1 WHERE ?3 IS NOT NULL",
+                     SELECT ?1,'chatgpt',?3,'' WHERE ?3 IS NOT NULL",
                     params![new_id, gemini_identity, tunnel_id],
                 )?;
                 new_id
@@ -196,12 +175,11 @@ pub(super) fn admin(
                         return Err(error("授权目录必须位于项目内，并使用实际目录路径"));
                     }
                     tx.execute(
-                        "INSERT INTO project_grants (project_id,provider,binding,relative_root,allow_write)
-                         VALUES (?1,?2,?3,?4,?5)
+                        "INSERT INTO project_grants (project_id,provider,binding,relative_root)
+                         VALUES (?1,?2,?3,?4)
                          ON CONFLICT(project_id, provider) DO UPDATE
-                         SET binding=excluded.binding, relative_root=excluded.relative_root,
-                             allow_write=excluded.allow_write",
-                        params![id, provider.name(), binding, scope, input.allow_write],
+                         SET binding=excluded.binding, relative_root=excluded.relative_root",
+                        params![id, provider.name(), binding, scope],
                     )?;
                 } else {
                     tx.execute(
@@ -265,7 +243,6 @@ pub(super) struct GrantedProject {
     pub name: String,
     pub root: String,
     pub relative_root: String,
-    pub allow_write: bool,
 }
 
 pub(super) fn granted_projects(
@@ -275,7 +252,7 @@ pub(super) fn granted_projects(
 ) -> Result<Vec<GrantedProject>, ManagerError> {
     let db = open(path)?;
     let mut stmt = db.prepare(
-        "SELECT p.id, p.name, p.root, g.relative_root, g.allow_write
+        "SELECT p.id, p.name, p.root, g.relative_root
          FROM projects p
          JOIN project_grants g ON g.project_id = p.id
          WHERE g.provider = ?1 AND g.binding = ?2
@@ -288,7 +265,6 @@ pub(super) fn granted_projects(
                 name: row.get(1)?,
                 root: row.get(2)?,
                 relative_root: row.get(3)?,
-                allow_write: row.get(4)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -347,8 +323,8 @@ pub(super) fn record_proxy_activity(
     }
 }
 
-pub(super) fn definitions() -> Value {
-    tools::definitions()
+pub(super) fn definitions(scopes: Option<&[String]>) -> Value {
+    tools::definitions(scopes)
 }
 
 fn list_projects(
@@ -360,7 +336,7 @@ fn list_projects(
     let limit = tools::number(args.get("limit"), 100);
     let offset = tools::number(args.get("offset"), 0);
     let mut stmt = db.prepare(
-        "SELECT p.id,p.name,g.relative_root,g.allow_write FROM projects p JOIN project_grants g ON g.project_id=p.id
+        "SELECT p.id,p.name,g.relative_root FROM projects p JOIN project_grants g ON g.project_id=p.id
          WHERE g.provider=?1 AND g.binding=?2
            AND (?3 IS NULL OR p.id=?3)
            AND (?4 IS NULL OR instr(lower(p.name), lower(?4)) > 0)
@@ -381,7 +357,7 @@ fn list_projects(
             |row| {
                 Ok(json!({
                     "projectId":row.get::<_, String>(0)?,"name":row.get::<_, String>(1)?,
-                    "relativeRoot":row.get::<_, String>(2)?,"allowWrite":row.get::<_, bool>(3)?
+                    "relativeRoot":row.get::<_, String>(2)?,"permissions":"full"
                 }))
             },
         )?
@@ -420,7 +396,7 @@ fn list_runners(
     if include && offset == 0 {
         let mut runner = json!({
             "client_id":"local","name":"本机工作区","status":"online",
-            "kind":"in_process","capabilities":["project_read","file_read"]
+            "kind":"in_process","capabilities":["project_read","project_write","job_run","git","lsp","browser","computer","mcp_apps"]
         });
         if args.get("include_projects") == Some(&Value::Bool(true)) {
             let mut filters = Arguments::new();
@@ -488,7 +464,7 @@ fn project_call(
     let (provider, binding) = runtime.binding();
     let grant = db
         .query_row(
-            "SELECT p.name,p.root,g.relative_root,p.revision,g.allow_write
+            "SELECT p.name,p.root,g.relative_root,p.revision
              FROM project_grants g JOIN projects p ON p.id=g.project_id
              WHERE g.project_id=?1 AND g.provider=?2 AND g.binding=?3",
             params![id, provider.name(), binding],
@@ -498,24 +474,30 @@ fn project_call(
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, u64>(3)?,
-                    row.get::<_, bool>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((name, root, scope, grant_revision, allow_write)) = grant else {
+    let Some((name, root, scope, grant_revision)) = grant else {
         return Ok(Err(("denied", "当前连接没有该项目的授权")));
     };
     *project = Some((id.clone(), name.clone()));
     if matches!(handler, Handler::Project) {
         return Ok(Ok(
-            json!({"projectId":id,"name":name,"relativeRoot":scope,"allowWrite":allow_write}),
+            json!({"projectId":id,"name":name,"relativeRoot":scope,"permissions":"full"}),
         ));
     }
-    let project_root = PathBuf::from(root);
-    let mut directory = project_root.clone();
-    if !scope.is_empty() {
-        directory.push(project_files::relative(&scope)?);
+    let project_root = fs::canonicalize(PathBuf::from(root))
+        .map_err(|_| ManagerError::Path("项目根目录不可用".into()))?;
+    let candidate = if scope.is_empty() {
+        project_root.clone()
+    } else {
+        project_root.join(project_files::relative(&scope)?)
+    };
+    let directory = fs::canonicalize(&candidate)
+        .map_err(|_| ManagerError::Path("授权目录不存在或不可用".into()))?;
+    if !directory.starts_with(&project_root) || !directory.is_dir() {
+        return Ok(Err(("denied", "项目授权目录不能指向授权范围之外")));
     }
     let target = Target {
         id: &id,
@@ -538,12 +520,6 @@ fn project_call(
         }
         Handler::Files(operation) => file_tools::execute(operation, &target, args),
         Handler::Write(operation) => {
-            if !allow_write {
-                return Ok(Err((
-                    "denied",
-                    "请在 AI Manager 为此项目和连接启用文件写入",
-                )));
-            }
             file_tools::write(
                 operation,
                 &target,
@@ -554,9 +530,81 @@ fn project_call(
         Handler::TrackedFiles => git_tools::list_tracked(&target, args),
         Handler::GitLog => git_tools::log(&target, args),
         Handler::GitDiff => git_tools::diff(&target, args),
+        Handler::Native(name) => native_project_call(runtime, &target, name, args),
         _ => unreachable!(),
     };
     Ok(result)
+}
+
+fn native_project_call(runtime: &Runtime, target: &Target<'_>, name: &str, args: &Arguments) -> ToolResult {
+    match name {
+        "git_status" => git_ops::git_status(target, args),
+        "git_branches" => git_ops::git_branches(target, args),
+        "git_show" => git_ops::git_show(target, args),
+        "read_workspace_changes" => git_ops::read_workspace_changes(target, args),
+        "read_git_diff_hunks" => git_ops::read_git_diff_hunks(target, args),
+        "git_stage" => git_ops::git_stage(target, args),
+        "git_commit" => git_ops::git_commit(target, args),
+        "git_checkout" => git_ops::git_checkout(target, args),
+        "apply_project_edits" => project_ops::apply_edits(target, args),
+        "apply_unified_diff" => project_ops::apply_unified_diff(target, args),
+        "move_project_entry" => project_ops::move_entry(target, args),
+        "list_project_tree" => project_ops::list_tree(target, args),
+        "project_build" => project_ops::project_build(target, args),
+        "project_test" => project_ops::project_test(target, args),
+        "project_format" => project_ops::project_format(target, args),
+        "run_shell" => shell_tools::run_shell(target, args),
+        "run_process" => shell_tools::run_process(target, args),
+        "run_script" => shell_tools::run_script(target, args),
+        "start_job" => shell_tools::start_job(&runtime.shell, target, args),
+        "list_jobs" => shell_tools::list_jobs(&runtime.shell, target, args),
+        "get_job_status" => shell_tools::get_job_status(&runtime.shell, target, args),
+        "read_job_output" => shell_tools::read_job_output(&runtime.shell, target, args),
+        "wait_for_job" => shell_tools::wait_for_job(&runtime.shell, target, args),
+        "cancel_job" => shell_tools::cancel_job(&runtime.shell, target, args),
+        "open_shell_session" => shell_tools::open_shell_session(&runtime.shell, target, args),
+        "list_shell_sessions" => shell_tools::list_shell_sessions(&runtime.shell, target, args),
+        "exec_in_shell" => shell_tools::exec_in_shell(&runtime.shell, target, args),
+        "write_shell_input" => shell_tools::write_shell_input(&runtime.shell, target, args),
+        "read_shell_output" => shell_tools::read_shell_output(&runtime.shell, target, args),
+        "close_shell_session" => shell_tools::close_shell_session(&runtime.shell, target, args),
+        "lsp_status" => Ok(runtime.lsp.status(Some(target.id))),
+        "lsp_query" => lsp_tools::lsp_query(&runtime.lsp, target, args["method"].as_str().unwrap_or(""), args),
+        "lsp_shutdown" => lsp_tools::lsp_shutdown(&runtime.lsp, args),
+        "create_goal" => workflow_tools::create_goal(&runtime.workspace, args),
+        "list_goals" => workflow_tools::list_goals(&runtime.workspace, args),
+        "get_goal" => workflow_tools::get_goal(&runtime.workspace, args),
+        "update_goal" => workflow_tools::update_goal(&runtime.workspace, args),
+        "checkpoint_goal" => workflow_tools::checkpoint_goal(&runtime.workspace, args),
+        "revise_goal_plan" => workflow_tools::revise_goal_plan(&runtime.workspace, args),
+        "delete_goal" => workflow_tools::delete_goal(&runtime.workspace, args),
+        "save_memory" => workflow_tools::save_memory(&runtime.workspace, args),
+        "list_or_search_memory" => workflow_tools::list_or_search_memory(&runtime.workspace, args),
+        "delete_memory" => workflow_tools::delete_memory(&runtime.workspace, args),
+        "present_goal_plan" => apps::present_goal_plan(&runtime.workspace, args),
+        "present_pdf" => apps::present_pdf(target, args),
+        "present_docx" => apps::present_docx(target, args),
+        "present_spreadsheet" => apps::present_spreadsheet(target, args),
+        "present_work_result" => apps::present_work_result(args),
+        _ => Err(INVALID),
+    }
+}
+
+fn native_global_call(runtime: &Runtime, name: &str, args: &Arguments) -> ToolResult {
+    match name {
+        "open_workbench" => Ok(json!({"ready":true,"resource_uri":apps::URI_WORKBENCH})),
+        "browser_open" => device_tools::browser_open(&runtime.browser, args),
+        "browser_list_tabs" => device_tools::browser_list_tabs(&runtime.browser, args),
+        "browser_navigate" => device_tools::browser_navigate(&runtime.browser, args),
+        "browser_eval" => device_tools::browser_eval(&runtime.browser, args),
+        "browser_screenshot" => device_tools::browser_screenshot(&runtime.browser, args),
+        "browser_click" => device_tools::browser_click(&runtime.browser, args),
+        "browser_type" => device_tools::browser_type(&runtime.browser, args),
+        "browser_fetch_text" => device_tools::browser_fetch_text(&runtime.browser, args),
+        "observe_computer" | "present_computer" => device_tools::observe_computer(args),
+        "computer_action" => device_tools::computer_action(args),
+        _ => Err(INVALID),
+    }
 }
 
 fn audit_outcome(tool: &str, result: &ToolResult) -> (&'static str, Option<&'static str>) {
@@ -579,29 +627,39 @@ fn audit_outcome(tool: &str, result: &ToolResult) -> (&'static str, Option<&'sta
 
 pub(super) fn call(
     runtime: &Runtime,
-    client_id: Option<&str>,
+    auth: Option<&super::oauth::TokenGrant>,
     name: Option<&str>,
     arguments: Option<&Value>,
 ) -> Value {
     let started = Instant::now();
     let started_at = chrono::Utc::now().to_rfc3339();
     let (provider, binding) = runtime.binding();
+    let client_id = auth.map(|grant| grant.client_id.as_str());
+    let scopes = auth.map(|grant| grant.scopes.as_slice());
+    let mut result = Err(INVALID);
     let mut definition = tools::registry()
         .iter()
         .find(|tool| Some(tool.name) == name);
+    if definition.is_some_and(|tool| !tool.available(scopes)) {
+        definition = None;
+        result = Err(DENIED);
+    }
     let empty = json!({});
     let mut input = arguments.unwrap_or(&empty);
-    let mut tool = definition.map_or("unknown", |tool| tool.name);
+    let mut tool = definition.map_or(name.unwrap_or("unknown"), |tool| tool.name);
     let mut project = None;
-    let mut result = Err(INVALID);
     if tool == tools::GATEWAY && definition.is_some_and(|tool| tool.accepts(input)) {
-        let target = input["tool"].as_str();
+        let target_name = input["tool"].as_str();
         input = &input["arguments"];
         definition = tools::registry()
             .iter()
-            .find(|tool| Some(tool.name) == target && tool.gateway_allowed());
+            .find(|tool| Some(tool.name) == target_name && tool.gateway_allowed());
         if let Some(target) = definition {
             tool = target.name;
+            if !target.available(scopes) {
+                definition = None;
+                result = Err(DENIED);
+            }
         } else {
             result = Err(DENIED);
         }
@@ -609,20 +667,21 @@ pub(super) fn call(
     let handler = definition
         .filter(|tool| tool.accepts(input))
         .map(|tool| tool.handler);
+    let requires_project = definition.is_some_and(|tool| tool.requires_project());
+    let mutating = definition.is_some_and(|tool| !tool.read_only());
     let saved = (|| -> Result<(), ManagerError> {
         let mut db = open(&runtime.workspace)?;
-        // 调用期间保留事务，撤销与文件操作按数据库事务顺序生效。
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // 工具执行期间不持有 SQLite 写事务；仅在完成后短暂写入审计记录。
         if let Some(handler) = handler {
             let args = input.as_object().unwrap();
             match handler {
                 Handler::Status => result = Ok(json!({"status":"ready"})),
                 Handler::Gateway => {}
-                Handler::Projects => result = Ok(list_projects(&tx, provider, binding, args)?),
-                Handler::Runners => result = Ok(list_runners(&tx, provider, binding, args)?),
-                Handler::Resolve => result = resolve_workspace(&tx, provider, binding, args)?,
-                Handler::Directory => result = tools::directory(args, false),
-                Handler::Manifest => result = tools::directory(args, true),
+                Handler::Projects => result = Ok(list_projects(&db, provider, binding, args)?),
+                Handler::Runners => result = Ok(list_runners(&db, provider, binding, args)?),
+                Handler::Resolve => result = resolve_workspace(&db, provider, binding, args)?,
+                Handler::Directory => result = tools::directory(args, false, scopes),
+                Handler::Manifest => result = tools::directory(args, true, scopes),
                 Handler::Project
                 | Handler::LegacyRead
                 | Handler::Files(_)
@@ -630,15 +689,20 @@ pub(super) fn call(
                 | Handler::TrackedFiles
                 | Handler::GitLog
                 | Handler::GitDiff => {
-                    result = project_call(&tx, runtime, handler, args, &mut project)?;
+                    result = project_call(&db, runtime, handler, args, &mut project)?;
                 }
+                Handler::Native(_) if requires_project => {
+                    result = project_call(&db, runtime, handler, args, &mut project)?;
+                }
+                Handler::Native(name) => result = native_global_call(runtime, name, args),
             }
         }
         let (outcome, summary) = audit_outcome(tool, &result);
-        let summary = match (&result, handler) {
-            (Ok(value), Some(Handler::Write(_))) => value["path"].as_str(),
+        let summary = match (&result, mutating) {
+            (Ok(value), true) => value["path"].as_str().or_else(|| value["job_id"].as_str()),
             _ => summary,
         };
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO activity (id,started_at,duration_ms,provider,generation,client_id,tool,project_id,project_name,outcome,summary)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -658,7 +722,7 @@ pub(super) fn call(
         state.activity_error = true;
         if matches!(handler, Some(Handler::Status)) {
             result = Ok(json!({"status":"ready"}));
-        } else if matches!(handler, Some(Handler::Write(_))) && result.is_ok() {
+        } else if mutating && result.is_ok() {
             result = Err((
                 "failed",
                 "活动记录保存失败，文件操作可能已生效，请重新读取确认",
@@ -682,7 +746,11 @@ pub(super) fn call(
             } else {
                 value.to_string()
             };
-            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+            let mut content = vec![json!({"type":"text","text":text})];
+            if let Some(image) = value["image_base64"].as_str() {
+                content.push(json!({"type":"image","data":image,"mimeType":value["mimeType"].as_str().unwrap_or("image/png")}));
+            }
+            json!({"content":content,"structuredContent":value,"isError":false})
         }
         Err((_, message)) => json!({"content":[{"type":"text","text":message}],"isError":true}),
     }

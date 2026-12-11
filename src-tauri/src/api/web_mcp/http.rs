@@ -1,4 +1,4 @@
-use super::{hash, oauth, runtime_engine, workspace, Ingress, Runtime};
+use super::{apps, hash, oauth, workspace, Ingress, Runtime};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
 use http::{header, HeaderMap, Method, StatusCode};
@@ -124,7 +124,6 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
             Some(origin.clone())
         }
     };
-    let mut oauth_client_id = None;
     if let Some(origin) = &public {
         if path != "/mcp" {
             return oauth::handle(&runtime, origin, &request, body).await;
@@ -132,7 +131,7 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
         let Some(token) = bearer(headers).filter(|value| value.len() == 43) else {
             return oauth::challenge(origin, false);
         };
-        let Some(client) = runtime.oauth.lock().unwrap().client_id(token) else {
+        let Some(_grant) = runtime.oauth.lock().unwrap().token_grant(token) else {
             runtime
                 .state
                 .lock()
@@ -140,24 +139,13 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
                 .record("bearer", Some(401), Some("invalid_token"));
             return oauth::challenge(origin, true);
         };
-        oauth_client_id = Some(client);
     }
-    if let Some(endpoint) = runtime.engine.read().unwrap().clone() {
-        if public.is_some() {
-            runtime
-                .state
-                .lock()
-                .unwrap()
-                .record("bearer", None, Some("token_accepted"));
-        }
-        return runtime_engine::proxy_mcp(
-            &endpoint,
-            &runtime,
-            oauth_client_id.as_deref(),
-            request,
-            body,
-        )
-        .await;
+    if public.is_some() {
+        runtime
+            .state
+            .lock()
+            .unwrap()
+            .record("bearer", None, Some("token_accepted"));
     }
     if request.method != Method::POST {
         let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
@@ -212,9 +200,9 @@ fn authenticated_rpc(
         if !runtime.state.lock().unwrap().ready() {
             return empty(StatusCode::SERVICE_UNAVAILABLE);
         }
-        let client =
-            bearer(headers).and_then(|token| runtime.oauth.lock().unwrap().client_id(token));
-        if client.is_none() {
+        let grant =
+            bearer(headers).and_then(|token| runtime.oauth.lock().unwrap().token_grant(token));
+        if grant.is_none() {
             runtime
                 .state
                 .lock()
@@ -227,11 +215,11 @@ fn authenticated_rpc(
             .lock()
             .unwrap()
             .record("bearer", None, Some("token_accepted"));
-        client
+        grant
     } else {
         None
     };
-    rpc(runtime, client.as_deref(), headers, message)
+    rpc(runtime, client.as_ref(), headers, message)
 }
 
 pub(super) fn subtle_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
@@ -242,7 +230,7 @@ pub(super) fn subtle_eq(left: &[u8; 32], right: &[u8; 32]) -> bool {
     std::hint::black_box(difference) == 0
 }
 
-fn rpc(runtime: &Runtime, client_id: Option<&str>, headers: &HeaderMap, message: Value) -> Reply {
+fn rpc(runtime: &Runtime, auth: Option<&oauth::TokenGrant>, headers: &HeaderMap, message: Value) -> Reply {
     let id = message.get("id").unwrap_or(&Value::Null);
     let Some(method) = message["method"]
         .as_str()
@@ -324,22 +312,27 @@ fn rpc(runtime: &Runtime, client_id: Option<&str>, headers: &HeaderMap, message:
             let Some(requested) = params["protocolVersion"].as_str() else {
                 return rpc_error(StatusCode::OK, id, -32602, "Invalid params");
             };
-            let selected = if requested == "2025-06-18" {
+            let selected = if VERSIONS.contains(&requested) && requested != MODERN {
                 requested
             } else {
                 LEGACY
             };
-            json!({"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":server})
+            json!({"protocolVersion":selected,"capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false}},"serverInfo":server})
         }
         "server/discover" if modern => json!({
             "supportedVersions":[MODERN],
-            "capabilities":{"tools":{}}
+            "capabilities":{"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false}}
         }),
         "ping" => json!({}),
-        "tools/list" => workspace::definitions(),
+        "tools/list" => workspace::definitions(auth.map(|grant| grant.scopes.as_slice())),
+        "resources/list" => apps::list_resources(),
+        "resources/read" => match params["uri"].as_str().and_then(apps::read_resource) {
+            Some(value) => value,
+            None => return rpc_error(StatusCode::OK, id, -32602, "Resource not found"),
+        },
         "tools/call" => workspace::call(
             runtime,
-            client_id,
+            auth,
             params["name"].as_str(),
             params.get("arguments"),
         ),

@@ -46,9 +46,6 @@
                   : project[item.id] || "整个项目"
               }}
             </span>
-            <span v-if="project[item.id] !== null" class="mcp-grant-chip">
-              {{ project.allowWrite?.[item.id] ? "可读写" : "只读" }}
-            </span>
           </div>
           <div class="mcp-grant-controls">
             <label class="mcp-field mcp-grant-root">

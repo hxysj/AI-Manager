@@ -1,5 +1,5 @@
 use super::{
-    config, error, http, oauth, runtime_engine, AppPaths, Ingress, ManagerError, Runtime,
+    config, error, http, oauth, AppPaths, Ingress, ManagerError, Runtime,
 };
 use futures_util::{pin_mut, select, FutureExt};
 use hyper::{server::conn::http1, service::service_fn};
@@ -215,23 +215,8 @@ pub(super) async fn run_connection(
             state.error = Some(cause.to_string());
         }
     }
-    if let Ok(Some(mut connector)) = connector {
-        let engine = if runtime.engine_mode == runtime_engine::ENGINE_MODE_FULL {
-            match runtime_engine::ManagedEngine::start(&paths, &runtime).await {
-                Ok(engine) => {
-                    *runtime.engine.write().unwrap() = Some(engine.endpoint.clone());
-                    Some(engine)
-                }
-                Err(cause) => {
-                    runtime.state.lock().unwrap().error = Some(cause.to_string());
-                    let _ = connector.child.kill().await;
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        run(&paths, listener, runtime, connector, engine, shutdown).await;
+    if let Ok(Some(connector)) = connector {
+        run(&paths, listener, runtime, connector, shutdown).await;
     }
 }
 
@@ -240,7 +225,6 @@ async fn run(
     listener: TcpListener,
     runtime: Arc<Runtime>,
     mut connector: Connector,
-    mut engine: Option<runtime_engine::ManagedEngine>,
     shutdown: oneshot::Receiver<()>,
 ) {
     let started = Instant::now();
@@ -309,22 +293,13 @@ async fn run(
             }
         }
         .fuse();
-        let engine_exit = async {
-            if let Some(engine) = engine.as_mut() {
-                engine.wait_exit().await
-            } else {
-                std::future::pending::<String>().await
-            }
-        }
-        .fuse();
         let server = serve(listener, runtime.clone()).fuse();
         let shutdown = shutdown.fuse();
-        pin_mut!(monitor, startup, child, engine_exit, server, shutdown);
+        pin_mut!(monitor, startup, child, server, shutdown);
         select! {
             message = monitor => Some(message.into()),
             message = startup => Some(message.into()),
             message = child => Some(message),
-            message = engine_exit => Some(message),
             () = server => Some("本机 MCP 监听已停止".into()),
             _ = shutdown => None,
         }
@@ -335,10 +310,9 @@ async fn run(
         state.admitted = None;
         state.error = message;
     }
-    *runtime.engine.write().unwrap() = None;
-    if let Some(mut engine) = engine {
-        engine.stop().await;
-    }
+    runtime.shell.shutdown_all();
+    runtime.browser.shutdown_all();
+    runtime.lsp.shutdown_all();
     let _ = connector.child.kill().await;
 }
 

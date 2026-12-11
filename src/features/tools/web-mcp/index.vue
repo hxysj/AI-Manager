@@ -2,96 +2,6 @@
   <main class="mcp-panel">
     <p v-if="error" class="mcp-message mcp-error" role="alert">{{ error }}</p>
     <template v-if="state">
-      <section v-if="state.engineConfig" class="mcp-card mcp-engine">
-        <header class="mcp-engine-head">
-          <div class="mcp-engine-title">
-            <Cpu :size="18" class="mcp-label-icon" aria-hidden="true" />
-            <h2 class="mcp-title">网页 MCP 运行引擎</h2>
-            <span
-              class="mcp-engine-badge"
-              :class="{
-                ready:
-                  engine.mode === 'builtin' ||
-                  state.engineConfig.binaries?.ready
-              }"
-            >
-              {{ engineStatusLabel }}
-            </span>
-          </div>
-          <div
-            class="mcp-engine-segment"
-            role="radiogroup"
-            aria-label="运行引擎模式"
-          >
-            <button
-              v-for="opt in engineOptions"
-              :key="opt.id"
-              class="mcp-segment-item"
-              :class="{ active: engine.mode === opt.id }"
-              type="button"
-              role="radio"
-              :aria-checked="engine.mode === opt.id"
-              :disabled="busy || anyActive"
-              @click="engine.mode = opt.id"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-          <button
-            v-if="engineDirty"
-            class="mcp-button mcp-accent-button"
-            type="button"
-            :disabled="busy || anyActive"
-            @click="saveEngine"
-          >
-            保存引擎
-          </button>
-        </header>
-        <div v-if="engine.mode === 'full'" class="mcp-engine-row">
-          <label class="mcp-field mcp-engine-dir">
-            <span class="mcp-field-label">组件目录</span>
-            <input
-              v-model.trim="engine.runtimeDir"
-              class="mcp-input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              :placeholder="
-                state.engineConfig.binaries?.resolvedDir ||
-                state.engineConfig.binaries?.defaultDir ||
-                '留空自动探测'
-              "
-              :disabled="busy || anyActive"
-            />
-          </label>
-          <button
-            class="mcp-button"
-            type="button"
-            :disabled="busy || anyActive"
-            @click="pickEngineDir"
-          >
-            选择目录
-          </button>
-          <button
-            v-if="engine.runtimeDir"
-            class="mcp-button"
-            type="button"
-            :disabled="busy || anyActive"
-            @click="engine.runtimeDir = ''"
-          >
-            自动探测
-          </button>
-        </div>
-        <p
-          v-if="engine.mode === 'full' && !state.engineConfig.binaries?.ready"
-          class="mcp-hint"
-        >
-          未检测到完整引擎组件（<code>web-mcp-server</code> 与
-          <code>web-mcp-runner</code>），请放入
-          <code>{{ state.engineConfig.binaries?.defaultDir }}</code>
-          或点击“选择目录”指定路径。
-        </p>
-      </section>
       <div class="mcp-connections">
         <section
           v-for="item in providers"
@@ -584,7 +494,6 @@ import {
   Activity,
   Clock3,
   Copy,
-  Cpu,
   KeyRound,
   Layers,
   Link2,
@@ -621,6 +530,11 @@ const statusLabels = {
   error: "连接失败"
 }
 const state = ref(null)
+const anyActive = computed(
+  () =>
+    !!state.value?.chatgpt?.startRequested ||
+    !!state.value?.gemini?.startRequested
+)
 const tunnelId = ref("")
 const apiKey = ref("")
 const pairingCode = ref("")
@@ -854,7 +768,7 @@ async function registerProject() {
   }
 }
 
-// 保存目录授权时启用读写，撤销时移除该端授权。
+// 项目目录授权同时开放该目录内的完整工具操作权限，撤销时移除该端授权。
 function saveGrant(provider, relativeRoot) {
   const project = selectedProject.value
   if (!project) return
@@ -866,8 +780,7 @@ function saveGrant(provider, relativeRoot) {
       provider,
       tunnelId: state.value.chatgptConfig.tunnelId,
       geminiIdentity: state.value.geminiConfig.identity,
-      relativeRoot,
-      allowWrite: relativeRoot !== null
+      relativeRoot
     },
     () => loadProjects({ resetProvider: provider })
   )

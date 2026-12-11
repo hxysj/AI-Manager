@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -20,6 +20,17 @@ pub(super) const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resourc
 pub(super) const SERVER_METADATA: &str = "/.well-known/oauth-authorization-server";
 const SCOPE: &str = "runtime:read";
 const OFFLINE_SCOPE: &str = "offline_access";
+const SUPPORTED_SCOPES: &[&str] = &[
+    "runtime:read", "project:read", "project:write", "job:run",
+    "browser:read", "browser:control", "browser:launch",
+    "computer:read", "computer:control", "memory:read", "memory:manage",
+];
+const SUPPORTED_SCOPES_WITH_OFFLINE: &[&str] = &[
+    "runtime:read", "project:read", "project:write", "job:run",
+    "browser:read", "browser:control", "browser:launch",
+    "computer:read", "computer:control", "memory:read", "memory:manage", "offline_access",
+];
+const DEFAULT_SCOPES: &str = "runtime:read project:read project:write job:run browser:read browser:control browser:launch computer:read computer:control memory:read memory:manage";
 const ACCESS_TTL: i64 = 3600;
 const GOOGLE_CALLBACK_HOSTS: [&str; 3] = [
     "oauth-redirect.googleusercontent.com",
@@ -58,7 +69,15 @@ struct Client {
     auth_method: String,
     secret: Option<[u8; 32]>,
     refresh: bool,
+    #[serde(default = "legacy_scopes")]
+    scopes: String,
     expires: i64,
+}
+
+#[derive(Clone)]
+pub(super) struct TokenGrant {
+    pub client_id: String,
+    pub scopes: Vec<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -164,7 +183,7 @@ impl Store {
     pub(super) fn manual_client(&self) -> Option<Value> {
         let id = self.data.manual.as_ref()?;
         let client = self.data.clients.get(id)?;
-        Some(json!({"clientId":id,"redirectUri":client.redirect_uris[0]}))
+        Some(json!({"clientId":id,"redirectUri":client.redirect_uris[0],"scopes":client.scopes}))
     }
 
     pub(super) fn manage_client(
@@ -202,10 +221,11 @@ impl Store {
                     auth_method: "client_secret_post".into(),
                     secret: Some(hash(&secret)),
                     refresh: true,
+                    scopes: default_scopes(),
                     expires: i64::MAX,
                 },
             );
-            json!({"clientId":id,"clientSecret":secret,"redirectUri":redirect})
+            json!({"clientId":id,"clientSecret":secret,"redirectUri":redirect,"scopes":default_scopes()})
         };
         if let Some(old) = self.data.manual.take() {
             self.data.clients.remove(&old);
@@ -227,7 +247,7 @@ impl Store {
         Ok(code)
     }
 
-    pub(super) fn client_id(&self, token: &str) -> Option<String> {
+    pub(super) fn token_grant(&self, token: &str) -> Option<TokenGrant> {
         if !self.owns_entry() {
             return None;
         }
@@ -245,7 +265,12 @@ impl Store {
                         .get(&grant.client)
                         .is_some_and(|client| client.expires > now)
             })
-            .map(|grant| grant.client.clone())
+            .map(|grant| TokenGrant {
+                client_id: grant.client.clone(),
+                scopes: grant.scope.split_ascii_whitespace()
+                    .filter(|scope| *scope != OFFLINE_SCOPE)
+                    .map(str::to_owned).collect(),
+            })
     }
 
     fn prune(&mut self) {
@@ -265,7 +290,7 @@ pub(super) fn metadata(origin: &Url, path: &str, dcr: bool) -> Option<Value> {
     match path {
         RESOURCE_METADATA | "/.well-known/oauth-protected-resource" => Some(json!({
             "resource":format!("{base}/mcp"),"authorization_servers":[base],
-            "bearer_methods_supported":["header"],"scopes_supported":[SCOPE]
+            "bearer_methods_supported":["header"],"scopes_supported":SUPPORTED_SCOPES
         })),
         SERVER_METADATA => {
             let mut document = json!({
@@ -274,7 +299,7 @@ pub(super) fn metadata(origin: &Url, path: &str, dcr: bool) -> Option<Value> {
             "revocation_endpoint":format!("{base}/oauth/revoke"), "response_types_supported":["code"],
             "grant_types_supported":["authorization_code","refresh_token"],
             "token_endpoint_auth_methods_supported":["client_secret_basic","client_secret_post","none"],
-            "code_challenge_methods_supported":["S256"],"scopes_supported":[SCOPE,OFFLINE_SCOPE],
+            "code_challenge_methods_supported":["S256"],"scopes_supported":SUPPORTED_SCOPES_WITH_OFFLINE,
             "authorization_response_iss_parameter_supported":true
             });
             if dcr {
@@ -296,7 +321,7 @@ pub(super) fn challenge(origin: &Url, invalid: bool) -> Reply {
     let mut response = empty(StatusCode::UNAUTHORIZED);
     response.headers_mut().insert(
         header::WWW_AUTHENTICATE,
-        format!("Bearer resource_metadata=\"{resource}\", scope=\"{SCOPE}\"{invalid}")
+        format!("Bearer resource_metadata=\"{resource}\", scope=\"{DEFAULT_SCOPES}\"{invalid}")
             .parse()
             .unwrap(),
     );
@@ -500,7 +525,7 @@ fn register(store: &mut Store, body: &[u8]) -> Reply {
         return invalid();
     }
     let refresh = grants.iter().any(|grant| grant == "refresh_token");
-    if scope != SCOPE && !refresh {
+    if scope.split_ascii_whitespace().any(|item| item == OFFLINE_SCOPE) && !refresh {
         return invalid();
     }
     let auth_method = input
@@ -535,6 +560,7 @@ fn register(store: &mut Store, body: &[u8]) -> Reply {
             auth_method,
             secret: secret.as_deref().map(hash),
             refresh,
+            scopes: scope.clone(),
             expires: now() + 30 * 86400,
         },
     );
@@ -582,6 +608,8 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
     let Some(client) = store.data.clients.get(id) else {
         return oauth_error("invalid_client");
     };
+    let allowed_scopes = client.scopes.clone();
+    let refresh_allowed = client.refresh;
     if !client.redirect_uris.contains(redirect) {
         return oauth_error("invalid_redirect_uri");
     }
@@ -593,10 +621,15 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
     {
         return oauth_error("invalid_request");
     }
-    let Some(scope) = normalize_scope(fields.get("scope").map(String::as_str)) else {
+    let Some(scope) = (match fields.get("scope") {
+        Some(requested) => normalize_scope(Some(requested)),
+        None => normalize_scope(Some(&allowed_scopes)),
+    }) else {
         return oauth_error("invalid_scope");
     };
-    if scope != SCOPE && !client.refresh {
+    if !scope_is_subset(&scope, &allowed_scopes)
+        || (scope.split_ascii_whitespace().any(|item| item == OFFLINE_SCOPE) && !refresh_allowed)
+    {
         return oauth_error("invalid_scope");
     }
     if store.pending.len() >= 64 {
@@ -612,11 +645,13 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
             redirect: redirect.clone(),
             state: fields.get("state").cloned(),
             challenge,
-            scope: scope.to_owned(),
+            scope: scope.clone(),
             expires: now() + 300,
         },
     );
-    let page = include_str!("consent.html").replace("{session}", &session);
+    let page = include_str!("consent.html")
+        .replace("{session}", &session)
+        .replace("{scopes}", &escape_html(&scope));
     let mut response = reply(
         StatusCode::OK,
         "text/html; charset=utf-8",
@@ -815,7 +850,7 @@ fn exchange(store: &mut Store, client: String, fields: &Fields) -> Reply {
                 let Some(scope) = normalize_scope(Some(requested)) else {
                     return oauth_error("invalid_scope");
                 };
-                if scope != SCOPE && scope != authorized {
+                if !scope_is_subset(&scope, authorized) {
                     return oauth_error("invalid_scope");
                 }
                 scope.to_owned()
@@ -860,24 +895,44 @@ fn field<'a>(fields: &'a Fields, name: &str) -> &'a str {
     fields.get(name).map_or("", String::as_str)
 }
 
-fn normalize_scope(value: Option<&str>) -> Option<&'static str> {
-    let mut read = false;
-    let mut offline = false;
-    for scope in value.unwrap_or(SCOPE).split_ascii_whitespace() {
-        match scope {
-            SCOPE => read = true,
-            OFFLINE_SCOPE => offline = true,
-            _ => return None,
+fn legacy_scopes() -> String {
+    SCOPE.to_owned()
+}
+
+fn default_scopes() -> String {
+    DEFAULT_SCOPES.to_owned()
+}
+
+fn normalize_scope(value: Option<&str>) -> Option<String> {
+    let mut requested = BTreeSet::new();
+    for scope in value.unwrap_or(DEFAULT_SCOPES).split_ascii_whitespace() {
+        if scope == OFFLINE_SCOPE || SUPPORTED_SCOPES.contains(&scope) {
+            requested.insert(scope);
+        } else {
+            return None;
         }
     }
-    if !read {
+    if !requested.iter().any(|scope| *scope != OFFLINE_SCOPE) {
         return None;
     }
-    Some(if offline {
-        "runtime:read offline_access"
-    } else {
-        SCOPE
-    })
+    let mut ordered: Vec<String> = SUPPORTED_SCOPES.iter()
+        .filter(|scope| requested.contains(**scope))
+        .map(|scope| (*scope).to_owned())
+        .collect();
+    if requested.contains(OFFLINE_SCOPE) {
+        ordered.push(OFFLINE_SCOPE.to_owned());
+    }
+    Some(ordered.join(" "))
+}
+
+fn scope_is_subset(requested: &str, authorized: &str) -> bool {
+    let allowed: BTreeSet<&str> = authorized.split_ascii_whitespace().collect();
+    requested.split_ascii_whitespace().all(|scope| allowed.contains(scope))
+}
+
+fn escape_html(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 fn oauth_error(code: &'static str) -> Reply {
