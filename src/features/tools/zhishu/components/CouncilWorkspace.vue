@@ -40,6 +40,7 @@
           :ready-models="workspace.readyModels"
           :can-switch-model="!readOnly && workspace.canSwitchCouncilModel"
           :can-configure-deep-seek="!readOnly && !hallCollapsed"
+          :can-configure-doubao="!readOnly && !hallCollapsed"
           @select="
             (id) => {
               selectedOfficer = id
@@ -53,6 +54,13 @@
               :modes="workspace.councilDeepSeekModes(role)"
               :disabled="workspace.working || workspace.opening"
               @toggle="workspace.toggleDeepSeekMode($event, role)"
+            />
+          </template>
+          <template #doubao-settings="{ role }">
+            <DoubaoModeSwitches
+              :mode="workspace.councilDoubaoMode(role)"
+              :disabled="workspace.working || workspace.opening"
+              @select="workspace.setDoubaoMode($event, role)"
             />
           </template>
         </CouncilHall>
@@ -370,6 +378,7 @@ import WorkspacePresetToolbar from "./WorkspacePresetToolbar.vue"
 import WorkspaceComposer from "./WorkspaceComposer.vue"
 import CouncilHall from "./CouncilHall.vue"
 import DeepSeekModeSwitches from "./DeepSeekModeSwitches.vue"
+import DoubaoModeSwitches from "./DoubaoModeSwitches.vue"
 
 const props = defineProps({
   workspace: { type: Object, required: true },

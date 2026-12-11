@@ -145,6 +145,21 @@
                   :disabled="working || opening"
                   @toggle="toggleDeepSeekMode"
                 />
+                <DoubaoModeSwitches
+                  v-if="member.provider === 'doubao'"
+                  :mode="
+                    mode === 'council'
+                      ? workspace.councilDoubaoMode(member.role)
+                      : doubaoMode
+                  "
+                  :disabled="working || opening"
+                  @select="
+                    setDoubaoMode(
+                      $event,
+                      mode === 'council' ? member.role : undefined
+                    )
+                  "
+                />
                 <button
                   type="button"
                   class="workspace-btn small scholar-open"
@@ -164,6 +179,12 @@
           :modes="deepSeekModes"
           :disabled="working || opening"
           @toggle="toggleDeepSeekMode"
+        />
+        <DoubaoModeSwitches
+          v-if="mode === 'consultation' && followup?.provider === 'doubao'"
+          :mode="doubaoMode"
+          :disabled="working || opening"
+          @select="setDoubaoMode"
         />
         <button
           v-if="working"
@@ -201,6 +222,7 @@ import "element-plus/es/components/popover/style/css"
 import { ChevronDown, ExternalLink, Send } from "lucide-vue-next"
 import { modelName, scholarName } from "../models"
 import DeepSeekModeSwitches from "./DeepSeekModeSwitches.vue"
+import DoubaoModeSwitches from "./DoubaoModeSwitches.vue"
 import ScholarPortrait from "./ScholarPortrait.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
@@ -219,6 +241,8 @@ const {
   scopeMembers,
   deepSeekModes,
   toggleDeepSeekMode,
+  doubaoMode,
+  setDoubaoMode,
   connected,
   opening,
   openModels,

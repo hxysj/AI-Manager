@@ -36,12 +36,25 @@ try {
   await writeFile(
     html,
     `<!doctype html><meta charset="utf-8">
-    <nav hidden><button aria-haspopup="menu"><img data-testid="chat_header_avatar_button"></button></nav>
+    <style>
+      #input-engine-container{position:relative;width:420px;height:90px}
+      #input-engine-container textarea,#input-engine-container .ProseMirror{position:absolute;inset:0;width:100%;height:100%;margin:0}
+      #input-engine-container .ProseMirror{z-index:0}
+      #input-engine-container textarea{z-index:1}
+    </style>
+    <nav><button aria-haspopup="menu"><img width="24" height="24" data-testid="chat_header_avatar_button"></button></nav>
     <main data-testid="message-list"></main>
     <div id="input-engine-container">
       <textarea data-testid="chat_input_input"></textarea>
-      <div class="tiptap ProseMirror" contenteditable="true" style="visibility:hidden">原有草稿</div>
-      <div class="guidance-input-actions"><button id="flow-end-msg-send" hidden>提交</button></div>
+      <div class="tiptap ProseMirror" contenteditable="true">原有草稿</div>
+      <div data-testid="chat_input_action_mode">
+        <button type="button" data-testid="chat_input_action_model">快速</button>
+      </div>
+      <div class="guidance-input-actions"><button id="flow-end-msg-send" data-testid="chat_input_send_button" hidden>提交</button></div>
+    </div>
+    <div id="model-menu" role="menu" hidden>
+      <button type="button" role="menuitem" data-model-selected="true">快速</button>
+      <button type="button" role="menuitem">专家</button>
     </div>
     <button id="edit-send">发送</button>
     <output id="result"></output>
@@ -63,9 +76,16 @@ try {
         listener({ action: "CHECK_STATUS" }, {}, () => {})
         return events.findLast((event) => event.action === "STATUS_REPORT")?.payload.loggedIn
       }
-      const send = (id, text) => new Promise((resolve) => listener({
+      const statusReport = () =>
+        events.findLast((event) => event.action === "STATUS_REPORT")?.payload
+      const statusCapabilities = () => {
+        let result
+        listener({ action: "CHECK_STATUS" }, {}, (value) => { result = value })
+        return result
+      }
+      const send = (id, text, doubaoMode) => new Promise((resolve) => listener({
         action: "SEND_MESSAGE", provider: "doubao", requestId: id, workflowId: id,
-        payload: { text }
+        payload: { text, ...(doubaoMode ? { doubaoMode } : {}) }
       }, {}, resolve))
       const done = (id) => events.find((event) => event.action === "RESPONSE_DONE" && event.requestId === id)
       const snapshot = (id) => {
@@ -77,35 +97,64 @@ try {
       }
       const prompt = "DOUBAO-CHECK\\n\\n  请用中文回答"
       const input = $("textarea")
+      const pane = $(".ProseMirror")
       const sendButton = $("#flow-end-msg-send")
       let clicks = 0
       let editClicks = 0
       let submitted
-      input.addEventListener("input", () => { sendButton.hidden = !input.value })
+      input.addEventListener("input", () => {
+        sendButton.hidden = !(input.value || pane.textContent.trim())
+      })
+      pane.addEventListener("input", () => {
+        sendButton.hidden = !(input.value || pane.textContent.trim())
+      })
+      pane.addEventListener("paste", (event) => {
+        event.preventDefault()
+        pane.textContent = event.clipboardData.getData("text/plain")
+        pane.dispatchEvent(new Event("input", { bubbles: true }))
+      })
       $("#edit-send").addEventListener("click", () => editClicks++)
       sendButton.addEventListener("click", () => {
         clicks++
-        submitted = input.value
+        submitted = input.value || pane.textContent
+        if (input.style.display === "none") pane.textContent = ""
         input.value = ""
         sendButton.hidden = true
       })
-      const turn = (type, html) =>
-        '<div data-testid="union_message" data-target-id="shared"><div data-testid="message-block-container">' +
-        '<div data-testid="' + type + '">' + html + '</div></div></div>'
+      let messageId = 0
+      const turn = (type, html) => {
+        const id = "doubao-message-" + (++messageId)
+        const content = type === "send_message"
+          ? '<div data-testid="message_content" data-message-id="' + id + '">' + html + '</div>'
+          : html
+        return '<div data-testid="union_message"><div data-testid="message-block-container">' +
+          '<div data-testid="' + type + '">' + content + '</div></div></div>'
+      }
+      const modelChip = $('[data-testid="chat_input_action_model"]')
+      const modelMenu = $("#model-menu")
+      const modelItems = Array.from(modelMenu.querySelectorAll('[role="menuitem"]'))
+      modelChip.addEventListener("click", () => { modelMenu.hidden = !modelMenu.hidden })
+      modelItems.forEach((item) => item.addEventListener("click", () => {
+        modelItems.forEach((entry) => entry.removeAttribute("data-model-selected"))
+        item.setAttribute("data-model-selected", "true")
+        modelChip.textContent = item.textContent
+        modelMenu.hidden = true
+      }))
 
       ;(async () => {
         expect(status() === true, "收起侧栏的头像和刷新后的 textarea 应判为就绪")
+        expect(statusCapabilities()?.supportsDoubaoMode === true, "豆包应声明支持快速/专家模式同步")
         document.body.insertAdjacentHTML("afterbegin",
           '<aside id="offscreen-login" style="position:fixed;left:-1000px"><button aria-label="登录">登录</button></aside>')
         expect(status() === true, "移出视口的登录入口不能覆盖已登录账户")
         $("#offscreen-login").remove()
+        $("nav").hidden = true
         document.body.insertAdjacentHTML("afterbegin",
           '<header><button aria-label="登录" title="登录">登录</button></header>')
         expect(status() === false, "可见登录入口应优先")
         $("header").remove()
         // 访客首页的主区入口在登录弹窗关闭后也应被识别。
         const accountNav = $("nav")
-        const pane = $(".ProseMirror")
         accountNav.remove()
         pane.style.visibility = "visible"
         $("main").insertAdjacentHTML("beforeend",
@@ -114,18 +163,44 @@ try {
         expect(status() === false, "访客首页的主区登录入口应判为未登录")
         $("main").setAttribute("aria-hidden", "true")
         document.body.insertAdjacentHTML("afterbegin",
-          '<div role="dialog">登录以解锁更多功能<button role="checkbox" data-testid="login_agreement_check">同意</button></div>')
-        expect(status() === false, "访客登录弹窗打开时应判为未登录")
-        $('[role="dialog"]').remove()
+          '<div data-slot="dialog-overlay"><div role="dialog" aria-modal="true">登录以解锁更多功能<button role="checkbox" data-testid="login_agreement_check">同意</button></div></div>')
+        expect(status() === false && statusReport()?.guestReady !== true,
+          "实际登录遮罩打开时应阻止发送")
+        $('[data-slot="dialog-overlay"]').remove()
         $("main").removeAttribute("aria-hidden")
-        expect(status() === false, "关闭登录弹窗后仍应识别主区登录入口")
+        expect(status() === false && statusReport()?.guestReady === true,
+          "访客登录入口不应阻止豆包聊天，且应报告访客可用")
         guestLogin.hidden = true
-        expect(status() === null, "隐藏的主区登录入口应被排除")
+        expect(status() === false && statusReport()?.guestReady === true,
+          "隐藏的登录入口不应改变访客聊天能力")
         guestLogin.hidden = false
         guestLogin.style.cssText = "position:fixed;left:-1000px"
-        expect(status() === null, "移出视口的主区登录入口应被排除")
+        expect(status() === false && statusReport()?.guestReady === true,
+          "移出视口的登录入口不应改变访客聊天能力")
+        guestLogin.style.cssText = ""
+        const guestSend = await send("guest-send", prompt, "expert")
+        await delay(180)
+        expect(guestSend?.ok && clicks === 1 && modelChip.textContent === "专家",
+          "访客状态应允许发送，并在发送前切换豆包专家模式")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "guest-send", requestId: "guest-send" }, {}, () => {})
+        clicks = 0
         guestLogin.remove()
+        input.style.display = "none"
+        pane.style.visibility = "visible"
+        expect(statusCapabilities()?.supportsDoubaoMode === true &&
+          statusReport()?.guestReady === true,
+          "会话页 ProseMirror 应作为访客可用编辑器")
+        const richSend = await send("prosemirror-send", prompt, "expert")
+        await delay(180)
+        expect(richSend?.ok && clicks === 1 && submitted === prompt,
+          "会话页应正确检测 ProseMirror 并完成文本注入")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "prosemirror-send", requestId: "prosemirror-send" }, {}, () => {})
+        clicks = 0
+        input.style.display = ""
+        pane.style.visibility = "hidden"
+        pane.textContent = "原有草稿"
         document.body.prepend(accountNav)
+        accountNav.hidden = false
         pane.style.visibility = "hidden"
         expect(status() === true, "账户头像恢复后应判为就绪")
         document.body.insertAdjacentHTML("afterbegin",
@@ -150,8 +225,10 @@ try {
         const fresh = snapshot("fresh-same-document")
         expect(clicks === 1 && fresh?.submission === "submitted", "地址尚未切换时应确认新增气泡")
         expect(fresh?.response === "回复首段\\n\\n结构化段落\\n\\nDOUBAO-TAIL", "正文混排时应保留首尾")
+        history.pushState({}, "", "/chat/local_new-fixture")
+        expect(snapshot("fresh-same-document")?.response === fresh.response, "进入 local_* 临时路由后应继续读取原轮")
         history.pushState({}, "", "/chat/new-fixture")
-        expect(snapshot("fresh-same-document")?.response === fresh.response, "进入正式会话后应继续读取原轮")
+        expect(snapshot("fresh-same-document")?.response === fresh.response, "临时路由切换到正式会话后应继续读取原轮")
         listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "fresh-same-document", requestId: "fresh-same-document" }, {}, () => {})
         $("main").replaceChildren()
         clicks = 0
@@ -161,11 +238,11 @@ try {
           turn("send_message", '<div data-testid="message_text_content">旧问题</div>') +
           turn("receive_message", '<div data-testid="message_text_content">旧回答</div>'))
         input.value = "待替换草稿"
-        await send("ask", prompt)
+        await send("ask", prompt, "quick")
         await delay(150)
         expect(clicks === 1 && editClicks === 0 && submitted === prompt &&
-          pane.textContent === "原有草稿",
-          "textarea 回读文本应完全一致，且只点主发送按钮一次")
+          pane.textContent === "原有草稿" && modelChip.textContent === "快速",
+          "首页应选择最上层 textarea，且只点主发送按钮一次并应用快速模式")
         // 正文被嵌套块包裹，气泡渲染时只保留一个换行，也不展示缩进。
         $("main").insertAdjacentHTML("beforeend", turn("send_message",
           '<div data-testid="message_text_content"><div><div>DOUBAO-CHECK</div><div>请用中文回答</div></div></div><time>12:00</time>'))
@@ -253,16 +330,21 @@ try {
         expect(snapshot("ask")?.response === "直接挂载的纯文本回答" && !done("ask"),
           "正文直接挂载在消息容器时也应实时读取")
         responses[2].innerHTML = '<div class="render-text-loading">加载中</div>' +
-          '<div data-testid="message_text_content">最终正文</div>' +
+          '<div data-testid="message_text_content" data-streaming="false">最终正文</div>' +
           '<div data-testid="message_action_bar"><button aria-label="复制">复制</button></div>'
+        const stop = document.createElement("div")
+        stop.setAttribute("data-testid", "chat_input_local_break_button")
+        stop.textContent = "停止"
+        $("#input-engine-container").append(stop)
         await delay(4200)
         expect(!done("ask"), "操作栏提前挂载时仍需等待本轮加载结束")
         responses[2].querySelector(".render-text-loading").remove()
         await delay(3900)
-        expect(!done("ask"), "本轮正文应等待完整的稳定窗口")
-        await delay(200)
+        expect(!done("ask"), "data-streaming=false 时仍须等待豆包停止控件消失")
+        stop.remove()
+        await delay(4200)
         expect(done("ask")?.payload === "直接挂载的纯文本回答\\n\\n最终正文",
-          "本轮最后一段有操作栏且正文稳定后应及时完成")
+          "停止控件消失且正文稳定后应完成本轮")
         expect(clicks === 1 && editClicks === 0, "发生额外发送")
 
         // 续问时，虚拟列表可卸载历史气泡，只留下本次新增的一问一答。
@@ -303,10 +385,10 @@ try {
       "--disable-background-networking",
       `--user-data-dir=${join(root, "profile")}`,
       "--dump-dom",
-      "--virtual-time-budget=30000",
+      "--virtual-time-budget=45000",
       `http://127.0.0.1:${server.address().port}/chat`
     ],
-    { windowsHide: true, timeout: 45000 }
+    { windowsHide: true, timeout: 60000 }
   )
   const result = stdout.match(/<output id="result">([^<]*)<\/output>/)?.[1]
   assert.equal(result, "通过", result || "浏览器未返回豆包适配结果")

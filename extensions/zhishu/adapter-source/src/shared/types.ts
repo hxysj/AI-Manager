@@ -201,6 +201,8 @@ export type MessageAction =
   | "STOP_GENERATION"
   | "PUBLISH_HACKMD"
 
+export type DoubaoMode = "quick" | "expert"
+
 export interface DeepSeekModes {
   deepThinking?: boolean
   smartSearch?: boolean

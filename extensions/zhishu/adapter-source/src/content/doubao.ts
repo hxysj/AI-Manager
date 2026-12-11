@@ -9,25 +9,26 @@ import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 const inputRoot = "#input-engine-container"
 const textarea = 'textarea[data-testid="chat_input_input"]'
 const inputSelectors = [
-  `${inputRoot} .tiptap.ProseMirror[contenteditable="true"]`,
-  `${inputRoot} ${textarea}`
+  `${inputRoot} ${textarea}`,
+  `${inputRoot} .tiptap.ProseMirror[contenteditable="true"]`
 ]
 const blockingDialog =
   '[data-testid="search-dialog-content"], #search-dialog-content, .search-dialog-content, [role="dialog"][aria-modal="true"], dialog:modal'
 const actionArea = '[data-testid="chat_input_action_mode"]'
+const modelChip = '[data-testid="chat_input_action_model"]'
 const sendButton =
-  '[data-testid="chat_input_send_button"], .guidance-input-actions button#flow-end-msg-send'
-const stopButton = '[data-testid="chat_input_stop_button"]'
-const sendControls = 'button, [role="button"]'
-const turns =
-  '[data-testid="union_message"] [data-testid="message-block-container"]'
+  'button#flow-end-msg-send[data-testid="chat_input_send_button"], button#flow-end-msg-send, .guidance-input-actions button#flow-end-msg-send'
+const stopButton = 'div[data-testid="chat_input_local_break_button"]'
+const sendControls = `button, [role="button"], ${stopButton}`
+const turns = '[data-testid="union_message"]'
 const user = '[data-testid="send_message"]'
 const assistant = '[data-testid="receive_message"]'
 const body = '[data-testid="message_text_content"]'
 const messageContent = '[data-testid="message_content"]'
 const replyActions = '[data-testid="message_action_bar"], .message-action-bar'
 const freshPath = /^\/chat\/?$/
-const conversationPath = /^\/chat\/[^/]+\/?$/
+const temporaryPath = /^\/chat\/local_[^/]+\/?$/
+const conversationPath = /^\/chat\/(?!local_)[^/]+\/?$/
 const thinkingBox = '[class~="group/thinking-box-root"]'
 const thinkingContent = '[data-thinking-box="content"]'
 const thinkingTitle = '[data-thinking-box="title"]'
@@ -70,18 +71,32 @@ function matchesUser(row: Element, text: string): boolean {
   )
 }
 
+function userMessageKey(row: Element): string | null {
+  const id =
+    row.getAttribute("data-message-id") ??
+    row
+      .querySelector<HTMLElement>(`${messageContent}[data-message-id]`)
+      ?.getAttribute("data-message-id") ??
+    row
+      .querySelector<HTMLElement>("[data-message-id]")
+      ?.getAttribute("data-message-id")
+  return id ? `doubao:${id}` : null
+}
+
 function turnLocator(anchor: Element): string | undefined {
+  const key = userMessageKey(anchor)
+  if (key) return `message:${key}`
   const rows = userRows()
   const index = rows.indexOf(anchor)
   if (index < 0) return
-  // 复用可观测的消息顺序和历史正文校验，重复的 data-target-id 不作轮次键。
+  // 旧布局没有稳定消息 ID 时，使用顺序和历史正文作为降级定位。
   let hash = 2166136261
   for (const row of rows.slice(0, index)) {
     const text = userText(row)
     for (const character of `${text.length}:${text}\n`)
       hash = Math.imul(hash ^ character.charCodeAt(0), 16777619)
   }
-  return `${index}:${hash >>> 0}`
+  return `legacy:${index}:${hash >>> 0}`
 }
 
 function createSubmissionTracker(text: string): (() => Element | null) | null {
@@ -101,6 +116,9 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       .map((link) => link.pathname)
   )
   let pathname = initialPath
+  let phase: "new" | "temporary" | "formal" | "existing" = fresh
+    ? "new"
+    : "existing"
   let bound: Element | undefined
   let locator: string | undefined
   let changed = false
@@ -108,17 +126,22 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
     if (changed) return null
     const current = location.pathname
     if (pathname !== current) {
-      // 用户气泡可能先于正式 URL 挂载，只允许空白页交接到新会话。
-      if (
-        !fresh ||
-        pathname !== initialPath ||
-        !conversationPath.test(current) ||
-        knownPaths.has(current)
-      ) {
+      const temporary = temporaryPath.test(current)
+      const formal = conversationPath.test(current)
+      // 豆包先生成 local_* 临时路由，再替换成正式会话 ID。
+      const allowed =
+        fresh &&
+        phase !== "formal" &&
+        ((phase === "new" && (temporary || formal)) ||
+          (phase === "temporary" && formal)) &&
+        (!formal || !knownPaths.has(current))
+      if (!allowed) {
         changed = true
         return null
       }
       pathname = current
+      if (temporary) phase = "temporary"
+      if (formal) phase = "formal"
     }
     const rows = userRows()
     if (bound && rows.includes(bound) && matchesUser(bound, text)) return bound
@@ -157,7 +180,7 @@ function assistantRows(anchor: Element): Element[] {
   const userRow = anchor.closest(turns)
   if (!userRow) return []
   const rows: Element[] = []
-  // 消息可能分属于不同的 union_message，按消息行顺序限制本轮范围。
+  // 豆包的 union_message 按用户、助手交替排列；遇到下一条用户消息立即停止。
   for (const row of anchor.ownerDocument.querySelectorAll(turns)) {
     if (
       !(userRow.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -173,6 +196,34 @@ function assistantRows(anchor: Element): Element[] {
 function readResponse(root: Element): string {
   const copy = root.cloneNode(true) as Element
   for (const extra of copy.querySelectorAll(responseUi)) extra.remove()
+  // 豆包资源链接以按钮呈现，先转换为安全的标准链接再交给 Markdown 序列化器。
+  for (const button of Array.from(
+    copy.querySelectorAll<HTMLButtonElement>(
+      'button[data-message-link="resource"][data-copy-href]'
+    )
+  )) {
+    const href = button.getAttribute("data-copy-href")
+    const label =
+      button
+        .querySelector('[data-message-resource-label="true"]')
+        ?.textContent?.trim() ||
+      button.textContent?.trim() ||
+      href ||
+      ""
+    try {
+      const url = new URL(href ?? "")
+      if (!["http:", "https:"].includes(url.protocol)) {
+        button.remove()
+        continue
+      }
+      const link = copy.ownerDocument.createElement("a")
+      link.href = url.href
+      link.textContent = label
+      button.replaceWith(link)
+    } catch {
+      button.remove()
+    }
+  }
   // 代码语言取自 code 元素，保留代码框内的原始换行和缩进。
   for (const code of copy.querySelectorAll("pre > code")) {
     const pre = code.parentElement
@@ -197,9 +248,12 @@ function readResponse(root: Element): string {
 function responseRoots(row: Element): Element[] {
   const usable = (node: Element) => rendered(node) && !node.closest(responseUi)
   // 正文盒可能混排 div 与 Markdown 节点，整盒读取以保留首尾。
-  const roots = Array.from(
-    row.querySelectorAll(`${body}, .md-box-root`)
-  ).filter(usable)
+  const textRoots = Array.from(row.querySelectorAll(body)).filter(usable)
+  const markdownRoots = Array.from(row.querySelectorAll(".md-box-root")).filter(
+    (root) =>
+      usable(root) && !textRoots.some((textRoot) => textRoot.contains(root))
+  )
+  const roots = [...textRoots, ...markdownRoots]
   if (roots.length) return roots
   const structured = Array.from(
     row.querySelectorAll(
@@ -252,6 +306,14 @@ function usableEditor(element: Element): boolean {
   // 搜索弹窗与主编辑器分属不同子树，检查祖先无法判断遮挡。
   if (Array.from(document.querySelectorAll(blockingDialog)).some(isVisible))
     return false
+  const rect = element.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return false
+  const hit = document.elementFromPoint(
+    rect.left + rect.width / 2,
+    rect.top + rect.height / 2
+  )
+  // 首页 textarea 与 ProseMirror 可能同时挂载；只选择真实位于最上层的编辑器。
+  if (!hit || (hit !== element && !element.contains(hit))) return false
   if (element instanceof HTMLTextAreaElement) {
     const candidates = element.closest(inputRoot)?.querySelectorAll(textarea)
     return Array.from(candidates ?? []).filter(isEditable).length === 1
@@ -277,6 +339,107 @@ function inActionArea(element: Element): boolean {
   )
 }
 
+const modeLabels: Record<"quick" | "expert", string> = {
+  quick: "快速",
+  expert: "专家"
+}
+
+function modelChipFor(input: Element): HTMLElement | null {
+  const chip = input.closest(inputRoot)?.querySelector<HTMLElement>(modelChip)
+  return chip && rendered(chip) ? chip : null
+}
+
+function visibleModelMenuItems(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]'))
+    .filter(rendered)
+    .flatMap((menu) =>
+      Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    )
+    .filter(rendered)
+}
+
+function modelItemLabel(item: HTMLElement): string {
+  return (
+    item.getAttribute("aria-label")?.trim() || item.textContent?.trim() || ""
+  )
+}
+
+function selectedDoubaoMode(): "quick" | "expert" | null {
+  for (const item of visibleModelMenuItems()) {
+    const label = modelItemLabel(item)
+    const selected =
+      item.getAttribute("data-model-selected") === "true" ||
+      item.getAttribute("aria-checked") === "true" ||
+      item.getAttribute("aria-selected") === "true" ||
+      item.classList.contains("selected") ||
+      item.classList.contains("is-selected")
+    if (selected && label === "快速") return "quick"
+    if (selected && label === "专家") return "expert"
+  }
+  return null
+}
+
+function doubaoModeMatches(input: Element, mode: "quick" | "expert"): boolean {
+  const chipText = modelChipFor(input)?.textContent?.trim() ?? ""
+  return (
+    chipText === modeLabels[mode] ||
+    chipText.startsWith(modeLabels[mode] + " ") ||
+    selectedDoubaoMode() === mode
+  )
+}
+
+async function applyDoubaoMode(
+  input: Element,
+  mode: "quick" | "expert",
+  isActive: () => boolean
+): Promise<boolean> {
+  if (!isActive()) return false
+  if (doubaoModeMatches(input, mode)) return true
+  const chip = modelChipFor(input)
+  if (!chip || !isUsableControl(chip)) return false
+  chip.click()
+  const deadline = Date.now() + 1800
+  let selected = false
+  while (isActive() && Date.now() < deadline) {
+    const target = visibleModelMenuItems().filter(
+      (item) => modelItemLabel(item) === modeLabels[mode]
+    )
+    if (target.length === 1 && isUsableControl(target[0])) {
+      const item = target[0]
+      const alreadySelected =
+        item.getAttribute("data-model-selected") === "true" ||
+        item.getAttribute("aria-checked") === "true" ||
+        item.getAttribute("aria-selected") === "true" ||
+        item.classList.contains("selected") ||
+        item.classList.contains("is-selected")
+      if (!alreadySelected) item.click()
+      else modelChipFor(input)?.click()
+      selected = true
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  if (!isActive() || !selected) return false
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  if (doubaoModeMatches(input, mode)) return true
+  // 某些版本的模型 chip 仍显示「自动」，重新打开菜单读取选中项作最终核验。
+  const currentChip = modelChipFor(input)
+  if (!currentChip || !isUsableControl(currentChip)) return false
+  currentChip.click()
+  const verifyDeadline = Date.now() + 1200
+  let matched = false
+  while (isActive() && Date.now() < verifyDeadline) {
+    const selectedMode = selectedDoubaoMode()
+    if (selectedMode) {
+      matched = selectedMode === mode
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  if (isActive()) modelChipFor(input)?.click()
+  return isActive() && matched
+}
+
 function isStop(element: Element): boolean {
   return (
     inActionArea(element) &&
@@ -300,49 +463,11 @@ function isSend(element: Element): boolean {
   )
 }
 
-function visibleLoginPrompt(element: Element): boolean {
-  if (
-    !isVisible(element) ||
-    element.checkVisibility?.({ checkOpacity: true }) === false
-  )
-    return false
-  // 收起的侧栏可能移出视口，但内部登录按钮仍有布局盒。
-  const { top, right, bottom, left } = element.getBoundingClientRect()
-  return (
-    right > 0 &&
-    bottom > 0 &&
-    left < window.innerWidth &&
-    top < window.innerHeight
-  )
-}
-
 function loggedOut(): boolean {
-  const dialogs = document.querySelectorAll('[role="dialog"]')
-  if (
-    Array.from(dialogs).some(
-      (element) =>
-        visibleLoginPrompt(element) &&
-        (element.querySelector('[data-testid="login_agreement_check"]') ||
-          element.textContent?.includes("登录以解锁更多功能"))
-    )
-  )
-    return true
-  // 访客首页的登录入口位于主内容区。
+  // 访客页面的登录入口不阻止聊天；只有豆包实际弹出的遮罩层才代表发送受限。
   return Array.from(
-    document.querySelectorAll(
-      'button[data-testid="to_login_button"], [data-testid="login_button"], header button, aside button, nav button'
-    )
-  ).some(
-    (element) =>
-      visibleLoginPrompt(element) &&
-      [
-        element.getAttribute("aria-label"),
-        element.getAttribute("title"),
-        element.textContent
-      ].some((label) =>
-        /^(?:登录|登录豆包|立即登录)$/.test(label?.trim() ?? "")
-      )
-  )
+    document.querySelectorAll('[data-slot="dialog-overlay"]')
+  ).some(rendered)
 }
 
 function injectPrompt(element: Element, text: string): void {
@@ -395,14 +520,21 @@ createContentScript({
   anchorSemanticResponsesAfterMatchingUserMessage: true,
   createSubmissionTracker,
   turnLocator: (anchor) => turnLocator(anchor),
+  applyDoubaoMode,
+  verifyDoubaoMode: (input, mode) => doubaoModeMatches(input, mode),
+
   recoverTurn: (text, locator) => {
-    const matches = userRows().filter(
-      (row) => matchesUser(row, text) && turnLocator(row) === locator
-    )
+    const matches = userRows().filter((row) => {
+      if (!matchesUser(row, text)) return false
+      if (locator.startsWith("message:"))
+        return `message:${userMessageKey(row)}` === locator
+      return turnLocator(row) === locator
+    })
     return matches.length === 1 ? matches[0] : null
   },
   userMessageSelectors: [`${turns} ${user}`, `${turns}${user}`],
-  userMessageFilter: isVisible,
+  userMessageFilter: rendered,
+  userMessageKey,
   userMessageText: userText,
   sendButtonSelectors: [sendControls],
   sendButtonFilter: isSend,
@@ -432,28 +564,40 @@ createContentScript({
   },
   readTurnStability: (anchor) => {
     const rows = assistantRows(anchor)
-    return [...rows, readThinking(rows)]
+    const streaming = rows
+      .flatMap((row) => Array.from(row.querySelectorAll(body)))
+      .map(
+        (root) =>
+          `${root.getAttribute("data-streaming") ?? "unset"}:${root.getAttribute("data-is-streaming") ?? "unset"}`
+      )
+      .join("|")
+    const stopVisible = Array.from(
+      composer()?.querySelectorAll(stopButton) ?? []
+    ).some(rendered)
+    return [
+      ...rows,
+      streaming,
+      stopVisible ? "stop-visible" : "stop-hidden",
+      readThinking(rows)
+    ]
   },
   loggedOutDetector: loggedOut,
+  guestReady: () => Boolean(composer()) && !loggedOut(),
   loginDetector: () => {
     if (loggedOut()) return false
-    // 收起侧栏后，已登录头像仍挂载在导航栏账户菜单内。
+    // 访客也能直接使用聊天输入框；账户头像只用于区分登录状态。
     const account =
-      Boolean(
-        document.querySelector(
+      Array.from(
+        document.querySelectorAll(
           'nav button[aria-haspopup="menu"] img[data-testid="chat_header_avatar_button"]'
         )
-      ) ||
+      ).some(isVisible) ||
       Array.from(
         document.querySelectorAll(
           '[data-testid="user_avatar"], [data-testid="user_menu"], [data-testid="sidebar_user_info"], [aria-label="用户菜单"], [aria-label="账户设置"]'
         )
       ).some(isVisible)
-    const existingChat = Boolean(
-      document.querySelector(`${turns} ${user}, ${turns}${user}`) &&
-      document.querySelector(`${turns} ${assistant}, ${turns}${assistant}`)
-    )
-    return composer() && (account || existingChat) ? true : null
+    return composer() ? Boolean(account) : null
   },
   isThinking: (anchor) => {
     const scope = composer()
@@ -468,8 +612,14 @@ createContentScript({
       return true
     const latest = Array.from(document.querySelectorAll(turns)).at(-1)
     const rows = anchor ? assistantRows(anchor) : latest ? [latest] : []
-    return rows.some((row) =>
-      Array.from(row.querySelectorAll(".render-text-loading")).some(isVisible)
+    return rows.some(
+      (row) =>
+        Array.from(row.querySelectorAll(body)).some(
+          (root) =>
+            root.getAttribute("data-streaming") === "true" ||
+            root.getAttribute("data-is-streaming") === "true"
+        ) ||
+        Array.from(row.querySelectorAll(".render-text-loading")).some(isVisible)
     )
   },
   acknowledgeOnRequestStart: true,

@@ -58,6 +58,7 @@ const sessionStorage = {}
 const localStorage = {}
 const workspaceUrl = "chrome-extension://zhishu/workspace.html"
 const loginStates = new Map()
+const guestReadyTabs = new Set()
 const requestSnapshots = new Map()
 const sent = []
 const created = []
@@ -161,7 +162,8 @@ globalThis.chrome = {
             action: "STATUS_REPORT",
             provider: message.provider,
             payload: {
-              loggedIn: loginStates.has(tabId) ? loginStates.get(tabId) : true
+              loggedIn: loginStates.has(tabId) ? loginStates.get(tabId) : true,
+              ...(guestReadyTabs.has(tabId) ? { guestReady: true } : {})
             }
           },
           { tab: target, frameId: 0, documentId, url: target.url }
@@ -171,6 +173,13 @@ globalThis.chrome = {
             target.deepSeekStatusReply ?? {
               ok: true,
               supportsDeepSeekModes: true
+            }
+          )
+        if (message.provider === "doubao")
+          return (
+            target.doubaoStatusReply ?? {
+              ok: true,
+              supportsDoubaoMode: true
             }
           )
       } else if (message.action === "CHECK_COMPOSER") {
@@ -368,6 +377,19 @@ try {
       deliberationProtocol: 3
     }
   ])
+  // 豆包访客虽然未登录，但输入框可用时仍应允许智枢发送。
+  guestReadyTabs.add(connectionDoubao.id)
+  bridge.handle({
+    id: "doubao-guest-availability",
+    method: "web-status",
+    params: {
+      availabilityOnly: true,
+      members: [{ id: "doubao", provider: "doubao" }]
+    }
+  })
+  await settled(() => resultFor("doubao-guest-availability"))
+  assert.equal(resultFor("doubao-guest-availability").data[0].status, "ready")
+  guestReadyTabs.delete(connectionDoubao.id)
   loginStates.clear()
 
   // 追问必须绑定智枢任务，不能传入个人标签页。
@@ -666,7 +688,8 @@ try {
       taskId: "group-2",
       startNew: true,
       text: prompt,
-      deepSeekModes
+      deepSeekModes,
+      ...(provider === "doubao" ? { doubaoMode: "expert" } : {})
     })
     await settled(
       () =>
@@ -680,6 +703,10 @@ try {
     assert.deepEqual(
       sent.find((item) => item.requestId === provider).payload.deepSeekModes,
       provider === "deepseek" ? deepSeekModes : undefined
+    )
+    assert.equal(
+      sent.find((item) => item.requestId === provider).payload.doubaoMode,
+      provider === "doubao" ? "expert" : undefined
     )
     if (provider === "kimi")
       assert.equal(target.url, initialUrl, "Kimi 带新建参数的首页应直接发送")
@@ -703,6 +730,9 @@ try {
           .map(({ data }) => data.submission ?? data.text),
         ["uncertain", "submitted", "首页首段"]
       )
+      target.url = `${new URL(target.url).origin}/chat/local_${provider}-temporary`
+      reply(provider, target, documentId, "RESPONSE_CHUNK", "临时路径正文")
+      assert.equal(output.at(-1).data.text, "临时路径正文")
     }
     target.url = `${new URL(target.url).origin}${pathname}`
     if (provider === "doubao") {
@@ -1153,10 +1183,11 @@ try {
     )
   )
 
-  // 正式会话的路径段才是网页 ID，查询参数不参与匹配。
+  // 只有正式会话路径才是网页 ID；local_* 临时路由和查询参数都不参与匹配。
   const conversationCases = [
     ["deepseek", "https://chat.deepseek.com/a/chat/s/ds-room", "ds-room"],
     ["doubao", "https://www.doubao.com/chat/38459539", "38459539"],
+    ["doubao", "https://www.doubao.com/chat/local_temporary", undefined],
     ["chatgpt", "https://chatgpt.com/c/gpt-room", "gpt-room"],
     ["gemini", "https://gemini.google.com/u/0/app/184fbcc5", "184fbcc5"],
     ["grok", "https://grok.com/c/grok-room?rid=test-request", "grok-room"],
@@ -1166,9 +1197,12 @@ try {
       "kimi-room"
     ]
   ]
-  for (const [provider, url, conversationId] of conversationCases) {
-    const recordId = `route-record-${provider}`
-    const id = `route-${provider}`
+  for (const [
+    index,
+    [provider, url, conversationId]
+  ] of conversationCases.entries()) {
+    const recordId = `route-record-${provider}-${index}`
+    const id = `route-${provider}-${index}`
     open(`open-${recordId}`, provider)
     await settled(() => resultFor(`open-${recordId}`))
     ask(id, { provider, recordId, taskId: id, startNew: true })

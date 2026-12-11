@@ -73,12 +73,10 @@
             :aria-label="`查看 ${seat.name} 职责，${seat.activity}`"
             :aria-pressed="activeSeat === seat.id"
             :aria-haspopup="
-              canConfigureDeepSeek && seat.provider === 'deepseek'
-                ? 'dialog'
-                : undefined
+              canConfigureProvider(seat.provider) ? 'dialog' : undefined
             "
             :aria-expanded="
-              canConfigureDeepSeek && seat.provider === 'deepseek'
+              canConfigureProvider(seat.provider)
                 ? Boolean(settingsSeat?.id === seat.id && settingsAnchor)
                 : undefined
             "
@@ -140,7 +138,7 @@
       :width="184"
       popper-class="zhishu-deepseek-seat-settings"
       role="dialog"
-      title="DeepSeek 设置"
+      :title="settingsSeat.provider === 'doubao' ? '豆包设置' : 'DeepSeek 设置'"
     >
       <div
         ref="settingsPanel"
@@ -150,7 +148,14 @@
         @focusout="closeSettingsOnBlur"
         @keydown.esc.stop="closeSettings(true)"
       >
-        <slot name="deepseek-settings" :role="settingsSeat.id" />
+        <slot
+          :name="
+            settingsSeat.provider === 'doubao'
+              ? 'doubao-settings'
+              : 'deepseek-settings'
+          "
+          :role="settingsSeat.id"
+        />
       </div>
     </ElPopover>
     <p v-if="!seats.length" class="hall-empty">选择官员组合后查看席位</p>
@@ -170,19 +175,26 @@ const props = defineProps({
   topic: { type: String, default: "" },
   readyModels: { type: Array, required: true },
   canSwitchModel: Boolean,
-  canConfigureDeepSeek: Boolean
+  canConfigureDeepSeek: Boolean,
+  canConfigureDoubao: Boolean
 })
 
 const emit = defineEmits(["select", "change-model"])
 
 const settingsAnchor = ref(null)
 const settingsPanel = ref(null)
+function canConfigureProvider(provider) {
+  return (
+    (provider === "deepseek" && props.canConfigureDeepSeek) ||
+    (provider === "doubao" && props.canConfigureDoubao)
+  )
+}
+
 const settingsSeat = computed(() =>
-  props.canConfigureDeepSeek
-    ? props.seats.find(
-        (seat) => seat.id === props.activeSeat && seat.provider === "deepseek"
-      )
-    : undefined
+  props.seats.find(
+    (seat) =>
+      seat.id === props.activeSeat && canConfigureProvider(seat.provider)
+  )
 )
 watch(settingsSeat, (seat) => {
   if (!seat) settingsAnchor.value = null
@@ -190,8 +202,7 @@ watch(settingsSeat, (seat) => {
 
 function selectSeat(seat, element) {
   emit("select", seat.id)
-  settingsAnchor.value =
-    props.canConfigureDeepSeek && seat.provider === "deepseek" ? element : null
+  settingsAnchor.value = canConfigureProvider(seat.provider) ? element : null
 }
 
 function focusSettings(event) {

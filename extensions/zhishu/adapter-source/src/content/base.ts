@@ -1,6 +1,7 @@
 import type {
   AIProvider,
   DeepSeekModes,
+  DoubaoMode,
   ExtensionMessage
 } from "../shared/types"
 import {
@@ -65,6 +66,13 @@ export interface ContentScriptConfig {
     isActive: () => boolean
   ) => Promise<boolean>
   verifyDeepSeekModes?: (input: Element, modes: DeepSeekModes) => boolean
+  applyDoubaoMode?: (
+    input: Element,
+    mode: DoubaoMode,
+    isActive: () => boolean
+  ) => Promise<boolean>
+  verifyDoubaoMode?: (input: Element, mode: DoubaoMode) => boolean
+  guestReady?: () => boolean
   turnLocator?: (userMessage: Element) => string | undefined
   recoverTurn?: (text: string, locator: string) => Element | null
   sendConfirmation?: "heuristic" | "matching-user-message" | "single-activation"
@@ -369,7 +377,10 @@ export function createContentScript(config: ContentScriptConfig): void {
     safeSendMessage({
       action: "STATUS_REPORT",
       provider,
-      payload: { loggedIn: statusToReport }
+      payload: {
+        loggedIn: statusToReport,
+        ...(config.guestReady?.() ? { guestReady: true } : {})
+      }
     })
   }
 
@@ -393,7 +404,8 @@ export function createContentScript(config: ContentScriptConfig): void {
     workflowId?: string,
     pathname?: string,
     requireEmptyThread?: boolean,
-    deepSeekModes?: DeepSeekModes
+    deepSeekModes?: DeepSeekModes,
+    doubaoMode?: DoubaoMode
   ): Promise<void> {
     if (!text.trim()) throw new Error(encodeError("error.empty_message"))
     const initialError = conversationError(pathname, requireEmptyThread)
@@ -473,6 +485,23 @@ export function createContentScript(config: ContentScriptConfig): void {
         throw new Error(reason)
       }
     }
+    if (doubaoMode) {
+      const stillInComposer = () =>
+        isActiveRequest(requestId, generation) &&
+        !conversationError(pathname, requireEmptyThread) &&
+        queryInput() === input &&
+        !isThinking()
+      if (
+        !config.applyDoubaoMode ||
+        !(await config.applyDoubaoMode(input, doubaoMode, stillInComposer))
+      ) {
+        const reason = encodeError("error.doubao_mode_unconfirmed", {
+          provider
+        })
+        finishWithError(reason, requestId, workflowId, generation)
+        throw new Error(reason)
+      }
+    }
     const injectionStartedAt = Date.now()
     try {
       if (!isActiveRequest(requestId, generation))
@@ -509,7 +538,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         generation,
         pathname,
         requireEmptyThread,
-        deepSeekModes
+        deepSeekModes,
+        doubaoMode
       )
       if (!isActiveRequest(requestId, generation)) return
       if (sendConfirmation !== "heuristic") {
@@ -724,7 +754,8 @@ export function createContentScript(config: ContentScriptConfig): void {
     generation: number,
     pathname?: string,
     requireEmptyThread?: boolean,
-    deepSeekModes?: DeepSeekModes
+    deepSeekModes?: DeepSeekModes,
+    doubaoMode?: DoubaoMode
   ): Promise<SendActivationResult> {
     let input: Element | null
     try {
@@ -819,6 +850,16 @@ export function createContentScript(config: ContentScriptConfig): void {
             ok: false,
             path: "button-click",
             errorKey: "error.deepseek_mode_unconfirmed"
+          }
+        if (
+          doubaoMode &&
+          (!config.verifyDoubaoMode ||
+            !config.verifyDoubaoMode(input, doubaoMode))
+        )
+          return {
+            ok: false,
+            path: "button-click",
+            errorKey: "error.doubao_mode_unconfirmed"
           }
         if (isThinking())
           return {
@@ -1760,13 +1801,15 @@ export function createContentScript(config: ContentScriptConfig): void {
         text = "",
         pathname,
         requireEmptyThread,
-        deepSeekModes
+        deepSeekModes,
+        doubaoMode
       } = (message.payload as
         | {
             text?: string
             pathname?: string
             requireEmptyThread?: boolean
             deepSeekModes?: DeepSeekModes
+            doubaoMode?: DoubaoMode
           }
         | undefined) ?? {}
       const previousGeneration = responseGeneration
@@ -1776,7 +1819,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         message.workflowId,
         pathname,
         requireEmptyThread,
-        deepSeekModes
+        deepSeekModes,
+        doubaoMode
       )
       const acknowledgedEarly = Boolean(
         config.acknowledgeOnRequestStart &&
@@ -1820,7 +1864,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         // 状态检查只声明能力，开关状态在发送前读取。
         ...(config.applyDeepSeekModes
           ? { supportsDeepSeekModes: true, deepSeekModes: {} }
-          : {})
+          : {}),
+        ...(config.applyDoubaoMode ? { supportsDoubaoMode: true } : {})
       })
       return true
     }

@@ -71,6 +71,7 @@ export function useZhishuWorkspace() {
   const presetsKey = "zhishu:council-presets"
   const consultationSelectionKey = "zhishu:last-consultation-providers"
   const deepSeekModesKey = "zhishu:deepseek-workspace-modes"
+  const doubaoModesKey = "zhishu:doubao-workspace-modes"
   const defaultPresetId = "__default__"
   const extensionUpdateNotice =
     "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.3.0。"
@@ -101,6 +102,12 @@ export function useZhishuWorkspace() {
     councilSeats: {}
   })
   const deepSeekModes = computed(() => deepSeekModesByWork[mode.value])
+  const doubaoModesByWork = reactive({
+    consultation: "quick",
+    council: "quick",
+    councilSeats: {}
+  })
+  const doubaoMode = computed(() => doubaoModesByWork[mode.value])
   const currentWork = computed(() => workByMode[mode.value])
   // 页面读写当前模式，异步任务保留启动时的会话状态。
   const workField = (key) =>
@@ -566,6 +573,32 @@ export function useZhishuWorkspace() {
       )
     } catch {
       notice.value = "无法保存 DeepSeek 网页模式，本次仍可使用。"
+    }
+  }
+
+  function councilDoubaoMode(role) {
+    return doubaoModesByWork.councilSeats[role] ?? doubaoModesByWork.council
+  }
+
+  function setDoubaoMode(value, role) {
+    if (working.value || opening.value || !["quick", "expert"].includes(value))
+      return
+    if (role) {
+      if (
+        mode.value !== "council" ||
+        !scopeMembers.value.some(
+          (member) => member.role === role && member.provider === "doubao"
+        )
+      )
+        return
+      doubaoModesByWork.councilSeats[role] = value
+    } else {
+      doubaoModesByWork[mode.value] = value
+    }
+    try {
+      localStorage.setItem(doubaoModesKey, JSON.stringify(doubaoModesByWork))
+    } catch {
+      notice.value = "无法保存豆包网页模式，本次仍可使用。"
     }
   }
 
@@ -1120,6 +1153,14 @@ export function useZhishuWorkspace() {
                   }
                 }
               : {}),
+            ...(provider === "doubao"
+              ? {
+                  doubaoMode:
+                    work.mode === "council"
+                      ? councilDoubaoMode(role)
+                      : doubaoModesByWork.consultation
+                }
+              : {}),
             text: messages[index].text
           })
           if (!deliberationMessage && result.responseState)
@@ -1327,6 +1368,18 @@ export function useZhishuWorkspace() {
             smartSearch: saved.smartSearch
           }
       }
+      const savedDoubaoModes = JSON.parse(
+        localStorage.getItem(doubaoModesKey) || "null"
+      )
+      for (const workMode of ["consultation", "council"]) {
+        if (["quick", "expert"].includes(savedDoubaoModes?.[workMode]))
+          doubaoModesByWork[workMode] = savedDoubaoModes[workMode]
+      }
+      for (const { id } of councilRoles) {
+        const saved = savedDoubaoModes?.councilSeats?.[id]
+        if (["quick", "expert"].includes(saved))
+          doubaoModesByWork.councilSeats[id] = saved
+      }
       const savedSelection = JSON.parse(
         localStorage.getItem(consultationSelectionKey) || "null"
       )
@@ -1482,6 +1535,9 @@ export function useZhishuWorkspace() {
     deepSeekModes,
     councilDeepSeekModes,
     toggleDeepSeekMode,
+    doubaoMode,
+    councilDoubaoMode,
+    setDoubaoMode,
     deleteConsultation,
     deleteCouncilHistory,
     deletePreset,

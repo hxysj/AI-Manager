@@ -30,7 +30,8 @@ const websites = {
     hosts: ["www.doubao.com"],
     path: /^\/chat(?:\/[^/]+)?\/?$/,
     newPath: /^\/chat\/?$/,
-    conversationPath: /^\/chat\/([\w-]+)\/?$/,
+    temporaryPath: /^\/chat\/local_[^/]+\/?$/,
+    conversationPath: /^\/chat\/(?!local_)([\w-]+)\/?$/,
     preserveUnconfirmedResponse: true
   },
   kimi: {
@@ -130,15 +131,27 @@ function supportsDeepSeekModeSync(reply) {
   )
 }
 
+function supportsDoubaoModeSync(reply) {
+  return reply?.ok === true && reply.supportsDoubaoMode === true
+}
+
+function matchesPageTransition(provider, previousPath, nextPath) {
+  if (previousPath === nextPath) return true
+  const website = websites[provider]
+  return Boolean(
+    (website.newPath?.test(previousPath) &&
+      (website.temporaryPath?.test(nextPath) ||
+        website.conversationPath?.test(nextPath))) ||
+      (website.temporaryPath?.test(previousPath) &&
+        website.conversationPath?.test(nextPath))
+  )
+}
+
 function matchesResponsePage(provider, snapshotPage, page) {
   if (!snapshotPage) return true
   if (snapshotPage.origin !== page.origin) return false
-  // 首轮可在空白页流式输出，同一任务只允许交接到一个正式会话。
-  const { newPath } = websites[provider]
-  return (
-    snapshotPage.pathname === page.pathname ||
-    (newPath.test(snapshotPage.pathname) && !newPath.test(page.pathname))
-  )
+  // 豆包首轮可能先经过 local_* 临时路由，再进入正式会话。
+  return matchesPageTransition(provider, snapshotPage.pathname, page.pathname)
 }
 
 async function getConnectionWindow() {
@@ -279,6 +292,8 @@ function providerError(text) {
         "error.response_in_progress": "此网页已有回答正在生成",
         "error.deepseek_mode_unconfirmed":
           "未能确认 DeepSeek 网页的深度思考或智能搜索设置，请核对开关后重试",
+        "error.doubao_mode_unconfirmed":
+          "未能确认豆包网页的快速或专家模式，请核对模式后重试",
         "error.deepseek_send_network":
           "DeepSeek 网页提示网络异常，请在当前会话核对",
         "error.deepseek_response_stopped":
@@ -451,8 +466,12 @@ export function attachZhishuWeb(port) {
         const page = new URL(current.pageUrl)
         if (
           (!entry.session.pathname ||
-            (entry.session.pathname === page.pathname &&
-              entry.session.origin === page.origin)) &&
+            (entry.session.origin === page.origin &&
+              matchesPageTransition(
+                entry.provider,
+                entry.session.pathname,
+                page.pathname
+              ))) &&
           matchesResponsePage(entry.provider, partial?.page, page)
         ) {
           stopPage(id, entry)
@@ -523,8 +542,9 @@ export function attachZhishuWeb(port) {
       )
         return
       const authenticated = message.payload?.loggedIn
+      const guestReady = message.payload?.guestReady === true
       binding.status =
-        authenticated === true
+        authenticated === true || guestReady
           ? "ready"
           : authenticated === false
             ? "login-required"
@@ -560,8 +580,12 @@ export function attachZhishuWeb(port) {
     }
     if (
       entry.session.pathname &&
-      (entry.session.pathname !== page.pathname ||
-        entry.session.origin !== page.origin)
+      (entry.session.origin !== page.origin ||
+        !matchesPageTransition(
+          provider,
+          entry.session.pathname,
+          page.pathname
+        ))
     ) {
       finish(requestId, { error: "网页已切换到另一段会话，本次请求已中断" })
       return
@@ -849,7 +873,8 @@ export function attachZhishuWeb(port) {
       let result = await sendToPage(binding, message).catch(() => null)
       if (
         !result?.ok ||
-        (provider === "deepseek" && !supportsDeepSeekModeSync(result))
+        (provider === "deepseek" && !supportsDeepSeekModeSync(result)) ||
+        (provider === "doubao" && !supportsDoubaoModeSync(result))
       ) {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id, documentIds: [frame.documentId] },
@@ -870,6 +895,9 @@ export function attachZhishuWeb(port) {
         origin: page.origin,
         ...(provider === "deepseek" && supportsDeepSeekModeSync(result)
           ? { supportsDeepSeekModes: true }
+          : {}),
+        ...(provider === "doubao" && supportsDoubaoModeSync(result)
+          ? { supportsDoubaoMode: true }
           : {}),
         fresh:
           (!page.search || page.search === website.newSearch) &&
@@ -1330,6 +1358,18 @@ export function attachZhishuWeb(port) {
       !state.supportsDeepSeekModes
     )
       throw new Error("当前 DeepSeek 标签页无法同步模式，请刷新该网页后重试")
+    if (
+      provider === "doubao" &&
+      params.doubaoMode &&
+      !state.supportsDoubaoMode
+    )
+      throw new Error("当前豆包标签页无法同步快速/专家模式，请刷新该网页后重试")
+    if (
+      provider === "doubao" &&
+      params.doubaoMode &&
+      !["quick", "expert"].includes(params.doubaoMode)
+    )
+      throw new Error("豆包模式配置无效，请重新选择快速或专家模式")
     const binding = bindings.get(session.tabId)
     if (
       !binding ||
@@ -1384,6 +1424,9 @@ export function attachZhishuWeb(port) {
           requireEmptyThread,
           ...(provider === "deepseek" && params.deepSeekModes
             ? { deepSeekModes: params.deepSeekModes }
+            : {}),
+          ...(provider === "doubao" && params.doubaoMode
+            ? { doubaoMode: params.doubaoMode }
             : {})
         }
       })
