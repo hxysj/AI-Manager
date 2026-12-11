@@ -301,6 +301,19 @@ try {
         await delay(5500)
         expect(done("slow-first")?.payload === "延迟出现的回答" &&
           clicks === 4, "首段延迟超过两分钟后仍应读取本轮回复")
+        const located = events.find((event) =>
+          event.requestId === "slow-first" && event.action === "PROVIDER_REQUEST_STATE" &&
+          event.payload.state === "submission_accepted"
+        )
+        expect(located?.turnLocator === "-4:4", "首段出现前应保留本轮定位键")
+        const resume = await new Promise((resolve) => listener({
+          action: "RESUME_RESPONSE", provider: "deepseek",
+          requestId: "restore", workflowId: "restore",
+          payload: { text: slowPrompt, pathname: location.pathname, turnLocator: located.turnLocator }
+        }, {}, resolve))
+        await delay(3500)
+        expect(resume?.ok && done("restore")?.payload === "延迟出现的回答" &&
+          clicks === 4, "恢复读取应绑定原轮次，且不点击发送")
 
         allowModeChange = false
         await send("blocked-mode", prompt, { deepThinking: true, smartSearch: true })

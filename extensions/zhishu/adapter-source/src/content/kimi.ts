@@ -320,6 +320,9 @@ createContentScript({
     primaryControl() === element && isUsableControl(element),
   userMessageSelectors: [userSelector],
   userMessageFilter: isVisible,
+  userMessageKey: (row) => rowKeys(row)[0] ?? null,
+  userMessageText: (row) =>
+    readStructuredComposerText(row.querySelector(".user-content__text") ?? row),
   requireMatchingUserMessageForGenerationSignals: true,
   anchorSemanticResponsesAfterMatchingUserMessage: true,
   responseSelectors: [`${assistant} ${answerFallback}`],

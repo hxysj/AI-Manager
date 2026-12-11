@@ -62,13 +62,27 @@
           :class="{ selected: activeSeat === seat.id, speaking: seat.speaking }"
           :style="seatPosition(index)"
           :title="`${seat.name} · ${seat.model} · ${seat.activity} · ${seat.status}`"
-          @click="$emit('select', seat.id)"
+          @click="selectSeat(seat, $event.currentTarget)"
+          @focusin="selectSeat(seat, $event.currentTarget)"
+          @focusout="closeSettingsOnBlur"
+          @keydown.esc.stop="settingsAnchor = null"
         >
           <button
             class="official-seat"
             type="button"
             :aria-label="`查看 ${seat.name} 职责，${seat.activity}`"
             :aria-pressed="activeSeat === seat.id"
+            :aria-haspopup="
+              canConfigureDeepSeek && seat.provider === 'deepseek'
+                ? 'dialog'
+                : undefined
+            "
+            :aria-expanded="
+              canConfigureDeepSeek && seat.provider === 'deepseek'
+                ? Boolean(settingsSeat?.id === seat.id && settingsAnchor)
+                : undefined
+            "
+            @keydown.tab="!canSwitchModel && focusSettings($event)"
           >
             <span class="official-portrait">
               <CouncilCostume :role="seat.role" />
@@ -84,24 +98,13 @@
           </button>
           <span class="official-label">
             <span>{{ seat.name.split("（")[0] }}</span>
-            <button
-              v-if="canConfigureDeepSeek && seat.provider === 'deepseek'"
-              type="button"
-              class="official-model"
-              aria-haspopup="dialog"
-              :aria-label="`设置 ${seat.name} 的 DeepSeek`"
-              @click.stop="$emit('open-model-settings', seat.id)"
-            >
-              {{ seat.model }}
-            </button>
             <select
-              v-else
               class="official-model"
               :aria-label="`切换 ${seat.name} 的模型`"
               :title="`切换模型 · ${seat.model}`"
               :value="seat.provider"
               :disabled="!canSwitchModel"
-              @click.stop="$emit('select', seat.id)"
+              @keydown.tab="focusSettings"
               @change="$emit('change-model', seat.role, $event.target.value)"
             >
               <option
@@ -127,11 +130,37 @@
         </div>
       </div>
     </div>
+    <ElPopover
+      v-if="settingsSeat && settingsAnchor"
+      :visible="true"
+      virtual-triggering
+      :virtual-ref="settingsAnchor"
+      :append-to="settingsAnchor.closest('.zhishu-workspace') || undefined"
+      placement="right"
+      :width="184"
+      popper-class="zhishu-deepseek-seat-settings"
+      role="dialog"
+      title="DeepSeek 设置"
+    >
+      <div
+        ref="settingsPanel"
+        v-click-outside:[settingsAnchor]="closeSettings"
+        class="seat-settings-controls"
+        @focusin.stop
+        @focusout="closeSettingsOnBlur"
+        @keydown.esc.stop="closeSettings(true)"
+      >
+        <slot name="deepseek-settings" :role="settingsSeat.id" />
+      </div>
+    </ElPopover>
     <p v-if="!seats.length" class="hall-empty">选择官员组合后查看席位</p>
   </section>
 </template>
 
 <script setup>
+import { computed, ref, watch } from "vue"
+import { ClickOutside as vClickOutside, ElPopover } from "element-plus"
+import "element-plus/es/components/popover/style/css"
 import CouncilCostume from "./CouncilCostume.vue"
 import illustrations from "@/assets/zhishu/council-art.svg"
 
@@ -144,7 +173,52 @@ const props = defineProps({
   canConfigureDeepSeek: Boolean
 })
 
-defineEmits(["select", "change-model", "open-model-settings"])
+const emit = defineEmits(["select", "change-model"])
+
+const settingsAnchor = ref(null)
+const settingsPanel = ref(null)
+const settingsSeat = computed(() =>
+  props.canConfigureDeepSeek
+    ? props.seats.find(
+        (seat) => seat.id === props.activeSeat && seat.provider === "deepseek"
+      )
+    : undefined
+)
+watch(settingsSeat, (seat) => {
+  if (!seat) settingsAnchor.value = null
+})
+
+function selectSeat(seat, element) {
+  emit("select", seat.id)
+  settingsAnchor.value =
+    props.canConfigureDeepSeek && seat.provider === "deepseek" ? element : null
+}
+
+function focusSettings(event) {
+  if (event.shiftKey) return
+  const control = settingsPanel.value?.querySelector("button:not(:disabled)")
+  if (!control || !settingsAnchor.value?.contains(event.currentTarget)) return
+  event.preventDefault()
+  control.focus()
+}
+
+function closeSettingsOnBlur(event) {
+  // 焦点在席位与浮层之间移动时继续显示设置。
+  const next = event.relatedTarget
+  if (
+    next &&
+    !settingsAnchor.value?.contains(next) &&
+    !settingsPanel.value?.contains(next)
+  )
+    closeSettings()
+}
+
+function closeSettings(restoreFocus) {
+  // Esc 返回原席位，离开浮层时保留用户当前焦点。
+  if (restoreFocus === true)
+    settingsAnchor.value?.querySelector(".official-seat")?.focus()
+  settingsAnchor.value = null
+}
 
 // 从正上方开始按角度均分席位。
 function seatPosition(index) {

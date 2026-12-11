@@ -571,6 +571,12 @@ export function useZhishuWorkspace() {
 
   async function openModels(members, trackSeats = true) {
     if (opening.value || !connected.value) return
+    const work = currentWork.value
+    const profileId = profile.value
+    if (trackSeats && work.council && work.council.profile !== profileId) {
+      notice.value = "请连接本次议事所用的 Chrome 配置后打开会话。"
+      return
+    }
     opening.value = true
     notice.value = ""
     const reserved = new Map(
@@ -582,10 +588,16 @@ export function useZhishuWorkspace() {
     try {
       // 同一模型担任不同官职时，每个席位打开独立标签页。
       for (const member of members) {
-        const { tabId } = await browser("web-open", {
-          profile: profile.value,
+        const { tabId, session } = await browser("web-open", {
+          ...member.binding,
+          profile: profileId,
           provider: member.provider,
-          sessionId: member.binding?.sessionId,
+          ...(member.binding && {
+            recordId: work.activeId,
+            mode: work.mode,
+            role: member.role,
+            councilProtocol: 3
+          }),
           tabId: trackSeats ? reserved.get(member.id) : undefined,
           excludeTabIds: trackSeats
             ? [...reserved]
@@ -596,6 +608,16 @@ export function useZhishuWorkspace() {
         if (trackSeats) {
           reserved.set(member.id, tabId)
           openedTabs.set(member.id, { provider: member.provider, tabId })
+        }
+        if (session && member.binding && work.council) {
+          const seat = work.council.members.find(
+            ({ role, provider }) =>
+              role === member.role && provider === member.provider
+          )
+          if (seat) {
+            seat.binding = session
+            saveHistory(work)
+          }
         }
       }
       await refresh()
@@ -638,8 +660,6 @@ export function useZhishuWorkspace() {
     if (council.value) {
       presetId.value = council.value.presetId
       choosePreset()
-      // 恢复档案时在原浏览器配置下重新建立网页会话。
-      for (const member of council.value.members) member.binding = null
       for (const message of council.value.messages) {
         if (message.status !== "running") continue
         message.status = "interrupted"
@@ -664,10 +684,7 @@ export function useZhishuWorkspace() {
               council: {
                 profile: council.profile,
                 presetId: council.presetId,
-                members: council.members.map(({ role, provider }) => ({
-                  role,
-                  provider
-                })),
+                members: council.members,
                 messages: council.messages,
                 ruling: council.ruling
               },
@@ -880,11 +897,18 @@ export function useZhishuWorkspace() {
 
   async function openAnswerSession(answer) {
     try {
-      await browser("web-open", {
+      const work = currentWork.value
+      const { session } = await browser("web-open", {
+        ...answer.binding,
         profile: answer.binding.profile,
         provider: answer.provider,
-        sessionId: answer.binding.sessionId
+        recordId: answer.binding.recordId ?? work.activeId,
+        mode: "consultation"
       })
+      if (session) {
+        answer.binding = { ...session, profile: answer.binding.profile }
+        saveHistory(work)
+      }
     } catch (error) {
       notice.value = String(error?.message || error)
     }
@@ -981,6 +1005,17 @@ export function useZhishuWorkspace() {
       references && referenceSpace > 0
         ? text + referenceHeading + references.slice(0, referenceSpace)
         : text
+    // 同一记录内，普通咨询也按模型续用已绑定的网页会话。
+    const bindings = new Map()
+    for (const turn of turns.value) {
+      for (const answer of turn.answers) {
+        if (
+          answer.binding?.profile === profile.value &&
+          answer.binding?.pathname
+        )
+          bindings.set(answer.provider, answer.binding)
+      }
+    }
     const messages = followup.value
       ? [
           {
@@ -991,7 +1026,8 @@ export function useZhishuWorkspace() {
         ]
       : selected.value.map((provider) => ({
           provider,
-          text: prompt
+          text: prompt,
+          binding: bindings.get(provider)
         }))
     const work = currentWork.value
     work.notice = ""
@@ -1068,6 +1104,7 @@ export function useZhishuWorkspace() {
             mode: work.mode,
             role,
             taskId,
+            recordId: work.activeId,
             startNew: !binding,
             tabId: memberTab(memberId, provider, binding),
             provider,
@@ -1188,12 +1225,6 @@ export function useZhishuWorkspace() {
             onProgress
           )
           if (binding) member.binding = binding
-          if (
-            /找不到本任务的网页会话|网页会话已切换|任务标签页已关闭或切换/.test(
-              message.error || ""
-            )
-          )
-            member.binding = null
           if (session.paused && message.status !== "done")
             message.status = "interrupted"
           message.completedAt = Date.now()
@@ -1337,6 +1368,17 @@ export function useZhishuWorkspace() {
           const request = activeRequests.get(requestId)
           if (!request || !data) return
           const { answer, turn, work, onProgress } = request
+          if (data.session?.conversationId) {
+            if (work.council) {
+              const seat = work.council.members.find(
+                (member) => member.role === answer.senderId
+              )
+              if (seat) seat.binding = data.session
+            } else {
+              answer.binding = { ...data.session, profile: request.profile }
+            }
+            saveHistory(work)
+          }
           // 提交证据独立于首段正文，卡片可区分等待提交和等待回复。
           if (data.submission) answer.submission = data.submission
           if (!work.council && data.recoveryState)

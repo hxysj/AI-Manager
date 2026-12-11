@@ -985,6 +985,212 @@ try {
   assert.equal(next.payload.requireEmptyThread, true)
   reply("v3-new", hostTab, documentFor(hostTab.id), "RESPONSE_DONE", "新议题")
   assert.equal(resultFor("v3-new").data.text, "新议题")
+
+  // 同模型兼任时，各席位的首次发送、模式配置和后续会话相互独立。
+  const deepSeekSeats = [
+    ["chair", { deepThinking: true, smartSearch: false }],
+    ["critic", { deepThinking: false, smartSearch: true }],
+    ["planner", { deepThinking: false, smartSearch: false }]
+  ]
+  for (const [role, deepSeekModes] of deepSeekSeats)
+    ask(`deepseek-${role}`, {
+      ...chairRequest,
+      role,
+      provider: "deepseek",
+      taskId: "deepseek-council",
+      startNew: true,
+      deepSeekModes
+    })
+  await settled(() =>
+    deepSeekSeats.every(([role]) =>
+      sent.some(({ requestId }) => requestId === `deepseek-${role}`)
+    )
+  )
+  const deepSeekTabs = new Set()
+  for (const [role, deepSeekModes] of deepSeekSeats) {
+    const id = `deepseek-${role}`
+    const request = sent.find(({ requestId }) => requestId === id)
+    const taskTab = tabs.find(({ id }) => id === request.tabId)
+    deepSeekTabs.add(taskTab.id)
+    assert.deepEqual(request.payload.deepSeekModes, deepSeekModes)
+    taskTab.url = `https://chat.deepseek.com/a/chat/s/${id}`
+    reply(id, taskTab, documentFor(taskTab.id), "RESPONSE_DONE", "席位答复")
+    assert.equal(resultFor(id).data.session.tabId, taskTab.id)
+  }
+  assert.equal(deepSeekTabs.size, deepSeekSeats.length)
+
+  // 同一网页服务的不同档案独立占用标签，正式地址出现后才能保存会话 ID。
+  const savedRecord = {
+    recordId: "archive-a",
+    taskId: "archive-task",
+    mode: "council",
+    role: "chair",
+    councilProtocol: 3,
+    provider: "deepseek"
+  }
+  ask("archive-in-flight", { ...savedRecord, startNew: true })
+  await settled(() =>
+    sent.some(({ requestId }) => requestId === "archive-in-flight")
+  )
+  const archivedRequest = sent.find(
+    ({ requestId }) => requestId === "archive-in-flight"
+  )
+  const closedTab = tabs.find(({ id }) => id === archivedRequest.tabId)
+  const closedDocument = documentFor(closedTab.id)
+  reply(
+    "archive-in-flight",
+    closedTab,
+    closedDocument,
+    "PROVIDER_REQUEST_STATE",
+    {
+      state: "submission_pending",
+      submission: "uncertain"
+    }
+  )
+  const progressSession = () =>
+    output.findLast(
+      ({ type, id, data }) =>
+        type === "web-progress" && id === "archive-in-flight" && data.session
+    )?.data.session
+  assert.equal(progressSession(), undefined)
+  closedTab.url = "https://chat.deepseek.com/a/chat/s/archive-conversation"
+  runtimeMessages.fire(
+    {
+      action: "PROVIDER_REQUEST_STATE",
+      provider: "deepseek",
+      requestId: "archive-in-flight",
+      workflowId: "archive-in-flight",
+      turnLocator: "-2:2",
+      payload: { state: "submission_accepted", submission: "submitted" }
+    },
+    {
+      tab: closedTab,
+      frameId: 0,
+      documentId: closedDocument,
+      url: closedTab.url
+    }
+  )
+  assert.equal(progressSession()?.conversationId, "archive-conversation")
+  tabs.splice(tabs.indexOf(closedTab), 1)
+  tabEvents.onRemoved.fire(closedTab.id)
+  await settled(() =>
+    sent.some(
+      ({ action, requestId }) =>
+        action === "RESUME_RESPONSE" && requestId === "archive-in-flight"
+    )
+  )
+  const restoredTab = tabs.find(({ id }) => id === progressSession().tabId)
+  assert.notEqual(restoredTab.id, closedTab.id)
+  assert.equal(restoredTab.url, closedTab.url)
+  assert.equal(
+    sent.filter(
+      ({ action, requestId }) =>
+        action === "SEND_MESSAGE" && requestId === "archive-in-flight"
+    ).length,
+    1
+  )
+  reply(
+    "archive-in-flight",
+    restoredTab,
+    documentFor(restoredTab.id),
+    "RESPONSE_DONE",
+    "恢复本轮"
+  )
+  const archiveSession = resultFor("archive-in-flight").data.session
+  assert.equal(archiveSession.sessionId, "archive-in-flight")
+  assert.equal(archiveSession.tabId, restoredTab.id)
+  open("archive-reopen", "deepseek", { ...savedRecord, ...archiveSession })
+  await settled(() => resultFor("archive-reopen"))
+  assert.equal(resultFor("archive-reopen").data.tabId, restoredTab.id)
+
+  // 原标签被关闭后，即使再次接入桥接，也能从档案中的正式地址续问。
+  tabs.splice(tabs.indexOf(restoredTab), 1)
+  tabEvents.onRemoved.fire(restoredTab.id)
+  ask("archive-followup", { ...savedRecord, ...archiveSession })
+  await settled(() =>
+    sent.some(({ requestId }) => requestId === "archive-followup")
+  )
+  const archivalFollowup = sent.find(
+    ({ requestId }) => requestId === "archive-followup"
+  )
+  const reopenedTab = tabs.find(({ id }) => id === archivalFollowup.tabId)
+  assert.notEqual(reopenedTab.id, restoredTab.id)
+  assert.equal(reopenedTab.url, closedTab.url)
+  assert.equal(archivalFollowup.payload.requireEmptyThread, false)
+  reply(
+    "archive-followup",
+    reopenedTab,
+    documentFor(reopenedTab.id),
+    "RESPONSE_DONE",
+    "史馆追问"
+  )
+  assert.equal(
+    resultFor("archive-followup").data.session.conversationId,
+    "archive-conversation"
+  )
+
+  ask("archive-other", {
+    ...savedRecord,
+    recordId: "archive-b",
+    taskId: "archive-other",
+    startNew: true
+  })
+  await settled(() =>
+    sent.some(({ requestId }) => requestId === "archive-other")
+  )
+  const otherArchiveTab = tabs.find(
+    ({ id }) =>
+      id === sent.find(({ requestId }) => requestId === "archive-other").tabId
+  )
+  assert.notEqual(otherArchiveTab.id, reopenedTab.id)
+  tabs.splice(tabs.indexOf(otherArchiveTab), 1)
+  tabEvents.onRemoved.fire(otherArchiveTab.id)
+  assert.match(resultFor("archive-other").error, /标签页已关闭/)
+  assert.ok(
+    !sent.some(
+      ({ requestId, action }) =>
+        requestId === "archive-other" && action === "RESUME_RESPONSE"
+    )
+  )
+
+  // 正式会话的路径段才是网页 ID，查询参数不参与匹配。
+  const conversationCases = [
+    ["deepseek", "https://chat.deepseek.com/a/chat/s/ds-room", "ds-room"],
+    ["doubao", "https://www.doubao.com/chat/38459539", "38459539"],
+    ["chatgpt", "https://chatgpt.com/c/gpt-room", "gpt-room"],
+    ["gemini", "https://gemini.google.com/u/0/app/184fbcc5", "184fbcc5"],
+    ["grok", "https://grok.com/c/grok-room?rid=test-request", "grok-room"],
+    [
+      "kimi",
+      "https://www.kimi.com/chat/kimi-room?chat_enter_method=home",
+      "kimi-room"
+    ]
+  ]
+  for (const [provider, url, conversationId] of conversationCases) {
+    const recordId = `route-record-${provider}`
+    const id = `route-${provider}`
+    open(`open-${recordId}`, provider)
+    await settled(() => resultFor(`open-${recordId}`))
+    ask(id, { provider, recordId, taskId: id, startNew: true })
+    await settled(
+      () => resultFor(id) || sent.some(({ requestId }) => requestId === id)
+    )
+    assert.equal(resultFor(id)?.error, undefined)
+    const request = sent.find(({ requestId }) => requestId === id)
+    const target = tabs.find(({ id }) => id === request.tabId)
+    assert.equal(
+      output.find(({ id, data }) => id === request.requestId && data?.session),
+      undefined
+    )
+    target.url = url
+    reply(id, target, documentFor(target.id), "RESPONSE_DONE", "答复")
+    const { session } = resultFor(id).data
+    assert.equal(session.recordId, recordId)
+    assert.equal(session.conversationId, conversationId)
+    assert.equal(session.pathname, new URL(url).pathname)
+    assert.equal(session.origin, new URL(url).origin)
+  }
+
   console.log(
     "智枢网页适配验证通过：勾选打开、连接窗口复用与重建、标签页隔离、流式转发和取消"
   )

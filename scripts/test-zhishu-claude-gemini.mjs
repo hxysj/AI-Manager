@@ -102,6 +102,32 @@ try {
           await delay(5500)
           expect(done()?.payload === "本轮首段\\n\\n本轮末段" && clicks === 1,
             "忙碌结束后应完整回传同一轮正文：" + JSON.stringify(done()?.payload))
+          const accepted = events.find(({ action, payload, turnLocator }) =>
+            action === "PROVIDER_REQUEST_STATE" &&
+            payload?.submission === "submitted" &&
+            typeof turnLocator === "string"
+          )
+          expect(accepted?.turnLocator === "user-text-index:1",
+            "已有同文历史时应按出现顺序定位当前用户轮次")
+          const resume = await new Promise((resolve) => listener({
+            action: "RESUME_RESPONSE",
+            provider: "${provider}",
+            requestId: "restore",
+            workflowId: "restore",
+            payload: {
+              text: ${JSON.stringify(prompt)},
+              turnLocator: accepted.turnLocator,
+              pathname: location.pathname
+            }
+          }, {}, resolve))
+          await delay(6000)
+          const restored = events.find(({ action, requestId }) =>
+            action === "RESPONSE_DONE" && requestId === "restore"
+          )
+          expect(resume?.ok && restored?.payload?.includes("本轮首段") &&
+            restored.payload.includes("本轮末段") &&
+            !restored.payload.includes("旧请求迟到的正文") && clicks === 1,
+            "恢复应定位到第二条用户消息，且不得再次发送")
           document.querySelector("output").textContent = "通过"
         })().catch((error) => { document.querySelector("output").textContent = error.message })
       </script>`
@@ -114,7 +140,7 @@ try {
         "--no-first-run",
         "--disable-background-networking",
         `--user-data-dir=${join(directory, provider)}`,
-        "--virtual-time-budget=17000",
+        "--virtual-time-budget=25000",
         "--dump-dom",
         pathToFileURL(path).href
       ],

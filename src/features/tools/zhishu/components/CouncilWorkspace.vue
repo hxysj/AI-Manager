@@ -39,7 +39,7 @@
           :topic="topic"
           :ready-models="workspace.readyModels"
           :can-switch-model="!readOnly && workspace.canSwitchCouncilModel"
-          :can-configure-deep-seek="!readOnly"
+          :can-configure-deep-seek="!readOnly && !hallCollapsed"
           @select="
             (id) => {
               selectedOfficer = id
@@ -47,8 +47,15 @@
             }
           "
           @change-model="workspace.changeCouncilModel"
-          @open-model-settings="deepSeekSettingsRole = $event"
-        />
+        >
+          <template #deepseek-settings="{ role }">
+            <DeepSeekModeSwitches
+              :modes="workspace.councilDeepSeekModes(role)"
+              :disabled="workspace.working || workspace.opening"
+              @toggle="workspace.toggleDeepSeekMode($event, role)"
+            />
+          </template>
+        </CouncilHall>
         <section class="review-panel" aria-label="议事详情">
           <header class="review-bar">
             <div class="review-tabs" role="group" aria-label="查看会商内容">
@@ -337,62 +344,11 @@
         <WorkspaceComposer v-if="showComposer" :workspace="workspace" />
       </div>
     </div>
-    <ElDialog
-      v-if="!readOnly"
-      :model-value="Boolean(deepSeekSettingsSeat)"
-      :title="`${deepSeekSettingsSeat?.name || ''} · DeepSeek 设置`"
-      width="min(420px, calc(100vw - 24px))"
-      align-center
-      destroy-on-close
-      @update:model-value="!$event && (deepSeekSettingsRole = '')"
-    >
-      <div v-if="deepSeekSettingsSeat" class="council-model-settings">
-        <label class="seat-model-field">
-          席位模型
-          <select
-            class="seat-model-select"
-            value="deepseek"
-            :disabled="!workspace.canSwitchCouncilModel"
-            @change="
-              workspace.changeCouncilModel(
-                deepSeekSettingsSeat.id,
-                $event.target.value
-              )
-            "
-          >
-            <option
-              v-if="
-                !workspace.readyModels.some((model) => model.id === 'deepseek')
-              "
-              value="deepseek"
-            >
-              DeepSeek
-            </option>
-            <option
-              v-for="model in workspace.readyModels"
-              :key="model.id"
-              :value="model.id"
-            >
-              {{ model.name }}
-            </option>
-          </select>
-        </label>
-        <DeepSeekModeSwitches
-          :modes="workspace.councilDeepSeekModes(deepSeekSettingsSeat.id)"
-          :disabled="workspace.working || workspace.opening"
-          @toggle="
-            workspace.toggleDeepSeekMode($event, deepSeekSettingsSeat.id)
-          "
-        />
-      </div>
-    </ElDialog>
   </main>
 </template>
 
 <script setup>
 import { computed, ref, useId, watch } from "vue"
-import { ElDialog } from "element-plus"
-import "element-plus/es/components/dialog/style/css"
 import {
   ChevronDown,
   Copy,
@@ -435,7 +391,6 @@ const names = {
 }
 const tab = ref("discussion")
 const selectedOfficer = ref("")
-const deepSeekSettingsRole = ref("")
 // 圆桌折叠仅调整布局，保留当前席位和讨论筛选。
 const hallCollapsed = ref(false)
 const hallId = useId()
@@ -507,17 +462,6 @@ const seats = computed(() =>
   )
 )
 
-// 模型变更后关闭该席位的 DeepSeek 设置。
-const deepSeekSettingsSeat = computed(() =>
-  seats.value.find(
-    (seat) =>
-      seat.id === deepSeekSettingsRole.value && seat.provider === "deepseek"
-  )
-)
-watch(deepSeekSettingsSeat, (seat) => {
-  if (!seat) deepSeekSettingsRole.value = ""
-})
-
 // 新议题清除席位筛选，中书令提交议决后自动打开议决书。
 watch(
   () => session.value,
@@ -540,29 +484,6 @@ watch(
   --review-accent: var(--blue);
   --review-mono: "IBM Plex Mono", Consolas, monospace;
   min-height: 0;
-
-  .council-model-settings {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 14px;
-    color: var(--text);
-
-    .seat-model-field {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-
-      .seat-model-select {
-        height: var(--workspace-control-height);
-        padding-inline: 8px;
-        border: 1px solid var(--line-strong);
-        border-radius: 7px;
-        background: var(--surface);
-        color: var(--text);
-      }
-    }
-  }
 
   &.record-preview {
     display: flex;

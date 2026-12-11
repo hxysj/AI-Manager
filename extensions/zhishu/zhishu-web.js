@@ -1,24 +1,28 @@
 const websites = {
   chatgpt: {
     url: "https://chatgpt.com/",
-    hosts: ["chatgpt.com", "chat.openai.com"]
+    hosts: ["chatgpt.com", "chat.openai.com"],
+    conversationPath: /^\/c\/([\w-]+)\/?$/
   },
   claude: { url: "https://claude.ai/new", hosts: ["claude.ai"] },
   gemini: {
     url: "https://gemini.google.com/app",
     hosts: ["gemini.google.com"],
-    newPath: /^\/(?:u\/\d+\/)?app\/?$/
+    newPath: /^\/(?:u\/\d+\/)?app\/?$/,
+    conversationPath: /^\/(?:u\/\d+\/)?app\/([\w-]+)\/?$/
   },
   grok: {
     url: "https://grok.com/",
     hosts: ["grok.com"],
-    newPath: /^\/(?:chat\/?)?$/
+    newPath: /^\/(?:chat\/?)?$/,
+    conversationPath: /^\/c\/([\w-]+)\/?$/
   },
   deepseek: {
     url: "https://chat.deepseek.com/",
     hosts: ["chat.deepseek.com"],
     path: /^\/(?:a\/chat(?:\/s\/[^/]+)?\/?|sign_in\/?|sign_up\/?)?$/,
     newPath: /^\/(?:a\/chat\/?)?$/,
+    conversationPath: /^\/a\/chat\/s\/([\w-]+)\/?$/,
     preserveUnconfirmedResponse: true
   },
   doubao: {
@@ -26,6 +30,7 @@ const websites = {
     hosts: ["www.doubao.com"],
     path: /^\/chat(?:\/[^/]+)?\/?$/,
     newPath: /^\/chat\/?$/,
+    conversationPath: /^\/chat\/([\w-]+)\/?$/,
     preserveUnconfirmedResponse: true
   },
   kimi: {
@@ -33,6 +38,7 @@ const websites = {
     hosts: ["www.kimi.com"],
     path: /^(?:\/|\/chat\/(?!history\/?$)[^/]+\/?)$/,
     newPath: /^\/$/,
+    conversationPath: /^\/chat\/(?!history\/?$)([\w-]+)\/?$/,
     newSearch: "?chat_enter_method=new_chat"
   }
 }
@@ -61,6 +67,54 @@ function allowedUrl(provider, url) {
     )
   } catch {
     return false
+  }
+}
+
+function conversationIdFromPath(provider, pathname) {
+  return websites[provider].conversationPath?.exec(pathname)?.[1]
+}
+
+function taskScope({ mode, role, recordId, councilProtocol }) {
+  const scope =
+    mode === "council"
+      ? `${councilProtocol === 3 ? "council-v3" : "council"}:${role}`
+      : "consultation"
+  // 同一模型的席位和不同记录分别占用自己的标签页。
+  return recordId ? `${scope}:${recordId}` : scope
+}
+
+function savedConversation(provider, params) {
+  const { pathname, origin, conversationId } = params
+  if (typeof pathname !== "string" || !pathname.startsWith("/")) return null
+  try {
+    const siteOrigin = origin ?? new URL(websites[provider].url).origin
+    const page = new URL(pathname, siteOrigin)
+    const id = conversationIdFromPath(provider, page.pathname)
+    return id &&
+      allowedUrl(provider, page.href) &&
+      page.origin === siteOrigin &&
+      page.pathname === pathname &&
+      (conversationId === undefined || conversationId === id)
+      ? { page, id }
+      : null
+  } catch {
+    return null
+  }
+}
+
+function sessionInfo(sessionId, session) {
+  return {
+    sessionId,
+    taskId: session.taskId,
+    windowId: session.windowId,
+    tabId: session.tabId,
+    documentId: session.documentId,
+    pathname: session.pathname,
+    origin: session.origin,
+    ...(session.recordId ? { recordId: session.recordId } : {}),
+    ...(session.conversationId
+      ? { conversationId: session.conversationId }
+      : {})
   }
 }
 
@@ -133,7 +187,7 @@ async function getConnectionWindow() {
   }
 }
 
-async function openConnectionTab(provider, { tabId, excludeTabIds }) {
+async function ensureConnectionWindow() {
   let connection = await getConnectionWindow()
   if (!connection) {
     const window = await chrome.windows.create({
@@ -143,6 +197,11 @@ async function openConnectionTab(provider, { tabId, excludeTabIds }) {
     if (!Number.isInteger(window?.id)) throw new Error("无法创建智枢连接窗口")
     connection = { windowId: window.id, tabs: [] }
   }
+  return connection
+}
+
+async function openConnectionTab(provider, { tabId, excludeTabIds }) {
+  const connection = await ensureConnectionWindow()
   const candidates = connection.tabs.filter(
     (page) => page.provider === provider
   )
@@ -160,11 +219,17 @@ async function openConnectionTab(provider, { tabId, excludeTabIds }) {
   return { tabId: tab.id }
 }
 
-async function createConnectionTab(connection, provider, active, scope) {
+async function createConnectionTab(
+  connection,
+  provider,
+  active,
+  scope,
+  url = websites[provider].url
+) {
   const { windowId } = connection
   const tab = await chrome.tabs.create({
     windowId,
-    url: websites[provider].url,
+    url,
     active
   })
   if (!Number.isInteger(tab?.id)) throw new Error("无法在智枢连接窗口打开网页")
@@ -306,8 +371,12 @@ export function attachZhishuWeb(port) {
       typeof snapshot.thinking === "string"
         ? snapshot.thinking.slice(0, maxReplyLength)
         : ""
-    entry.session.pathname = pathname
-    entry.session.origin = origin
+    const conversationId = conversationIdFromPath(entry.provider, pathname)
+    if (conversationId || !entry.session.conversationId) {
+      entry.session.pathname = pathname
+      entry.session.origin = origin
+      entry.session.conversationId = conversationId
+    }
     entry.session.documentId = entry.binding.documentId
     finish(id, {
       data: {
@@ -334,14 +403,7 @@ export function attachZhishuWeb(port) {
               }
             }
           : {}),
-        session: {
-          sessionId: entry.sessionId,
-          taskId: entry.session.taskId,
-          windowId: entry.session.windowId,
-          tabId: entry.binding.tabId,
-          documentId: entry.binding.documentId,
-          pathname
-        }
+        session: sessionInfo(entry.sessionId, entry.session)
       }
     })
   }
@@ -486,7 +548,10 @@ export function attachZhishuWeb(port) {
     if (
       message.action !== "RESPONSE_CHUNK" &&
       message.action !== "RESPONSE_DONE" &&
-      !(tracksSubmission && message.action === "PROVIDER_REQUEST_STATE")
+      !(
+        message.action === "PROVIDER_REQUEST_STATE" &&
+        (tracksSubmission || entry.session.recordId)
+      )
     )
       return
     if (entry.session.windowId !== sender.tab.windowId) {
@@ -506,8 +571,35 @@ export function attachZhishuWeb(port) {
       !matchesResponsePage(provider, entry.partialResponse?.page, page)
     )
       return
+    const submission = message.payload?.submission
+    const conversationId = conversationIdFromPath(provider, page.pathname)
+    if (
+      entry.session.recordId &&
+      conversationId &&
+      !entry.session.conversationId &&
+      (submission === "submitted" ||
+        message.action === "RESPONSE_CHUNK" ||
+        (message.action === "RESPONSE_DONE" &&
+          !message.failed &&
+          typeof message.payload === "string" &&
+          (entry.fullText || !message.payload.startsWith("[Error:"))))
+    ) {
+      // 网页实际受理后绑定正式地址，并立即交给桌面端存档。
+      Object.assign(entry.session, {
+        pathname: page.pathname,
+        origin: page.origin,
+        conversationId,
+        documentId: entry.binding.documentId
+      })
+      send({
+        type: "web-progress",
+        id: requestId,
+        data: { session: sessionInfo(entry.sessionId, entry.session) }
+      })
+    }
+    if (typeof message.turnLocator === "string" && message.turnLocator)
+      entry.turnLocator ??= message.turnLocator
     if (message.action === "PROVIDER_REQUEST_STATE") {
-      const submission = message.payload?.submission
       if (
         (submission === "uncertain" || submission === "submitted") &&
         entry.submission !== "submitted" &&
@@ -523,12 +615,11 @@ export function attachZhishuWeb(port) {
     const text = message.payload.slice(0, maxReplyLength)
     const truncated = text.length < message.payload.length
     if (message.action === "RESPONSE_CHUNK") {
-      if (tracksSubmission && text.trim()) {
+      if ((tracksSubmission || entry.session.recordId) && text.trim()) {
         entry.partialResponse = {
           page,
           text: message.payload,
-          turnLocator:
-            entry.partialResponse?.turnLocator ?? message.turnLocator,
+          turnLocator: entry.turnLocator,
           thinking: message.thinking || entry.partialResponse?.thinking,
           recoveryState: "bound",
           diagnostics: message.diagnostics
@@ -570,18 +661,83 @@ export function attachZhishuWeb(port) {
     }
   }
 
+  async function recoverClosedTab(id, entry) {
+    const isActive = () => pending.get(id) === entry && !closed
+    try {
+      const session = await restoreTaskSession(
+        entry.provider,
+        sessionInfo(entry.sessionId, entry.session),
+        isActive,
+        entry.scope
+      )
+      if (!session || !isActive()) return
+      Object.assign(entry.session, session)
+      const state = await waitForReadyPage(
+        id,
+        entry.provider,
+        session,
+        undefined,
+        isActive,
+        true
+      )
+      if (!isActive()) return
+      if (
+        !state ||
+        !bindings.has(session.tabId) ||
+        state.origin !== session.origin ||
+        state.pathname !== session.pathname
+      )
+        throw new Error("网页未返回原会话")
+      entry.binding = bindings.get(session.tabId)
+      Object.assign(entry.session, { documentId: state.documentId })
+      send({
+        type: "web-progress",
+        id,
+        data: { session: sessionInfo(entry.sessionId, entry.session) }
+      })
+      if (entry.turnLocator && entry.prompt) {
+        const reply = await sendToPage(entry.binding, {
+          action: "RESUME_RESPONSE",
+          provider: entry.provider,
+          requestId: id,
+          workflowId: id,
+          payload: {
+            text: entry.prompt,
+            turnLocator: entry.turnLocator,
+            pathname: session.pathname
+          }
+        })
+        if (reply?.ok) return
+      }
+      finishWithSnapshot(id, entry, "已重新打开原会话，请在网页中核对这轮回答")
+    } catch {
+      if (isActive())
+        finishWithSnapshot(id, entry, "原会话恢复失败，请在浏览器核对这轮回答")
+    }
+  }
+
   function onTabGone(tabId) {
     bindings.delete(tabId)
+    for (const [id, session] of taskSessions) {
+      if (session.tabId === tabId) taskSessions.delete(id)
+    }
     for (const [id, entry] of pending) {
-      if (entry.binding.tabId === tabId)
+      if (entry.binding.tabId !== tabId) continue
+      if (
+        entry.session.recordId &&
+        entry.session.conversationId &&
+        !entry.recoveryAttempted
+      ) {
+        // 恢复阶段只读取已提交的轮次，不再次触发发送。
+        entry.recoveryAttempted = true
+        void recoverClosedTab(id, entry)
+      } else {
         finishWithSnapshot(
           id,
           entry,
           "任务标签页已关闭，请在浏览器核对这轮回答"
         )
-    }
-    for (const [id, session] of taskSessions) {
-      if (session.tabId === tabId) taskSessions.delete(id)
+      }
     }
   }
 
@@ -618,13 +774,15 @@ export function attachZhishuWeb(port) {
       const snapshot = entry.partialResponse
       const url = frames[0]?.result
       if (
-        snapshot?.turnLocator &&
+        (entry.turnLocator || snapshot?.turnLocator) &&
         documentId &&
         url &&
-        new URL(url).origin === snapshot.page.origin &&
-        new URL(url).pathname === snapshot.page.pathname
+        new URL(url).origin ===
+          (entry.session.origin || snapshot?.page.origin) &&
+        new URL(url).pathname ===
+          (entry.session.pathname || snapshot?.page.pathname)
       ) {
-        snapshot.recoveryState = "awaiting_turn"
+        if (snapshot) snapshot.recoveryState = "awaiting_turn"
         send({
           type: "web-progress",
           id,
@@ -643,8 +801,8 @@ export function attachZhishuWeb(port) {
               workflowId: id,
               payload: {
                 text: entry.prompt,
-                turnLocator: snapshot.turnLocator,
-                pathname: snapshot.page.pathname
+                turnLocator: entry.turnLocator || snapshot?.turnLocator,
+                pathname: new URL(url).pathname
               }
             })
             if (reply?.ok) continue
@@ -738,21 +896,14 @@ export function attachZhishuWeb(port) {
     return scans.get(tab.id)
   }
 
-  function reserveTaskTab(
-    id,
-    provider,
-    { mode, role, tabId, councilProtocol }
-  ) {
+  function reserveTaskTab(id, provider, params) {
     return withConnectionWindow(async () => {
       const connection = await getConnectionWindow()
       if (!starting.has(id)) return null
       if (!connection) throw new Error("请先在通政司打开智枢工作窗口")
       const pages = connection.tabs.filter((page) => page.provider === provider)
       if (!pages.length) throw new Error("请先在通政司打开此模型的网页")
-      const scope =
-        mode === "council"
-          ? `${councilProtocol === 3 ? "council-v3" : "council"}:${role}`
-          : "consultation"
+      const scope = taskScope(params)
       const occupied = new Set([
         ...startingTabs,
         ...Array.from(pending.values(), ({ binding }) => binding.tabId)
@@ -775,7 +926,7 @@ export function attachZhishuWeb(port) {
           allowedUrl(provider, page.tab.url || page.tab.pendingUrl)
       )
       const existing =
-        available.find((page) => page.tab.id === tabId) || available[0]
+        available.find((page) => page.tab.id === params.tabId) || available[0]
       let tab
       if (existing) {
         tab = existing.tab
@@ -795,9 +946,76 @@ export function attachZhishuWeb(port) {
     })
   }
 
-  async function waitForReadyPage(id, provider, session, previousDocumentId) {
+  function restoreTaskSession(
+    provider,
+    params,
+    isActive = () => !closed,
+    scope = taskScope(params)
+  ) {
+    const { sessionId, taskId, recordId } = params
+    const saved = savedConversation(provider, params)
+    if (!saved || !recordId || !taskId || !sessionId)
+      throw new Error("找不到本任务的网页会话，请核对史馆记录")
+    return withConnectionWindow(async () => {
+      if (!isActive()) return null
+      const cached = taskSessions.get(sessionId)
+      if (
+        cached &&
+        (cached.provider !== provider ||
+          (cached.recordId && cached.recordId !== recordId) ||
+          cached.origin !== saved.page.origin ||
+          cached.pathname !== saved.page.pathname)
+      )
+        throw new Error("网页会话已切换，请核对史馆记录")
+      const connection = await ensureConnectionWindow()
+      if (!isActive()) return null
+      const existing = connection.tabs.find(
+        ({ tab, provider: owner, scope: registered }) => {
+          if (owner !== provider || !allowedUrl(provider, tab.url)) return false
+          const page = new URL(tab.url)
+          return (
+            page.origin === saved.page.origin &&
+            page.pathname === saved.page.pathname &&
+            (registered?.key === scope || tab.id === cached?.tabId)
+          )
+        }
+      )?.tab
+      const tab =
+        existing ??
+        (await createConnectionTab(
+          connection,
+          provider,
+          false,
+          { key: scope, started: true },
+          saved.page.href
+        ))
+      if (!isActive()) return null
+      const session = {
+        provider,
+        taskId,
+        recordId,
+        tabId: tab.id,
+        windowId: tab.windowId,
+        origin: saved.page.origin,
+        pathname: saved.page.pathname,
+        conversationId: saved.id,
+        documentId: cached?.tabId === tab.id ? cached.documentId : undefined
+      }
+      taskSessions.set(sessionId, session)
+      return session
+    })
+  }
+
+  async function waitForReadyPage(
+    id,
+    provider,
+    session,
+    previousDocumentId,
+    isActive = () => starting.has(id) && !closed,
+    readingExistingAnswer = false
+  ) {
     const deadline = Date.now() + 25000
-    while (starting.has(id) && !closed && Date.now() < deadline) {
+    while (isActive() && Date.now() < deadline) {
       const tab = await chrome.tabs.get(session.tabId).catch(() => null)
       if (!tab) throw new Error("新会话标签页已关闭")
       if (tab.windowId !== session.windowId)
@@ -807,13 +1025,17 @@ export function attachZhishuWeb(port) {
         if (state.status === "login-required") {
           throw new Error("请在浏览器登录此模型的账户，再开始新任务")
         }
-        if (state.status === "ready" && state.documentId !== previousDocumentId)
+        if (
+          state.documentId &&
+          state.documentId !== previousDocumentId &&
+          (state.status === "ready" ||
+            (readingExistingAnswer && state.status === "checking"))
+        )
           return state
       }
       await new Promise((resolve) => setTimeout(resolve, 300))
     }
-    if (starting.has(id) && !closed)
-      throw new Error("新会话页面尚未就绪，请检查浏览器")
+    if (isActive()) throw new Error("新会话页面尚未就绪，请检查浏览器")
     return null
   }
 
@@ -947,6 +1169,22 @@ export function attachZhishuWeb(port) {
     if (!providerIds.includes(provider)) throw new Error("未知网页模型")
     if (method === "web-open") {
       if (params.sessionId) {
+        if (
+          params.recordId &&
+          params.conversationId &&
+          !savedConversation(provider, params)
+        )
+          throw new Error("网页会话地址无效，请核对史馆记录")
+        if (params.recordId && savedConversation(provider, params)) {
+          const session = await restoreTaskSession(provider, params)
+          if (!session) return
+          await chrome.windows.update(session.windowId, { focused: true })
+          await chrome.tabs.update(session.tabId, { active: true })
+          return {
+            tabId: session.tabId,
+            session: sessionInfo(params.sessionId, session)
+          }
+        }
         const session = taskSessions.get(params.sessionId)
         const tab =
           session?.provider === provider &&
@@ -973,6 +1211,13 @@ export function attachZhishuWeb(port) {
     if (!text.trim() || text.length > 24000)
       throw new Error("问题为空或超过 24000 字")
     const startNew = params.startNew === true
+    const durable =
+      !startNew &&
+      params.recordId &&
+      websites[provider].conversationPath &&
+      savedConversation(provider, params)
+    if (!startNew && params.recordId && params.conversationId && !durable)
+      throw new Error("网页会话地址无效，请核对史馆记录")
     const fullText = params.mode === "council" && params.councilProtocol === 3
     if (
       startNew &&
@@ -986,6 +1231,7 @@ export function attachZhishuWeb(port) {
     let session = taskSessions.get(sessionId)
     if (
       !startNew &&
+      !durable &&
       (!session ||
         session.provider !== provider ||
         session.tabId !== params.tabId)
@@ -1004,7 +1250,8 @@ export function attachZhishuWeb(port) {
         if (!reservation) return
         const { tab, scope } = reservation
         // V3 只在同一议题内复用显式绑定。新议题从空白会话开始。
-        const continueMode = !fullText && reservation.continueMode
+        const continueMode =
+          !params.recordId && !fullText && reservation.continueMode
         reservedTabId = tab.id
         const previous =
           continueMode &&
@@ -1014,6 +1261,7 @@ export function attachZhishuWeb(port) {
           ...previous?.[1],
           provider,
           taskId: params.taskId,
+          recordId: params.recordId,
           tabId: tab.id,
           windowId: tab.windowId
         }
@@ -1035,6 +1283,18 @@ export function attachZhishuWeb(port) {
             }
           })
         }
+      } else if (durable) {
+        session = await restoreTaskSession(
+          provider,
+          params,
+          () => starting.has(id) && !closed
+        )
+        if (!session) return
+        if (startingTabs.has(session.tabId))
+          throw new Error("这个网页正在处理另一条问题")
+        reservedTabId = session.tabId
+        startingTabs.add(reservedTabId)
+        state = await waitForReadyPage(id, provider, session)
       } else {
         if (startingTabs.has(session.tabId))
           throw new Error("这个网页正在处理另一条问题")
@@ -1074,12 +1334,13 @@ export function attachZhishuWeb(port) {
     if (
       !binding ||
       binding.documentId !== state.documentId ||
-      (!startNew && binding.documentId !== session.documentId) ||
+      (!startNew && !durable && binding.documentId !== session.documentId) ||
       (session.pathname &&
         (state.pathname !== session.pathname ||
           state.origin !== session.origin))
     )
       throw new Error("网页会话已切换，请刷新连接后重新选择")
+    if (durable) session.documentId = binding.documentId
     if (
       [...pending.values()].some(
         (entry) => entry.binding.tabId === binding.tabId
@@ -1103,7 +1364,8 @@ export function attachZhishuWeb(port) {
       session,
       sessionId,
       fullText,
-      ...(websites[provider].preserveUnconfirmedResponse
+      scope: taskScope(params),
+      ...(websites[provider].preserveUnconfirmedResponse || session.recordId
         ? { prompt: text }
         : {})
     })

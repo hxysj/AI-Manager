@@ -230,6 +230,8 @@ export function createContentScript(config: ContentScriptConfig): void {
   let cancelledRequestCleanup: CancelledRequestCleanup | undefined
   let recentCompletedRequest: CompletedContentRequest | undefined
   let lastReportedRequestState: ProviderRequestState | undefined
+  let lastReportedSubmissionPage = ""
+  let lastReportedTurnLocator: string | undefined
   const sendTimeouts = new Set<number>()
 
   const queryInput = (): Element | null =>
@@ -284,18 +286,28 @@ export function createContentScript(config: ContentScriptConfig): void {
     diagnostics?: ProviderRequestDiagnostics
   ): void {
     if (submission === "submitted" && sendDispatched) submissionAccepted = true
+    const turnLocator =
+      submission === "submitted" && matchingUserMessageElement
+        ? responseTurnLocator(matchingUserMessageElement)
+        : undefined
     if (
       !activeRequestId ||
       !activeWorkflowId ||
-      (lastReportedRequestState === state && !diagnostics)
+      (lastReportedRequestState === state &&
+        !diagnostics &&
+        lastReportedSubmissionPage === location.pathname &&
+        lastReportedTurnLocator === turnLocator)
     )
       return
     lastReportedRequestState = state
+    lastReportedSubmissionPage = location.pathname
+    lastReportedTurnLocator = turnLocator
     safeSendMessage({
       action: "PROVIDER_REQUEST_STATE",
       provider,
       requestId: activeRequestId,
       workflowId: activeWorkflowId,
+      ...(turnLocator ? { turnLocator } : {}),
       payload: { state, submission, ...(diagnostics ? { diagnostics } : {}) }
     })
   }
@@ -941,6 +953,32 @@ export function createContentScript(config: ContentScriptConfig): void {
     return (element as HTMLElement).innerText || element.textContent || ""
   }
 
+  function responseTurnLocator(user: Element): string | undefined {
+    if (config.turnLocator) return config.turnLocator(user)
+    if (!anchorSemanticResponsesAfterMatchingUserMessage) return
+    const key = config.userMessageKey?.(user)
+    if (key) return `user-key:${key}`
+    // 优先使用模型提供的稳定轮次键。没有稳定键时，按相同问题在当前会话中的出现顺序定位。
+    const matchingUsers = queryUserMessages().filter((element) =>
+      contentMatchesPrompt(userMessageText(element), activePromptText)
+    )
+    if (
+      !matchingUserMessageBaselineCount &&
+      matchingUsers.length === 1
+    )
+      return "unique-user-text"
+    const index = matchingUsers.indexOf(user)
+    if (index >= 0) return "user-text-index:" + index
+  }
+
+  function refreshSubmissionLocation(): void {
+    if (!submissionAccepted || !sendDispatched) return
+    hasNewMatchingUserMessage()
+    const state = lastReportedRequestState
+    if (state === "submission_accepted" || state === "generating")
+      reportRequestState(state, "submitted")
+  }
+
   function hasNewMatchingUserMessage(): boolean {
     if (findSubmittedUserMessage) {
       matchingUserMessageElement = findSubmittedUserMessage() ?? undefined
@@ -1197,6 +1235,7 @@ export function createContentScript(config: ContentScriptConfig): void {
       // login state flips so the card reaches "ready" without waiting for the 10s poll.
       reportStatus()
       if (waitingForResponse && sendDispatched) sendStarted()
+      refreshSubmissionLocation()
       if (
         !waitingForResponse ||
         (isCurrentTurnThinking() && !streamWhileThinking)
@@ -1302,6 +1341,7 @@ export function createContentScript(config: ContentScriptConfig): void {
         return
       }
       if (sendDispatched) sendStarted()
+      refreshSubmissionLocation()
       const thinking = isCurrentTurnThinking()
       if (thinking) {
         sawGenerationActivity = true
@@ -1560,6 +1600,8 @@ export function createContentScript(config: ContentScriptConfig): void {
     sendDispatched = false
     submissionAccepted = false
     lastReportedRequestState = undefined
+    lastReportedSubmissionPage = ""
+    lastReportedTurnLocator = undefined
   }
 
   function isActiveRequest(
@@ -1637,7 +1679,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     if (
       message.action === "RESUME_RESPONSE" &&
       message.provider === provider &&
-      config.recoverTurn
+      (config.recoverTurn || anchorSemanticResponsesAfterMatchingUserMessage)
     ) {
       const { text, turnLocator, pathname } = (message.payload ?? {}) as {
         text?: string
@@ -1668,10 +1710,30 @@ export function createContentScript(config: ContentScriptConfig): void {
       responseWaitStartedAt = Date.now()
       sendDispatched = true
       submissionAccepted = true
-      findSubmittedUserMessage = () =>
-        pathname === location.pathname
-          ? config.recoverTurn!(text, turnLocator)
+      findSubmittedUserMessage = () => {
+        if (pathname !== location.pathname) return null
+        if (config.recoverTurn) return config.recoverTurn(text, turnLocator)
+        const isUniqueText = turnLocator === "unique-user-text"
+        const userTextIndex = /^user-text-index:(\d+)$/.exec(turnLocator)
+        const isUserKey = turnLocator.startsWith("user-key:")
+        if (!isUniqueText && !isUserKey && !userTextIndex) return null
+        const users = queryUserMessages()
+        const candidates = users.filter(
+          (element) =>
+            (!isUserKey ||
+              config.userMessageKey?.(element) ===
+                turnLocator.slice("user-key:".length)) &&
+            contentMatchesPrompt(userMessageText(element), text)
+        )
+        if (userTextIndex) {
+          const index = Number(userTextIndex[1])
+          return Number.isSafeInteger(index) ? candidates[index] ?? null : null
+        }
+        return candidates.length === 1 &&
+          (!isUniqueText || users.at(-1) === candidates[0])
+          ? candidates[0]
           : null
+      }
       reportRequestState("submission_accepted", "submitted")
       startResponsePolling()
       updateResponse()
