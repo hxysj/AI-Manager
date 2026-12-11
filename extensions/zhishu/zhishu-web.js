@@ -155,8 +155,17 @@ function validQianwenSettings(settings) {
     ["quick", "qwen-go"].includes(settings.conversationMode) &&
     typeof settings.thinkingResearch === "boolean" &&
     [
-      "none", "qwen-go-work", "video", "ppt", "image", "code",
-      "translate", "writing", "meeting", "gaokao", "audio-video"
+      "none",
+      "qwen-go-work",
+      "video",
+      "ppt",
+      "image",
+      "code",
+      "translate",
+      "writing",
+      "meeting",
+      "gaokao",
+      "audio-video"
     ].includes(settings.toolMode)
   )
 }
@@ -528,7 +537,15 @@ export function attachZhishuWeb(port) {
       }
       if (partial) {
         stopPage(id, entry)
-        finishPageResponse(id, entry, partial.page, partial, true, undefined, partial.stopped === true)
+        finishPageResponse(
+          id,
+          entry,
+          partial.page,
+          partial,
+          true,
+          undefined,
+          partial.stopped === true
+        )
         return
       }
       stopPage(id, entry)
@@ -579,6 +596,9 @@ export function attachZhishuWeb(port) {
         return
       const authenticated = message.payload?.loggedIn
       const guestReady = message.payload?.guestReady === true
+      binding.loggedIn =
+        typeof authenticated === "boolean" ? authenticated : undefined
+      binding.guestReady = guestReady
       binding.status =
         authenticated === true || guestReady
           ? "ready"
@@ -931,6 +951,12 @@ export function attachZhishuWeb(port) {
       return {
         provider,
         status: binding.status,
+        ...(provider === "qianwen" && typeof binding.loggedIn === "boolean"
+          ? { loggedIn: binding.loggedIn }
+          : {}),
+        ...(provider === "qianwen" && binding.guestReady === true
+          ? { guestReady: true }
+          : {}),
         tabId: tab.id,
         documentId: binding.documentId,
         url: page.href,
@@ -1171,10 +1197,18 @@ export function attachZhishuWeb(port) {
               ["ready", "login-required", "checking", "unavailable"].find(
                 (value) => results.some((item) => item.status === value)
               ) || "closed"
+            const selected = results.find((item) => item.status === status)
             return {
               memberId,
               provider,
               status,
+              ...(provider === "qianwen" &&
+              typeof selected?.loggedIn === "boolean"
+                ? { loggedIn: selected.loggedIn }
+                : {}),
+              ...(provider === "qianwen" && selected?.guestReady === true
+                ? { guestReady: true }
+                : {}),
               workspaceProtocol,
               deliberationProtocol: 3
             }

@@ -86,7 +86,10 @@
             v-if="answer.text"
             :text="answer.document || answer.text"
           />
-          <p v-else-if="answer.status === 'running'" class="answer-wait">
+          <p
+            v-else-if="answer.status === 'running' && !answer.error"
+            class="answer-wait"
+          >
             <span class="academy-skeleton" aria-hidden="true">
               <i v-for="line in 3" :key="line" class="skeleton-line" />
             </span>

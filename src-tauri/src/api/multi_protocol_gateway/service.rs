@@ -4,7 +4,10 @@ use rusqlite::{params, Connection, TransactionBehavior};
 
 // 转换后的 Messages 使用可回溯的本地 ID，Usage 可与客户端会话精确去重。
 pub(super) fn client_message_id(record: &Value) -> String {
-    format!("msg_aim_{}", store::text(record, "serviceRequestId").replace('-', ""))
+    format!(
+        "msg_aim_{}",
+        store::text(record, "serviceRequestId").replace('-', "")
+    )
 }
 
 // Hyper 可能在响应头返回前取消处理任务；最后一个上下文退出时关闭遗留账本。
@@ -50,9 +53,9 @@ pub async fn start(registry: &GatewayServerRegistry, paths: &AppPaths) -> Result
     if guard.as_ref().is_some_and(|(_, task)| !task.is_finished()) {
         return Ok(());
     }
-    let listener = TcpListener::bind(address).await.map_err(|cause| {
-        ManagerError::System(format!("共享网关无法监听 {address}：{cause}"))
-    })?;
+    let listener = TcpListener::bind(address)
+        .await
+        .map_err(|cause| ManagerError::System(format!("共享网关无法监听 {address}：{cause}")))?;
     *guard = Some((
         address,
         spawn_listener(
@@ -182,7 +185,143 @@ pub(super) fn resolve(
     ))
 }
 
-fn codex_tool_models(c: &rusqlite::Connection, provider: &str, overrides: &Value) -> Result<Vec<Value>, ManagerError> {
+pub(super) fn should_discover_models_in_background(kind: &str) -> bool {
+    // API Key 模型必须遵循 Key 的授权目录；官方 Codex 账号则可以发现账号实际可用的新模型。
+    kind == "codex_account"
+}
+
+pub(super) fn should_refresh_official_model_on_miss(
+    paths: &AppPaths,
+    identity: &Value,
+    requested: &str,
+) -> Result<bool, ManagerError> {
+    let provider = store::text(identity, "providerId");
+    let agent = store::text(identity, "agentType");
+    if provider.is_empty() || agent != "codex" || requested.trim().is_empty() {
+        return Ok(false);
+    }
+    let c = database::open(paths)?;
+    let config = store::config(&c, provider)?;
+    if store::text(&config, "kind") != "codex_account" {
+        return Ok(false);
+    }
+    // 已存在但被用户停用的模型不能因自动刷新而重新启用。
+    let exists: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_provider_models
+         WHERE provider_id=?1 AND upstream_model_id=?2)",
+        params![provider, requested],
+        |row| row.get(0),
+    )?;
+    Ok(!exists)
+}
+
+async fn resolve_with_catalog_refresh(
+    paths: &AppPaths,
+    identity: &Value,
+    requested: &str,
+    record: &mut Value,
+) -> Result<(GatewayTarget, Value), ManagerError> {
+    match resolve(paths, identity, requested) {
+        Ok(resolved) => Ok(resolved),
+        Err(original) => {
+            let should_refresh =
+                should_refresh_official_model_on_miss(paths, identity, requested).unwrap_or(false);
+            if !should_refresh {
+                push_log_stage(
+                    record,
+                    "model_resolution_failed",
+                    "请求模型未配置或不可用",
+                    json!({
+                        "providerId": identity["providerId"],
+                        "agentType": identity["agentType"],
+                        "requestedModel": requested,
+                        "error": original.to_string()
+                    }),
+                );
+                return Err(original);
+            }
+
+            let provider = store::text(identity, "providerId");
+            let previous_revision = record["providerRevision"].clone();
+            push_log_stage(
+                record,
+                "model_catalog_refresh_started",
+                "请求模型未在官方目录中，开始刷新模型目录",
+                json!({"providerId":provider,"requestedModel":requested}),
+            );
+            let refresh_value = json!({
+                "providerId": provider,
+                "agentVersion": identity["agentVersion"],
+                "revision": identity["providerRevision"]
+            });
+            let catalog = match refresh_catalog(paths, &refresh_value, true, false).await {
+                Ok(catalog) => catalog,
+                Err(error) => {
+                    record["modelCatalogRefresh"] = json!({
+                        "status":"failed",
+                        "error":error.to_string()
+                    });
+                    push_log_stage(
+                        record,
+                        "model_catalog_refresh_failed",
+                        "官方模型目录刷新失败",
+                        json!({
+                            "providerId":provider,
+                            "requestedModel":requested,
+                            "error":error.to_string()
+                        }),
+                    );
+                    return Err(store::fail(format!("官方模型目录自动刷新失败：{error}")));
+                }
+            };
+
+            let revision = catalog["catalogRevision"].clone();
+            if !revision.is_null() {
+                // 模型发现会递增服务商 revision；同步到本次请求，避免被误判为并发配置变更。
+                record["providerRevision"] = revision.clone();
+            }
+            record["modelCatalogRefresh"] = json!({
+                "status":"succeeded",
+                "previousRevision":previous_revision,
+                "revision":revision
+            });
+            push_log_stage(
+                record,
+                "model_catalog_refreshed",
+                "官方模型目录刷新完成",
+                json!({
+                    "providerId":provider,
+                    "requestedModel":requested,
+                    "providerRevision":revision
+                }),
+            );
+
+            match resolve(paths, identity, requested) {
+                Ok(resolved) => Ok(resolved),
+                Err(error) => {
+                    record["modelCatalogRefresh"]["status"] = json!("model_not_available");
+                    push_log_stage(
+                        record,
+                        "model_resolution_failed",
+                        "刷新官方目录后仍无法解析请求模型",
+                        json!({
+                            "providerId":provider,
+                            "requestedModel":requested,
+                            "error":error.to_string()
+                        }),
+                    );
+                    Err(error)
+                }
+            }
+        }
+    }
+}
+
+fn codex_tool_models(
+    c: &rusqlite::Connection,
+    provider: &str,
+    overrides: &Value,
+) -> Result<Vec<Value>, ManagerError> {
     let entries = store::query(c, "
         SELECT m.upstream_model_id AS name,m.upstream_model_id AS upstreamModelId,m.catalog_json AS catalogJson
         FROM service_provider_model_catalog m WHERE m.provider_id=?1 AND m.enabled=1
@@ -193,11 +332,16 @@ fn codex_tool_models(c: &rusqlite::Connection, provider: &str, overrides: &Value
         FROM service_agent_model_routes r JOIN service_provider_model_catalog m ON m.id=r.model_id AND m.provider_id=r.provider_id
         WHERE r.provider_id=?1 AND r.agent_type='codex' AND r.enabled=1 AND m.enabled=1
         ORDER BY name", &[&provider])?;
-    entries.into_iter().filter(|entry| entry["catalog"]["visibility"] != "hide").map(|mut entry| {
-        let name = store::text(&entry,"upstreamModelId");
-        entry["reasoning"] = codex_models::effective_reasoning(name, &entry["catalog"], &overrides[name])?;
-        Ok(entry)
-    }).collect()
+    entries
+        .into_iter()
+        .filter(|entry| entry["catalog"]["visibility"] != "hide")
+        .map(|mut entry| {
+            let name = store::text(&entry, "upstreamModelId");
+            entry["reasoning"] =
+                codex_models::effective_reasoning(name, &entry["catalog"], &overrides[name])?;
+            Ok(entry)
+        })
+        .collect()
 }
 
 pub(super) async fn handle_request(
@@ -305,13 +449,30 @@ pub(super) async fn handle_request(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let session_id = ["session_id", "x-session-id", "x-codex-session-id",
-        "conversation_id", "x-conversation-id", "x-claude-code-session-id"]
-        .iter().find_map(|name| request.headers().get(*name)
-            .and_then(|value| value.to_str().ok()).filter(|value| !value.is_empty()))
-        .unwrap_or("").to_string();
-    let user_agent = request.headers().get("user-agent")
-        .and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
+    let session_id = [
+        "session_id",
+        "x-session-id",
+        "x-codex-session-id",
+        "conversation_id",
+        "x-conversation-id",
+        "x-claude-code-session-id",
+    ]
+    .iter()
+    .find_map(|name| {
+        request
+            .headers()
+            .get(*name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+    })
+    .unwrap_or("")
+    .to_string();
+    let user_agent = request
+        .headers()
+        .get("user-agent")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
     // 官方账号的模型目录可能尚未首次同步。先在 receive() 记录请求修订前补齐目录，
     // 避免目录同步提升 provider revision 后使本次请求被误判为配置并发变更。
     if request.method() == Method::POST && route.is_some() {
@@ -385,16 +546,46 @@ pub(super) async fn handle_request(
         let requested=if route.protocol==Protocol::Gemini{route.requested_model.clone()}else{store::text(&payload,"model").to_string()};
         let suffix = matches!(route.protocol, Protocol::Responses | Protocol::Chat)
             .then(|| split_reasoning_suffix(&requested)).flatten();
-        let (target, model, suffix_effort) = match resolve(&context.paths, &identity, &requested) {
-            Ok((target, model)) => (target, model, None),
-            Err(original) => {
-                let Some((name, effort, numeric)) = suffix else {
-                    return Err(GatewayFailure{status:StatusCode::BAD_REQUEST,message:original.to_string()});
-                };
-                let (target, model) = resolve(&context.paths, &identity, name)
+        record["providerId"] = identity["providerId"].clone();
+        record["requestedModel"] = json!(requested);
+        record["configuredModelId"] = identity["modelId"].clone();
+        record["providerRevisionAtReceive"] = record["providerRevision"].clone();
+        push_log_stage(
+            &mut record,
+            "model_resolution_started",
+            "开始解析请求模型",
+            json!({
+                "providerId":identity["providerId"],
+                "agentType":identity["agentType"],
+                "requestedModel":requested,
+                "configuredModelId":identity["modelId"]
+            }),
+        );
+        let (target, model, suffix_effort) = if let Some((name, effort, numeric)) = suffix {
+            match resolve(&context.paths, &identity, &requested) {
+                Ok((target, model)) => (target, model, None),
+                Err(_) => {
+                    let (target, model) = resolve_with_catalog_refresh(
+                        &context.paths,
+                        &identity,
+                        &name,
+                        &mut record,
+                    )
+                    .await
                     .map_err(|e|GatewayFailure{status:StatusCode::BAD_REQUEST,message:e.to_string()})?;
-                (target, model, Some((effort, numeric)))
+                    (target, model, Some((effort, numeric)))
+                }
             }
+        } else {
+            let (target, model) = resolve_with_catalog_refresh(
+                &context.paths,
+                &identity,
+                &requested,
+                &mut record,
+            )
+            .await
+            .map_err(|e|GatewayFailure{status:StatusCode::BAD_REQUEST,message:e.to_string()})?;
+            (target, model, None)
         };
         if compact && upstream_format(&target)!=UpstreamFormat::OpenAiResponses {
             return Err(GatewayFailure{status:StatusCode::UNPROCESSABLE_ENTITY,message:"当前 Chat 上游不支持 Responses 原生压缩，请在客户端使用本地压缩或改用 Responses 服务商".into()});
@@ -576,7 +767,11 @@ pub(super) fn start_attempt(
         }
         let row = store::query(&tx, "SELECT account_email AS email,credential_generation AS token_generation FROM service_provider_configs WHERE id=?1", &[&target.id])?
             .pop().ok_or_else(|| store::fail("Google 账号不存在"))?;
-        (format!("google:{}:{}", target.id, row["token_generation"]), store::text(&row, "email").into(), String::new())
+        (
+            format!("google:{}:{}", target.id, row["token_generation"]),
+            store::text(&row, "email").into(),
+            String::new(),
+        )
     } else {
         let row = store::credential(&tx, &target.id)?;
         if store::text(&row, "id") != auth.key_id || store::text(&row, "secret") != auth.token {
@@ -625,8 +820,6 @@ pub(super) fn response_started(
     )?;
     Ok(())
 }
-
-
 
 pub(crate) fn settle(paths: &AppPaths, record: &Value) -> Result<(), ManagerError> {
     let mut c = database::open(paths)?;
@@ -695,13 +888,19 @@ pub(super) fn configured_target(
     ))
 }
 
-pub(super) fn target_models(paths: &AppPaths, target: &GatewayTarget) -> Result<Vec<String>, ManagerError> {
+pub(super) fn target_models(
+    paths: &AppPaths,
+    target: &GatewayTarget,
+) -> Result<Vec<String>, ManagerError> {
     let models = store::query(
         &database::open(paths)?,
         "SELECT upstream_model_id AS name FROM service_provider_model_catalog WHERE provider_id=?1 AND enabled=1 ORDER BY created_at,id",
         &[&target.id],
     )?;
-    Ok(models.iter().map(|model| store::text(model, "name").to_owned()).collect())
+    Ok(models
+        .iter()
+        .map(|model| store::text(model, "name").to_owned())
+        .collect())
 }
 
 fn should_refresh_official_catalog(kind: &str, has_models: bool) -> bool {
@@ -738,7 +937,10 @@ pub async fn fetch_models(paths: &AppPaths, value: &Value) -> Result<Value, Mana
     refresh_catalog(paths, value, true, true).await
 }
 
-pub(crate) async fn fetch_models_before_start(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError> {
+pub(crate) async fn fetch_models_before_start(
+    paths: &AppPaths,
+    value: &Value,
+) -> Result<Value, ManagerError> {
     refresh_catalog(paths, value, true, false).await
 }
 
@@ -754,7 +956,7 @@ pub(super) async fn refresh_active_catalogs(paths: &AppPaths) {
             if !accepting(&c)? {
                 return Ok(Vec::new());
             }
-            store::query(&c, "SELECT p.id AS providerId,max(i.agent_version) AS agentVersion
+            store::query(&c, "SELECT p.id AS providerId,p.kind AS providerKind,max(i.agent_version) AS agentVersion
                 FROM service_provider_configs p JOIN service_agent_instances i ON i.provider_id=p.id
                 JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type='codex'
                 WHERE p.kind IN ('api','codex_account') AND p.enabled=1 AND p.deleted_at IS NULL
@@ -767,7 +969,13 @@ pub(super) async fn refresh_active_catalogs(paths: &AppPaths) {
         match active {
             Ok(providers) => {
                 for provider in providers {
-                    if let Err(error) = refresh_catalog(paths, &provider, false, true).await {
+                    let discover_models = should_discover_models_in_background(store::text(
+                        &provider,
+                        "providerKind",
+                    ));
+                    if let Err(error) =
+                        refresh_catalog(paths, &provider, discover_models, true).await
+                    {
                         eprintln!("后台模型目录刷新失败：{error}");
                     }
                 }
@@ -777,25 +985,38 @@ pub(super) async fn refresh_active_catalogs(paths: &AppPaths) {
     }
 }
 
-async fn refresh_catalog(paths: &AppPaths, value: &Value, discover_models: bool, sync: bool) -> Result<Value, ManagerError> {
+async fn refresh_catalog(
+    paths: &AppPaths,
+    value: &Value,
+    discover_models: bool,
+    sync: bool,
+) -> Result<Value, ManagerError> {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex as SyncMutex};
     use tokio::sync::watch;
 
     type RefreshKey = (String, String, Option<String>, i64, bool, bool);
     type RefreshResult = Result<Value, String>;
-    static PENDING: LazyLock<SyncMutex<HashMap<RefreshKey, watch::Receiver<Option<RefreshResult>>>>> =
-        LazyLock::new(|| SyncMutex::new(HashMap::new()));
+    static PENDING: LazyLock<
+        SyncMutex<HashMap<RefreshKey, watch::Receiver<Option<RefreshResult>>>>,
+    > = LazyLock::new(|| SyncMutex::new(HashMap::new()));
     let provider = store::text(value, "providerId");
     let (api_key, revision) = {
         let c = database::open(paths)?;
         let config = store::config(&c, provider)?;
         let revision = config["revision"].as_i64().unwrap_or(0);
-        if value["revision"].as_i64().is_some_and(|expected| expected != revision) {
+        if value["revision"]
+            .as_i64()
+            .is_some_and(|expected| expected != revision)
+        {
             return Err(store::fail("配置已被修改，请重新选择服务商"));
         }
         let key = if config["kind"] == "api" {
-            Some(store::credential_for(&c, provider, value["keyId"].as_str())?)
+            Some(store::credential_for(
+                &c,
+                provider,
+                value["keyId"].as_str(),
+            )?)
         } else {
             None
         };
@@ -804,7 +1025,9 @@ async fn refresh_catalog(paths: &AppPaths, value: &Value, discover_models: bool,
     let key = (
         paths.storage_files.database.clone(),
         provider.to_owned(),
-        api_key.as_ref().map(|key| store::text(key, "id").to_owned()),
+        api_key
+            .as_ref()
+            .map(|key| store::text(key, "id").to_owned()),
         revision,
         discover_models,
         sync,
@@ -819,8 +1042,16 @@ async fn refresh_catalog(paths: &AppPaths, value: &Value, discover_models: bool,
             let paths = paths.clone();
             let value = value.clone();
             tokio::spawn(async move {
-                let result = download_and_apply_catalog(&paths, &value, api_key, revision, discover_models, sync).await
-                    .map_err(|error| error.to_string());
+                let result = download_and_apply_catalog(
+                    &paths,
+                    &value,
+                    api_key,
+                    revision,
+                    discover_models,
+                    sync,
+                )
+                .await
+                .map_err(|error| error.to_string());
                 let mut pending = PENDING.lock().unwrap();
                 sender.send_replace(Some(result));
                 pending.remove(&key);
@@ -828,7 +1059,9 @@ async fn refresh_catalog(paths: &AppPaths, value: &Value, discover_models: bool,
             receiver
         }
     };
-    let result = receiver.wait_for(Option::is_some).await
+    let result = receiver
+        .wait_for(Option::is_some)
+        .await
         .map_err(|_| store::fail("模型目录刷新已中断"))?
         .clone()
         .unwrap();
@@ -836,7 +1069,12 @@ async fn refresh_catalog(paths: &AppPaths, value: &Value, discover_models: bool,
 }
 
 async fn download_and_apply_catalog(
-    paths: &AppPaths, value: &Value, api_key: Option<Value>, revision: i64, discover_models: bool, sync: bool,
+    paths: &AppPaths,
+    value: &Value,
+    api_key: Option<Value>,
+    revision: i64,
+    discover_models: bool,
+    sync: bool,
 ) -> Result<Value, ManagerError> {
     let (target, current_revision) = configured_target(paths, store::text(value, "providerId"))?;
     if current_revision != revision {
@@ -870,10 +1108,15 @@ async fn download_and_apply_catalog(
         let version = value["agentVersion"]
             .as_str()
             .filter(|v| !v.is_empty())
-            .and_then(|raw| raw.split_whitespace().find(|part| {
-                let numbers = part.split('.').collect::<Vec<_>>();
-                numbers.len() == 3 && numbers.iter().all(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-            }))
+            .and_then(|raw| {
+                raw.split_whitespace().find(|part| {
+                    let numbers = part.split('.').collect::<Vec<_>>();
+                    numbers.len() == 3
+                        && numbers.iter().all(|number| {
+                            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                        })
+                })
+            })
             .unwrap_or("0.153.4");
         let mut url = url::Url::parse(&format!("{CODEX_OFFICIAL_BASE_URL}/models"))
             .map_err(|_| store::fail("官方模型地址无效"))?;
@@ -896,11 +1139,18 @@ async fn download_and_apply_catalog(
         )));
     }
     const MAX_CATALOG_SIZE: usize = 8 * 1024 * 1024;
-    if response.content_length().is_some_and(|length| length > MAX_CATALOG_SIZE as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_CATALOG_SIZE as u64)
+    {
         return Err(store::fail("模型目录超过 8 MiB，已保留原目录"));
     }
     let mut raw = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| store::fail("模型目录下载中断"))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| store::fail("模型目录下载中断"))?
+    {
         if raw.len() + chunk.len() > MAX_CATALOG_SIZE {
             return Err(store::fail("模型目录超过 8 MiB，已保留原目录"));
         }
@@ -908,9 +1158,11 @@ async fn download_and_apply_catalog(
     }
     let raw: Value = serde_json::from_slice(&raw)?;
     codex_models::validate_remote_reasoning(&raw)?;
-    let items = raw.get("models").or_else(|| raw.get("data")).unwrap_or(&raw);
-    let mut catalog = if api_key.is_some() && items.as_array().is_some_and(Vec::is_empty)
-    {
+    let items = raw
+        .get("models")
+        .or_else(|| raw.get("data"))
+        .unwrap_or(&raw);
+    let mut catalog = if api_key.is_some() && items.as_array().is_some_and(Vec::is_empty) {
         json!({"models":[]})
     } else {
         codex_models::normalize_catalog(&raw)?
@@ -945,13 +1197,16 @@ async fn download_and_apply_catalog(
         )?
         .pop();
         if api_key.is_some() {
-            if !discover_models && previous.get(name).is_none()
+            if !discover_models
+                && previous.get(name).is_none()
                 && !(previous.is_null() && key_scope["singleKey"] == 1)
             {
                 continue;
             }
             let enabled = previous.get(name).cloned().unwrap_or_else(|| {
-                existing.as_ref().filter(|_| previous.is_null() && key_scope["singleKey"] == 1)
+                existing
+                    .as_ref()
+                    .filter(|_| previous.is_null() && key_scope["singleKey"] == 1)
                     .map_or(json!(1), |model| model["enabled"].clone())
             });
             available.insert(name.into(), enabled);
@@ -962,7 +1217,8 @@ async fn download_and_apply_catalog(
             }
             // 只返回模型 ID 的发现接口不应覆盖上次确认的能力。
             if item["reasoning_source"] == "template"
-                && codex_models::reasoning(store::text(item, "slug"), &existing["catalog"])["state"] != "unknown"
+                && codex_models::reasoning(store::text(item, "slug"), &existing["catalog"])["state"]
+                    != "unknown"
             {
                 continue;
             }
@@ -980,8 +1236,13 @@ async fn download_and_apply_catalog(
         }
     }
     if api_key.is_some() && discover_models && *previous != json!(available) {
-        tx.execute("UPDATE service_provider_keys SET models_json=?2 WHERE id=?1",
-            params![auth.key_id, serde_json::Value::Object(available).to_string()])?;
+        tx.execute(
+            "UPDATE service_provider_keys SET models_json=?2 WHERE id=?1",
+            params![
+                auth.key_id,
+                serde_json::Value::Object(available).to_string()
+            ],
+        )?;
         changed = true;
     }
     if !changed {
@@ -999,13 +1260,28 @@ async fn download_and_apply_catalog(
         catalog["catalogRevision"] = json!(revision);
         return Ok(catalog);
     }
-    if let Some(binding) = store::query(&tx, "SELECT enabled,options_json AS optionsJson FROM service_provider_agent_bindings
-        WHERE provider_id=?1 AND agent_type='codex'", &[&target.id])?.pop()
+    if let Some(binding) = store::query(
+        &tx,
+        "SELECT enabled,options_json AS optionsJson FROM service_provider_agent_bindings
+        WHERE provider_id=?1 AND agent_type='codex'",
+        &[&target.id],
+    )?
+    .pop()
     {
-        store::validate_agent_options(&tx, &target.id, "codex", api_key.is_none() && binding["enabled"] == 1, &binding["options"])?;
+        store::validate_agent_options(
+            &tx,
+            &target.id,
+            "codex",
+            api_key.is_none() && binding["enabled"] == 1,
+            &binding["options"],
+        )?;
     }
-    for profile in store::query(&tx, "SELECT options_json AS optionsJson FROM service_codex_reasoning_profiles
-        WHERE provider_id=?1", &[&target.id])? {
+    for profile in store::query(
+        &tx,
+        "SELECT options_json AS optionsJson FROM service_codex_reasoning_profiles
+        WHERE provider_id=?1",
+        &[&target.id],
+    )? {
         store::validate_agent_options(&tx, &target.id, "codex", false, &profile["options"])?;
     }
     tx.execute(

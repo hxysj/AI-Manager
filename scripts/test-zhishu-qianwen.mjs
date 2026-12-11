@@ -32,7 +32,7 @@ try {
       return
     }
     response.setHeader("content-type", "text/html; charset=utf-8")
-    response.end(`<!doctype html>
+    response.end(String.raw`<!doctype html>
 <meta charset="utf-8">
 <style>
   body { font: 14px sans-serif; }
@@ -72,15 +72,31 @@ try {
 <script>
   let listener
   const events = []
-  window.chrome.runtime = {
+  window.addEventListener("error", (event) => {
+    document.querySelector("#result").textContent =
+      "WINDOW_ERROR:" + event.message + " @" + event.lineno + ":" + event.colno
+  })
+  window.addEventListener("unhandledrejection", (event) => {
+    document.querySelector("#result").textContent =
+      "PROMISE_ERROR:" + event.reason
+  })
+  const fakeRuntime = {
     id: "fixture",
     onMessage: { addListener(callback) { listener = callback } },
     sendMessage(event) { events.push(event); return Promise.resolve() }
   }
-  window.addEventListener("error", (event) => { document.querySelector("#result").textContent = "WINDOW_ERROR:" + event.message })
-  window.addEventListener("unhandledrejection", (event) => { document.querySelector("#result").textContent = "PROMISE_ERROR:" + event.reason })
-</script>
-<script src="/adapter.js"></script>
+  try {
+    Object.defineProperty(window, "chrome", {
+      configurable: true,
+      value: { runtime: fakeRuntime }
+    })
+  } catch {
+    Object.defineProperty(window.chrome, "runtime", {
+      configurable: true,
+      value: fakeRuntime
+    })
+  }
+</script><script src="/adapter.js"></script>
 <script>
   const $ = (selector, root = document) => root.querySelector(selector)
   const all = (selector, root = document) => Array.from(root.querySelectorAll(selector))
@@ -95,9 +111,14 @@ try {
   let pendingRound
   const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const expect = (condition, message) => { if (!condition) throw Error(message) }
-  const status = () => {
+  const status = async () => {
+    const start = events.length
     listener({ action: "CHECK_STATUS", provider: "qianwen" }, {}, () => {})
-    return events.filter((event) => event.action === "STATUS_REPORT").at(-1)?.payload
+    await delay(25)
+    return events
+      .slice(start)
+      .filter((event) => event.action === "STATUS_REPORT")
+      .at(-1)?.payload
   }
   const send = (id, text, settings) => new Promise((resolve) => listener({
     action: "SEND_MESSAGE",
@@ -147,7 +168,7 @@ try {
       sendButton.disabled = true
       return
     }
-    editor.replaceChildren(...draft.split("\\n").map((line) => {
+    editor.replaceChildren(...draft.split("\n").map((line) => {
       const paragraph = document.createElement("p")
       if (line) paragraph.textContent = line
       else paragraph.append(document.createElement("br"))
@@ -155,7 +176,6 @@ try {
     }))
     sendButton.disabled = false
   })
-
   sendButton.addEventListener("click", () => {
     sendCount++
     const prompt = editor.innerText
@@ -192,18 +212,24 @@ try {
 
   ;(async () => {
     history.replaceState({}, "", "/")
-    const guest = status()
+    const guest = await status()
     expect(guest.loggedIn === false && guest.guestReady === true,
       "访客有可用编辑器时应标记访客就绪，不得阻断发送")
     $("#login").remove()
-    expect(status().loggedIn === true, "登录按钮消失且编辑器可用时应识别已登录")
-    const modal = document.createElement("div")
-    modal.setAttribute("role", "dialog")
+    const account = document.createElement("button")
+    account.setAttribute("aria-label", "用户菜单")
+    account.innerHTML = '<img alt="用户头像">'
+    document.body.append(account)
+    expect((await status()).loggedIn === true, "检测到账户菜单和头像时应识别已登录")
+    account.remove()
+    const modal = document.createElement("dialog")
+    modal.setAttribute("open", "")
+    modal.setAttribute("aria-modal", "true")
     modal.textContent = "登录 验证码"
     document.body.append(modal)
-    const modalState = status()
-    expect(modalState.loggedIn === false && modalState.guestReady === false,
-      "登录弹窗打开时应识别为未就绪")
+    const modalState = await status()
+    expect(modalState.loggedIn === false && modalState.guestReady !== true,
+      "登录弹窗打开时应识别为未就绪: " + JSON.stringify(modalState))
     modal.remove()
 
     const firstSettings = {
@@ -301,18 +327,27 @@ try {
     ],
     { windowsHide: true, timeout: 45000 }
   )
-  const result = stdout.match(/<output id="result">([\\s\\S]*?)<\\/output>/)?.[1]
+  const resultStart = stdout.indexOf('<output id="result">')
+  const resultEnd = stdout.indexOf("</output>", resultStart)
+  const result =
+    resultStart >= 0 && resultEnd > resultStart
+      ? stdout
+          .slice(resultStart + '<output id="result">'.length, resultEnd)
+          .trim()
+      : ""
   assert.equal(
     result,
     "通过",
-    result ||
-      "浏览器未返回千问适配结果；stderr=" +
-        stderr.slice(-1800) +
-        "；stdout-head=" +
-        stdout.slice(0, 1800) +
-        "；stdout-tail=" +
-        stdout.slice(-1800)
-  )  console.log(
+    "result=" +
+      result +
+      "；stderr=" +
+      stderr.slice(-1800) +
+      "；stdout-head=" +
+      stdout.slice(0, 1800) +
+      "；stdout-tail=" +
+      stdout.slice(-1800)
+  )
+  console.log(
     "智枢千问适配验证通过：模型/模式、访客登录、Slate 输入、重复问题、完成态、失败态和手动停止"
   )
 } finally {

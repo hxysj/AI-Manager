@@ -50,13 +50,13 @@ fn ai_request_logs_are_pruned_after_three_hours() {
         "id": recent_id,
         "createdAt": now,
         "ok": true,
-        "requestBody": "{\\"model\\":\\"recent\\"}"
+        "requestBody": r#"{"model":"recent"}"#
     });
     let expired = json!({
         "id": expired_id,
         "createdAt": now.saturating_sub(AI_LOG_RETENTION_MS + 1),
         "ok": false,
-        "requestBody": "{\\"model\\":\\"expired\\"}"
+        "requestBody": r#"{"model":"expired"}"#
     });
     let recent_file = directory.join(format!("{}.json", recent["id"].as_str().unwrap()));
     let expired_file = directory.join(format!("{}.json", expired["id"].as_str().unwrap()));
@@ -64,11 +64,7 @@ fn ai_request_logs_are_pruned_after_three_hours() {
     std::fs::write(&expired_file, serde_json::to_vec(&expired).unwrap()).unwrap();
     std::fs::write(
         directory.join("index.json"),
-        serde_json::to_vec(&json!([
-            log_summary(&expired),
-            log_summary(&recent)
-        ]))
-        .unwrap(),
+        serde_json::to_vec(&json!([log_summary(&expired), log_summary(&recent)])).unwrap(),
     )
     .unwrap();
 
@@ -77,18 +73,17 @@ fn ai_request_logs_are_pruned_after_three_hours() {
     assert_eq!(logs[0]["id"], recent["id"]);
     assert!(recent_file.is_file());
     assert!(!expired_file.exists());
-    let detail = read_log_detail(
-        &fixture.paths,
-        &json!({"logId": recent["id"]}),
-    )
-    .unwrap();
+    let detail = read_log_detail(&fixture.paths, &json!({"logId": recent["id"]})).unwrap();
     assert_eq!(detail["requestBody"], recent["requestBody"]);
 }
 
 #[test]
 fn ai_request_logs_redact_auth_headers_and_secret_query_values() {
     let mut headers = HeaderMap::new();
-    headers.insert("authorization", HeaderValue::from_static("Bearer private-token"));
+    headers.insert(
+        "authorization",
+        HeaderValue::from_static("Bearer private-token"),
+    );
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     headers.insert("x-api-key", HeaderValue::from_static("private-key"));
 
@@ -97,14 +92,10 @@ fn ai_request_logs_redact_auth_headers_and_secret_query_values() {
     assert_eq!(logged["x-api-key"], "[REDACTED]");
     assert_eq!(logged["content-type"], "application/json");
 
-    let url = sanitize_log_url(
-        "https://example.com/v1/responses?api_key=private-key&trace=abc",
-    );
+    let url = sanitize_log_url("https://example.com/v1/responses?api_key=private-key&trace=abc");
     assert!(!url.contains("private-key"));
     assert!(url.contains("trace=abc"));
 }
-
-
 
 #[test]
 fn codex_official_responses_request_includes_native_auth_context_headers() {
@@ -151,19 +142,27 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
     assert_eq!(url, format!("{CODEX_OFFICIAL_BASE_URL}/responses"));
     assert_eq!(format, UpstreamFormat::OpenAiResponses);
     assert_eq!(
-        headers.get("authorization").and_then(|value| value.to_str().ok()),
+        headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
         Some("Bearer test-access-token")
     );
     assert_eq!(
-        headers.get("chatgpt-account-id").and_then(|value| value.to_str().ok()),
+        headers
+            .get("chatgpt-account-id")
+            .and_then(|value| value.to_str().ok()),
         Some("test-account-id")
     );
     assert_eq!(
-        headers.get("originator").and_then(|value| value.to_str().ok()),
+        headers
+            .get("originator")
+            .and_then(|value| value.to_str().ok()),
         Some("codex_cli_rs")
     );
     assert_eq!(
-        headers.get("openai-beta").and_then(|value| value.to_str().ok()),
+        headers
+            .get("openai-beta")
+            .and_then(|value| value.to_str().ok()),
         Some("responses=experimental")
     );
     assert_eq!(
@@ -178,8 +177,6 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
     assert_eq!(body["stream"], true);
     assert!(tracking.is_none());
 }
-
-
 
 fn reply(format: UpstreamFormat) -> Value {
     match format {
@@ -393,23 +390,50 @@ fn input(protocol: Protocol, stream: bool) -> (&'static str, Value) {
     }
 }
 
-async fn service_setup(fixture:&Fixture,url:&str,format:UpstreamFormat)->(String,String,String,tokio::task::JoinHandle<()>){
-    use crate::core::{database,service_provider_store as store};
+async fn service_setup(
+    fixture: &Fixture,
+    url: &str,
+    format: UpstreamFormat,
+) -> (String, String, String, tokio::task::JoinHandle<()>) {
+    use crate::core::{database, service_provider_store as store};
     store::initialize(&fixture.paths).unwrap();
-    let provider=store::save(&fixture.paths,&json!({"name":"共享测试","baseUrl":url,"apiKey":"private-upstream-key",
+    let provider = store::save(
+        &fixture.paths,
+        &json!({"name":"共享测试","baseUrl":url,"apiKey":"private-upstream-key",
         "upstreamProtocol":if format==UpstreamFormat::OpenAiChat{"chat"}else{"responses"},
-        "models":["real-model","alias"],"bindings":[{"agentType":"gateway","enabled":true}]})).unwrap()["id"].as_str().unwrap().to_string();
-    let c=database::open(&fixture.paths).unwrap();
+        "models":["real-model","alias"],"bindings":[{"agentType":"gateway","enabled":true}]}),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c = database::open(&fixture.paths).unwrap();
     let model:String=c.query_row("SELECT id FROM service_provider_models WHERE provider_id=?1 AND upstream_model_id='real-model'",[&provider],|r|r.get(0)).unwrap();
     c.execute("INSERT INTO service_agent_model_routes(id,provider_id,agent_type,client_model_name,model_id)
         VALUES('alias',?1,'gateway','alias',?2)",rusqlite::params![provider,model]).unwrap();
-    crate::api::service_provider::switch_backend(&fixture.paths,"service").unwrap();
-    let token=crate::api::service_provider::issue_token(&fixture.paths,&json!({"providerId":provider,"modelId":model})).unwrap()["token"].as_str().unwrap().to_string();
-    let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base=format!("http://{}",listener.local_addr().unwrap());
-    let server=spawn_listener(listener,GatewayContext{paths:fixture.paths.clone(),cli_targets:json!([]),
-        store_lock:fixture.registry.store_lock.clone(),service_mode:true,legacy_request:None,_service_request:None});
-    (base,token,provider,server)
+    crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
+    let token = crate::api::service_provider::issue_token(
+        &fixture.paths,
+        &json!({"providerId":provider,"modelId":model}),
+    )
+    .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = spawn_listener(
+        listener,
+        GatewayContext {
+            paths: fixture.paths.clone(),
+            cli_targets: json!([]),
+            store_lock: fixture.registry.store_lock.clone(),
+            service_mode: true,
+            legacy_request: None,
+            _service_request: None,
+        },
+    );
+    (base, token, provider, server)
 }
 
 #[test]
@@ -417,20 +441,34 @@ fn service_gateway_transmits_reasoning_and_enforces_limits_before_forwarding() {
     run(async {
         use crate::core::{database, service_provider_store as store};
         let fixture = Fixture::new();
-        let (url, mut captures, upstream) =
-            mock(UpstreamFormat::OpenAiChat, StatusCode::OK, false, false, None).await;
-        let (base, _, provider, server) = service_setup(&fixture, &url, UpstreamFormat::OpenAiChat).await;
+        let (url, mut captures, upstream) = mock(
+            UpstreamFormat::OpenAiChat,
+            StatusCode::OK,
+            false,
+            false,
+            None,
+        )
+        .await;
+        let (base, _, provider, server) =
+            service_setup(&fixture, &url, UpstreamFormat::OpenAiChat).await;
         let c = database::open(&fixture.paths).unwrap();
         let model: String = c.query_row("SELECT id FROM service_provider_models WHERE provider_id=?1 AND upstream_model_id='real-model'",
             [&provider], |row| row.get(0)).unwrap();
-        let issued = crate::api::service_provider::issue_token(&fixture.paths,
-            &json!({"providerId":provider,"modelId":model,"reasoningEffortLimit":"medium"})).unwrap();
+        let issued = crate::api::service_provider::issue_token(
+            &fixture.paths,
+            &json!({"providerId":provider,"modelId":model,"reasoningEffortLimit":"medium"}),
+        )
+        .unwrap();
         let token = issued["token"].as_str().unwrap();
         let client = Client::builder().no_proxy().build().unwrap();
         let endpoint = format!("{base}/v1/responses");
-        let allowed = client.post(&endpoint).bearer_auth(token)
+        let allowed = client
+            .post(&endpoint)
+            .bearer_auth(token)
             .json(&json!({"model":"alias","input":"test","reasoning":{"effort":"medium"}}))
-            .send().await.unwrap();
+            .send()
+            .await
+            .unwrap();
         assert_eq!(allowed.status(), StatusCode::OK);
         allowed.bytes().await.unwrap();
         let (path, _, sent) = captures.try_recv().unwrap();
@@ -438,31 +476,54 @@ fn service_gateway_transmits_reasoning_and_enforces_limits_before_forwarding() {
         assert_eq!(sent["model"], "real-model");
         assert_eq!(sent["reasoning_effort"], "medium");
         assert!(sent.get("reasoning").is_none());
-        let suffixed = client.post(&endpoint).bearer_auth(token)
+        let suffixed = client
+            .post(&endpoint)
+            .bearer_auth(token)
             .json(&json!({"model":"alias(8192)","input":"test","reasoning":{"effort":"low"}}))
-            .send().await.unwrap();
+            .send()
+            .await
+            .unwrap();
         assert_eq!(suffixed.status(), StatusCode::OK);
         suffixed.bytes().await.unwrap();
         assert_eq!(captures.try_recv().unwrap().2["reasoning_effort"], "medium");
-        let gemini = client.post(format!("{base}/v1beta/models/alias:generateContent"))
-            .header("x-goog-api-key",token)
-            .json(&json!({"contents":[{"role":"user","parts":[{"text":"test"}]}],
-                "generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}))
-            .send().await.unwrap();
+        let gemini = client
+            .post(format!("{base}/v1beta/models/alias:generateContent"))
+            .header("x-goog-api-key", token)
+            .json(
+                &json!({"contents":[{"role":"user","parts":[{"text":"test"}]}],
+                "generationConfig":{"thinkingConfig":{"thinkingBudget":8192}}}),
+            )
+            .send()
+            .await
+            .unwrap();
         assert_eq!(gemini.status(), StatusCode::OK);
         gemini.bytes().await.unwrap();
         assert_eq!(captures.try_recv().unwrap().2["reasoning_effort"], "medium");
-        for (reasoning, code) in [(json!({"effort":"high"}), "reasoning_effort_exceeds_key_limit"),
-            (Value::Null, "reasoning_effort_unverifiable")] {
-            let rejected = client.post(&endpoint).bearer_auth(token)
-                .json(&json!({"model":"alias","input":"test","reasoning":reasoning})).send().await.unwrap();
+        for (reasoning, code) in [
+            (
+                json!({"effort":"high"}),
+                "reasoning_effort_exceeds_key_limit",
+            ),
+            (Value::Null, "reasoning_effort_unverifiable"),
+        ] {
+            let rejected = client
+                .post(&endpoint)
+                .bearer_auth(token)
+                .json(&json!({"model":"alias","input":"test","reasoning":reasoning}))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
             assert!(rejected.text().await.unwrap().contains(code));
         }
         assert!(captures.try_recv().is_err());
         let history = store::usage(&c).unwrap();
-        assert!(history["logs"].as_array().unwrap().iter().any(|log| log["requestedReasoningEffort"] == "medium"
-            && log["sentReasoningEffort"] == "medium"));
+        assert!(history["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|log| log["requestedReasoningEffort"] == "medium"
+                && log["sentReasoningEffort"] == "medium"));
         server.abort();
         upstream.abort();
     });
@@ -473,7 +534,8 @@ fn service_claude_to_openai_preserves_instruction_roles_attachments_and_tools() 
     run(async {
         for format in [UpstreamFormat::OpenAiChat, UpstreamFormat::OpenAiResponses] {
             let fixture = Fixture::new();
-            let (url, mut captures, upstream) = mock(format, StatusCode::OK, false, false, None).await;
+            let (url, mut captures, upstream) =
+                mock(format, StatusCode::OK, false, false, None).await;
             let (base, token, _, server) = service_setup(&fixture, &url, format).await;
             let client = Client::builder().no_proxy().build().unwrap();
             for stream in [false, true] {
@@ -495,16 +557,33 @@ fn service_claude_to_openai_preserves_instruction_roles_attachments_and_tools() 
                 let status = response.status();
                 let result = response.text().await.unwrap();
                 assert_eq!(status, StatusCode::OK, "{result}");
-                assert!(result.contains(if stream { "message_stop" } else { "tool_use" }), "{result}");
+                assert!(
+                    result.contains(if stream { "message_stop" } else { "tool_use" }),
+                    "{result}"
+                );
                 let (path, _, body) = captures.recv().await.unwrap();
                 let responses = format == UpstreamFormat::OpenAiResponses;
-                assert!(path.ends_with(if responses { "/responses" } else { "/chat/completions" }));
+                assert!(path.ends_with(if responses {
+                    "/responses"
+                } else {
+                    "/chat/completions"
+                }));
                 assert_eq!(body["model"], "real-model");
                 let messages = &body[if responses { "input" } else { "messages" }];
                 assert_eq!(messages[1]["role"], "system");
                 assert_eq!(messages[2]["role"], "developer");
-                assert_eq!(messages[3]["content"][1]["text"], "export const homework = 1");
-                assert_eq!(messages[3]["content"][2]["type"], if responses { "input_image" } else { "image_url" });
+                assert_eq!(
+                    messages[3]["content"][1]["text"],
+                    "export const homework = 1"
+                );
+                assert_eq!(
+                    messages[3]["content"][2]["type"],
+                    if responses {
+                        "input_image"
+                    } else {
+                        "image_url"
+                    }
+                );
                 assert_eq!(body["tool_choice"], "required");
                 assert_eq!(body["parallel_tool_calls"], false);
                 if responses {
@@ -512,7 +591,10 @@ fn service_claude_to_openai_preserves_instruction_roles_attachments_and_tools() 
                     assert_eq!(messages[5]["type"], "function_call_output");
                     assert_eq!(messages[4]["call_id"], messages[5]["call_id"]);
                 } else {
-                    assert_eq!(messages[4]["tool_calls"][0]["id"], messages[5]["tool_call_id"]);
+                    assert_eq!(
+                        messages[4]["tool_calls"][0]["id"],
+                        messages[5]["tool_call_id"]
+                    );
                 }
             }
             server.abort();
@@ -527,44 +609,97 @@ fn service_google_account_routes_through_shared_gateway_and_keeps_usage() {
         use crate::core::{database, service_provider_store as store};
         let fixture = Fixture::new();
         store::initialize(&fixture.paths).unwrap();
-        let provider = store::save(&fixture.paths,&json!({"name":"Google 共享账号","kind":"google_account",
-            "models":["gemini-test"],"bindings":[{"agentType":"gateway","enabled":true}]})).unwrap()["id"].as_str().unwrap().to_owned();
+        let provider = store::save(
+            &fixture.paths,
+            &json!({"name":"Google 共享账号","kind":"google_account",
+            "models":["gemini-test"],"bindings":[{"agentType":"gateway","enabled":true}]}),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let c = database::open(&fixture.paths).unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         store::save_google_credentials(&c,&provider,
             &json!({"subject":"google-test","email":"fixture@example.test","port":port,"project":"test",
                 "models":[{"id":"gemini-test"}]}),
             &json!({"access_token":"private-google-access","refresh_token":"private-google-refresh","expires_at":9999999999i64})).unwrap();
-        crate::api::service_provider::switch_backend(&fixture.paths,"service").unwrap();
-        let model: String = c.query_row("SELECT id FROM service_provider_models WHERE provider_id=?1",[&provider],|row|row.get(0)).unwrap();
-        let token = crate::api::service_provider::issue_token(&fixture.paths,&json!({"providerId":provider,"modelId":model})).unwrap()["token"].as_str().unwrap().to_owned();
+        crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
+        let model: String = c
+            .query_row(
+                "SELECT id FROM service_provider_models WHERE provider_id=?1",
+                [&provider],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let token = crate::api::service_provider::issue_token(
+            &fixture.paths,
+            &json!({"providerId":provider,"modelId":model}),
+        )
+        .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}",listener.local_addr().unwrap());
-        let server = spawn_listener(listener,GatewayContext{paths:fixture.paths.clone(),cli_targets:json!([]),
-            store_lock:fixture.registry.store_lock.clone(),service_mode:true,legacy_request:None,_service_request:None});
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = spawn_listener(
+            listener,
+            GatewayContext {
+                paths: fixture.paths.clone(),
+                cli_targets: json!([]),
+                store_lock: fixture.registry.store_lock.clone(),
+                service_mode: true,
+                legacy_request: None,
+                _service_request: None,
+            },
+        );
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         // background 在本地 Google 适配器中拒绝，验证路由和失败记账，不访问外部接口。
-        let response = client.post(format!("{base}/v1/responses")).bearer_auth(&token)
-            .json(&json!({"model":"gemini-test","input":"本地校验","background":true,"stream":false}))
-            .send().await.unwrap();
+        let response = client
+            .post(format!("{base}/v1/responses"))
+            .bearer_auth(&token)
+            .json(
+                &json!({"model":"gemini-test","input":"本地校验","background":true,"stream":false}),
+            )
+            .send()
+            .await
+            .unwrap();
         let status = response.status();
         let result: Value = response.json().await.unwrap();
-        assert_eq!(status,StatusCode::BAD_REQUEST,"{result}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
         let usage = store::state(&fixture.paths).unwrap()["usage"].clone();
-        assert_eq!(usage["attempts"]["attemptCount"],1);
-        assert_eq!(usage["requests"]["failureCount"],1);
-        assert_eq!(usage["logs"][0]["providerId"],provider);
-        assert_eq!(usage["logs"][0]["credentialName"],"fixture@example.test");
-        let models = client.get(format!("http://127.0.0.1:{port}/v1/models"))
-            .bearer_auth(store::google_local_key(&c,&provider).unwrap()).send().await.unwrap();
-        assert_eq!(models.status(),StatusCode::OK);
-        assert_eq!(models.json::<Value>().await.unwrap()["data"][0]["id"],"gemini-test");
-        let denied = client.get(format!("http://127.0.0.1:{port}/v1/models"))
-            .bearer_auth("private-google-access").send().await.unwrap();
-        assert_eq!(denied.status(),StatusCode::UNAUTHORIZED);
-        assert!(!store::state(&fixture.paths).unwrap().to_string().contains("private-google"));
+        assert_eq!(usage["attempts"]["attemptCount"], 1);
+        assert_eq!(usage["requests"]["failureCount"], 1);
+        assert_eq!(usage["logs"][0]["providerId"], provider);
+        assert_eq!(usage["logs"][0]["credentialName"], "fixture@example.test");
+        let models = client
+            .get(format!("http://127.0.0.1:{port}/v1/models"))
+            .bearer_auth(store::google_local_key(&c, &provider).unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(models.status(), StatusCode::OK);
+        assert_eq!(
+            models.json::<Value>().await.unwrap()["data"][0]["id"],
+            "gemini-test"
+        );
+        let denied = client
+            .get(format!("http://127.0.0.1:{port}/v1/models"))
+            .bearer_auth("private-google-access")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        assert!(!store::state(&fixture.paths)
+            .unwrap()
+            .to_string()
+            .contains("private-google"));
         server.abort();
-        crate::api::google_gateway::stop(&fixture.paths,&provider).await;
+        crate::api::google_gateway::stop(&fixture.paths, &provider).await;
     });
 }
 
@@ -581,54 +716,130 @@ fn service_desktop_model_rules_resolve_safe_aliases_and_reject_disabled_targets(
         }}]
     })).unwrap()["id"].as_str().unwrap().to_string();
     let c = database::open(&fixture.paths).unwrap();
-    let model_id = |name: &str| c.query_row(
+    let model_id =
+        |name: &str| {
+            c.query_row(
         "SELECT id FROM service_provider_models WHERE provider_id=?1 AND upstream_model_id=?2",
-        rusqlite::params![provider, name], |row| row.get::<_,String>(0)).unwrap();
-    let identity = json!({"providerId":provider,"agentType":"claude-desktop","modelId":model_id("default")});
+        rusqlite::params![provider, name], |row| row.get::<_,String>(0)).unwrap()
+        };
+    let identity =
+        json!({"providerId":provider,"agentType":"claude-desktop","modelId":model_id("default")});
     for (alias, _, _) in crate::api::claude_desktop::ROUTES {
-        assert_eq!(service::resolve(&fixture.paths, &identity, alias).unwrap().1["upstreamModelId"], "mapped");
+        assert_eq!(
+            service::resolve(&fixture.paths, &identity, alias)
+                .unwrap()
+                .1["upstreamModelId"],
+            "mapped"
+        );
     }
-    assert_eq!(service::resolve(&fixture.paths, &identity, "").unwrap().1["upstreamModelId"], "default");
+    assert_eq!(
+        service::resolve(&fixture.paths, &identity, "").unwrap().1["upstreamModelId"],
+        "default"
+    );
     assert!(service::resolve(&fixture.paths, &identity, "unknown").is_err());
     c.execute("INSERT INTO service_agent_model_routes(id,provider_id,agent_type,client_model_name,model_id)
         VALUES('explicit',?1,'claude-desktop','claude-sonnet-4-6',?2)",
         rusqlite::params![provider,model_id("override")]).unwrap();
-    assert_eq!(service::resolve(&fixture.paths, &identity, "claude-sonnet-4-6").unwrap().1["upstreamModelId"], "override");
-    c.execute("UPDATE service_provider_models SET enabled=0 WHERE id=?1", [model_id("override")]).unwrap();
+    assert_eq!(
+        service::resolve(&fixture.paths, &identity, "claude-sonnet-4-6")
+            .unwrap()
+            .1["upstreamModelId"],
+        "override"
+    );
+    c.execute(
+        "UPDATE service_provider_models SET enabled=0 WHERE id=?1",
+        [model_id("override")],
+    )
+    .unwrap();
     assert!(service::resolve(&fixture.paths, &identity, "claude-sonnet-4-6").is_err());
-    c.execute("DELETE FROM service_agent_model_routes WHERE id='explicit'", []).unwrap();
-    c.execute("UPDATE service_provider_models SET enabled=0 WHERE id=?1", [model_id("mapped")]).unwrap();
+    c.execute(
+        "DELETE FROM service_agent_model_routes WHERE id='explicit'",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE service_provider_models SET enabled=0 WHERE id=?1",
+        [model_id("mapped")],
+    )
+    .unwrap();
     assert!(service::resolve(&fixture.paths, &identity, "claude-sonnet-4-6").is_err());
-    c.execute("UPDATE service_provider_agent_bindings SET options_json='{}' WHERE provider_id=?1", [&provider]).unwrap();
-    assert_eq!(service::resolve(&fixture.paths, &identity, "claude-sonnet-4-6").unwrap().1["upstreamModelId"], "claude-sonnet-4-6");
+    c.execute(
+        "UPDATE service_provider_agent_bindings SET options_json='{}' WHERE provider_id=?1",
+        [&provider],
+    )
+    .unwrap();
+    assert_eq!(
+        service::resolve(&fixture.paths, &identity, "claude-sonnet-4-6")
+            .unwrap()
+            .1["upstreamModelId"],
+        "claude-sonnet-4-6"
+    );
 }
 
 #[test]
 fn service_agent_model_selection_overrides_the_initial_model_without_falling_back() {
     use crate::core::{database, service_provider_store as store};
     let fixture = Fixture::new();
-    let provider = store::save(&fixture.paths, &json!({
-        "name":"Agent 模型切换","baseUrl":"http://127.0.0.1:1/v1",
-        "models":["initial","selected","disabled"],
-        "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"initial"},
-            {"agentType":"claude","enabled":true,"defaultModelName":"initial"}]
-    })).unwrap()["id"].as_str().unwrap().to_string();
+    let provider = store::save(
+        &fixture.paths,
+        &json!({
+            "name":"Agent 模型切换","baseUrl":"http://127.0.0.1:1/v1",
+            "models":["initial","selected","disabled"],
+            "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"initial"},
+                {"agentType":"claude","enabled":true,"defaultModelName":"initial"}]
+        }),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let c = database::open(&fixture.paths).unwrap();
-    let initial: String = c.query_row("SELECT id FROM service_provider_models
-        WHERE provider_id=?1 AND upstream_model_id='initial'", [&provider], |row| row.get(0)).unwrap();
-    c.execute("UPDATE service_provider_models SET enabled=0
-        WHERE provider_id=?1 AND upstream_model_id='disabled'", [&provider]).unwrap();
+    let initial: String = c
+        .query_row(
+            "SELECT id FROM service_provider_models
+        WHERE provider_id=?1 AND upstream_model_id='initial'",
+            [&provider],
+            |row| row.get(0),
+        )
+        .unwrap();
+    c.execute(
+        "UPDATE service_provider_models SET enabled=0
+        WHERE provider_id=?1 AND upstream_model_id='disabled'",
+        [&provider],
+    )
+    .unwrap();
     for agent in ["codex", "claude"] {
         let identity = json!({"providerId":provider,"agentType":agent,"modelId":initial});
-        assert_eq!(service::resolve(&fixture.paths, &identity, "").unwrap().1["upstreamModelId"], "initial");
-        assert_eq!(service::resolve(&fixture.paths, &identity, "selected").unwrap().1["upstreamModelId"], "selected");
+        assert_eq!(
+            service::resolve(&fixture.paths, &identity, "").unwrap().1["upstreamModelId"],
+            "initial"
+        );
+        assert_eq!(
+            service::resolve(&fixture.paths, &identity, "selected")
+                .unwrap()
+                .1["upstreamModelId"],
+            "selected"
+        );
         assert!(service::resolve(&fixture.paths, &identity, "disabled").is_err());
         assert!(service::resolve(&fixture.paths, &identity, "missing").is_err());
         // 默认模型失效也不阻止用户切换到其他可用模型。
-        c.execute("UPDATE service_provider_models SET enabled=0 WHERE id=?1", [&initial]).unwrap();
-        assert_eq!(service::resolve(&fixture.paths, &identity, "selected").unwrap().1["upstreamModelId"], "selected");
+        c.execute(
+            "UPDATE service_provider_models SET enabled=0 WHERE id=?1",
+            [&initial],
+        )
+        .unwrap();
+        assert_eq!(
+            service::resolve(&fixture.paths, &identity, "selected")
+                .unwrap()
+                .1["upstreamModelId"],
+            "selected"
+        );
         assert!(service::resolve(&fixture.paths, &identity, "").is_err());
-        c.execute("UPDATE service_provider_models SET enabled=1 WHERE id=?1", [&initial]).unwrap();
+        c.execute(
+            "UPDATE service_provider_models SET enabled=1 WHERE id=?1",
+            [&initial],
+        )
+        .unwrap();
     }
 }
 
@@ -636,77 +847,188 @@ fn service_agent_model_selection_overrides_the_initial_model_without_falling_bac
 fn client_keeps_one_token_while_provider_route_key_and_protocol_change() {
     run(async {
         use crate::api::service_provider;
-        use crate::core::{database,service_provider_store as store};
-        let fixture=Fixture::new();
+        use crate::core::{database, service_provider_store as store};
+        let fixture = Fixture::new();
         store::initialize(&fixture.paths).unwrap();
-        let (first_url,mut first_requests,first_upstream)=mock(UpstreamFormat::OpenAiResponses,StatusCode::OK,false,false,None).await;
-        let (second_url,mut second_requests,second_upstream)=mock(UpstreamFormat::OpenAiChat,StatusCode::OK,false,false,None).await;
-        let create=|url:&str,protocol:&str,key:&str|store::save(&fixture.paths,&json!({"name":"测试来源","baseUrl":url,
+        let (first_url, mut first_requests, first_upstream) = mock(
+            UpstreamFormat::OpenAiResponses,
+            StatusCode::OK,
+            false,
+            false,
+            None,
+        )
+        .await;
+        let (second_url, mut second_requests, second_upstream) = mock(
+            UpstreamFormat::OpenAiChat,
+            StatusCode::OK,
+            false,
+            false,
+            None,
+        )
+        .await;
+        let create = |url: &str, protocol: &str, key: &str| {
+            store::save(
+                &fixture.paths,
+                &json!({"name":"测试来源","baseUrl":url,
             "upstreamProtocol":protocol,"apiKey":key,"models":["real-model"],
-            "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"real-model"}]})).unwrap()["id"].as_str().unwrap().to_string();
-        let first=create(&first_url,"responses","first-upstream-key");
-        let second=create(&second_url,"chat","second-upstream-key");
-        service_provider::switch_backend(&fixture.paths,"service").unwrap();
-        let directory=fixture.root.join("new-parent").join("codex-client");
-        let targets=json!([{"id":"codex","configPath":directory}]);
-        let instance=service_provider::quick_switch(&fixture.paths,&targets,&json!({"agentType":"codex","providerId":first})).unwrap();
-        let applied=toml_edit::de::from_str::<Value>(&std::fs::read_to_string(directory.join("config.toml")).unwrap()).unwrap();
-        let original_token=applied["model_providers"]["ai_manager_service"]["experimental_bearer_token"].as_str().unwrap().to_string();
-        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base=format!("http://{}",listener.local_addr().unwrap());
-        let server=spawn_listener(listener,GatewayContext{paths:fixture.paths.clone(),cli_targets:targets.clone(),
-            store_lock:fixture.registry.store_lock.clone(),service_mode:true,legacy_request:None,_service_request:None});
-        let client=Client::builder().no_proxy().build().unwrap();
-        let c=database::open(&fixture.paths).unwrap();
+            "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"real-model"}]}),
+            )
+            .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let first = create(&first_url, "responses", "first-upstream-key");
+        let second = create(&second_url, "chat", "second-upstream-key");
+        service_provider::switch_backend(&fixture.paths, "service").unwrap();
+        let directory = fixture.root.join("new-parent").join("codex-client");
+        let targets = json!([{"id":"codex","configPath":directory}]);
+        let instance = service_provider::quick_switch(
+            &fixture.paths,
+            &targets,
+            &json!({"agentType":"codex","providerId":first}),
+        )
+        .unwrap();
+        let applied = toml_edit::de::from_str::<Value>(
+            &std::fs::read_to_string(directory.join("config.toml")).unwrap(),
+        )
+        .unwrap();
+        let original_token = applied["model_providers"]["ai_manager_service"]
+            ["experimental_bearer_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = spawn_listener(
+            listener,
+            GatewayContext {
+                paths: fixture.paths.clone(),
+                cli_targets: targets.clone(),
+                store_lock: fixture.registry.store_lock.clone(),
+                service_mode: true,
+                legacy_request: None,
+                _service_request: None,
+            },
+        );
+        let client = Client::builder().no_proxy().build().unwrap();
+        let c = database::open(&fixture.paths).unwrap();
         if cfg!(windows) {
             // 模拟旧版本首次创建目录时未记录长路径前缀的快照，更新后仍应识别同一实例。
-            for table in ["service_managed_files","service_agent_instances"] {
-                let (column,owner)=if table=="service_managed_files" {("file_path","instance_id")} else {("config_path","id")};
+            for table in ["service_managed_files", "service_agent_instances"] {
+                let (column, owner) = if table == "service_managed_files" {
+                    ("file_path", "instance_id")
+                } else {
+                    ("config_path", "id")
+                };
                 c.execute(&format!("UPDATE {table} SET {column}=substr({column},5) WHERE {owner}=?1 AND substr({column},1,4)=?2"),
                     rusqlite::params![store::text(&instance,"instanceId"),r"\\?\"]).unwrap();
             }
         }
         for step in 0..4 {
-            if step==1 {
-                let mut config=store::config(&c,&first).unwrap();
-                config["name"]=json!("编辑服务商");
-                config["baseUrl"]=json!(second_url);
-                config["upstreamProtocol"]=json!("chat");
-                config["apiKey"]=json!("rotated-upstream-key");
-                store::save(&fixture.paths,&config).unwrap();
-            } else if step==2 {
-                service_provider::quick_switch(&fixture.paths,&targets,&json!({"agentType":"codex","providerId":second})).unwrap();
-            } else if step==3 {
-                service_provider::quick_switch(&fixture.paths,&targets,&json!({"agentType":"codex","providerId":first})).unwrap();
+            if step == 1 {
+                let mut config = store::config(&c, &first).unwrap();
+                config["name"] = json!("编辑服务商");
+                config["baseUrl"] = json!(second_url);
+                config["upstreamProtocol"] = json!("chat");
+                config["apiKey"] = json!("rotated-upstream-key");
+                store::save(&fixture.paths, &config).unwrap();
+            } else if step == 2 {
+                service_provider::quick_switch(
+                    &fixture.paths,
+                    &targets,
+                    &json!({"agentType":"codex","providerId":second}),
+                )
+                .unwrap();
+            } else if step == 3 {
+                service_provider::quick_switch(
+                    &fixture.paths,
+                    &targets,
+                    &json!({"agentType":"codex","providerId":first}),
+                )
+                .unwrap();
             }
             // 客户端一直发送首次启动时缓存的 Token，不重读配置，不重启。
-            let response=client.post(format!("{base}/v1/responses")).bearer_auth(&original_token)
-                .json(&json!({"model":"real-model","input":"hello","stream":false})).send().await.unwrap();
-            let status=response.status();
-            let body=response.text().await.unwrap();
-            assert_eq!(status,StatusCode::OK,"step={step}: {body}");
-            let (path,headers,_)=if step==0 {first_requests.recv().await.unwrap()} else {second_requests.recv().await.unwrap()};
-            assert!(path.ends_with(if step==0 {"/responses"} else {"/chat/completions"}));
-            assert_eq!(headers["authorization"],match step {0=>"Bearer first-upstream-key",2=>"Bearer second-upstream-key",_=>"Bearer rotated-upstream-key"});
-            assert_eq!(store::query(&c,"SELECT count(*) AS count FROM service_gateway_tokens WHERE instance_id=?1",&[&store::text(&instance,"instanceId")]).unwrap()[0]["count"],1);
+            let response = client
+                .post(format!("{base}/v1/responses"))
+                .bearer_auth(&original_token)
+                .json(&json!({"model":"real-model","input":"hello","stream":false}))
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.text().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "step={step}: {body}");
+            let (path, headers, _) = if step == 0 {
+                first_requests.recv().await.unwrap()
+            } else {
+                second_requests.recv().await.unwrap()
+            };
+            assert!(path.ends_with(if step == 0 {
+                "/responses"
+            } else {
+                "/chat/completions"
+            }));
+            assert_eq!(
+                headers["authorization"],
+                match step {
+                    0 => "Bearer first-upstream-key",
+                    2 => "Bearer second-upstream-key",
+                    _ => "Bearer rotated-upstream-key",
+                }
+            );
+            assert_eq!(
+                store::query(
+                    &c,
+                    "SELECT count(*) AS count FROM service_gateway_tokens WHERE instance_id=?1",
+                    &[&store::text(&instance, "instanceId")]
+                )
+                .unwrap()[0]["count"],
+                1
+            );
         }
-        service_provider::detach(&fixture.paths,store::text(&instance,"instanceId")).unwrap();
-        let response=client.post(format!("{base}/v1/responses")).bearer_auth(&original_token)
-            .json(&json!({"model":"real-model","input":"hello"})).send().await.unwrap();
-        assert_eq!(response.status(),StatusCode::UNAUTHORIZED);
+        service_provider::detach(&fixture.paths, store::text(&instance, "instanceId")).unwrap();
+        let response = client
+            .post(format!("{base}/v1/responses"))
+            .bearer_auth(&original_token)
+            .json(&json!({"model":"real-model","input":"hello"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         // 客户端仍缓存首次 Token，关闭、重启恢复、重新启用后直接恢复调用。
         service_provider::recover(&fixture.paths).unwrap();
-        service_provider::quick_switch(&fixture.paths,&targets,&json!({"agentType":"codex","providerId":second})).unwrap();
-        let response=client.post(format!("{base}/v1/responses")).bearer_auth(&original_token)
-            .json(&json!({"model":"real-model","input":"resumed","stream":false})).send().await.unwrap();
-        let status=response.status();
-        let body=response.text().await.unwrap();
-        assert_eq!(status,StatusCode::OK,"重新启用应接受原 Token：{body}");
-        let (_,headers,_)=second_requests.recv().await.unwrap();
-        assert_eq!(headers["authorization"],"Bearer second-upstream-key");
-        assert_eq!(store::query(&c,"SELECT count(*) AS count FROM service_gateway_tokens WHERE instance_id=?1",&[&store::text(&instance,"instanceId")]).unwrap()[0]["count"],1);
-        service_provider::detach(&fixture.paths,store::text(&instance,"instanceId")).unwrap();
-        server.abort();first_upstream.abort();second_upstream.abort();
+        service_provider::quick_switch(
+            &fixture.paths,
+            &targets,
+            &json!({"agentType":"codex","providerId":second}),
+        )
+        .unwrap();
+        let response = client
+            .post(format!("{base}/v1/responses"))
+            .bearer_auth(&original_token)
+            .json(&json!({"model":"real-model","input":"resumed","stream":false}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "重新启用应接受原 Token：{body}");
+        let (_, headers, _) = second_requests.recv().await.unwrap();
+        assert_eq!(headers["authorization"], "Bearer second-upstream-key");
+        assert_eq!(
+            store::query(
+                &c,
+                "SELECT count(*) AS count FROM service_gateway_tokens WHERE instance_id=?1",
+                &[&store::text(&instance, "instanceId")]
+            )
+            .unwrap()[0]["count"],
+            1
+        );
+        service_provider::detach(&fixture.paths, store::text(&instance, "instanceId")).unwrap();
+        server.abort();
+        first_upstream.abort();
+        second_upstream.abort();
     });
 }
 
@@ -715,29 +1037,40 @@ fn service_model_fetch_preserves_local_prices_and_rejects_stale_configuration() 
     run(async {
         use crate::core::{database, service_provider_store as store};
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let fixture=Fixture::new();
-        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url=format!("http://{}/v1",listener.local_addr().unwrap());
+        let fixture = Fixture::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let saved=store::save(&fixture.paths,&json!({"name":"模型目录测试","baseUrl":url,"apiKey":"model-test-key",
             "models":[{"upstreamModelId":"real-model","enabled":false,"inputPriceMicros":2000000,"catalog":{"local":true}},"client-model"],
             "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"client-model"}]})).unwrap();
-        let provider=store::text(&saved,"id").to_string();
-        crate::api::service_provider::switch_backend(&fixture.paths,"service").unwrap();
-        let directory=fixture.root.join("fetch-client");
-        let targets=json!([{"id":"codex","configPath":directory}]);
-        crate::api::service_provider::quick_switch(&fixture.paths,&targets,&json!({"agentType":"codex","providerId":provider})).unwrap();
-        let applied=toml_edit::de::from_str::<Value>(&std::fs::read_to_string(directory.join("config.toml")).unwrap()).unwrap();
-        let token=applied["model_providers"]["ai_manager_service"]["experimental_bearer_token"].as_str().unwrap().to_string();
-        let (sent,mut received)=mpsc::unbounded_channel();
-        let gate=Arc::new(tokio::sync::Notify::new());
-        let release=gate.clone();
+        let provider = store::text(&saved, "id").to_string();
+        crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
+        let directory = fixture.root.join("fetch-client");
+        let targets = json!([{"id":"codex","configPath":directory}]);
+        crate::api::service_provider::quick_switch(
+            &fixture.paths,
+            &targets,
+            &json!({"agentType":"codex","providerId":provider}),
+        )
+        .unwrap();
+        let applied = toml_edit::de::from_str::<Value>(
+            &std::fs::read_to_string(directory.join("config.toml")).unwrap(),
+        )
+        .unwrap();
+        let token = applied["model_providers"]["ai_manager_service"]["experimental_bearer_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (sent, mut received) = mpsc::unbounded_channel();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let release = gate.clone();
         let variant = Arc::new(AtomicUsize::new(0));
         let response_variant = variant.clone();
-        let server=tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             loop {
-                let (socket,_)=listener.accept().await.unwrap();
-                let sent=sent.clone();
-                let gate=gate.clone();
+                let (socket, _) = listener.accept().await.unwrap();
+                let sent = sent.clone();
+                let gate = gate.clone();
                 let response_variant = response_variant.clone();
                 tokio::spawn(async move {
                     let _=http1::Builder::new().serve_connection(TokioIo::new(socket),service_fn(move |request:Request<Incoming>| {
@@ -760,43 +1093,48 @@ fn service_model_fetch_preserves_local_prices_and_rejects_stale_configuration() 
                 });
             }
         });
-        for stale in [true,false] {
-            let paths=fixture.paths.clone();
-            let fetch_provider=provider.clone();
-            let fetch=tokio::spawn(async move {service::fetch_models(&paths,&json!({"providerId":fetch_provider})).await});
+        for stale in [true, false] {
+            let paths = fixture.paths.clone();
+            let fetch_provider = provider.clone();
+            let fetch = tokio::spawn(async move {
+                service::fetch_models(&paths, &json!({"providerId":fetch_provider})).await
+            });
             received.recv().await.unwrap();
-            let paths=fixture.paths.clone();
-            let concurrent_provider=provider.clone();
+            let paths = fixture.paths.clone();
+            let concurrent_provider = provider.clone();
             let concurrent = tokio::spawn(async move {
                 service::fetch_models(&paths, &json!({"providerId":concurrent_provider})).await
             });
             tokio::task::yield_now().await;
             if stale {
-                let c=database::open(&fixture.paths).unwrap();
-                let mut config=store::config(&c,&provider).unwrap();
-                config["name"]=json!("查询期间编辑");
-                store::save(&fixture.paths,&config).unwrap();
+                let c = database::open(&fixture.paths).unwrap();
+                let mut config = store::config(&c, &provider).unwrap();
+                config["name"] = json!("查询期间编辑");
+                store::save(&fixture.paths, &config).unwrap();
             }
             release.notify_one();
-            let result=fetch.await.unwrap();
+            let result = fetch.await.unwrap();
             let shared = concurrent.await.unwrap();
             assert_eq!(
                 result.as_ref().map_err(ToString::to_string),
                 shared.as_ref().map_err(ToString::to_string),
             );
             assert!(received.try_recv().is_err(), "并发目录刷新只发送一次请求");
-            let c=database::open(&fixture.paths).unwrap();
+            let c = database::open(&fixture.paths).unwrap();
             let model=store::query(&c,"SELECT enabled,input_price_micros,context_window FROM service_provider_models WHERE provider_id=?1 AND upstream_model_id='real-model'",&[&provider]).unwrap().remove(0);
-            assert_eq!(model["enabled"],0);
-            assert_eq!(model["input_price_micros"],2000000);
+            assert_eq!(model["enabled"], 0);
+            assert_eq!(model["input_price_micros"], 2000000);
             if stale {
                 assert!(result.unwrap_err().to_string().contains("已发生变化"));
                 assert!(model["context_window"].is_null());
             } else {
                 result.unwrap();
-                assert_eq!(model["context_window"],32000);
+                assert_eq!(model["context_window"], 32000);
             }
-            assert!(service::authorize(&c,&token).is_ok(),"刷新目录不能使客户端 Token 失效");
+            assert!(
+                service::authorize(&c, &token).is_ok(),
+                "刷新目录不能使客户端 Token 失效"
+            );
         }
         let catalog = directory.join(".ai_manager_service_models.json");
         let previous = std::fs::read(&catalog).unwrap();
@@ -838,31 +1176,49 @@ fn service_start_refreshes_the_selected_key_and_keeps_catalogs_independent() {
                 let response_mode = response_mode.clone();
                 let sent = sent.clone();
                 tokio::spawn(async move {
-                    let _ = http1::Builder::new().serve_connection(TokioIo::new(socket), service_fn(move |request: Request<Incoming>| {
-                        let key = request.headers()["authorization"].to_str().unwrap().to_owned();
-                        let mode = response_mode.load(Ordering::Relaxed);
-                        let sent = sent.clone();
-                        async move {
-                            assert_eq!(request.uri().path(), "/v1/models");
-                            sent.send(key.clone()).unwrap();
-                            let (status, data) = match (key.as_str(), mode) {
-                                ("Bearer key-a", _) => (StatusCode::OK, json!(["a", "common"])),
-                                ("Bearer key-b", 1) => (StatusCode::UNAUTHORIZED, json!([])),
-                                ("Bearer key-b", 2) => (StatusCode::OK, json!(["b-new"])),
-                                ("Bearer key-b", 3) => (StatusCode::OK, json!([])),
-                                ("Bearer key-b", _) => (StatusCode::OK, json!(["b", "common"])),
-                                _ => panic!("请求使用了未选中的凭据"),
-                            };
-                            Ok::<_, Infallible>(json_response(status, json!({"data":data})))
-                        }
-                    })).await;
+                    let _ = http1::Builder::new()
+                        .serve_connection(
+                            TokioIo::new(socket),
+                            service_fn(move |request: Request<Incoming>| {
+                                let key = request.headers()["authorization"]
+                                    .to_str()
+                                    .unwrap()
+                                    .to_owned();
+                                let mode = response_mode.load(Ordering::Relaxed);
+                                let sent = sent.clone();
+                                async move {
+                                    assert_eq!(request.uri().path(), "/v1/models");
+                                    sent.send(key.clone()).unwrap();
+                                    let (status, data) = match (key.as_str(), mode) {
+                                        ("Bearer key-a", _) => {
+                                            (StatusCode::OK, json!(["a", "common"]))
+                                        }
+                                        ("Bearer key-b", 1) => {
+                                            (StatusCode::UNAUTHORIZED, json!([]))
+                                        }
+                                        ("Bearer key-b", 2) => (StatusCode::OK, json!(["b-new"])),
+                                        ("Bearer key-b", 3) => (StatusCode::OK, json!([])),
+                                        ("Bearer key-b", _) => {
+                                            (StatusCode::OK, json!(["b", "common"]))
+                                        }
+                                        _ => panic!("请求使用了未选中的凭据"),
+                                    };
+                                    Ok::<_, Infallible>(json_response(status, json!({"data":data})))
+                                }
+                            }),
+                        )
+                        .await;
                 });
             }
         });
-        let saved = store::save(&fixture.paths, &json!({
-            "name":"服务商","baseUrl":url,"apiKey":"key-a","models":["old"],
-            "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"old"}]
-        })).unwrap();
+        let saved = store::save(
+            &fixture.paths,
+            &json!({
+                "name":"服务商","baseUrl":url,"apiKey":"key-a","models":["old"],
+                "bindings":[{"agentType":"codex","enabled":true,"defaultModelName":"old"}]
+            }),
+        )
+        .unwrap();
         let provider = store::text(&saved, "id");
         let c = database::open(&fixture.paths).unwrap();
         store::save_key_version(&c, provider, "second", "第二个 Key", "key-b", false).unwrap();
@@ -870,31 +1226,71 @@ fn service_start_refreshes_the_selected_key_and_keeps_catalogs_independent() {
         let targets = json!([{"id":"codex","installed":true,"configPath":fixture.root.join("model-key-client")}]);
         let config_path = fixture.root.join("model-key-client/config.toml");
         let start = json!({"agentType":"codex","providerId":provider});
-        let models = || store::query(&c, "SELECT upstream_model_id AS name FROM service_provider_model_catalog
-            WHERE provider_id=?1 AND enabled=1 ORDER BY name", &[&provider]).unwrap()
-            .into_iter().map(|model| model["name"].clone()).collect::<Vec<_>>();
+        let models = || {
+            store::query(
+                &c,
+                "SELECT upstream_model_id AS name FROM service_provider_model_catalog
+            WHERE provider_id=?1 AND enabled=1 ORDER BY name",
+                &[&provider],
+            )
+            .unwrap()
+            .into_iter()
+            .map(|model| model["name"].clone())
+            .collect::<Vec<_>>()
+        };
 
-        let first = service_provider::start_provider(&fixture.paths, &targets, "quick-switch", start.clone()).await.unwrap();
+        let first = service_provider::start_provider(
+            &fixture.paths,
+            &targets,
+            "quick-switch",
+            start.clone(),
+        )
+        .await
+        .unwrap();
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-a");
         assert_eq!(models(), vec![json!("a"), json!("common")]);
         let before = std::fs::read(&config_path).unwrap();
-        let key_b = store::query(&c, "SELECT id FROM service_provider_keys WHERE logical_id='second'", &[]).unwrap().remove(0);
+        let key_b = store::query(
+            &c,
+            "SELECT id FROM service_provider_keys WHERE logical_id='second'",
+            &[],
+        )
+        .unwrap()
+        .remove(0);
         let select = json!({"providerId":provider,"id":key_b["id"]});
 
         mode.store(1, Ordering::Relaxed);
-        assert!(service_provider::dispatch(&fixture.paths, &targets, "key-select", select.clone()).await.is_err());
+        assert!(
+            service_provider::dispatch(&fixture.paths, &targets, "key-select", select.clone())
+                .await
+                .is_err()
+        );
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-b");
         assert_eq!(models(), vec![json!("a"), json!("common")]);
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
 
         mode.store(0, Ordering::Relaxed);
-        service_provider::dispatch(&fixture.paths, &targets, "key-select", select).await.unwrap();
+        service_provider::dispatch(&fixture.paths, &targets, "key-select", select)
+            .await
+            .unwrap();
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-b");
         assert_eq!(models(), vec![json!("b"), json!("common")]);
-        assert!(service::resolve(&fixture.paths, &json!({"providerId":provider,"agentType":"codex"}), "a").is_err());
+        assert!(service::resolve(
+            &fixture.paths,
+            &json!({"providerId":provider,"agentType":"codex"}),
+            "a"
+        )
+        .is_err());
         let before = std::fs::read(&config_path).unwrap();
         mode.store(1, Ordering::Relaxed);
-        assert!(service_provider::start_provider(&fixture.paths, &targets, "quick-switch", start.clone()).await.is_err());
+        assert!(service_provider::start_provider(
+            &fixture.paths,
+            &targets,
+            "quick-switch",
+            start.clone()
+        )
+        .await
+        .is_err());
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-b");
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
         assert_eq!(models(), vec![json!("b"), json!("common")]);
@@ -902,18 +1298,35 @@ fn service_start_refreshes_the_selected_key_and_keeps_catalogs_independent() {
         mode.store(2, Ordering::Relaxed);
         let selected = json!({"agentType":"codex","providerId":provider,
             "revision":store::config(&c, provider).unwrap()["revision"],"defaultModelName":"b","options":{}});
-        assert!(service_provider::dispatch(&fixture.paths, &targets, "configure-agent", selected).await.is_err());
+        assert!(
+            service_provider::dispatch(&fixture.paths, &targets, "configure-agent", selected)
+                .await
+                .is_err()
+        );
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-b");
         assert_eq!(models(), vec![json!("b-new")]);
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
 
-        let next = service_provider::start_provider(&fixture.paths, &targets, "quick-switch", start.clone()).await.unwrap();
+        let next = service_provider::start_provider(
+            &fixture.paths,
+            &targets,
+            "quick-switch",
+            start.clone(),
+        )
+        .await
+        .unwrap();
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-b");
         assert_eq!(next["instanceId"], first["instanceId"]);
         assert_eq!(models(), vec![json!("b-new")]);
-        assert!(std::fs::read_to_string(&config_path).unwrap().contains("model = \"b-new\""));
+        assert!(std::fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("model = \"b-new\""));
         mode.store(3, Ordering::Relaxed);
-        assert!(service_provider::start_provider(&fixture.paths, &targets, "quick-switch", start).await.is_err());
+        assert!(
+            service_provider::start_provider(&fixture.paths, &targets, "quick-switch", start)
+                .await
+                .is_err()
+        );
         assert_eq!(requests.try_recv().unwrap(), "Bearer key-b");
         assert!(models().is_empty());
         let snapshots = store::query(&c, "SELECT models_json AS modelsJson FROM service_provider_keys WHERE provider_id=?1 ORDER BY logical_id", &[&provider]).unwrap();
@@ -924,81 +1337,148 @@ fn service_start_refreshes_the_selected_key_and_keeps_catalogs_independent() {
 }
 
 #[test]
-fn service_gateway_matrix_routes_only_new_sources_and_records_usage(){
-    run(async{
-        use crate::core::{database,service_provider_store as store};
-        for format in [UpstreamFormat::OpenAiChat,UpstreamFormat::OpenAiResponses]{
-            let fixture=Fixture::new();
-            let (url,mut captures,upstream)=mock(format,StatusCode::OK,false,false,None).await;
-            let (base,token,provider,server)=service_setup(&fixture,&url,format).await;
-            let c=database::open(&fixture.paths).unwrap();
+fn service_gateway_matrix_routes_only_new_sources_and_records_usage() {
+    run(async {
+        use crate::core::{database, service_provider_store as store};
+        for format in [UpstreamFormat::OpenAiChat, UpstreamFormat::OpenAiResponses] {
+            let fixture = Fixture::new();
+            let (url, mut captures, upstream) =
+                mock(format, StatusCode::OK, false, false, None).await;
+            let (base, token, provider, server) = service_setup(&fixture, &url, format).await;
+            let c = database::open(&fixture.paths).unwrap();
             // 用旧表写保护证明转发、结算和 Token 撤销都不会写回旧来源。
-            for table in ["providers","provider_keys"]{
-                for event in ["INSERT","UPDATE","DELETE"]{
+            for table in ["providers", "provider_keys"] {
+                for event in ["INSERT", "UPDATE", "DELETE"] {
                     c.execute_batch(&format!("CREATE TRIGGER readonly_{table}_{event} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'禁止写旧表'); END;")).unwrap();
                 }
             }
-            let client=Client::builder().no_proxy().build().unwrap();
-            let probe = client.get(format!("{base}/api/hello")).send().await.unwrap();
+            let client = Client::builder().no_proxy().build().unwrap();
+            let probe = client
+                .get(format!("{base}/api/hello"))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(probe.status(), StatusCode::OK);
             assert!(probe.bytes().await.unwrap().is_empty());
             assert!(captures.try_recv().is_err());
-            for protocol in [Protocol::Chat,Protocol::Responses,Protocol::Claude,Protocol::Gemini]{
-                for streaming in [false,true]{
-                    let (path,body)=input(protocol,streaming);
-                    let request=client.post(format!("{base}{path}"));
-                    let request=match protocol {
-                        Protocol::Claude=>request.header("x-api-key",&token),
-                        Protocol::Gemini=>request.header("x-goog-api-key",&token),
-                        _=>request.bearer_auth(&token),
+            for protocol in [
+                Protocol::Chat,
+                Protocol::Responses,
+                Protocol::Claude,
+                Protocol::Gemini,
+            ] {
+                for streaming in [false, true] {
+                    let (path, body) = input(protocol, streaming);
+                    let request = client.post(format!("{base}{path}"));
+                    let request = match protocol {
+                        Protocol::Claude => request.header("x-api-key", &token),
+                        Protocol::Gemini => request.header("x-goog-api-key", &token),
+                        _ => request.bearer_auth(&token),
                     };
-                    let response=request.json(&body).send().await.unwrap();
-                    let status=response.status();
-                    let text=response.text().await.unwrap();
-                    assert_eq!(status,200,"{text}");
-                    assert!(text.contains("中文🙂"),"{text}");
-                    assert!(text.contains("lookup"),"{text}");
-                    assert!(!text.contains("gateway_error"),"{text}");
-                    let (path,headers,body)=captures.recv().await.unwrap();
-                    assert!(path.ends_with(if format==UpstreamFormat::OpenAiChat{"/chat/completions"}else{"/responses"}));
-                    assert_eq!(headers["authorization"],"Bearer private-upstream-key");
-                    assert_eq!(body["model"],"real-model");
+                    let response = request.json(&body).send().await.unwrap();
+                    let status = response.status();
+                    let text = response.text().await.unwrap();
+                    assert_eq!(status, 200, "{text}");
+                    assert!(text.contains("中文🙂"), "{text}");
+                    assert!(text.contains("lookup"), "{text}");
+                    assert!(!text.contains("gateway_error"), "{text}");
+                    let (path, headers, body) = captures.recv().await.unwrap();
+                    assert!(path.ends_with(if format == UpstreamFormat::OpenAiChat {
+                        "/chat/completions"
+                    } else {
+                        "/responses"
+                    }));
+                    assert_eq!(headers["authorization"], "Bearer private-upstream-key");
+                    assert_eq!(body["model"], "real-model");
                 }
             }
-            let blocked=client.post(format!("{base}/v1/responses")).bearer_auth(&token)
-                .json(&json!({"model":"other-provider-model","input":"test"})).send().await.unwrap();
-            assert_eq!(blocked.status(),400);
-            let rejected=client.post(format!("{base}/v1/responses")).bearer_auth("wrong-token")
-                .json(&json!({"model":"alias","input":"test"})).send().await.unwrap();
-            assert_eq!(rejected.status(),401);
-            let usage=store::usage(&c).unwrap();
-            assert_eq!(usage["requests"]["requestCount"],11);
-            assert_eq!(usage["requests"]["successCount"],9);
-            assert_eq!(usage["attempts"]["attemptCount"],8);
-            assert_eq!(usage["attempts"]["inputTokens"],96);
-            assert_eq!(usage["attempts"]["outputTokens"],48);
-            assert_eq!(usage["byProvider"][0]["groupKey"],provider);
-            assert!(usage["logs"].as_array().unwrap().iter().all(|r|!r.to_string().contains("private-upstream-key")));
-            let probe_log = usage["logs"].as_array().unwrap().iter()
-                .find(|log| log["requestPath"] == "/api/hello").unwrap();
+            let blocked = client
+                .post(format!("{base}/v1/responses"))
+                .bearer_auth(&token)
+                .json(&json!({"model":"other-provider-model","input":"test"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(blocked.status(), 400);
+            let rejected = client
+                .post(format!("{base}/v1/responses"))
+                .bearer_auth("wrong-token")
+                .json(&json!({"model":"alias","input":"test"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rejected.status(), 401);
+            let usage = store::usage(&c).unwrap();
+            assert_eq!(usage["requests"]["requestCount"], 11);
+            assert_eq!(usage["requests"]["successCount"], 9);
+            assert_eq!(usage["attempts"]["attemptCount"], 8);
+            assert_eq!(usage["attempts"]["inputTokens"], 96);
+            assert_eq!(usage["attempts"]["outputTokens"], 48);
+            assert_eq!(usage["byProvider"][0]["groupKey"], provider);
+            assert!(usage["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| !r.to_string().contains("private-upstream-key")));
+            let probe_log = usage["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|log| log["requestPath"] == "/api/hello")
+                .unwrap();
             assert_eq!(probe_log["protocolIn"], "probe");
             assert_eq!(probe_log["statusCode"], 200);
             // 请求结束即可从原 Usage 接口读取；无需任何会话日志或同步导入。
-            let stats = crate::api::usage::get_stats(&fixture.paths,json!({"includeAllLogs":true})).await.unwrap();
-            assert_eq!(stats["data"]["summary"]["requestCount"],10);
-            assert_eq!(stats["data"]["logTotalCount"],10);
-            assert!(stats["data"]["logs"].as_array().unwrap().iter().any(|log|
-                log["requestPath"] == "/v1/responses" && log["statusCode"] == 401
-            ));
-            assert_eq!(stats["data"]["logs"].as_array().unwrap().iter()
-                .filter(|log|log["usageKnown"]==true).count(),8);
+            let stats =
+                crate::api::usage::get_stats(&fixture.paths, json!({"includeAllLogs":true}))
+                    .await
+                    .unwrap();
+            assert_eq!(stats["data"]["summary"]["requestCount"], 10);
+            assert_eq!(stats["data"]["logTotalCount"], 10);
+            assert!(stats["data"]["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|log| log["requestPath"] == "/v1/responses" && log["statusCode"] == 401));
+            assert_eq!(
+                stats["data"]["logs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|log| log["usageKnown"] == true)
+                    .count(),
+                8
+            );
             // 显式别名优先于同名物理模型；目标禁用后不能绕过别名转发。
             c.execute("UPDATE service_provider_models SET enabled=0 WHERE provider_id=?1 AND upstream_model_id='real-model'",[&provider]).unwrap();
-            assert_eq!(client.post(format!("{base}/v1/responses")).bearer_auth(&token)
-                .json(&json!({"model":"alias","input":"test"})).send().await.unwrap().status(),400);
-            c.execute("UPDATE service_provider_agent_bindings SET enabled=0 WHERE provider_id=?1",[provider]).unwrap();
-            assert_eq!(client.get(format!("{base}/v1/models")).bearer_auth(token).send().await.unwrap().status(),401);
-            server.abort();upstream.abort();
+            assert_eq!(
+                client
+                    .post(format!("{base}/v1/responses"))
+                    .bearer_auth(&token)
+                    .json(&json!({"model":"alias","input":"test"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            c.execute(
+                "UPDATE service_provider_agent_bindings SET enabled=0 WHERE provider_id=?1",
+                [provider],
+            )
+            .unwrap();
+            assert_eq!(
+                client
+                    .get(format!("{base}/v1/models"))
+                    .bearer_auth(token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+            server.abort();
+            upstream.abort();
         }
     });
 }
@@ -1011,14 +1491,26 @@ fn tool_gateway_keeps_pool_tokens_protocols_and_history_with_service_sources() {
 
         for format in [UpstreamFormat::OpenAiChat, UpstreamFormat::OpenAiResponses] {
             let fixture = Fixture::new();
-            let (url, mut captures, upstream) = mock(format, StatusCode::OK, false, false, None).await;
-            let (legacy_url, mut legacy_captures, legacy_upstream) =
-                mock(UpstreamFormat::OpenAiResponses, StatusCode::OK, false, false, None).await;
+            let (url, mut captures, upstream) =
+                mock(format, StatusCode::OK, false, false, None).await;
+            let (legacy_url, mut legacy_captures, legacy_upstream) = mock(
+                UpstreamFormat::OpenAiResponses,
+                StatusCode::OK,
+                false,
+                false,
+                None,
+            )
+            .await;
             let (base, token) = setup(&fixture, &legacy_url, UpstreamFormat::OpenAiResponses).await;
             let client = Client::builder().no_proxy().build().unwrap();
             let (path, body) = input(Protocol::Chat, false);
-            let previous = client.post(format!("{base}{path}")).bearer_auth(&token)
-                .json(&body).send().await.unwrap();
+            let previous = client
+                .post(format!("{base}{path}"))
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(previous.status(), 200);
             previous.text().await.unwrap();
             legacy_captures.recv().await.unwrap();
@@ -1038,23 +1530,58 @@ fn tool_gateway_keeps_pool_tokens_protocols_and_history_with_service_sources() {
                 "upstreamProtocol":if format == UpstreamFormat::OpenAiChat {"chat"} else {"responses"}
             })).unwrap()["id"].as_str().unwrap().to_owned();
             // 工具池无需启动任何 Agent，也不能写回旧 Provider 和 Key。
-            c.execute("UPDATE service_provider_agent_bindings SET enabled=0", []).unwrap();
+            c.execute("UPDATE service_provider_agent_bindings SET enabled=0", [])
+                .unwrap();
             for table in ["providers", "provider_keys"] {
                 for event in ["INSERT", "UPDATE", "DELETE"] {
                     c.execute_batch(&format!("CREATE TRIGGER tool_readonly_{table}_{event} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'禁止写旧表'); END;")).unwrap();
                 }
             }
             let state = read_state(&fixture.paths).unwrap();
-            for field in ["host", "port", "providerIds", "modelMappings", "tokens", "usage", "logs"] {
+            for field in [
+                "host",
+                "port",
+                "providerIds",
+                "modelMappings",
+                "tokens",
+                "usage",
+                "logs",
+            ] {
                 assert_eq!(state[field], before[field], "{field}");
             }
-            assert!(state["models"].as_array().unwrap().iter().any(|m| m["id"] == "service-only-model"));
-            save_config(&fixture.registry, &fixture.paths, &json!({}),
-                json!({"providerIds":["provider-test",second]})).await.unwrap();
-            let models = client.get(format!("{base}/v1/models")).bearer_auth(&token)
-                .send().await.unwrap().json::<Value>().await.unwrap();
-            assert!(models["data"].as_array().unwrap().iter().any(|m| m["id"] == "second-model"));
-            for protocol in [Protocol::Chat, Protocol::Responses, Protocol::Claude, Protocol::Gemini] {
+            assert!(state["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["id"] == "service-only-model"));
+            save_config(
+                &fixture.registry,
+                &fixture.paths,
+                &json!({}),
+                json!({"providerIds":["provider-test",second]}),
+            )
+            .await
+            .unwrap();
+            let models = client
+                .get(format!("{base}/v1/models"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert!(models["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["id"] == "second-model"));
+            for protocol in [
+                Protocol::Chat,
+                Protocol::Responses,
+                Protocol::Claude,
+                Protocol::Gemini,
+            ] {
                 for streaming in [false, true] {
                     let (path, body) = input(protocol, streaming);
                     let request = client.post(format!("{base}{path}"));
@@ -1070,13 +1597,22 @@ fn tool_gateway_keeps_pool_tokens_protocols_and_history_with_service_sources() {
                     assert!(text.contains("中文🙂") && text.contains("lookup"), "{text}");
                     assert!(!text.contains("gateway_error"), "{text}");
                     let (path, headers, body) = captures.recv().await.unwrap();
-                    assert!(path.ends_with(if format == UpstreamFormat::OpenAiChat {"/chat/completions"} else {"/responses"}));
+                    assert!(path.ends_with(if format == UpstreamFormat::OpenAiChat {
+                        "/chat/completions"
+                    } else {
+                        "/responses"
+                    }));
                     assert_eq!(headers["authorization"], "Bearer service-only-key");
                     assert_eq!(body["model"], "real-model");
                 }
             }
-            let response = client.post(format!("{base}/v1/responses")).bearer_auth(&token)
-                .json(&json!({"model":"second-model","input":"test"})).send().await.unwrap();
+            let response = client
+                .post(format!("{base}/v1/responses"))
+                .bearer_auth(&token)
+                .json(&json!({"model":"second-model","input":"test"}))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(response.status(), 200);
             response.text().await.unwrap();
             let (_, headers, body) = captures.recv().await.unwrap();
@@ -1086,27 +1622,82 @@ fn tool_gateway_keeps_pool_tokens_protocols_and_history_with_service_sources() {
             assert_eq!(state["usage"]["requestCount"], 10);
             assert_eq!(state["usage"]["successCount"], 10);
             assert_eq!(state["tokens"][0]["requestCount"], 10);
-            assert!(state["logs"].as_array().unwrap().iter().any(|log| log["id"] == previous_log));
-            let detail = read_log_detail(&fixture.paths, &json!({"logId":state["logs"][0]["id"]})).unwrap();
-            for field in ["requestBody", "upstreamRequestBody", "upstreamResponseBody", "responseBody"] {
-                assert!(detail[field].as_str().is_some_and(|s| !s.is_empty()), "{field}");
+            assert!(state["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|log| log["id"] == previous_log));
+            let detail =
+                read_log_detail(&fixture.paths, &json!({"logId":state["logs"][0]["id"]})).unwrap();
+            for field in [
+                "requestBody",
+                "upstreamRequestBody",
+                "upstreamResponseBody",
+                "responseBody",
+            ] {
+                assert!(
+                    detail[field].as_str().is_some_and(|s| !s.is_empty()),
+                    "{field}"
+                );
             }
             assert!(!detail.to_string().contains("second-only-key"));
             let token_id = state["tokens"][0]["id"].clone();
-            set_token_enabled(&fixture.registry, &fixture.paths, json!({"tokenId":token_id,"enabled":false})).await.unwrap();
-            assert_eq!(client.get(format!("{base}/v1/models")).bearer_auth(&token).send().await.unwrap().status(), 401);
-            set_token_enabled(&fixture.registry, &fixture.paths, json!({"tokenId":token_id,"enabled":true})).await.unwrap();
-            c.execute("UPDATE service_provider_configs SET enabled=0 WHERE id='provider-test'", []).unwrap();
+            set_token_enabled(
+                &fixture.registry,
+                &fixture.paths,
+                json!({"tokenId":token_id,"enabled":false}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                client
+                    .get(format!("{base}/v1/models"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+            set_token_enabled(
+                &fixture.registry,
+                &fixture.paths,
+                json!({"tokenId":token_id,"enabled":true}),
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "UPDATE service_provider_configs SET enabled=0 WHERE id='provider-test'",
+                [],
+            )
+            .unwrap();
             assert!(build_target(&fixture.paths, &json!({}), "provider-test").is_err());
-            assert_eq!(client.post(format!("{base}/v1/responses")).bearer_auth(&token)
-                .json(&json!({"model":"alias","input":"test"})).send().await.unwrap().status(), 503);
+            assert_eq!(
+                client
+                    .post(format!("{base}/v1/responses"))
+                    .bearer_auth(&token)
+                    .json(&json!({"model":"alias","input":"test"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                503
+            );
 
             service_provider::switch_backend(&fixture.paths, "legacy").unwrap();
-            let response = client.post(format!("{base}/v1/responses")).bearer_auth(&token)
-                .json(&json!({"model":"alias","input":"test"})).send().await.unwrap();
+            let response = client
+                .post(format!("{base}/v1/responses"))
+                .bearer_auth(&token)
+                .json(&json!({"model":"alias","input":"test"}))
+                .send()
+                .await
+                .unwrap();
             assert_eq!(response.status(), 200);
             response.text().await.unwrap();
-            assert_eq!(legacy_captures.recv().await.unwrap().1["authorization"], "Bearer private-upstream-key");
+            assert_eq!(
+                legacy_captures.recv().await.unwrap().1["authorization"],
+                "Bearer private-upstream-key"
+            );
             fixture.registry.stop().await;
             upstream.abort();
             legacy_upstream.abort();
@@ -1120,29 +1711,119 @@ fn tool_gateway_reads_official_accounts_and_model_catalogs_from_service_tables()
         use crate::core::{database, service_provider_store as store};
         let fixture = Fixture::new();
         store::initialize(&fixture.paths).unwrap();
-        let codex = store::save(&fixture.paths, &json!({
-            "name":"GPT 官方","kind":"codex_account","models":["official-codex-model"]
-        })).unwrap()["id"].as_str().unwrap().to_owned();
-        let google = store::save(&fixture.paths, &json!({
-            "name":"Google 官方","kind":"google_account","models":["official-google-model"]
-        })).unwrap()["id"].as_str().unwrap().to_owned();
+        let codex = store::save(
+            &fixture.paths,
+            &json!({
+                "name":"GPT 官方","kind":"codex_account","models":["official-codex-model"]
+            }),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let google = store::save(
+            &fixture.paths,
+            &json!({
+                "name":"Google 官方","kind":"google_account","models":["official-google-model"]
+            }),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let c = database::open(&fixture.paths).unwrap();
-        store::save_account(&c, &codex, &json!({
-            "account_id":"new-official-id","access_token":"new-official-access"
-        })).unwrap();
+        store::save_account(
+            &c,
+            &codex,
+            &json!({
+                "account_id":"new-official-id","access_token":"new-official-access"
+            }),
+        )
+        .unwrap();
         crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
         let target = build_target(&fixture.paths, &json!({}), &codex).unwrap();
         assert!(target.service_source && target.kind == TargetKind::CodexAccount);
-        assert_eq!(list_target_models(&fixture.paths, &target), ["official-codex-model"]);
+        assert_eq!(
+            list_target_models(&fixture.paths, &target),
+            ["official-codex-model"]
+        );
         let auth = service::target_auth(&fixture.paths, &target).await.unwrap();
         assert_eq!(auth.token, "new-official-access");
         assert_eq!(auth.account_id, "new-official-id");
         let target = build_target(&fixture.paths, &json!({}), &google).unwrap();
         assert!(target.service_source && target.kind == TargetKind::GoogleAccount);
-        assert_eq!(list_target_models(&fixture.paths, &target), ["official-google-model"]);
-        c.execute("UPDATE service_provider_configs SET enabled=0 WHERE id=?1", [&google]).unwrap();
+        assert_eq!(
+            list_target_models(&fixture.paths, &target),
+            ["official-google-model"]
+        );
+        c.execute(
+            "UPDATE service_provider_configs SET enabled=0 WHERE id=?1",
+            [&google],
+        )
+        .unwrap();
         assert!(build_target(&fixture.paths, &json!({}), &google).is_err());
     });
+}
+
+#[test]
+fn official_codex_catalog_refresh_discovers_missing_models_but_preserves_disabled_models() {
+    use crate::core::{database, service_provider_store as store};
+    let fixture = Fixture::new();
+    store::initialize(&fixture.paths).unwrap();
+    let provider = store::save(
+        &fixture.paths,
+        &json!({
+            "name":"官方 Codex 账号",
+            "kind":"codex_account"
+        }),
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let identity = json!({"providerId":provider,"agentType":"codex"});
+
+    assert!(service::should_discover_models_in_background(
+        "codex_account"
+    ));
+    assert!(!service::should_discover_models_in_background("api"));
+    assert!(!service::should_discover_models_in_background(
+        "google_account"
+    ));
+    assert!(service::should_refresh_official_model_on_miss(
+        &fixture.paths,
+        &identity,
+        "gpt-6.1-sol"
+    )
+    .unwrap());
+
+    let c = database::open(&fixture.paths).unwrap();
+    store::save_model(
+        &c,
+        &provider,
+        &json!({
+            "upstreamModelId":"gpt-6.1-sol",
+            "displayName":"GPT-6.1 Sol"
+        }),
+    )
+    .unwrap();
+    assert!(!service::should_refresh_official_model_on_miss(
+        &fixture.paths,
+        &identity,
+        "gpt-6.1-sol"
+    )
+    .unwrap());
+
+    c.execute(
+        "UPDATE service_provider_models SET enabled=0 WHERE provider_id=?1 AND upstream_model_id=?2",
+        [&provider, "gpt-6.1-sol"],
+    ).unwrap();
+    assert!(!service::should_refresh_official_model_on_miss(
+        &fixture.paths,
+        &identity,
+        "gpt-6.1-sol"
+    )
+    .unwrap());
 }
 
 #[test]
@@ -1151,23 +1832,44 @@ fn official_codex_models_must_be_synced_before_the_gateway_advertises_or_resolve
         use crate::core::{database, service_provider_store as store};
         let fixture = Fixture::new();
         store::initialize(&fixture.paths).unwrap();
-        let provider = store::save(&fixture.paths, &json!({
-            "name":"尚未同步模型的 Codex 官方账号","kind":"codex_account"
-        })).unwrap()["id"].as_str().unwrap().to_owned();
+        let provider = store::save(
+            &fixture.paths,
+            &json!({
+                "name":"尚未同步模型的 Codex 官方账号","kind":"codex_account"
+            }),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let c = database::open(&fixture.paths).unwrap();
-        store::save_account(&c, &provider, &json!({
-            "account_id":"official-account-id","access_token":"official-access-token"
-        })).unwrap();
+        store::save_account(
+            &c,
+            &provider,
+            &json!({
+                "account_id":"official-account-id","access_token":"official-access-token"
+            }),
+        )
+        .unwrap();
         crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
         let target = build_target(&fixture.paths, &json!({}), &provider).unwrap();
         assert!(list_target_models(&fixture.paths, &target).is_empty());
         let identity = json!({"providerId":provider,"agentType":"codex","modelId":""});
         assert!(service::resolve(&fixture.paths, &identity, "official-codex-model").is_err());
-        store::save_model(&c, &provider, &json!({
-            "upstreamModelId":"official-codex-model","displayName":"官方模型"
-        })).unwrap();
-        assert_eq!(list_target_models(&fixture.paths, &target), ["official-codex-model"]);
-        let (_, model) = service::resolve(&fixture.paths, &identity, "official-codex-model").unwrap();
+        store::save_model(
+            &c,
+            &provider,
+            &json!({
+                "upstreamModelId":"official-codex-model","displayName":"官方模型"
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            list_target_models(&fixture.paths, &target),
+            ["official-codex-model"]
+        );
+        let (_, model) =
+            service::resolve(&fixture.paths, &identity, "official-codex-model").unwrap();
         assert_eq!(model["upstreamModelId"], "official-codex-model");
     });
 }
@@ -1177,45 +1879,80 @@ fn service_gateway_skill_usage_is_available_without_session_logs() {
     run(async {
         use crate::api::usage;
         use crate::core::{database, service_provider_store as store};
-        let fixture=Fixture::new();
-        let (url,mut captures,upstream)=mock(UpstreamFormat::OpenAiResponses,StatusCode::OK,false,false,None).await;
-        let (base,token,_,server)=service_setup(&fixture,&url,UpstreamFormat::OpenAiResponses).await;
-        let client=Client::builder().no_proxy().build().unwrap();
-        let state=json!({"skills":[],"cliTargets":[],"sessions":[]});
-        for (session,streaming) in [("session-one",false),("session-one",true),("session-two",false)] {
+        let fixture = Fixture::new();
+        let (url, mut captures, upstream) = mock(
+            UpstreamFormat::OpenAiResponses,
+            StatusCode::OK,
+            false,
+            false,
+            None,
+        )
+        .await;
+        let (base, token, _, server) =
+            service_setup(&fixture, &url, UpstreamFormat::OpenAiResponses).await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let state = json!({"skills":[],"cliTargets":[],"sessions":[]});
+        for (session, streaming) in [
+            ("session-one", false),
+            ("session-one", true),
+            ("session-two", false),
+        ] {
             let response=client.post(format!("{base}/v1/responses")).bearer_auth(&token)
                 .header("session_id",session)
                 .json(&json!({"model":"alias","input":[{"role":"user","content":"请使用 $imagegen"}],"stream":streaming}))
                 .send().await.unwrap();
-            assert_eq!(response.status(),StatusCode::OK);
+            assert_eq!(response.status(), StatusCode::OK);
             response.text().await.unwrap();
             captures.recv().await.unwrap();
         }
-        let c=database::open(&fixture.paths).unwrap();
-        assert_eq!(store::query(&c,"SELECT * FROM service_gateway_skill_events",&[]).unwrap().len(),2);
+        let c = database::open(&fixture.paths).unwrap();
+        assert_eq!(
+            store::query(&c, "SELECT * FROM service_gateway_skill_events", &[])
+                .unwrap()
+                .len(),
+            2
+        );
         for _ in 0..2 {
-            let stats=usage::get_skill_usage_stats(&fixture.paths,json!({}),&state).await.unwrap();
-            let row=stats["data"]["skills"].as_array().unwrap().iter().find(|row|row["name"]=="imagegen").unwrap();
-            assert_eq!(row["usageCount"],2);
-            assert_eq!(row["requestCount"],3);
-            assert_eq!(row["actualTokens"],54);
+            let stats = usage::get_skill_usage_stats(&fixture.paths, json!({}), &state)
+                .await
+                .unwrap();
+            let row = stats["data"]["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == "imagegen")
+                .unwrap();
+            assert_eq!(row["usageCount"], 2);
+            assert_eq!(row["requestCount"], 3);
+            assert_eq!(row["actualTokens"], 54);
             assert!(stats["data"]["diagnostics"].as_array().unwrap().is_empty());
-            let synced=usage::sync_usage(&fixture.paths,json!({}),&state).await.unwrap();
-            assert_eq!(synced["data"]["summary"]["requestCount"],3);
+            let synced = usage::sync_usage(&fixture.paths, json!({}), &state)
+                .await
+                .unwrap();
+            assert_eq!(synced["data"]["summary"]["requestCount"], 3);
         }
-        assert!(crate::core::usage_store::read_all_logs(&fixture.paths).unwrap().is_empty());
+        assert!(crate::core::usage_store::read_all_logs(&fixture.paths)
+            .unwrap()
+            .is_empty());
         // 增量 Responses 只提交新内容时，沿明确的上游 response ID 关联已观测技能。
-        let response=client.post(format!("{base}/v1/responses")).bearer_auth(&token)
+        let response = client
+            .post(format!("{base}/v1/responses"))
+            .bearer_auth(&token)
             .json(&json!({"model":"alias","input":"继续","previous_response_id":"resp_original"}))
-            .send().await.unwrap();
-        assert_eq!(response.status(),StatusCode::OK);
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
         response.text().await.unwrap();
         captures.recv().await.unwrap();
-        let stats=usage::get_skill_usage_stats(&fixture.paths,json!({}),&state).await.unwrap();
-        assert_eq!(stats["data"]["summary"]["usageCount"],2);
-        assert_eq!(stats["data"]["summary"]["requestCount"],4);
-        assert_eq!(stats["data"]["summary"]["actualTokens"],72);
-        server.abort();upstream.abort();
+        let stats = usage::get_skill_usage_stats(&fixture.paths, json!({}), &state)
+            .await
+            .unwrap();
+        assert_eq!(stats["data"]["summary"]["usageCount"], 2);
+        assert_eq!(stats["data"]["summary"]["requestCount"], 4);
+        assert_eq!(stats["data"]["summary"]["actualTokens"], 72);
+        server.abort();
+        upstream.abort();
     });
 }
 
@@ -1231,12 +1968,17 @@ fn service_gateway_cancelled_wait_does_not_block_backend_switch() {
             false,
             false,
             Some(gate.clone()),
-        ).await;
+        )
+        .await;
         let (base, token, _, server) =
             service_setup(&fixture, &url, UpstreamFormat::OpenAiResponses).await;
         let request = tokio::spawn(async move {
-            Client::new().post(format!("{base}/v1/responses")).bearer_auth(token)
-                .json(&json!({"model":"alias","input":"test"})).send().await
+            Client::new()
+                .post(format!("{base}/v1/responses"))
+                .bearer_auth(token)
+                .json(&json!({"model":"alias","input":"test"}))
+                .send()
+                .await
         });
         captures.recv().await.unwrap();
         request.abort();
@@ -1249,7 +1991,9 @@ fn service_gateway_cancelled_wait_does_not_block_backend_switch() {
                 "SELECT NOT EXISTS(SELECT 1 FROM service_gateway_requests WHERE finished_at IS NULL)",
                 [], |row| row.get(0),
             ).unwrap();
-            if finished { break; }
+            if finished {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         gate.notify_waiters();
@@ -1257,8 +2001,12 @@ fn service_gateway_cancelled_wait_does_not_block_backend_switch() {
         upstream.abort();
         assert!(finished, "客户端取消后遗留在途账本，会阻止模式切换");
         let attempt = store::query(
-            &c, "SELECT state,input_tokens,output_tokens FROM service_gateway_attempts", &[],
-        ).unwrap().remove(0);
+            &c,
+            "SELECT state,input_tokens,output_tokens FROM service_gateway_attempts",
+            &[],
+        )
+        .unwrap()
+        .remove(0);
         assert_eq!(attempt["state"], "unknown");
         assert!(attempt["input_tokens"].is_null());
         assert!(attempt["output_tokens"].is_null());
@@ -1267,43 +2015,70 @@ fn service_gateway_cancelled_wait_does_not_block_backend_switch() {
 }
 
 #[test]
-fn service_gateway_compact_is_native_only_and_ledger_survives_http_failure(){
-    run(async{
-        use crate::core::{database,service_provider_store as store};
-        for format in [UpstreamFormat::OpenAiChat,UpstreamFormat::OpenAiResponses]{
-            let fixture=Fixture::new();
-            let (url,mut captures,upstream)=mock(format,StatusCode::OK,false,false,None).await;
-            let (base,token,_,server)=service_setup(&fixture,&url,format).await;
-            let streaming=Client::new().post(format!("{base}/v1/responses/compact")).bearer_auth(&token)
-                .json(&json!({"model":"alias","input":"test","stream":true})).send().await.unwrap();
-            assert_eq!(streaming.status(),400);
+fn service_gateway_compact_is_native_only_and_ledger_survives_http_failure() {
+    run(async {
+        use crate::core::{database, service_provider_store as store};
+        for format in [UpstreamFormat::OpenAiChat, UpstreamFormat::OpenAiResponses] {
+            let fixture = Fixture::new();
+            let (url, mut captures, upstream) =
+                mock(format, StatusCode::OK, false, false, None).await;
+            let (base, token, _, server) = service_setup(&fixture, &url, format).await;
+            let streaming = Client::new()
+                .post(format!("{base}/v1/responses/compact"))
+                .bearer_auth(&token)
+                .json(&json!({"model":"alias","input":"test","stream":true}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(streaming.status(), 400);
             let response=Client::new().post(format!("{base}/v1/responses/compact")).bearer_auth(token)
                 .json(&json!({"model":"alias","input":[{"type":"compaction","encrypted_content":"opaque"}]})).send().await.unwrap();
-            if format==UpstreamFormat::OpenAiChat{
-                assert_eq!(response.status(),422);
-            }else{
-                assert_eq!(response.status(),200);
-                let _=response.bytes().await.unwrap();
-                let (path,_,body)=captures.recv().await.unwrap();
+            if format == UpstreamFormat::OpenAiChat {
+                assert_eq!(response.status(), 422);
+            } else {
+                assert_eq!(response.status(), 200);
+                let _ = response.bytes().await.unwrap();
+                let (path, _, body) = captures.recv().await.unwrap();
                 assert!(path.ends_with("/responses/compact"));
-                assert_eq!(body["input"][0]["encrypted_content"],"opaque");
+                assert_eq!(body["input"][0]["encrypted_content"], "opaque");
                 assert!(body.get("stream").is_none());
             }
-            server.abort();upstream.abort();
+            server.abort();
+            upstream.abort();
         }
-        let fixture=Fixture::new();
-        let (url,_captures,upstream)=mock(UpstreamFormat::OpenAiResponses,StatusCode::TOO_MANY_REQUESTS,false,false,None).await;
-        let (base,token,_,server)=service_setup(&fixture,&url,UpstreamFormat::OpenAiResponses).await;
-        let response=Client::new().post(format!("{base}/v1/responses")).bearer_auth(token)
-            .json(&json!({"model":"alias","input":"test"})).send().await.unwrap();
-        assert_eq!(response.status(),429);
-        let _=response.bytes().await.unwrap();
-        let c=database::open(&fixture.paths).unwrap();
-        let attempt=store::query(&c,"SELECT state,input_tokens,status_code FROM service_gateway_attempts",&[]).unwrap().remove(0);
-        assert_eq!(attempt["state"],"failed");
-        assert_eq!(attempt["status_code"],429);
+        let fixture = Fixture::new();
+        let (url, _captures, upstream) = mock(
+            UpstreamFormat::OpenAiResponses,
+            StatusCode::TOO_MANY_REQUESTS,
+            false,
+            false,
+            None,
+        )
+        .await;
+        let (base, token, _, server) =
+            service_setup(&fixture, &url, UpstreamFormat::OpenAiResponses).await;
+        let response = Client::new()
+            .post(format!("{base}/v1/responses"))
+            .bearer_auth(token)
+            .json(&json!({"model":"alias","input":"test"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 429);
+        let _ = response.bytes().await.unwrap();
+        let c = database::open(&fixture.paths).unwrap();
+        let attempt = store::query(
+            &c,
+            "SELECT state,input_tokens,status_code FROM service_gateway_attempts",
+            &[],
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(attempt["state"], "failed");
+        assert_eq!(attempt["status_code"], 429);
         assert!(attempt["input_tokens"].is_null());
-        server.abort();upstream.abort();
+        server.abort();
+        upstream.abort();
     });
 }
 

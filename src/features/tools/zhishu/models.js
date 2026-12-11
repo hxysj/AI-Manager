@@ -27,7 +27,9 @@ export function scholarName(provider) {
   return models.find((model) => model.id === provider)?.scholar || "学士"
 }
 
-export function statusLabel(status) {
+export function statusLabel(status, loggedIn) {
+  if (status === "ready" && loggedIn === true) return "已登录"
+  if (status === "ready" && loggedIn === false) return "访客可用 · 未登录"
   return (
     {
       ready: "就绪",

@@ -47,6 +47,7 @@
       v-model:providers="connectionProviders"
       :profiles="profiles"
       :model-states="modelStates"
+      :model-login-states="modelLoginStates"
       :online-model-count="onlineModelCount"
       :notice="notice"
       :connected="connected"
@@ -79,6 +80,7 @@ const {
   connectionProviders,
   profiles,
   modelStates,
+  modelLoginStates,
   onlineModelCount,
   notice,
   linking,

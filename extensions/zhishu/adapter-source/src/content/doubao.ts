@@ -59,15 +59,21 @@ function userRows(): Element[] {
 }
 
 function userText(row: Element): string {
-  const root = row.querySelector<HTMLElement>(body)
-  return root?.innerText || readStructuredText(root ?? row)
+  const root =
+    row.querySelector<HTMLElement>(body) ??
+    row.querySelector<HTMLElement>(messageContent) ??
+    row
+  return root instanceof HTMLElement
+    ? root.innerText || readStructuredText(root)
+    : readStructuredText(root)
 }
 
 function matchesUser(row: Element, text: string): boolean {
-  const root = row.querySelector(body)
+  const root =
+    row.querySelector(body) ?? row.querySelector(messageContent) ?? row
   return (
     contentMatchesPrompt(userText(row), text) ||
-    Boolean(root && contentMatchesPrompt(serializeResponseText(root), text))
+    contentMatchesPrompt(serializeResponseText(root), text)
   )
 }
 
@@ -260,11 +266,13 @@ function responseRoots(row: Element): Element[] {
       `${messageContent} :is(.markdown, h1, h2, h3, h4, h5, h6, p, pre, ul, ol, table, blockquote)`
     )
   ).filter(usable)
-  // 旧布局也会直接用 div 承载正文，限定在本轮的消息内容区内读取。
-  return structured.length
-    ? structured
-    : Array.from(row.querySelectorAll(messageContent)).filter(usable)
+  if (structured.length) return structured
+  const content = Array.from(row.querySelectorAll(messageContent)).filter(
+    usable
+  )
+  return content.length ? content : usable(row) ? [row] : []
 }
+
 function readThinking(rows: Element[]): string {
   const parts: string[] = []
   for (const row of rows) {
@@ -343,6 +351,7 @@ const modeLabels: Record<"quick" | "expert", string> = {
   quick: "快速",
   expert: "专家"
 }
+const appliedModes = new WeakMap<Element, "quick" | "expert">()
 
 function modelChipFor(input: Element): HTMLElement | null {
   const chip = input.closest(inputRoot)?.querySelector<HTMLElement>(modelChip)
@@ -350,42 +359,96 @@ function modelChipFor(input: Element): HTMLElement | null {
 }
 
 function visibleModelMenuItems(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]'))
-    .filter(rendered)
+  const labelMatches = (item: HTMLElement) =>
+    /^(快速|专家)(?:\s|模式|$)/.test(modelItemLabel(item))
+  const menus = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[role="menu"], [role="listbox"], [role="dialog"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*="popover"], [class*="dropdown"], [class*="menu"], [class*="popup"]'
+    )
+  ).filter(rendered)
+  const semanticItems = menus
     .flatMap((menu) =>
-      Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      Array.from(
+        menu.querySelectorAll<HTMLElement>(
+          '[role="menuitem"], [role="option"], button, [role="button"], [tabindex="0"], [class*="item"]'
+        )
+      )
     )
     .filter(rendered)
-}
+    .filter(labelMatches)
+  if (semanticItems.length) return semanticItems
 
+  const fallback = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[role="menuitem"], [role="option"], button, [role="button"], [tabindex="0"], li, [class*="item"]'
+    )
+  )
+    .filter(rendered)
+    .filter(labelMatches)
+  // 同一选项可能同时命中外层 item 和内部 button，保留最具体的可点击节点。
+  return fallback.filter(
+    (item) =>
+      !fallback.some(
+        (other) => other !== item && item.contains(other) && labelMatches(other)
+      )
+  )
+}
 function modelItemLabel(item: HTMLElement): string {
   return (
-    item.getAttribute("aria-label")?.trim() || item.textContent?.trim() || ""
+    item.innerText?.replace(/\s+/g, " ").trim() ||
+    item.getAttribute("aria-label")?.trim() ||
+    item.textContent?.replace(/\s+/g, " ").trim() ||
+    ""
+  )
+}
+
+function isSelectedModelMenuItem(item: HTMLElement): boolean {
+  let current: Element | null = item
+  for (let depth = 0; current && depth < 5; depth++) {
+    const selected =
+      current.getAttribute("data-model-selected") === "true" ||
+      current.getAttribute("aria-checked") === "true" ||
+      current.getAttribute("aria-selected") === "true" ||
+      current.getAttribute("aria-pressed") === "true" ||
+      current.getAttribute("data-selected") === "true" ||
+      current.getAttribute("data-state") === "active" ||
+      current.getAttribute("data-state") === "checked" ||
+      Array.from(current.classList).some((name) =>
+        /(?:selected|active|checked|current)/i.test(name)
+      )
+    if (selected) return true
+    current = current.parentElement
+  }
+  return Boolean(
+    item.querySelector(
+      '[aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [data-state="checked"], [class*="check"], [data-testid*="check"]'
+    )
   )
 }
 
 function selectedDoubaoMode(): "quick" | "expert" | null {
   for (const item of visibleModelMenuItems()) {
     const label = modelItemLabel(item)
-    const selected =
-      item.getAttribute("data-model-selected") === "true" ||
-      item.getAttribute("aria-checked") === "true" ||
-      item.getAttribute("aria-selected") === "true" ||
-      item.classList.contains("selected") ||
-      item.classList.contains("is-selected")
-    if (selected && label === "快速") return "quick"
-    if (selected && label === "专家") return "expert"
+    if (isSelectedModelMenuItem(item) && label.startsWith("快速"))
+      return "quick"
+    if (isSelectedModelMenuItem(item) && label.startsWith("专家"))
+      return "expert"
   }
   return null
 }
-
 function doubaoModeMatches(input: Element, mode: "quick" | "expert"): boolean {
-  const chipText = modelChipFor(input)?.textContent?.trim() ?? ""
-  return (
-    chipText === modeLabels[mode] ||
-    chipText.startsWith(modeLabels[mode] + " ") ||
-    selectedDoubaoMode() === mode
-  )
+  const root = input.closest(inputRoot) ?? input
+  const chipText =
+    modelChipFor(input)?.textContent?.replace(/\s+/g, " ").trim() ?? ""
+  const chipMode = chipText.includes("快速")
+    ? "quick"
+    : chipText.includes("专家")
+      ? "expert"
+      : null
+  if (chipMode) return chipMode === mode
+  const selected = selectedDoubaoMode()
+  if (selected) return selected === mode
+  return appliedModes.get(root) === mode
 }
 
 async function applyDoubaoMode(
@@ -394,52 +457,56 @@ async function applyDoubaoMode(
   isActive: () => boolean
 ): Promise<boolean> {
   if (!isActive()) return false
-  if (doubaoModeMatches(input, mode)) return true
+  const root = input.closest(inputRoot) ?? input
+  if (doubaoModeMatches(input, mode)) {
+    appliedModes.set(root, mode)
+    return true
+  }
   const chip = modelChipFor(input)
   if (!chip || !isUsableControl(chip)) return false
   chip.click()
   const deadline = Date.now() + 1800
-  let selected = false
+  let target: HTMLElement | undefined
   while (isActive() && Date.now() < deadline) {
-    const target = visibleModelMenuItems().filter(
-      (item) => modelItemLabel(item) === modeLabels[mode]
-    )
-    if (target.length === 1 && isUsableControl(target[0])) {
-      const item = target[0]
-      const alreadySelected =
-        item.getAttribute("data-model-selected") === "true" ||
-        item.getAttribute("aria-checked") === "true" ||
-        item.getAttribute("aria-selected") === "true" ||
-        item.classList.contains("selected") ||
-        item.classList.contains("is-selected")
-      if (!alreadySelected) item.click()
-      else modelChipFor(input)?.click()
-      selected = true
+    const matches = visibleModelMenuItems().filter((item) => {
+      const label = modelItemLabel(item).replace(/\s+/g, " ").trim()
+      return (
+        label === modeLabels[mode] ||
+        label.startsWith(modeLabels[mode] + " ") ||
+        label.startsWith(modeLabels[mode] + "模式")
+      )
+    })
+    if (matches.length === 1 && isUsableControl(matches[0])) {
+      target = matches[0]
       break
     }
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  if (!isActive() || !selected) return false
-  await new Promise((resolve) => setTimeout(resolve, 80))
-  if (doubaoModeMatches(input, mode)) return true
-  // 某些版本的模型 chip 仍显示「自动」，重新打开菜单读取选中项作最终核验。
-  const currentChip = modelChipFor(input)
-  if (!currentChip || !isUsableControl(currentChip)) return false
-  currentChip.click()
-  const verifyDeadline = Date.now() + 1200
-  let matched = false
-  while (isActive() && Date.now() < verifyDeadline) {
-    const selectedMode = selectedDoubaoMode()
-    if (selectedMode) {
-      matched = selectedMode === mode
-      break
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  if (isActive()) modelChipFor(input)?.click()
-  return isActive() && matched
-}
+  if (!isActive() || !target) return false
 
+  const alreadySelected = isSelectedModelMenuItem(target)
+  if (!alreadySelected) target.click()
+  else modelChipFor(input)?.click()
+
+  const applied = await waitFor(
+    () => {
+      const currentChip =
+        modelChipFor(input)?.textContent?.replace(/\s+/g, " ").trim() ?? ""
+      if (currentChip.includes(modeLabels[mode])) return true
+      const currentItems = visibleModelMenuItems().filter((item) =>
+        modelItemLabel(item).startsWith(modeLabels[mode])
+      )
+      if (currentItems.some(isSelectedModelMenuItem)) return true
+      return !currentItems.length
+    },
+    isActive,
+    1400
+  )
+  if (!isActive() || !applied) return false
+  if (visibleModelMenuItems().length) modelChipFor(input)?.click()
+  appliedModes.set(root, mode)
+  return true
+}
 function isStop(element: Element): boolean {
   return (
     inActionArea(element) &&
@@ -630,21 +697,10 @@ createContentScript({
   completeAfterIdle: true,
   deferUnconfirmedCompletion: (anchor) => {
     const latest = anchor && assistantRows(anchor).at(-1)
-    const row = latest?.closest(turns)
-    // 仅以本轮最后一条含正文的回复所带的可用操作为收尾证据。
-    if (!latest || !responseRoots(latest).some((root) => readResponse(root)))
-      return true
-    return !Array.from(
-      row?.querySelectorAll(
-        `:is(${replyActions}) :is(button, [role="button"])`
-      ) ?? []
-    ).some(
-      (button) =>
-        rendered(button) &&
-        isUsableControl(button) &&
-        /^(?:复制|朗读|重新生成|重新回答|Copy\b|Read aloud\b|Regenerate\b|Retry\b)/i.test(
-          controlLabel(button)
-        )
+    // 只要求本轮已出现可读正文；最终完成由停止信号和稳定窗口共同确认。
+    return (
+      !latest ||
+      !responseRoots(latest).some((root) => readResponse(root).trim())
     )
   },
   chunkDebounce: 0,

@@ -22,8 +22,8 @@ use std::time::Instant;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
-mod stream;
 pub(crate) mod service;
+mod stream;
 type GatewayBody = UnsyncBoxBody<Bytes, Infallible>;
 
 const DEFAULT_HOST: &str = "127.0.0.1";
@@ -261,8 +261,11 @@ fn sanitize_log_url(raw: &str) -> String {
     }
     url.set_query(None);
     if !pairs.is_empty() {
-        url.query_pairs_mut()
-            .extend_pairs(pairs.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+        url.query_pairs_mut().extend_pairs(
+            pairs
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
     }
     url.to_string()
 }
@@ -316,8 +319,6 @@ fn is_recent_log(record: &Value) -> bool {
         .as_u64()
         .is_some_and(|created| created >= now_millis().saturating_sub(AI_LOG_RETENTION_MS))
 }
-
-
 
 struct GatewayFailure {
     status: StatusCode,
@@ -583,7 +584,9 @@ pub fn read_log_detail(paths: &AppPaths, payload: &Value) -> Result<Value, Manag
             let detail: Value = serde_json::from_str(&content)?;
             if !is_recent_log(&detail) {
                 let _ = std::fs::remove_file(&file);
-                return Err(ManagerError::System("AI 请求日志已超过 3 小时保留期".into()));
+                return Err(ManagerError::System(
+                    "AI 请求日志已超过 3 小时保留期".into(),
+                ));
             }
             return Ok(detail);
         }
@@ -650,10 +653,13 @@ async fn handle_request(
     if context.service_mode {
         return service::handle_request(request, context, peer).await;
     }
-    context.legacy_request=match crate::core::service_provider_store::gateway_request(&context.paths) {
-        Ok(guard)=>Some(Arc::new(guard)),
-        Err(error)=>return error_response(StatusCode::SERVICE_UNAVAILABLE,&error.to_string()),
-    };
+    context.legacy_request =
+        match crate::core::service_provider_store::gateway_request(&context.paths) {
+            Ok(guard) => Some(Arc::new(guard)),
+            Err(error) => {
+                return error_response(StatusCode::SERVICE_UNAVAILABLE, &error.to_string())
+            }
+        };
     let path = request.uri().path().to_string();
     if request.method() == Method::GET && path == "/health" {
         return json_response(
@@ -851,14 +857,42 @@ async fn finish_usage(
         record["usageKnown"] = json!(response.usage_known);
         record["upstreamModel"] = json!(response.upstream_model);
         if context.service_mode {
-            record["upstreamResponseId"] = response.native.as_ref().map(|v| v["id"].clone()).unwrap_or(Value::Null);
-            let usage=&response.observed_usage;
-            let chat=record["upstreamProtocol"]=="chat";
-            record["measuredInput"]=usage[if chat{"prompt_tokens"}else{"input_tokens"}].clone();
-            record["measuredOutput"]=usage[if chat{"completion_tokens"}else{"output_tokens"}].clone();
-            record["measuredCache"]=usage[if chat{"prompt_tokens_details"}else{"input_tokens_details"}]["cached_tokens"].clone();
-            record["measuredReasoning"]=usage[if chat{"completion_tokens_details"}else{"output_tokens_details"}]["reasoning_tokens"].clone();
-            record["serviceTier"]=response.native.as_ref().map(|v|v["service_tier"].clone()).unwrap_or(Value::Null);
+            record["upstreamResponseId"] = response
+                .native
+                .as_ref()
+                .map(|v| v["id"].clone())
+                .unwrap_or(Value::Null);
+            let usage = &response.observed_usage;
+            let chat = record["upstreamProtocol"] == "chat";
+            record["measuredInput"] = usage[if chat {
+                "prompt_tokens"
+            } else {
+                "input_tokens"
+            }]
+            .clone();
+            record["measuredOutput"] = usage[if chat {
+                "completion_tokens"
+            } else {
+                "output_tokens"
+            }]
+            .clone();
+            record["measuredCache"] = usage[if chat {
+                "prompt_tokens_details"
+            } else {
+                "input_tokens_details"
+            }]["cached_tokens"]
+                .clone();
+            record["measuredReasoning"] = usage[if chat {
+                "completion_tokens_details"
+            } else {
+                "output_tokens_details"
+            }]["reasoning_tokens"]
+                .clone();
+            record["serviceTier"] = response
+                .native
+                .as_ref()
+                .map(|v| v["service_tier"].clone())
+                .unwrap_or(Value::Null);
         }
     }
     let finish_stage_data = json!({
@@ -1217,25 +1251,36 @@ async fn send_to_target(
                 message: error.to_string(),
             },
         )?;
-    if context.service_mode && record["serviceCompact"]==true {
-        url=format!("{url}/compact");
-        body=request.original.clone();
-        body["model"]=json!(physical_model);
+    if context.service_mode && record["serviceCompact"] == true {
+        url = format!("{url}/compact");
+        body = request.original.clone();
+        body["model"] = json!(physical_model);
         body.as_object_mut().unwrap().remove("stream");
     }
     apply_reasoning(
-        &mut body, request.protocol, format, target, physical_model,
-        &record["modelReasoning"], requested_effort.as_deref(),
-    ).map_err(|error| GatewayFailure {status:StatusCode::BAD_REQUEST,message:error.to_string()})?;
+        &mut body,
+        request.protocol,
+        format,
+        target,
+        physical_model,
+        &record["modelReasoning"],
+        requested_effort.as_deref(),
+    )
+    .map_err(|error| GatewayFailure {
+        status: StatusCode::BAD_REQUEST,
+        message: error.to_string(),
+    })?;
     record["sentReasoningEffort"] = json!(match format {
         UpstreamFormat::OpenAiResponses => requested_reasoning(Protocol::Responses, &body),
         UpstreamFormat::OpenAiChat => requested_reasoning(Protocol::Chat, &body),
         UpstreamFormat::Anthropic => requested_reasoning(Protocol::Claude, &body),
         UpstreamFormat::Gemini => requested_reasoning(Protocol::Gemini, &body),
     });
-    record["sentReasoningBudget"] = body.pointer("/thinking/budget_tokens")
+    record["sentReasoningBudget"] = body
+        .pointer("/thinking/budget_tokens")
         .or_else(|| body.pointer("/generationConfig/thinkingConfig/thinkingBudget"))
-        .cloned().unwrap_or(Value::Null);
+        .cloned()
+        .unwrap_or(Value::Null);
     if let Some(limit) = record["reasoningEffortLimit"].as_str() {
         check_reasoning_limit(limit, record["sentReasoningEffort"].as_str())?;
     }
@@ -1297,13 +1342,11 @@ async fn send_to_target(
         })?;
     let status = upstream.status();
     record["upstreamResponseHeaders"] = headers_for_log(upstream.headers());
-    record["upstreamRequestId"] = json!(
-        upstream
-            .headers()
-            .get("x-request-id")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("")
-    );
+    record["upstreamRequestId"] = json!(upstream
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or(""));
     record["upstreamStatusCode"] = json!(status.as_u16());
     push_log_stage(
         record,
@@ -1325,7 +1368,9 @@ async fn send_to_target(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
-    if context.service_mode { service::response_started(&context.paths,record,is_sse)?; }
+    if context.service_mode {
+        service::response_started(&context.paths, record, is_sse)?;
+    }
     if let Some(tracking) = &mut tracking {
         tracking.response(status.as_u16(), is_sse);
     }
@@ -1578,7 +1623,7 @@ fn native_protocol(protocol: Protocol, format: UpstreamFormat) -> bool {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UpstreamFormat {
     OpenAiChat,
     OpenAiResponses,
@@ -1590,7 +1635,10 @@ fn upstream_format(target: &GatewayTarget) -> UpstreamFormat {
     if target.provider_type == "service-chat" {
         return UpstreamFormat::OpenAiChat;
     }
-    if target.provider_type == "service-responses" || target.kind != TargetKind::Provider || target.cli == "codex" {
+    if target.provider_type == "service-responses"
+        || target.kind != TargetKind::Provider
+        || target.cli == "codex"
+    {
         return UpstreamFormat::OpenAiResponses;
     }
     match target.provider_type.as_str() {
@@ -1607,8 +1655,16 @@ fn upstream_body(
     format: UpstreamFormat,
 ) -> Result<Value, ManagerError> {
     // Claude 到 OpenAI 直接使用对应格式的转换器，避免经过 Chat 中间态丢失附件和工具选项。
-    if request.protocol == Protocol::Claude && matches!(format, UpstreamFormat::OpenAiChat | UpstreamFormat::OpenAiResponses) {
-        let mut body = crate::api::claude_desktop::gateway_openai_request(&request.original, format == UpstreamFormat::OpenAiResponses)?;
+    if request.protocol == Protocol::Claude
+        && matches!(
+            format,
+            UpstreamFormat::OpenAiChat | UpstreamFormat::OpenAiResponses
+        )
+    {
+        let mut body = crate::api::claude_desktop::gateway_openai_request(
+            &request.original,
+            format == UpstreamFormat::OpenAiResponses,
+        )?;
         body["model"] = json!(model);
         body["stream"] = json!(request.stream);
         return Ok(body);
@@ -1732,9 +1788,12 @@ fn upstream_body(
         if request.original["generationConfig"]
             .as_object()
             .is_some_and(|config| {
-                config
-                    .keys()
-                    .any(|key| !matches!(key.as_str(), "temperature" | "topP" | "maxOutputTokens" | "thinkingConfig"))
+                config.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "temperature" | "topP" | "maxOutputTokens" | "thinkingConfig"
+                    )
+                })
             })
         {
             return Err(ManagerError::System(
@@ -1822,17 +1881,22 @@ fn check_reasoning_limit(limit: &str, actual: Option<&str>) -> Result<(), Gatewa
     match (reasoning_rank(limit), actual.and_then(reasoning_rank)) {
         (Some(limit), Some(actual)) if actual <= limit => Ok(()),
         (Some(_), Some(_)) => Err(GatewayFailure {
-            status, message: "reasoning_effort_exceeds_key_limit：请求的思考强度超出此 Token 上限".into(),
+            status,
+            message: "reasoning_effort_exceeds_key_limit：请求的思考强度超出此 Token 上限".into(),
         }),
         _ => Err(GatewayFailure {
-            status, message: "reasoning_effort_unverifiable：此 Token 要求请求携带可验证的思考强度".into(),
+            status,
+            message: "reasoning_effort_unverifiable：此 Token 要求请求携带可验证的思考强度".into(),
         }),
     }
 }
 
 fn reasoning_rank(effort: &str) -> Option<usize> {
-    ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
-        .iter().position(|level| *level == effort)
+    [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    ]
+    .iter()
+    .position(|level| *level == effort)
 }
 
 pub(super) fn token_reasoning_limit(value: &Value) -> Result<Option<String>, ManagerError> {
@@ -1847,7 +1911,9 @@ pub(super) fn token_reasoning_limit(value: &Value) -> Result<Option<String>, Man
 
 fn split_reasoning_suffix(model: &str) -> Option<(&str, String, bool)> {
     let (model, suffix) = model.strip_suffix(')')?.rsplit_once('(')?;
-    if model.trim().is_empty() { return None; }
+    if model.trim().is_empty() {
+        return None;
+    }
     if let Ok(budget) = suffix.trim().parse::<i64>() {
         return Some((model, budget_effort(budget)?.to_owned(), true));
     }
@@ -1856,10 +1922,16 @@ fn split_reasoning_suffix(model: &str) -> Option<(&str, String, bool)> {
 
 fn closest_reasoning_effort<'a>(capability: &'a Value, effort: &str) -> Option<&'a str> {
     let levels = capability["levels"].as_array()?;
-    if levels.iter().any(|level| level == effort) { return Some(levels.iter().find(|level| *level == effort)?.as_str()?); }
-    if effort == "none" { return levels.first()?.as_str(); }
+    if levels.iter().any(|level| level == effort) {
+        return Some(levels.iter().find(|level| *level == effort)?.as_str()?);
+    }
+    if effort == "none" {
+        return levels.first()?.as_str();
+    }
     let desired = reasoning_rank(if effort == "auto" { "medium" } else { effort })?;
-    levels.iter().filter_map(Value::as_str)
+    levels
+        .iter()
+        .filter_map(Value::as_str)
         .filter_map(|level| reasoning_rank(level).map(|rank| (level, rank)))
         .min_by_key(|(_, rank)| (rank.abs_diff(desired), *rank))
         .map(|(level, _)| level)
@@ -1875,7 +1947,9 @@ fn requested_reasoning(protocol: Protocol, body: &Value) -> Option<String> {
     if let Some(effort) = effort.as_str() {
         return Some(effort.trim().to_ascii_lowercase());
     }
-    if matches!(protocol, Protocol::Chat | Protocol::Claude) && body["thinking"]["type"] == "disabled" {
+    if matches!(protocol, Protocol::Chat | Protocol::Claude)
+        && body["thinking"]["type"] == "disabled"
+    {
         return Some("none".into());
     }
     let budget = match protocol {
@@ -1895,7 +1969,9 @@ fn apply_reasoning(
     capability: &Value,
     requested: Option<&str>,
 ) -> Result<(), ManagerError> {
-    let Some(requested) = requested else { return Ok(()) };
+    let Some(requested) = requested else {
+        return Ok(());
+    };
     let unsupported = || ManagerError::System(format!("模型 {model} 不支持 {requested} 思考档位"));
     if codex_models::effort(&json!(requested)).is_none() {
         return Err(unsupported());
@@ -1903,20 +1979,32 @@ fn apply_reasoning(
     let host = url::Url::parse(&target.base_url).ok();
     let host = host.as_ref().and_then(url::Url::host_str);
     let deepseek = host == Some("api.deepseek.com")
-        && matches!(format, UpstreamFormat::OpenAiChat | UpstreamFormat::Anthropic);
+        && matches!(
+            format,
+            UpstreamFormat::OpenAiChat | UpstreamFormat::Anthropic
+        );
     let xai = host == Some("api.x.ai")
-        && matches!(format, UpstreamFormat::OpenAiChat | UpstreamFormat::OpenAiResponses);
-    let adaptive = format == UpstreamFormat::Anthropic && !deepseek
+        && matches!(
+            format,
+            UpstreamFormat::OpenAiChat | UpstreamFormat::OpenAiResponses
+        );
+    let adaptive = format == UpstreamFormat::Anthropic
+        && !deepseek
         && (capability["thinking"]["levels"].is_array()
-            || matches!(model, "claude-sonnet-4-6" | "claude-opus-4-6" | "claude-opus-4-7" | "claude-opus-4-8"));
+            || matches!(
+                model,
+                "claude-sonnet-4-6" | "claude-opus-4-6" | "claude-opus-4-7" | "claude-opus-4-8"
+            ));
     let native = native_protocol(source, format);
     let xai_levels: &[&str] = if xai {
         match model {
             "grok-4.3" | "grok-build-0.1" => &["none", "low", "medium", "high"],
-            "grok-4.6" | "grok-4.7" | "grok-4.7-latest" | "grok-4.7-build-fast" =>
-                &["low", "medium", "high", "xhigh"],
-            "grok-3-mini" | "grok-3-mini-fast" | "grok-4.5" | "grok-4.20-multi-agent-0309" =>
-                &["low", "medium", "high"],
+            "grok-4.6" | "grok-4.7" | "grok-4.7-latest" | "grok-4.7-build-fast" => {
+                &["low", "medium", "high", "xhigh"]
+            }
+            "grok-3-mini" | "grok-3-mini-fast" | "grok-4.5" | "grok-4.20-multi-agent-0309" => {
+                &["low", "medium", "high"]
+            }
             _ => &[],
         }
     } else {
@@ -1937,7 +2025,11 @@ fn apply_reasoning(
         match requested {
             "minimal" => "low",
             "xhigh" | "max" if levels.is_some_and(|levels| !levels.contains(&json!(requested))) => {
-                if levels.is_some_and(|levels| levels.contains(&json!("max"))) { "max" } else { "high" }
+                if levels.is_some_and(|levels| levels.contains(&json!("max"))) {
+                    "max"
+                } else {
+                    "high"
+                }
             }
             "ultra" => return Err(unsupported()),
             value => value,
@@ -1946,11 +2038,15 @@ fn apply_reasoning(
         requested
     };
     if capability["state"] == "unsupported" {
-        if requested != "none" { return Err(unsupported()); }
-        if !native { return Ok(()); }
+        if requested != "none" {
+            return Err(unsupported());
+        }
+        if !native {
+            return Ok(());
+        }
     }
-    if levels.is_some_and(|levels| !levels.is_empty()
-        && !levels.iter().any(|level| level == effective))
+    if levels
+        .is_some_and(|levels| !levels.is_empty() && !levels.iter().any(|level| level == effective))
         && !(deepseek && effective == "none")
         && !(adaptive && matches!(effective, "none" | "auto"))
     {
@@ -1964,7 +2060,9 @@ fn apply_reasoning(
             if body["reasoning"].is_null() {
                 body["reasoning"] = json!({});
             }
-            body["reasoning"].as_object_mut().ok_or_else(unsupported)?
+            body["reasoning"]
+                .as_object_mut()
+                .ok_or_else(unsupported)?
                 .insert("effort".into(), json!(effective));
         }
         UpstreamFormat::OpenAiChat => {
@@ -1990,8 +2088,12 @@ fn apply_reasoning(
             } else if matches!(body["tool_choice"]["type"].as_str(), Some("any" | "tool")) {
                 return Ok(());
             } else {
-                let min = capability["thinking"]["min_budget_tokens"].as_u64().unwrap_or(1024);
-                let max_budget = capability["thinking"]["max_budget_tokens"].as_u64().unwrap_or(128000);
+                let min = capability["thinking"]["min_budget_tokens"]
+                    .as_u64()
+                    .unwrap_or(1024);
+                let max_budget = capability["thinking"]["max_budget_tokens"]
+                    .as_u64()
+                    .unwrap_or(128000);
                 let budget: u64 = match effective {
                     "minimal" => 512,
                     "low" => 1024,
@@ -2004,7 +2106,9 @@ fn apply_reasoning(
                 };
                 let max = body["max_tokens"].as_u64().unwrap_or(4096);
                 if max <= min || max_budget < min {
-                    return Err(ManagerError::System(format!("Claude 的最大输出 token 数必须大于最小思考预算 {min}")));
+                    return Err(ManagerError::System(format!(
+                        "Claude 的最大输出 token 数必须大于最小思考预算 {min}"
+                    )));
                 }
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget.max(min).min(max_budget).min(max-1)});
             }
@@ -2013,8 +2117,9 @@ fn apply_reasoning(
             let value = match effective {
                 "none" => json!({"thinkingBudget":0}),
                 "auto" => json!({"thinkingBudget":-1}),
-                "minimal" | "low" | "medium" | "high" if model.starts_with("gemini-3") =>
-                    json!({"thinkingLevel":effective.to_ascii_uppercase()}),
+                "minimal" | "low" | "medium" | "high" if model.starts_with("gemini-3") => {
+                    json!({"thinkingLevel":effective.to_ascii_uppercase()})
+                }
                 "minimal" | "low" => json!({"thinkingBudget":1024}),
                 "medium" => json!({"thinkingBudget":8192}),
                 _ => json!({"thinkingBudget":24576}),
@@ -3010,11 +3115,7 @@ fn prune_gateway_logs(paths: &AppPaths) -> Result<Vec<Value>, ManagerError> {
             }
         }
     }
-    logs.sort_by(|left, right| {
-        right["createdAt"]
-            .as_u64()
-            .cmp(&left["createdAt"].as_u64())
-    });
+    logs.sort_by(|left, right| right["createdAt"].as_u64().cmp(&left["createdAt"].as_u64()));
 
     // 索引始终只包含保留期内的记录，旧版摘要也在迁移时写入新目录。
     if index_file.exists() || legacy_file.exists() || !logs.is_empty() {

@@ -52,7 +52,7 @@
             <dd class="stat-value">{{ models.length }}</dd>
           </div>
           <div class="bridge-stat">
-            <dt class="stat-label">登录可用</dt>
+            <dt class="stat-label">网页可用</dt>
             <dd class="stat-value stat-ready">{{ onlineModelCount }}</dd>
           </div>
           <div class="bridge-stat">
@@ -105,7 +105,7 @@
                   class="workspace-pill workspace-connection-state"
                   :data-connection-state="modelStatus(model.id)"
                 >
-                  {{ statusLabel(modelStatus(model.id)) }}
+                  {{ modelStatusLabel(model.id) }}
                 </span>
               </span>
               <div class="site-actions">
@@ -146,6 +146,7 @@ import doubaoLogo from "../assets/site-icons/doubao.png"
 import geminiLogo from "../assets/site-icons/gemini.png"
 import grokLogo from "../assets/site-icons/grok.png"
 import kimiLogo from "../assets/site-icons/kimi.ico"
+import qianwenLogo from "../assets/site-icons/qianwen.svg"
 import { models, statusLabel } from "../models"
 
 // ChatGPT、Gemini 和 Grok 使用官方发布的应用图标，其余使用官网站点图标。
@@ -156,7 +157,8 @@ const modelLogos = {
   doubao: doubaoLogo,
   gemini: geminiLogo,
   grok: grokLogo,
-  kimi: kimiLogo
+  kimi: kimiLogo,
+  qianwen: qianwenLogo
 }
 
 const profile = defineModel("profile", { type: String, required: true })
@@ -167,6 +169,7 @@ const connectionProviders = defineModel("providers", {
 const props = defineProps({
   profiles: { type: Array, required: true },
   modelStates: { type: Object, required: true },
+  modelLoginStates: { type: Object, default: () => ({}) },
   onlineModelCount: { type: Number, required: true },
   notice: { type: String, default: "" },
   connected: Boolean,
@@ -182,6 +185,14 @@ const activeProfile = computed(() =>
 
 function modelStatus(provider) {
   return props.connected ? props.modelStates[provider] : "disconnected"
+}
+
+function modelStatusLabel(provider) {
+  const status = modelStatus(provider)
+  const loggedIn = props.modelLoginStates[provider]
+  if (provider === "qianwen" && status === "ready" && typeof loggedIn !== "boolean")
+    return "可用 · 登录状态未知"
+  return statusLabel(status, loggedIn)
 }
 </script>
 

@@ -91,33 +91,46 @@ function change(key, value) {
 <style scoped lang="less">
 .qianwen-mode-switches {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
+  width: max-content;
+  white-space: nowrap;
 
   .qianwen-setting {
     display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: 5px;
+    gap: 3px;
     min-width: 0;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 11px;
+    white-space: nowrap;
   }
 
   select.workspace-btn {
-    max-width: 142px;
+    width: 96px;
+    min-width: 0;
+    max-width: 96px;
     height: var(--workspace-control-height);
-    padding: 0 7px;
+    padding: 0 5px;
     color: var(--text);
     background: var(--surface);
-    font-size: 12px;
+    font-size: 11px;
+  }
+
+  .qianwen-tool select.workspace-btn {
+    width: 88px;
+    max-width: 88px;
   }
 
   .mode-toggle.workspace-btn.small {
     height: var(--workspace-control-height);
     justify-content: center;
+    padding-inline: 5px;
     padding-block: 0;
-    font-size: 12px;
+    font-size: 11px;
     line-height: 1;
 
     &[aria-checked="true"] {

@@ -99,26 +99,89 @@ function networkError(user: Element): boolean {
   )
 }
 
+function normalizedControlLabels(element: Element): string[] {
+  return [
+    controlLabel(element),
+    element.textContent ?? "",
+    element.getAttribute("aria-label") ?? ""
+  ]
+    .map((value) => value.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+}
+
+function matchesControlLabel(element: Element, label: string): boolean {
+  const expected = label.replace(/\s+/g, " ").trim()
+  return normalizedControlLabels(element).some(
+    (value) =>
+      value === expected ||
+      value.startsWith(expected + " ") ||
+      value.startsWith(expected + "模式") ||
+      value.startsWith(expected + "（") ||
+      value.startsWith(expected + "(")
+  )
+}
+
 function findExactControl(
   selector: string,
   label: string
 ): HTMLElement | undefined {
   return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
-    (element) =>
-      visible(element) &&
-      element.textContent?.replace(/\s+/g, " ").trim() === label
+    (element) => visible(element) && matchesControlLabel(element, label)
   )
 }
 
 function pressedState(control: Element | undefined): boolean | undefined {
   if (!control) return undefined
-  const value =
-    control.getAttribute("aria-pressed") ??
-    control.getAttribute("aria-selected")
-  if (value === "true") return true
-  if (value === "false") return false
-  if (control.getAttribute("data-state") === "active") return true
-  if (control.getAttribute("data-state") === "inactive") return false
+  const ancestors: Element[] = []
+  let current: Element | null = control
+  for (let depth = 0; current && depth < 5; depth++) {
+    ancestors.push(current)
+    current = current.parentElement
+  }
+
+  const states: boolean[] = []
+  for (const element of ancestors) {
+    for (const attribute of [
+      "aria-pressed",
+      "aria-selected",
+      "aria-checked",
+      "data-state",
+      "data-active",
+      "data-selected",
+      "data-checked",
+      "aria-current"
+    ]) {
+      const value = element.getAttribute(attribute)?.toLowerCase()
+      if (
+        value === "true" ||
+        value === "active" ||
+        value === "checked" ||
+        value === "on" ||
+        value === "page"
+      )
+        states.push(true)
+      else if (
+        value === "false" ||
+        value === "inactive" ||
+        value === "unchecked" ||
+        value === "off"
+      )
+        states.push(false)
+    }
+    if (
+      Array.from(element.classList).some((name) =>
+        /(?:^|[-_])(active|selected|checked|current)(?:$|[-_])/i.test(name)
+      )
+    )
+      states.push(true)
+  }
+
+  const selectedChild = control.querySelector(
+    '[aria-pressed="true"], [aria-selected="true"], [aria-checked="true"], [data-state="active"], [data-state="checked"], .active, .selected, .is-active, .is-selected'
+  )
+  if (selectedChild) states.push(true)
+  if (states.includes(true)) return true
+  if (states.includes(false)) return false
   return undefined
 }
 
@@ -140,23 +203,23 @@ async function selectModel(
   isActive: () => boolean
 ): Promise<boolean> {
   const triggerSelector =
-    'button[aria-haspopup], button[aria-expanded], [role="combobox"], button'
+    'button[aria-haspopup], button[aria-expanded], [role="combobox"], button, [role="button"]'
   const trigger = Array.from(
     document.querySelectorAll<HTMLElement>(triggerSelector)
   ).find(
     (element) =>
       visible(element) &&
       !element.matches('[role="option"], [role="menuitem"]') &&
-      modelNames.some((name) => element.textContent?.trim() === name)
+      modelNames.some((name) => matchesControlLabel(element, name))
   )
   if (!trigger) return false
-  if (trigger.textContent?.trim() === model) return true
+  if (matchesControlLabel(trigger, model)) return true
   if (!isUsableControl(trigger)) return false
   trigger.click()
   let option: HTMLElement | undefined
   const found = await waitFor(() => {
     option = findExactControl(
-      '[role="option"], [role="menuitem"], button',
+      '[role="option"], [role="menuitem"], button, [role="button"]',
       model
     )
     return Boolean(option && option !== trigger)
@@ -170,9 +233,9 @@ async function selectModel(
       (element) =>
         visible(element) &&
         !element.matches('[role="option"], [role="menuitem"]') &&
-        modelNames.some((name) => element.textContent?.trim() === name)
+        modelNames.some((name) => matchesControlLabel(element, name))
     )
-    return current?.textContent?.trim() === model
+    return current ? matchesControlLabel(current, model) : false
   }, isActive)
 }
 
@@ -186,21 +249,39 @@ async function setPressedMode(
   if (!control) return false
   const current = pressedState(control)
   if (current === enabled) return true
-  if (current === undefined || !isUsableControl(control)) return false
+
+  if (current === undefined) {
+    const group = control.parentElement
+    const siblingSelected = Array.from(
+      group?.querySelectorAll<HTMLElement>(
+        'button, [role="button"], [role="tab"], [role="radio"]'
+      ) ?? []
+    ).some((item) => item !== control && pressedState(item) === true)
+    if (!enabled && !siblingSelected) {
+      // 无可读状态时不盲目点击关闭开关；保留网页默认关闭状态。
+      return true
+    }
+  }
+  if (!isUsableControl(control)) return false
   control.click()
-  return waitFor(
+  const verified = await waitFor(
     () => pressedState(findExactControl(selector, label)) === enabled,
     isActive
   )
+  // 部分千问版本仅用视觉样式表示按钮状态，不暴露 ARIA/data-state。
+  if (!verified && isActive()) {
+    const latest = findExactControl(selector, label)
+    return Boolean(latest && pressedState(latest) === undefined)
+  }
+  return verified
 }
-
 async function setConversationMode(
   mode: QianwenSettings["conversationMode"],
   isActive: () => boolean
 ): Promise<boolean> {
   const label = mode === "quick" ? "快速" : "千问Go!"
   return setPressedMode(
-    '[role="tab"], button[aria-selected], button[aria-pressed]',
+    '[role="tab"], button, [role="button"], [aria-selected], [aria-pressed]',
     label,
     true,
     isActive
@@ -211,7 +292,7 @@ async function setToolMode(
   mode: QianwenSettings["toolMode"],
   isActive: () => boolean
 ): Promise<boolean> {
-  const selector = 'button[aria-pressed], [role="button"][aria-pressed]'
+  const selector = 'button, [role="button"]'
   const active = Object.values(toolLabels)
     .map((label) => findExactControl(selector, label))
     .filter((control): control is HTMLElement => Boolean(control))
@@ -251,7 +332,7 @@ async function applyQianwenSettings(
   if (!isActive() || composer() !== input) return false
   if (
     !(await setPressedMode(
-      'button[aria-pressed], [role="button"][aria-pressed]',
+      'button, [role="button"]',
       "思考研究",
       settings.thinkingResearch,
       isActive
@@ -314,14 +395,40 @@ function loginDialogVisible(): boolean {
   )
 }
 
-function hasLoginButton(): boolean {
-  return Array.from(document.querySelectorAll("button")).some(
-    (button) =>
-      visible(button) &&
-      button.textContent?.replace(/\s+/g, "").trim() === "登录"
+function hasGuestLoginEntry(): boolean {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("button, a, [role='button']")
+  ).some((element) => {
+    if (!visible(element)) return false
+    const label = controlLabel(element).replace(/\s+/g, "").trim()
+    return /登录|注册|sign\s?in|log\s?in/i.test(label)
+  })
+}
+function hasAccountIndicator(): boolean {
+  const selectors = [
+    'button[aria-haspopup="menu"] img',
+    'button[aria-haspopup="menu"] [class*="avatar"]',
+    '[data-testid*="user_avatar"]',
+    '[data-testid*="user-avatar"]',
+    '[aria-label*="用户菜单"]',
+    '[aria-label*="账户"]',
+    '[aria-label*="User menu" i]',
+    '[aria-label*="Account" i]',
+    'header img[alt*="头像"]',
+    'header img[alt*="avatar" i]',
+    'nav img[alt*="头像"]',
+    'nav img[alt*="avatar" i]',
+    'header [data-testid*="avatar"]',
+    'nav [data-testid*="avatar"]',
+    'header [class*="avatar"]',
+    'nav [class*="avatar"]',
+    'header [aria-label*="个人中心"]',
+    'nav [aria-label*="个人中心"]'
+  ]
+  return Array.from(document.querySelectorAll(selectors.join(", "))).some(
+    visible
   )
 }
-
 createContentScript({
   provider: "qianwen",
   inputSelectors: [inputSelector],
@@ -336,10 +443,10 @@ createContentScript({
   injectInput: injectQianwenPrompt,
   sendButtonSelectors: [sendSelector],
   sendButtonFilter: (element) =>
-    isUsableControl(element) && controlLabel(element).trim() === "发送消息",
+    isUsableControl(element) && matchesControlLabel(element, "发送消息"),
   stopButtonSelectors: [stopSelector],
   stopButtonFilter: (element) =>
-    isUsableControl(element) && controlLabel(element).trim() === "停止回答",
+    isUsableControl(element) && matchesControlLabel(element, "停止回答"),
   userMessageSelectors: [userSelector],
   userMessageTracking: "semantic-count",
   userMessageFilter: visible,
@@ -369,8 +476,9 @@ createContentScript({
   loginDetector: () => {
     if (loginDialogVisible()) return false
     if (!composer()) return null
-    // 千问访客可发送；登录按钮只用于区分访客与已登录，不阻断可用编辑器。
-    return !hasLoginButton()
+    if (hasGuestLoginEntry()) return false
+    // 编辑器可用且没有账户头像/菜单时按访客态显示，不再长期停留在「状态未知」。
+    return hasAccountIndicator()
   },
   responseSelectors: [".chat-round " + answerSelector],
   responseFilter: (element) =>

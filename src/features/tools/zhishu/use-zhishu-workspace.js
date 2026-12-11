@@ -81,6 +81,7 @@ export function useZhishuWorkspace() {
   const profile = ref("")
   const states = ref({})
   const modelStates = ref({})
+  const modelLoginStates = ref({})
   const deliberationAvailable = ref(false)
   const readyModels = computed(() =>
     models.filter((model) => isModelReady(model.id))
@@ -306,6 +307,21 @@ export function useZhishuWorkspace() {
     return connected.value ? modelStates.value[provider] : "disconnected"
   }
 
+  function modelLoginState(provider) {
+    const value = modelLoginStates.value[provider]
+    return typeof value === "boolean" ? value : null
+  }
+
+  function modelLoginLabel(provider) {
+    if (provider !== "qianwen") return ""
+    const state = modelLoginState(provider)
+    return state === true
+      ? "已登录"
+      : state === false
+        ? "未登录 · 访客可用"
+        : "登录状态未知"
+  }
+
   function isModelReady(provider) {
     return modelStatus(provider) === "ready"
   }
@@ -480,6 +496,7 @@ export function useZhishuWorkspace() {
       if (!connected.value) {
         states.value = {}
         modelStates.value = {}
+        modelLoginStates.value = {}
         return
       }
       const current = profile.value
@@ -508,8 +525,12 @@ export function useZhishuWorkspace() {
         fetchModelStates(current, providers)
       ])
       if (disposed || current !== profile.value) return
-      for (const item of availability)
+      for (const item of availability) {
         modelStates.value[item.provider] = item.status
+        if (typeof item.loggedIn === "boolean")
+          modelLoginStates.value[item.provider] = item.loggedIn
+        else delete modelLoginStates.value[item.provider]
+      }
       if (providers.length && notice.value.endsWith(extensionUpdateNotice))
         notice.value = ""
       if (members === scopeMembers.value) {
@@ -520,6 +541,7 @@ export function useZhishuWorkspace() {
     } catch (error) {
       if (!disposed) {
         modelStates.value = {}
+        modelLoginStates.value = {}
         states.value = {}
         notice.value = String(error?.message || error)
       }
@@ -1406,6 +1428,7 @@ export function useZhishuWorkspace() {
 
   watch(profile, () => {
     modelStates.value = {}
+    modelLoginStates.value = {}
     deliberationAvailable.value = false
     connectionProviders.value = []
     choosePreset()
@@ -1665,6 +1688,8 @@ export function useZhishuWorkspace() {
     linking,
     memberStatus,
     mode,
+    modelLoginLabel,
+    modelLoginStates,
     modelStates,
     models,
     newSession,
