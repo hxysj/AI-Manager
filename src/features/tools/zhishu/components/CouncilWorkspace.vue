@@ -41,6 +41,7 @@
           :can-switch-model="!readOnly && workspace.canSwitchCouncilModel"
           :can-configure-deep-seek="!readOnly && !hallCollapsed"
           :can-configure-doubao="!readOnly && !hallCollapsed"
+          :can-configure-qianwen="!readOnly && !hallCollapsed"
           @select="
             (id) => {
               selectedOfficer = id
@@ -61,6 +62,13 @@
               :mode="workspace.councilDoubaoMode(role)"
               :disabled="workspace.working || workspace.opening"
               @select="workspace.setDoubaoMode($event, role)"
+            />
+          </template>
+          <template #qianwen-settings="{ role }">
+            <QianwenModeSwitches
+              :settings="workspace.councilQianwenSettings(role)"
+              :disabled="workspace.working || workspace.opening"
+              @change="workspace.setQianwenSetting($event.key, $event.value, role)"
             />
           </template>
         </CouncilHall>
@@ -379,6 +387,7 @@ import WorkspaceComposer from "./WorkspaceComposer.vue"
 import CouncilHall from "./CouncilHall.vue"
 import DeepSeekModeSwitches from "./DeepSeekModeSwitches.vue"
 import DoubaoModeSwitches from "./DoubaoModeSwitches.vue"
+import QianwenModeSwitches from "./QianwenModeSwitches.vue"
 
 const props = defineProps({
   workspace: { type: Object, required: true },

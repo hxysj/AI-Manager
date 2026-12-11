@@ -11,6 +11,7 @@ export type AIProvider =
   | "deepseek"
   | "doubao"
   | "kimi"
+  | "qianwen"
 export type Locale = "en" | "zh-TW" | "ja" | "de" | "ko"
 export type ThemeMode = "system" | "light" | "dark"
 
@@ -208,6 +209,24 @@ export interface DeepSeekModes {
   smartSearch?: boolean
 }
 
+export interface QianwenSettings {
+  model: "Qwen-快速" | "Qwen3.7-Max"
+  conversationMode: "quick" | "qwen-go"
+  thinkingResearch: boolean
+  toolMode:
+    | "none"
+    | "qwen-go-work"
+    | "video"
+    | "ppt"
+    | "image"
+    | "code"
+    | "translate"
+    | "writing"
+    | "meeting"
+    | "gaokao"
+    | "audio-video"
+}
+
 export interface ExtensionMessage {
   action: MessageAction
   provider?: AIProvider
@@ -216,6 +235,7 @@ export interface ExtensionMessage {
   payload?: unknown
   failed?: boolean
   completionUnconfirmed?: boolean
+  stopped?: boolean
   thinking?: string
   turnLocator?: string
   responseState?: "in_progress"

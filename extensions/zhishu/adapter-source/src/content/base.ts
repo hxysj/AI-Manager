@@ -2,6 +2,7 @@ import type {
   AIProvider,
   DeepSeekModes,
   DoubaoMode,
+  QianwenSettings,
   ExtensionMessage
 } from "../shared/types"
 import {
@@ -72,6 +73,12 @@ export interface ContentScriptConfig {
     isActive: () => boolean
   ) => Promise<boolean>
   verifyDoubaoMode?: (input: Element, mode: DoubaoMode) => boolean
+  applyQianwenSettings?: (
+    input: Element,
+    settings: QianwenSettings,
+    isActive: () => boolean
+  ) => Promise<boolean>
+  isResponseStopped?: (userMessage: Element) => boolean
   guestReady?: () => boolean
   turnLocator?: (userMessage: Element) => string | undefined
   recoverTurn?: (text: string, locator: string) => Element | null
@@ -155,6 +162,7 @@ interface CompletedContentRequest {
   workflowId: string
   text: string
   completedAt: number
+  stopped?: boolean
 }
 
 const INPUT_RETRY_MS = 250
@@ -406,7 +414,8 @@ export function createContentScript(config: ContentScriptConfig): void {
     pathname?: string,
     requireEmptyThread?: boolean,
     deepSeekModes?: DeepSeekModes,
-    doubaoMode?: DoubaoMode
+    doubaoMode?: DoubaoMode,
+    qianwenSettings?: QianwenSettings
   ): Promise<void> {
     if (!text.trim()) throw new Error(encodeError("error.empty_message"))
     const initialError = conversationError(pathname, requireEmptyThread)
@@ -497,6 +506,27 @@ export function createContentScript(config: ContentScriptConfig): void {
         !(await config.applyDoubaoMode(input, doubaoMode, stillInComposer))
       ) {
         const reason = encodeError("error.doubao_mode_unconfirmed", {
+          provider
+        })
+        finishWithError(reason, requestId, workflowId, generation)
+        throw new Error(reason)
+      }
+    }
+    if (qianwenSettings) {
+      const stillInComposer = () =>
+        isActiveRequest(requestId, generation) &&
+        !conversationError(pathname, requireEmptyThread) &&
+        queryInput() === input &&
+        !isThinking()
+      if (
+        !config.applyQianwenSettings ||
+        !(await config.applyQianwenSettings(
+          input,
+          qianwenSettings,
+          stillInComposer
+        ))
+      ) {
+        const reason = encodeError("error.qianwen_mode_unconfirmed", {
           provider
         })
         finishWithError(reason, requestId, workflowId, generation)
@@ -1461,12 +1491,17 @@ export function createContentScript(config: ContentScriptConfig): void {
     const completionUnconfirmed =
       config.isResponseCompletionUnconfirmed?.(matchingUserMessageElement) ===
       true
+    const stopped = Boolean(
+      matchingUserMessageElement &&
+      config.isResponseStopped?.(matchingUserMessageElement)
+    )
     if (requestId && workflowId) {
       recentCompletedRequest = {
         requestId,
         workflowId,
         text,
-        completedAt: Date.now()
+        completedAt: Date.now(),
+        ...(stopped ? { stopped: true } : {})
       }
       reportRequestState("response_complete", "submitted")
     }
@@ -1479,7 +1514,8 @@ export function createContentScript(config: ContentScriptConfig): void {
       workflowId,
       payload: text,
       ...(thinking ? { thinking } : {}),
-      ...(completionUnconfirmed ? { completionUnconfirmed: true } : {})
+      ...(completionUnconfirmed ? { completionUnconfirmed: true } : {}),
+      ...(stopped ? { stopped: true } : {})
     })
   }
 
@@ -1806,7 +1842,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         pathname,
         requireEmptyThread,
         deepSeekModes,
-        doubaoMode
+        doubaoMode,
+        qianwenSettings
       } = (message.payload as
         | {
             text?: string
@@ -1814,6 +1851,7 @@ export function createContentScript(config: ContentScriptConfig): void {
             requireEmptyThread?: boolean
             deepSeekModes?: DeepSeekModes
             doubaoMode?: DoubaoMode
+            qianwenSettings?: QianwenSettings
           }
         | undefined) ?? {}
       const previousGeneration = responseGeneration
@@ -1824,7 +1862,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         pathname,
         requireEmptyThread,
         deepSeekModes,
-        doubaoMode
+        doubaoMode,
+        qianwenSettings
       )
       const acknowledgedEarly = Boolean(
         config.acknowledgeOnRequestStart &&
@@ -1869,7 +1908,10 @@ export function createContentScript(config: ContentScriptConfig): void {
         ...(config.applyDeepSeekModes
           ? { supportsDeepSeekModes: true, deepSeekModes: {} }
           : {}),
-        ...(config.applyDoubaoMode ? { supportsDoubaoMode: true } : {})
+        ...(config.applyDoubaoMode ? { supportsDoubaoMode: true } : {}),
+        ...(config.applyQianwenSettings
+          ? { supportsQianwenSettings: true }
+          : {})
       })
       return true
     }
@@ -1912,7 +1954,11 @@ export function createContentScript(config: ContentScriptConfig): void {
             ? {
                 response,
                 pageUrl: fresh ? location.href : lastResponseUrl,
-                thinking
+                thinking,
+                ...(matchingUserMessageElement &&
+                config.isResponseStopped?.(matchingUserMessageElement)
+                  ? { stopped: true }
+                  : {})
               }
             : {}),
           ...(config.turnLocator
@@ -1945,7 +1991,8 @@ export function createContentScript(config: ContentScriptConfig): void {
         sendResponse({
           state: "response_complete",
           submission: "submitted",
-          response: recentCompletedRequest.text
+          response: recentCompletedRequest.text,
+          ...(recentCompletedRequest.stopped ? { stopped: true } : {})
         })
         return true
       }

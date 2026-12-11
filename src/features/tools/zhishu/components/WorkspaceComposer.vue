@@ -145,6 +145,22 @@
                   :disabled="working || opening"
                   @toggle="toggleDeepSeekMode"
                 />
+                <QianwenModeSwitches
+                  v-if="member.provider === 'qianwen'"
+                  :settings="
+                    mode === 'council'
+                      ? workspace.councilQianwenSettings(member.role)
+                      : qianwenSettings
+                  "
+                  :disabled="working || opening"
+                  @change="
+                    setQianwenSetting(
+                      $event.key,
+                      $event.value,
+                      mode === 'council' ? member.role : undefined
+                    )
+                  "
+                />
                 <DoubaoModeSwitches
                   v-if="member.provider === 'doubao'"
                   :mode="
@@ -179,6 +195,12 @@
           :modes="deepSeekModes"
           :disabled="working || opening"
           @toggle="toggleDeepSeekMode"
+        />
+        <QianwenModeSwitches
+          v-if="mode === 'consultation' && followup?.provider === 'qianwen'"
+          :settings="qianwenSettings"
+          :disabled="working || opening"
+          @change="setQianwenSetting($event.key, $event.value)"
         />
         <DoubaoModeSwitches
           v-if="mode === 'consultation' && followup?.provider === 'doubao'"
@@ -223,6 +245,7 @@ import { ChevronDown, ExternalLink, Send } from "lucide-vue-next"
 import { modelName, scholarName } from "../models"
 import DeepSeekModeSwitches from "./DeepSeekModeSwitches.vue"
 import DoubaoModeSwitches from "./DoubaoModeSwitches.vue"
+import QianwenModeSwitches from "./QianwenModeSwitches.vue"
 import ScholarPortrait from "./ScholarPortrait.vue"
 
 const props = defineProps({ workspace: { type: Object, required: true } })
@@ -243,6 +266,8 @@ const {
   toggleDeepSeekMode,
   doubaoMode,
   setDoubaoMode,
+  qianwenSettings,
+  setQianwenSetting,
   connected,
   opening,
   openModels,

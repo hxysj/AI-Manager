@@ -72,9 +72,10 @@ export function useZhishuWorkspace() {
   const consultationSelectionKey = "zhishu:last-consultation-providers"
   const deepSeekModesKey = "zhishu:deepseek-workspace-modes"
   const doubaoModesKey = "zhishu:doubao-workspace-modes"
+  const qianwenModesKey = "zhishu:qianwen-workspace-modes"
   const defaultPresetId = "__default__"
   const extensionUpdateNotice =
-    "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.3.0。"
+    "Chrome 正在运行旧版智枢扩展，请在 chrome://extensions 重新加载智枢 1.3.1。"
   const profiles = ref([])
   const onlineProfiles = ref([])
   const profile = ref("")
@@ -108,6 +109,18 @@ export function useZhishuWorkspace() {
     councilSeats: {}
   })
   const doubaoMode = computed(() => doubaoModesByWork[mode.value])
+  const defaultQianwenSettings = () => ({
+    model: "Qwen-快速",
+    conversationMode: "quick",
+    thinkingResearch: false,
+    toolMode: "none"
+  })
+  const qianwenModesByWork = reactive({
+    consultation: defaultQianwenSettings(),
+    council: defaultQianwenSettings(),
+    councilSeats: {}
+  })
+  const qianwenSettings = computed(() => qianwenModesByWork[mode.value])
   const currentWork = computed(() => workByMode[mode.value])
   // 页面读写当前模式，异步任务保留启动时的会话状态。
   const workField = (key) =>
@@ -343,8 +356,9 @@ export function useZhishuWorkspace() {
     })
     if (
       result.some((item) => item.workspaceProtocol !== 2) ||
-      (providers.includes("kimi") &&
-        !result.some((item) => item.provider === "kimi"))
+      providers.some(
+        (provider) => !result.some((item) => item.provider === provider)
+      )
     ) {
       throw new Error(extensionUpdateNotice)
     }
@@ -578,6 +592,53 @@ export function useZhishuWorkspace() {
 
   function councilDoubaoMode(role) {
     return doubaoModesByWork.councilSeats[role] ?? doubaoModesByWork.council
+  }
+
+  function councilQianwenSettings(role) {
+    return qianwenModesByWork.councilSeats[role] ?? qianwenModesByWork.council
+  }
+
+  function setQianwenSetting(key, value, role) {
+    if (working.value || opening.value) return
+    const valid = {
+      model: ["Qwen-快速", "Qwen3.7-Max"],
+      conversationMode: ["quick", "qwen-go"],
+      thinkingResearch: [true, false],
+      toolMode: [
+        "none",
+        "qwen-go-work",
+        "video",
+        "ppt",
+        "image",
+        "code",
+        "translate",
+        "writing",
+        "meeting",
+        "gaokao",
+        "audio-video"
+      ]
+    }
+    if (!Object.hasOwn(valid, key) || !valid[key].includes(value)) return
+    if (role) {
+      if (
+        mode.value !== "council" ||
+        !scopeMembers.value.some(
+          (member) => member.role === role && member.provider === "qianwen"
+        )
+      )
+        return
+      qianwenModesByWork.councilSeats[role] = {
+        ...councilQianwenSettings(role),
+        [key]: value
+      }
+    } else {
+      qianwenModesByWork[mode.value][key] = value
+    }
+    try {
+      localStorage.setItem(qianwenModesKey, JSON.stringify(qianwenModesByWork))
+    } catch {
+      notice.value = "无法保存千问网页模式，本次仍可使用。"
+    }
   }
 
   function setDoubaoMode(value, role) {
@@ -1161,6 +1222,15 @@ export function useZhishuWorkspace() {
                       : doubaoModesByWork.consultation
                 }
               : {}),
+            ...(provider === "qianwen"
+              ? {
+                  qianwenSettings: {
+                    ...(work.mode === "council"
+                      ? councilQianwenSettings(role)
+                      : qianwenModesByWork.consultation)
+                  }
+                }
+              : {}),
             text: messages[index].text
           })
           if (!deliberationMessage && result.responseState)
@@ -1185,6 +1255,8 @@ export function useZhishuWorkspace() {
           if (deliberationMessage) councilBinding = result.session
           else answer.binding = { ...result.session, profile: profileId }
           if (!answer.action) answer.text = result.text
+          if (!deliberationMessage && result.stopped === true)
+            answer.stopped = true
           if (
             !deliberationMessage &&
             typeof result.thinking === "string" &&
@@ -1380,6 +1452,45 @@ export function useZhishuWorkspace() {
         if (["quick", "expert"].includes(saved))
           doubaoModesByWork.councilSeats[id] = saved
       }
+      const savedQianwenModes = JSON.parse(
+        localStorage.getItem(qianwenModesKey) || "null"
+      )
+      const validQianwenSettings = (saved) => ({
+        model: ["Qwen-快速", "Qwen3.7-Max"].includes(saved?.model)
+          ? saved.model
+          : "Qwen-快速",
+        conversationMode: ["quick", "qwen-go"].includes(saved?.conversationMode)
+          ? saved.conversationMode
+          : "quick",
+        thinkingResearch:
+          typeof saved?.thinkingResearch === "boolean"
+            ? saved.thinkingResearch
+            : false,
+        toolMode: [
+          "none",
+          "qwen-go-work",
+          "video",
+          "ppt",
+          "image",
+          "code",
+          "translate",
+          "writing",
+          "meeting",
+          "gaokao",
+          "audio-video"
+        ].includes(saved?.toolMode)
+          ? saved.toolMode
+          : "none"
+      })
+      for (const workMode of ["consultation", "council"])
+        qianwenModesByWork[workMode] = validQianwenSettings(
+          savedQianwenModes?.[workMode]
+        )
+      for (const { id } of councilRoles) {
+        const saved = savedQianwenModes?.councilSeats?.[id]
+        if (saved)
+          qianwenModesByWork.councilSeats[id] = validQianwenSettings(saved)
+      }
       const savedSelection = JSON.parse(
         localStorage.getItem(consultationSelectionKey) || "null"
       )
@@ -1538,6 +1649,9 @@ export function useZhishuWorkspace() {
     doubaoMode,
     councilDoubaoMode,
     setDoubaoMode,
+    qianwenSettings,
+    councilQianwenSettings,
+    setQianwenSetting,
     deleteConsultation,
     deleteCouncilHistory,
     deletePreset,

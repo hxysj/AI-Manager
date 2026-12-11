@@ -135,10 +135,16 @@
       :virtual-ref="settingsAnchor"
       :append-to="settingsAnchor.closest('.zhishu-workspace') || undefined"
       placement="right"
-      :width="184"
+      :width="settingsSeat.provider === 'qianwen' ? 300 : 184"
       popper-class="zhishu-deepseek-seat-settings"
       role="dialog"
-      :title="settingsSeat.provider === 'doubao' ? '豆包设置' : 'DeepSeek 设置'"
+      :title="
+        settingsSeat.provider === 'doubao'
+          ? '豆包设置'
+          : settingsSeat.provider === 'qianwen'
+            ? '千问设置'
+            : 'DeepSeek 设置'
+      "
     >
       <div
         ref="settingsPanel"
@@ -152,7 +158,9 @@
           :name="
             settingsSeat.provider === 'doubao'
               ? 'doubao-settings'
-              : 'deepseek-settings'
+              : settingsSeat.provider === 'qianwen'
+                ? 'qianwen-settings'
+                : 'deepseek-settings'
           "
           :role="settingsSeat.id"
         />
@@ -176,7 +184,8 @@ const props = defineProps({
   readyModels: { type: Array, required: true },
   canSwitchModel: Boolean,
   canConfigureDeepSeek: Boolean,
-  canConfigureDoubao: Boolean
+  canConfigureDoubao: Boolean,
+  canConfigureQianwen: Boolean
 })
 
 const emit = defineEmits(["select", "change-model"])
@@ -186,7 +195,8 @@ const settingsPanel = ref(null)
 function canConfigureProvider(provider) {
   return (
     (provider === "deepseek" && props.canConfigureDeepSeek) ||
-    (provider === "doubao" && props.canConfigureDoubao)
+    (provider === "doubao" && props.canConfigureDoubao) ||
+    (provider === "qianwen" && props.canConfigureQianwen)
   )
 }
 
