@@ -1057,15 +1057,32 @@ async fn send_to_target(
             if body.bytes.len()+chunk.len()>MAX_BODY_SIZE { break; }
             body.push(&chunk);
         }
+        let detail = serde_json::from_slice::<Value>(&body.bytes)
+            .ok()
+            .and_then(|payload| {
+                let error = payload.get("error").unwrap_or(&payload);
+                error
+                    .get("message")
+                    .or_else(|| error.get("code"))
+                    .and_then(Value::as_str)
+                    .map(|message| message.chars().take(400).collect::<String>())
+            })
+            .filter(|message| !message.trim().is_empty());
         body.save(record, "upstreamResponseBody");
-        return Err(GatewayFailure {
-            status,
-            message: format!(
+        let message = match detail {
+            Some(detail) => format!(
+                "上游返回 HTTP {}（{}）：{}",
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("请求失败"),
+                detail
+            ),
+            None => format!(
                 "上游返回 HTTP {}（{}）",
                 status.as_u16(),
                 status.canonical_reason().unwrap_or("请求失败")
             ),
-        });
+        };
+        return Err(GatewayFailure { status, message });
     }
     if request.stream {
         let context = context.clone();
@@ -1686,6 +1703,25 @@ fn build_upstream_request(
                     .map_err(|e| ManagerError::System(e.to_string()))?,
             );
             headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+            // Codex 官方 Responses 接口要求的客户端上下文头；与图片工作台中已验证的
+            // 官方账号请求保持一致，不能只发送普通 OpenAI API 的 Bearer 头。
+            headers.insert("version", HeaderValue::from_static("0.153.4"));
+            headers.insert(
+                "openai-beta",
+                HeaderValue::from_static("responses=experimental"),
+            );
+            headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+            let session_id = uuid::Uuid::new_v4().to_string();
+            headers.insert(
+                "session_id",
+                HeaderValue::from_str(&session_id)
+                    .map_err(|error| ManagerError::System(error.to_string()))?,
+            );
+            headers.insert(
+                "conversation_id",
+                HeaderValue::from_str(&session_id)
+                    .map_err(|error| ManagerError::System(error.to_string()))?,
+            );
             body["stream"] = json!(true);
             if body.get("instructions").is_none() {
                 body["instructions"] = json!("");

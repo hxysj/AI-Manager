@@ -38,6 +38,81 @@ fn run(future: impl std::future::Future<Output = ()>) {
         .block_on(future);
 }
 
+#[test]
+fn codex_official_responses_request_includes_native_auth_context_headers() {
+    let fixture = Fixture::new();
+    let context = GatewayContext {
+        paths: fixture.paths.clone(),
+        cli_targets: json!([]),
+        store_lock: fixture.registry.store_lock.clone(),
+        service_mode: true,
+        legacy_request: None,
+        _service_request: None,
+    };
+    let target = GatewayTarget {
+        id: "official-account".into(),
+        name: "官方账号".into(),
+        provider_type: "codex-account".into(),
+        base_url: CODEX_OFFICIAL_BASE_URL.into(),
+        proxy: String::new(),
+        auth_field: String::new(),
+        headers: json!({}),
+        cli: "codex".into(),
+        kind: TargetKind::CodexAccount,
+        service_source: true,
+    };
+    let auth = TargetAuth {
+        token: "test-access-token".into(),
+        key_id: String::new(),
+        account_id: "test-account-id".into(),
+    };
+    let route = GatewayRoute {
+        protocol: Protocol::Responses,
+        stream: false,
+        requested_model: "alias".into(),
+    };
+    let request = canonical_request(
+        &route,
+        &json!({"model":"alias","input":[{"role":"user","content":"hello"}]}),
+    )
+    .unwrap();
+
+    let (url, body, headers, format, tracking) =
+        build_upstream_request(&context, &target, &auth, "gpt-test", &request).unwrap();
+
+    assert_eq!(url, format!("{CODEX_OFFICIAL_BASE_URL}/responses"));
+    assert_eq!(format, UpstreamFormat::OpenAiResponses);
+    assert_eq!(
+        headers.get("authorization").and_then(|value| value.to_str().ok()),
+        Some("Bearer test-access-token")
+    );
+    assert_eq!(
+        headers.get("chatgpt-account-id").and_then(|value| value.to_str().ok()),
+        Some("test-account-id")
+    );
+    assert_eq!(
+        headers.get("originator").and_then(|value| value.to_str().ok()),
+        Some("codex_cli_rs")
+    );
+    assert_eq!(
+        headers.get("openai-beta").and_then(|value| value.to_str().ok()),
+        Some("responses=experimental")
+    );
+    assert_eq!(
+        headers.get("accept").and_then(|value| value.to_str().ok()),
+        Some("text/event-stream")
+    );
+    assert_eq!(
+        headers.get("version").and_then(|value| value.to_str().ok()),
+        Some("0.153.4")
+    );
+    assert_eq!(headers.get("session_id"), headers.get("conversation_id"));
+    assert_eq!(body["stream"], true);
+    assert!(tracking.is_none());
+}
+
+
+
 fn reply(format: UpstreamFormat) -> Value {
     match format {
         UpstreamFormat::OpenAiChat => {

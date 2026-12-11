@@ -566,6 +566,8 @@ pub(super) fn response_started(
     Ok(())
 }
 
+
+
 pub(crate) fn settle(paths: &AppPaths, record: &Value) -> Result<(), ManagerError> {
     let mut c = database::open(paths)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
