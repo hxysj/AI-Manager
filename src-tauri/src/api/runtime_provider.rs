@@ -15,6 +15,13 @@ use tokio::process::Command;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const DEFAULT_CODEX_MODEL_LIST: &[&str] = &[
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-5.6-luna",
@@ -1275,7 +1282,9 @@ pub async fn launch_claude_provider_instance(
 }
 
 pub async fn refresh_drift(paths: &AppPaths, cli_targets: &Value) -> Result<(), ManagerError> {
-    if crate::core::service_provider_store::active(paths)? { return Ok(()); }
+    if crate::core::service_provider_store::active(paths)? {
+        return Ok(());
+    }
     let providers = provider_store::read_providers(paths)?;
     let profiles = provider_store::read_profiles(paths)?;
     let mut runtime_state = provider_store::read_runtime_state(paths)?;
@@ -2073,14 +2082,18 @@ fn merge_codex_config_toml(existing_content: &str, managed_content: &str) -> Str
 pub(crate) fn set_toml_root_line(content: &str, key: &str, next_line: &str) -> String {
     let mut lines = content.lines().map(str::to_string).collect::<Vec<_>>();
 
-    if let Some(index) = lines.iter().take_while(|line| !line.trim().starts_with('[')).position(|line| {
-        let text = line.trim();
+    if let Some(index) = lines
+        .iter()
+        .take_while(|line| !line.trim().starts_with('['))
+        .position(|line| {
+            let text = line.trim();
 
-        !text.is_empty()
-            && !text.starts_with('#')
-            && !text.starts_with('[')
-            && text.split_once('=').map(|(left, _)| left.trim()) == Some(key)
-    }) {
+            !text.is_empty()
+                && !text.starts_with('#')
+                && !text.starts_with('[')
+                && text.split_once('=').map(|(left, _)| left.trim()) == Some(key)
+        })
+    {
         lines[index] = next_line.to_string();
         return lines.join("\n");
     }
@@ -2120,7 +2133,12 @@ pub(crate) fn remove_toml_root_line(content: &str, key: &str) -> String {
     next_lines.join("\n")
 }
 
-pub(crate) fn set_toml_section_line(content: &str, section_name: &str, key: &str, next_line: &str) -> String {
+pub(crate) fn set_toml_section_line(
+    content: &str,
+    section_name: &str,
+    key: &str,
+    next_line: &str,
+) -> String {
     let mut lines = content.lines().map(str::to_string).collect::<Vec<_>>();
     let section_header = format!("[{}]", section_name);
     let Some(section_index) = lines.iter().position(|line| line.trim() == section_header) else {
@@ -2280,10 +2298,8 @@ pub fn read_provider_key_usage(paths: &AppPaths, payload: &Value) -> Result<Valu
     let records = provider_key_records(value.as_ref());
     let active_key_id = active_provider_key_id(value.as_ref(), &records);
     let logs = crate::api::usage::read_provider_key_logs(paths, &storage_id)?;
-    let owner = provider_store::resolve_key_provider_id(
-        &crate::core::database::open(paths)?,
-        &storage_id,
-    )?;
+    let owner =
+        provider_store::resolve_key_provider_id(&crate::core::database::open(paths)?, &storage_id)?;
     let mut usage = Map::new();
     for record in records {
         let key_id = string_value(record.get("id"));
@@ -2301,7 +2317,9 @@ pub fn read_provider_key_usage(paths: &AppPaths, payload: &Value) -> Result<Valu
 }
 
 pub fn capture_key_bindings(paths: &AppPaths) -> Result<(), ManagerError> {
-    if crate::core::service_provider_store::active(paths)? { return Ok(()); }
+    if crate::core::service_provider_store::active(paths)? {
+        return Ok(());
+    }
     let keys = provider_store::read_keys(paths)?;
     let mut bindings = Map::new();
     for (provider_id, value) in &keys {
@@ -3840,12 +3858,16 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let legacy_id = format!("claude-desktop:{id}");
         let connection = crate::core::database::open(&paths).unwrap();
-        for (owner, secret, count) in [(&id, "current-secret", 1), (&legacy_id, "legacy-secret", 2)] {
+        for (owner, secret, count) in [(&id, "current-secret", 1), (&legacy_id, "legacy-secret", 2)]
+        {
             let encrypted = encrypt_provider_key(secret).unwrap();
             let hash = crate::core::provider_key_usage::fingerprint(secret);
-            connection.execute(
-                "INSERT INTO providers(id,cli,type) VALUES(?1,'claude-desktop','anthropic')", [owner],
-            ).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO providers(id,cli,type) VALUES(?1,'claude-desktop','anthropic')",
+                    [owner],
+                )
+                .unwrap();
             connection.execute(
                 "INSERT INTO provider_keys(provider_id,id,key_hash,value,is_active,request_count,success_count)
                  VALUES(?1,'shared',?2,?3,1,?4,?4)",
@@ -3854,22 +3876,33 @@ mod tests {
         }
         let desktop_keys = provider_store::read_keys(&paths).unwrap();
         // 复现报告中的普通 Codex 编辑：Desktop 的前缀配对不能影响另一供应商。
-        tauri::async_runtime::block_on(save_provider(&paths, json!({
-            "id": "provider-codex", "name": "已编辑 Codex",
-            "apiKeys": [{"id": "default", "apiKey": "codex-secret"}],
-            "activeApiKeyId": "default"
-        }))).unwrap();
+        tauri::async_runtime::block_on(save_provider(
+            &paths,
+            json!({
+                "id": "provider-codex", "name": "已编辑 Codex",
+                "apiKeys": [{"id": "default", "apiKey": "codex-secret"}],
+                "activeApiKeyId": "default"
+            }),
+        ))
+        .unwrap();
         let saved_keys = provider_store::read_keys(&paths).unwrap();
         for (alias, value) in &desktop_keys {
             assert_eq!(saved_keys.get(alias), Some(value));
         }
-        for (public_id, secret, count) in [
-            (&id, "current-secret", 1),
-            (&legacy_id, "legacy-secret", 2),
-        ] {
-            let payload = json!({"providerId": public_id, "keyId": "shared", "cli": "claude-desktop"});
-            assert_eq!(read_provider_key_value(&paths, &payload).unwrap()["apiKey"], secret);
-            assert_eq!(read_provider_key_usage(&paths, &payload).unwrap()["keys"]["shared"]["successCount"], count);
+        for (public_id, secret, count) in
+            [(&id, "current-secret", 1), (&legacy_id, "legacy-secret", 2)]
+        {
+            let payload =
+                json!({"providerId": public_id, "keyId": "shared", "cli": "claude-desktop"});
+            assert_eq!(
+                read_provider_key_value(&paths, &payload).unwrap()["apiKey"],
+                secret
+            );
+            assert_eq!(
+                read_provider_key_usage(&paths, &payload).unwrap()["keys"]["shared"]
+                    ["successCount"],
+                count
+            );
             let hash: String = connection.query_row(
                 "SELECT api_key_hash FROM provider_key_bindings WHERE provider_id=?1 ORDER BY observed_at DESC LIMIT 1",
                 [format!("claude-desktop:{public_id}")], |row| row.get(0),
@@ -3877,10 +3910,18 @@ mod tests {
             assert_eq!(hash, crate::core::provider_key_usage::fingerprint(secret));
         }
         // 删除无前缀记录后，尚未刷新的界面仍可按完整旧 ID 读取剩余密钥。
-        connection.execute("DELETE FROM providers WHERE id=?1", [&id]).unwrap();
+        connection
+            .execute("DELETE FROM providers WHERE id=?1", [&id])
+            .unwrap();
         let payload = json!({"providerId": legacy_id, "keyId": "shared", "cli": "claude-desktop"});
-        assert_eq!(read_provider_key_value(&paths, &payload).unwrap()["apiKey"], "legacy-secret");
-        assert_eq!(read_provider_key_usage(&paths, &payload).unwrap()["keys"]["shared"]["successCount"], 2);
+        assert_eq!(
+            read_provider_key_value(&paths, &payload).unwrap()["apiKey"],
+            "legacy-secret"
+        );
+        assert_eq!(
+            read_provider_key_usage(&paths, &payload).unwrap()["keys"]["shared"]["successCount"],
+            2
+        );
         drop(connection);
         fs::remove_dir_all(test_root).unwrap();
     }
@@ -3890,16 +3931,21 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (test_root, paths, _) = create_codex_runtime_fixture();
             for cli in ["claude", "codex"] {
-                save_provider(&paths, json!({
-                    "id": format!("target-{cli}"), "cli": cli, "name": "待编辑供应商",
-                    "type": if cli == "claude" { "anthropic" } else { "openai" },
-                    "enabled": false, "baseUrl": "https://example.com/v1",
-                    "apiKeys": [
-                        {"id": "primary", "apiKey": "primary-secret"},
-                        {"id": "backup", "apiKey": "backup-secret"}
-                    ],
-                    "activeApiKeyId": "primary"
-                })).await.unwrap();
+                save_provider(
+                    &paths,
+                    json!({
+                        "id": format!("target-{cli}"), "cli": cli, "name": "待编辑供应商",
+                        "type": if cli == "claude" { "anthropic" } else { "openai" },
+                        "enabled": false, "baseUrl": "https://example.com/v1",
+                        "apiKeys": [
+                            {"id": "primary", "apiKey": "primary-secret"},
+                            {"id": "backup", "apiKey": "backup-secret"}
+                        ],
+                        "activeApiKeyId": "primary"
+                    }),
+                )
+                .await
+                .unwrap();
             }
             let connection = crate::core::database::open(&paths).unwrap();
             // 另一台设备的旧数据可以包含无效记录，编辑其他供应商不能重写这些记录。
@@ -3909,7 +3955,10 @@ mod tests {
             for cli in ["claude", "codex"] {
                 let id = format!("target-{cli}");
                 let mut request = crate::core::provider_key_usage::KeyRequest::new(
-                    &paths, &id, "primary", "primary-secret",
+                    &paths,
+                    &id,
+                    "primary",
+                    "primary-secret",
                 );
                 request.start();
                 request.response(200, false);
@@ -3924,7 +3973,10 @@ mod tests {
                 save_provider(&paths, provider).await.unwrap();
                 assert_eq!(find_provider(&paths, &id).unwrap()["name"], "已编辑供应商");
                 let saved_keys = provider_store::read_keys(&paths).unwrap();
-                assert_eq!(saved_keys["provider-codex"], original_keys["provider-codex"]);
+                assert_eq!(
+                    saved_keys["provider-codex"],
+                    original_keys["provider-codex"]
+                );
                 assert_eq!(saved_keys[&id]["activeKeyId"], "backup");
                 for index in 0..2 {
                     assert_eq!(

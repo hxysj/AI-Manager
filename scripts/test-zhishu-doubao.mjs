@@ -181,7 +181,7 @@ try {
         const guestSend = await send("guest-send", prompt, "expert")
         await delay(180)
         expect(guestSend?.ok && clicks === 1 && modelChip.textContent === "专家",
-          "访客状态应允许发送，并在发送前切换豆包专家模式")
+          "访客状态应允许发送，并在发送前切换豆包专家模式: " + JSON.stringify({ guestSend, clicks, chip: modelChip.textContent, menuHidden: modelMenu.hidden }))
         listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "guest-send", requestId: "guest-send" }, {}, () => {})
         clicks = 0
         guestLogin.remove()
