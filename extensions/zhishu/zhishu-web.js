@@ -42,6 +42,14 @@ const websites = {
     newPath: /^\/$/,
     conversationPath: /^\/chat\/(?!history\/?$)([\w-]+)\/?$/,
     newSearch: "?chat_enter_method=new_chat"
+  },
+  qianwen: {
+    url: "https://www.qianwen.com/",
+    hosts: ["www.qianwen.com", "qianwen.com"],
+    path: /^(?:\/|\/chat(?:\/[\w-]+)?\/?)$/,
+    newPath: /^\/(?:chat\/?)?$/,
+    conversationPath: /^\/chat\/([\w-]+)\/?$/,
+    preserveUnconfirmedResponse: true
   }
 }
 const providerIds = Object.keys(websites)
@@ -134,6 +142,23 @@ function supportsDeepSeekModeSync(reply) {
 
 function supportsDoubaoModeSync(reply) {
   return reply?.ok === true && reply.supportsDoubaoMode === true
+}
+
+function supportsQianwenSettingsSync(reply) {
+  return reply?.ok === true && reply.supportsQianwenSettings === true
+}
+
+function validQianwenSettings(settings) {
+  return (
+    settings &&
+    ["Qwen-快速", "Qwen3.7-Max"].includes(settings.model) &&
+    ["quick", "qwen-go"].includes(settings.conversationMode) &&
+    typeof settings.thinkingResearch === "boolean" &&
+    [
+      "none", "qwen-go-work", "video", "ppt", "image", "code",
+      "translate", "writing", "meeting", "gaokao", "audio-video"
+    ].includes(settings.toolMode)
+  )
 }
 
 function matchesPageTransition(provider, previousPath, nextPath) {
@@ -295,6 +320,10 @@ function providerError(text) {
           "未能确认 DeepSeek 网页的深度思考或智能搜索设置，请核对开关后重试",
         "error.doubao_mode_unconfirmed":
           "未能确认豆包网页的快速或专家模式，请核对模式后重试",
+        "error.qianwen_mode_unconfirmed":
+          "未能确认千问网页的模型或模式设置，请核对网页选项后重试",
+        "error.qianwen_send_network":
+          "千问网页提示请求异常，请检查网络连接并核对当前会话",
         "error.deepseek_send_network":
           "DeepSeek 网页提示网络异常，请在当前会话核对",
         "error.deepseek_response_stopped":
@@ -377,7 +406,8 @@ export function attachZhishuWeb(port) {
     page,
     snapshot,
     completionUnconfirmed,
-    completionError
+    completionError,
+    stopped = false
   ) {
     const { pathname, origin } = page
     const text = entry.fullText
@@ -399,6 +429,7 @@ export function attachZhishuWeb(port) {
         text,
         truncated: text.length < snapshot.text.length,
         ...(thinking ? { thinking } : {}),
+        ...(stopped ? { stopped: true } : {}),
         ...(completionUnconfirmed
           ? {
               completionUnconfirmed: true,
@@ -433,7 +464,8 @@ export function attachZhishuWeb(port) {
         snapshot.page,
         snapshot,
         true,
-        entry.provider === "deepseek" ? message : undefined
+        entry.provider === "deepseek" ? message : undefined,
+        snapshot.stopped === true
       )
     } else {
       finish(id, { error: message })
@@ -484,16 +516,19 @@ export function attachZhishuWeb(port) {
               text: current.response,
               thinking: current.thinking || partial?.thinking,
               recoveryState: current.recoveryState,
-              diagnostics: current.diagnostics
+              diagnostics: current.diagnostics,
+              stopped: current.stopped === true || partial?.stopped === true
             },
-            true
+            true,
+            undefined,
+            current.stopped === true || partial?.stopped === true
           )
           return
         }
       }
       if (partial) {
         stopPage(id, entry)
-        finishPageResponse(id, entry, partial.page, partial, true)
+        finishPageResponse(id, entry, partial.page, partial, true, undefined, partial.stopped === true)
         return
       }
       stopPage(id, entry)
@@ -643,7 +678,8 @@ export function attachZhishuWeb(port) {
           turnLocator: entry.turnLocator,
           thinking: message.thinking || entry.partialResponse?.thinking,
           recoveryState: "bound",
-          diagnostics: message.diagnostics
+          diagnostics: message.diagnostics,
+          stopped: message.stopped === true
         }
       }
       send({
@@ -679,9 +715,12 @@ export function attachZhishuWeb(port) {
         page,
         {
           text: message.payload,
-          thinking: message.thinking || entry.partialResponse?.thinking
+          thinking: message.thinking || entry.partialResponse?.thinking,
+          stopped: message.stopped === true
         },
-        message.completionUnconfirmed === true
+        message.completionUnconfirmed === true,
+        undefined,
+        message.stopped === true
       )
     } else {
       finish(requestId, { error: "网页已结束生成，适配器没有读到回答" })
@@ -877,7 +916,8 @@ export function attachZhishuWeb(port) {
       if (
         !result?.ok ||
         (provider === "deepseek" && !supportsDeepSeekModeSync(result)) ||
-        (provider === "doubao" && !supportsDoubaoModeSync(result))
+        (provider === "doubao" && !supportsDoubaoModeSync(result)) ||
+        (provider === "qianwen" && !supportsQianwenSettingsSync(result))
       ) {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id, documentIds: [frame.documentId] },
@@ -901,6 +941,9 @@ export function attachZhishuWeb(port) {
           : {}),
         ...(provider === "doubao" && supportsDoubaoModeSync(result)
           ? { supportsDoubaoMode: true }
+          : {}),
+        ...(provider === "qianwen" && supportsQianwenSettingsSync(result)
+          ? { supportsQianwenSettings: true }
           : {}),
         fresh:
           (!page.search || page.search === website.newSearch) &&
@@ -1369,6 +1412,12 @@ export function attachZhishuWeb(port) {
       !["quick", "expert"].includes(params.doubaoMode)
     )
       throw new Error("豆包模式配置无效，请重新选择快速或专家模式")
+    if (provider === "qianwen" && params.qianwenSettings) {
+      if (!state.supportsQianwenSettings)
+        throw new Error("当前千问标签页无法同步模型或模式，请刷新该网页后重试")
+      if (!validQianwenSettings(params.qianwenSettings))
+        throw new Error("千问模式配置无效，请重新选择模型和模式")
+    }
     const binding = bindings.get(session.tabId)
     if (
       !binding ||
@@ -1426,6 +1475,9 @@ export function attachZhishuWeb(port) {
             : {}),
           ...(provider === "doubao" && params.doubaoMode
             ? { doubaoMode: params.doubaoMode }
+            : {}),
+          ...(provider === "qianwen" && params.qianwenSettings
+            ? { qianwenSettings: params.qianwenSettings }
             : {})
         }
       })

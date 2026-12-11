@@ -61,6 +61,31 @@
       <circle cx="50" cy="23" r="2.4" fill="#d9b468"/>
 
   </symbol>
+<symbol id="qianwen" viewBox="0 0 100 106">
+    <defs>
+      <linearGradient id="sc_qianwen_i_sk" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#efc8a6"/><stop offset="100%" stop-color="#dfb290"/>
+      </linearGradient>
+      <linearGradient id="sc_qianwen_i_rb" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#7c511f"/><stop offset="100%" stop-color="#543613"/>
+      </linearGradient>
+    </defs>
+    <path d="M10 106 Q13 74 35 67 L42 63 L58 63 L65 67 Q87 74 90 106 Z" fill="url(#sc_qianwen_i_rb)"/>
+    <path d="M36 67 L52 88 L64 67" fill="none" stroke="#f0d9a3" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M40 66 L50 79 L60 66" fill="#faf5eb" opacity=".92"/>
+    <rect x="43" y="56" width="14" height="13" rx="5" fill="#dfb18e"/>
+    <ellipse cx="33" cy="46" rx="3" ry="5" fill="#efc8a6"/><ellipse cx="67" cy="46" rx="3" ry="5" fill="#efc8a6"/>
+    <path d="M33 35 Q33 24 50 24 Q67 24 67 35 L66 49 Q65 62 50 64 Q35 62 34 49 Z" fill="url(#sc_qianwen_i_sk)" stroke="#cfa07e" stroke-width=".8"/>
+    <path d="M37 40 Q42 38 46 39.5 M54 39.5 Q58 38 63 40" stroke="#2f2622" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    <ellipse cx="42" cy="44" rx="2.5" ry="1.7" fill="#fff"/><circle cx="42.2" cy="44" r="1.4" fill="#241c18"/>
+    <ellipse cx="58" cy="44" rx="2.5" ry="1.7" fill="#fff"/><circle cx="57.8" cy="44" r="1.4" fill="#241c18"/>
+    <path d="M50 44 L49 50 Q50 51.4 51.4 50" stroke="#be8d6e" stroke-width="1.1" fill="none"/>
+    <path d="M45.5 55.5 Q50 57.5 54.5 55.5" stroke="#b27464" stroke-width="1.5" fill="none" stroke-linecap="round"/>
+    <path d="M40 56 Q50 61 60 56 Q58 69 50 73 Q42 69 40 56 Z" fill="#302824" opacity=".88"/>
+    <path d="M32 32 L34 11 Q50 7 66 11 L68 32 Q50 27 32 32 Z" fill="#272c36" stroke="#161920" stroke-width="1"/>
+    <path d="M34 19 Q50 15 66 19" stroke="#bfa068" stroke-width="1.4" fill="none"/>
+    <circle cx="50" cy="23" r="2.4" fill="#d9b468"/>
+  </symbol>
 <symbol id="gemini" viewBox="0 0 100 106">
     <defs>
       <linearGradient id="sc_gemini_i_sk" x1="0" y1="0" x2="0" y2="1">

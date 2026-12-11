@@ -15,7 +15,8 @@ export const models = [
     scholar: "算学博士"
   },
   { id: "doubao", name: "豆包", site: "www.doubao.com", scholar: "词章学士" },
-  { id: "kimi", name: "Kimi", site: "www.kimi.com", scholar: "校书学士" }
+  { id: "kimi", name: "Kimi", site: "www.kimi.com", scholar: "校书学士" },
+  { id: "qianwen", name: "千问", site: "www.qianwen.com", scholar: "策问学士" }
 ]
 
 export function modelName(id) {
