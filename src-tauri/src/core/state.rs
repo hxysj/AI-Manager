@@ -1926,6 +1926,9 @@ impl ManagerState {
                 Ok(self.state.clone())
             }
             "gateway:state" => multi_protocol_gateway::read_state(&self.paths),
+            "gateway:ai-logs" => {
+                multi_protocol_gateway::read_ai_logs(&self.gateway_server_registry, &self.paths).await
+            },
             "gateway:usage" => multi_protocol_gateway::usage(&self.paths),
             "gateway:log-detail" => multi_protocol_gateway::read_log_detail(
                 &self.paths,

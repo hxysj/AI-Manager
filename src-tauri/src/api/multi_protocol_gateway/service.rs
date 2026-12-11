@@ -41,6 +41,10 @@ impl Drop for RequestLease {
 }
 
 pub async fn start(registry: &GatewayServerRegistry, paths: &AppPaths) -> Result<(), ManagerError> {
+    {
+        let _guard = registry.store_lock.lock().await;
+        prune_gateway_logs(paths)?;
+    }
     let address = SocketAddr::from(([127, 0, 0, 1], store::PORT));
     let mut guard = registry.inner.lock().await;
     if guard.as_ref().is_some_and(|(_, task)| !task.is_finished()) {
@@ -202,6 +206,14 @@ pub(super) async fn handle_request(
     _peer: SocketAddr,
 ) -> Response<GatewayBody> {
     let path = request.uri().path().to_string();
+    let request_headers = headers_for_log(request.headers());
+    let request_content_type = request
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let request_method = request.method().as_str().to_string();
     if request.method() == Method::GET && path == "/health" {
         return json_response(
             StatusCode::OK,
@@ -322,6 +334,20 @@ pub(super) async fn handle_request(
         Ok(v) => v,
         Err(e) => return error_response(StatusCode::UNAUTHORIZED, &e.to_string()),
     };
+    record["createdAt"] = json!(now_millis());
+    record["requestSource"] = json!("service-provider-gateway");
+    record["requestPath"] = json!(path);
+    record["requestMethod"] = json!(request_method);
+    record["requestHeaders"] = request_headers;
+    record["requestContentType"] = json!(request_content_type);
+    record["clientIp"] = json!(_peer.ip().to_string());
+    record["clientRequestId"] = json!(client_id);
+    record["sessionId"] = json!(session_id);
+    record["userAgent"] = json!(user_agent);
+    record["protocol"] = json!(protocol);
+    record["requestBodyCaptureComplete"] = json!(false);
+    record["requestBodyLimitBytes"] = json!(MAX_BODY_SIZE);
+    record["stages"] = json!([]);
     context._service_request = Some(Arc::new(RequestLease {
         paths: context.paths.clone(),
         request_id: store::text(&record, "serviceRequestId").into(),
@@ -335,6 +361,20 @@ pub(super) async fn handle_request(
         if store::text(&identity,"clientProtocol")!="all" && route.protocol!=expected {return Err(GatewayFailure{status:StatusCode::FORBIDDEN,message:"此 Token 未授权使用该入站协议".into()});}
         let bytes=http_body_util::Limited::new(request.into_body(),MAX_BODY_SIZE).collect().await
             .map_err(|_|GatewayFailure{status:StatusCode::PAYLOAD_TOO_LARGE,message:"请求体过大或读取失败".into()})?.to_bytes();
+        log_body(&mut record, "requestBody", &bytes);
+        record["requestBodyCaptureComplete"] = json!(true);
+        push_log_stage(
+            &mut record,
+            "client_request_received",
+            "收到客户端原始请求",
+            json!({
+                "method": record["requestMethod"],
+                "path": record["requestPath"],
+                "contentType": record["requestContentType"],
+                "headers": record["requestHeaders"],
+                "bodyField": "requestBody"
+            }),
+        );
         let mut payload:Value=serde_json::from_slice(&bytes).ok().filter(Value::is_object)
             .ok_or_else(||GatewayFailure{status:StatusCode::BAD_REQUEST,message:"请求体必须是 JSON 对象".into()})?;
         crate::api::usage::record_gateway_skills(&context.paths, &record, &payload, &session_id)?;
@@ -412,6 +452,24 @@ pub(super) async fn handle_request(
         } else {
             canonical_request(&route,&payload).map_err(|e|GatewayFailure{status:StatusCode::BAD_REQUEST,message:e.to_string()})?
         };
+        record["canonicalRequest"] = canonical_request_log(&canonical);
+        push_log_stage(
+            &mut record,
+            "request_normalized",
+            "转换为统一内部请求",
+            json!({"dataField": "canonicalRequest"}),
+        );
+        push_log_stage(
+            &mut record,
+            "target_selected",
+            "确定上游服务商与模型",
+            json!({
+                "providerId": record["providerId"],
+                "providerName": record["providerName"],
+                "physicalModel": record["physicalModel"],
+                "requestedModel": record["requestedModel"]
+            }),
+        );
         send_to_target(&context,&target,physical,&canonical,&mut record,started).await
     }.await;
     match result {

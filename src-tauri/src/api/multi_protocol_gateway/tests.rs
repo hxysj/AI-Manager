@@ -39,6 +39,74 @@ fn run(future: impl std::future::Future<Output = ()>) {
 }
 
 #[test]
+fn ai_request_logs_are_pruned_after_three_hours() {
+    let fixture = Fixture::new();
+    let directory = gateway_log_dir(&fixture.paths);
+    std::fs::create_dir_all(&directory).unwrap();
+    let recent_id = uuid::Uuid::new_v4().to_string();
+    let expired_id = uuid::Uuid::new_v4().to_string();
+    let now = now_millis();
+    let recent = json!({
+        "id": recent_id,
+        "createdAt": now,
+        "ok": true,
+        "requestBody": "{\\"model\\":\\"recent\\"}"
+    });
+    let expired = json!({
+        "id": expired_id,
+        "createdAt": now.saturating_sub(AI_LOG_RETENTION_MS + 1),
+        "ok": false,
+        "requestBody": "{\\"model\\":\\"expired\\"}"
+    });
+    let recent_file = directory.join(format!("{}.json", recent["id"].as_str().unwrap()));
+    let expired_file = directory.join(format!("{}.json", expired["id"].as_str().unwrap()));
+    std::fs::write(&recent_file, serde_json::to_vec(&recent).unwrap()).unwrap();
+    std::fs::write(&expired_file, serde_json::to_vec(&expired).unwrap()).unwrap();
+    std::fs::write(
+        directory.join("index.json"),
+        serde_json::to_vec(&json!([
+            log_summary(&expired),
+            log_summary(&recent)
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let logs = prune_gateway_logs(&fixture.paths).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0]["id"], recent["id"]);
+    assert!(recent_file.is_file());
+    assert!(!expired_file.exists());
+    let detail = read_log_detail(
+        &fixture.paths,
+        &json!({"logId": recent["id"]}),
+    )
+    .unwrap();
+    assert_eq!(detail["requestBody"], recent["requestBody"]);
+}
+
+#[test]
+fn ai_request_logs_redact_auth_headers_and_secret_query_values() {
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", HeaderValue::from_static("Bearer private-token"));
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    headers.insert("x-api-key", HeaderValue::from_static("private-key"));
+
+    let logged = headers_for_log(&headers);
+    assert_eq!(logged["authorization"], "[REDACTED]");
+    assert_eq!(logged["x-api-key"], "[REDACTED]");
+    assert_eq!(logged["content-type"], "application/json");
+
+    let url = sanitize_log_url(
+        "https://example.com/v1/responses?api_key=private-key&trace=abc",
+    );
+    assert!(!url.contains("private-key"));
+    assert!(url.contains("trace=abc"));
+}
+
+
+
+#[test]
 fn codex_official_responses_request_includes_native_auth_context_headers() {
     let fixture = Fixture::new();
     let context = GatewayContext {

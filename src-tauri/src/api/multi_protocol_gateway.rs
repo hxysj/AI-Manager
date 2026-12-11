@@ -29,7 +29,7 @@ type GatewayBody = UnsyncBoxBody<Bytes, Infallible>;
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u64 = 8046;
 const MAX_BODY_SIZE: usize = 32 * 1024 * 1024;
-const MAX_LOGS: usize = 5000;
+const AI_LOG_RETENTION_MS: u64 = 3 * 60 * 60 * 1000;
 const CODEX_OFFICIAL_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 const TOKEN_PREFIX: &str = "sk-";
 
@@ -52,6 +52,10 @@ impl GatewayServerRegistry {
         paths: &AppPaths,
         cli_targets: &Value,
     ) -> Result<(), ManagerError> {
+        {
+            let _guard = self.store_lock.lock().await;
+            prune_gateway_logs(paths)?;
+        }
         let config = read_config(paths)?;
         if config["enabled"] != true {
             return Ok(());
@@ -199,6 +203,122 @@ fn log_body(record: &mut Value, field: &str, bytes: &[u8]) {
     record[field] = json!(String::from_utf8_lossy(bytes));
 }
 
+fn headers_for_log(headers: &HeaderMap) -> Value {
+    let mut logged = Map::new();
+    for (name, value) in headers.iter() {
+        let key = name.as_str().to_ascii_lowercase();
+        let secret = matches!(
+            key.as_str(),
+            "authorization"
+                | "proxy-authorization"
+                | "x-api-key"
+                | "api-key"
+                | "x-goog-api-key"
+                | "anthropic-api-key"
+                | "cookie"
+                | "set-cookie"
+                | "x-auth-token"
+        ) || key.contains("authorization")
+            || key.contains("secret")
+            || key.contains("token")
+            || key.ends_with("-api-key")
+            || key.ends_with("-access-token")
+            || key.ends_with("-key");
+        let value = if secret {
+            "[REDACTED]".to_string()
+        } else {
+            value
+                .to_str()
+                .unwrap_or("[non-text header value]")
+                .to_string()
+        };
+        logged.insert(key, json!(value));
+    }
+    Value::Object(logged)
+}
+
+fn sanitize_log_url(raw: &str) -> String {
+    let Ok(mut url) = url::Url::parse(raw) else {
+        return raw.to_string();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    let mut pairs = url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect::<Vec<_>>();
+    for (key, value) in &mut pairs {
+        let normalized = key.to_ascii_lowercase().replace('-', "_");
+        if normalized == "key"
+            || normalized == "apikey"
+            || normalized.contains("api_key")
+            || normalized.contains("token")
+            || normalized.contains("secret")
+            || normalized.contains("auth")
+        {
+            *value = "[REDACTED]".into();
+        }
+    }
+    url.set_query(None);
+    if !pairs.is_empty() {
+        url.query_pairs_mut()
+            .extend_pairs(pairs.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+    }
+    url.to_string()
+}
+
+fn push_log_stage(record: &mut Value, name: &str, label: &str, data: Value) {
+    if !record.get("stages").is_some_and(Value::is_array) {
+        record["stages"] = json!([]);
+    }
+    if let Some(stages) = record["stages"].as_array_mut() {
+        stages.push(json!({
+            "name": name,
+            "label": label,
+            "at": now_millis(),
+            "data": data
+        }));
+    }
+}
+
+fn canonical_request_log(request: &CanonicalRequest) -> Value {
+    json!({
+        "protocol": protocol_name(request.protocol),
+        "requestedModel": request.requested_model,
+        "messages": request.messages,
+        "tools": request.tools,
+        "temperature": request.temperature,
+        "topP": request.top_p,
+        "maxTokens": request.max_tokens,
+        "stream": request.stream
+    })
+}
+
+fn model_response_log(response: &ModelResponse) -> Value {
+    json!({
+        "text": response.text,
+        "reasoning": response.reasoning,
+        "toolCalls": response.tool_calls,
+        "finishReason": response.finish_reason,
+        "inputTokens": response.input_tokens,
+        "outputTokens": response.output_tokens,
+        "cacheReadTokens": response.cache_read_tokens,
+        "cacheInputTokens": response.cache_input_tokens,
+        "usageKnown": response.usage_known,
+        "observedUsage": response.observed_usage,
+        "upstreamModel": response.upstream_model,
+        "native": response.native
+    })
+}
+
+fn is_recent_log(record: &Value) -> bool {
+    record["createdAt"]
+        .as_u64()
+        .is_some_and(|created| created >= now_millis().saturating_sub(AI_LOG_RETENTION_MS))
+}
+
+
+
 struct GatewayFailure {
     status: StatusCode,
     message: String,
@@ -237,6 +357,19 @@ pub fn read_state(paths: &AppPaths) -> Result<Value, ManagerError> {
     state["byIp"] = json!(aggregate_logs(&logs, "clientIp"));
     state["logs"] = json!(logs.iter().take(100).map(log_summary).collect::<Vec<_>>());
     Ok(state)
+}
+
+pub async fn read_ai_logs(
+    registry: &GatewayServerRegistry,
+    paths: &AppPaths,
+) -> Result<Value, ManagerError> {
+    let _guard = registry.store_lock.lock().await;
+    let logs = prune_gateway_logs(paths)?;
+    Ok(json!({
+        "logs": logs,
+        "retentionMs": AI_LOG_RETENTION_MS,
+        "cutoffAt": now_millis().saturating_sub(AI_LOG_RETENTION_MS)
+    }))
 }
 
 pub async fn save_config(
@@ -420,10 +553,18 @@ fn log_summary(log: &Value) -> Value {
     let mut summary = log.clone();
     if let Some(item) = summary.as_object_mut() {
         for field in [
+            "requestHeaders",
             "requestBody",
+            "canonicalRequest",
+            "upstreamUrl",
+            "upstreamRequestHeaders",
             "upstreamRequestBody",
+            "upstreamResponseHeaders",
             "upstreamResponseBody",
+            "parsedResponse",
+            "clientResponseHeaders",
             "responseBody",
+            "stages",
         ] {
             item.remove(field);
         }
@@ -437,8 +578,15 @@ pub fn read_log_detail(paths: &AppPaths, payload: &Value) -> Result<Value, Manag
         .map_err(|_| ManagerError::System("无效的请求记录 ID".into()))?
         .to_string();
     let file = gateway_log_dir(paths).join(format!("{id}.json"));
-    match std::fs::read_to_string(file) {
-        Ok(content) => return Ok(serde_json::from_str(&content)?),
+    match std::fs::read_to_string(&file) {
+        Ok(content) => {
+            let detail: Value = serde_json::from_str(&content)?;
+            if !is_recent_log(&detail) {
+                let _ = std::fs::remove_file(&file);
+                return Err(ManagerError::System("AI 请求日志已超过 3 小时保留期".into()));
+            }
+            return Ok(detail);
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
@@ -452,6 +600,7 @@ fn spawn_listener(listener: TcpListener, context: GatewayContext) -> tokio::task
     tokio::spawn(async move {
         let paths = context.paths.clone();
         let service_mode = context.service_mode;
+        let cleanup_lock = context.store_lock.clone();
         let listener_task = async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
@@ -471,6 +620,17 @@ fn spawn_listener(listener: TcpListener, context: GatewayContext) -> tokio::task
                 });
             }
         };
+        let cleanup_paths = paths.clone();
+        let cleanup_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                interval.tick().await;
+                let _guard = cleanup_lock.lock().await;
+                if let Err(error) = prune_gateway_logs(&cleanup_paths) {
+                    eprintln!("AI 请求日志过期清理失败：{error}");
+                }
+            }
+        });
         if service_mode {
             let refresh_task = service::refresh_active_catalogs(&paths);
             futures_util::pin_mut!(listener_task, refresh_task);
@@ -478,6 +638,7 @@ fn spawn_listener(listener: TcpListener, context: GatewayContext) -> tokio::task
         } else {
             listener_task.await;
         }
+        cleanup_task.abort();
     })
 }
 
@@ -526,11 +687,23 @@ async fn handle_request(
     let Some(route) = parse_route(&request) else {
         return error_response(StatusCode::NOT_FOUND, "统一网关不支持该请求路径");
     };
+    let request_headers = headers_for_log(request.headers());
+    let request_content_type = request
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let request_method = request.method().as_str().to_string();
     let started = Instant::now();
     let mut record = json!({
         "id": uuid::Uuid::new_v4().to_string(), "createdAt": now_millis(),
         "requestSource": "multi-protocol-gateway", "protocol": protocol_name(route.protocol),
-        "clientIp": peer.ip().to_string(), "requestPath": path, "requestMethod": "POST",
+        "clientIp": peer.ip().to_string(), "requestPath": path, "requestMethod": request_method,
+        "requestHeaders": request_headers, "requestContentType": request_content_type,
+        "clientRequestId": request.headers().get("x-request-id").and_then(|value| value.to_str().ok()).unwrap_or(""),
+        "requestBodyCaptureComplete": false, "requestBodyLimitBytes": MAX_BODY_SIZE,
+        "stages": [],
         "tokenId": token["id"], "tokenName": token["name"],
         "reasoningEffortLimit": token["reasoningEffortLimit"],
         "requestedModel": route.requested_model, "physicalModel": "", "upstreamModel": "",
@@ -547,6 +720,19 @@ async fn handle_request(
             })?
             .to_bytes();
         log_body(&mut record, "requestBody", &body);
+        record["requestBodyCaptureComplete"] = json!(true);
+        push_log_stage(
+            &mut record,
+            "client_request_received",
+            "收到客户端原始请求",
+            json!({
+                "method": record["requestMethod"],
+                "path": record["requestPath"],
+                "contentType": record["requestContentType"],
+                "headers": record["requestHeaders"],
+                "bodyField": "requestBody"
+            }),
+        );
         let payload: Value = serde_json::from_slice(&body)
             .ok()
             .filter(Value::is_object)
@@ -563,6 +749,13 @@ async fn handle_request(
             status: StatusCode::BAD_REQUEST,
             message: error.to_string(),
         })?;
+        record["canonicalRequest"] = canonical_request_log(&canonical);
+        push_log_stage(
+            &mut record,
+            "request_normalized",
+            "转换为统一内部请求",
+            json!({"dataField": "canonicalRequest"}),
+        );
         let requested_model = record["requestedModel"].as_str().unwrap_or("");
         let target = select_target(
             &context.paths,
@@ -579,6 +772,18 @@ async fn handle_request(
         record["providerId"] = json!(target.id);
         record["providerName"] = json!(target.name);
         record["providerType"] = json!(target.provider_type);
+        push_log_stage(
+            &mut record,
+            "target_selected",
+            "确定上游服务商与模型",
+            json!({
+                "providerId": record["providerId"],
+                "providerName": record["providerName"],
+                "providerType": record["providerType"],
+                "requestedModel": record["requestedModel"],
+                "physicalModel": record["physicalModel"]
+            }),
+        );
         send_to_target(
             &context,
             &target,
@@ -619,6 +824,13 @@ async fn finish_usage(
     record["statusCode"] = json!(status.as_u16());
     record["ok"] = json!(error.is_none() && status.is_success());
     record["latencyMs"] = json!(started.elapsed().as_millis() as u64);
+    record["finishedAt"] = json!(now_millis());
+    if record["clientResponseHeaders"].is_null() {
+        record["clientResponseHeaders"] = json!({"content-type": "application/json"});
+    }
+    if record["clientResponseStatusCode"].is_null() {
+        record["clientResponseStatusCode"] = json!(status.as_u16());
+    }
     if let Some(error) = error {
         record["errorMessage"] = json!(error);
         if record.get("responseBody").is_none() {
@@ -647,9 +859,26 @@ async fn finish_usage(
             record["serviceTier"]=response.native.as_ref().map(|v|v["service_tier"].clone()).unwrap_or(Value::Null);
         }
     }
+    push_log_stage(
+        &mut record,
+        "request_finished",
+        "AI 请求处理完成",
+        json!({
+            "statusCode": record["statusCode"],
+            "success": record["ok"],
+            "durationMs": record["latencyMs"],
+            "inputTokens": record["inputTokens"],
+            "outputTokens": record["outputTokens"],
+            "error": record["errorMessage"]
+        }),
+    );
     if context.service_mode {
         if let Err(error) = service::settle(&context.paths, &record) {
             eprintln!("共享网关用量保存失败：{error}");
+        }
+        let _guard = context.store_lock.lock().await;
+        if let Err(error) = persist_gateway_log(&context.paths, &record).await {
+            eprintln!("共享网关 AI 请求日志保存失败：{error}");
         }
         return;
     }
@@ -1014,10 +1243,31 @@ async fn send_to_target(
         UpstreamFormat::Gemini => "gemini",
     });
     record["upstreamPath"] = json!(url::Url::parse(&url).ok().map(|url| url.path().to_string()));
+    record["upstreamUrl"] = json!(sanitize_log_url(&url));
+    record["upstreamMethod"] = json!("POST");
+    record["upstreamRequestHeaders"] = headers_for_log(&headers);
+    log_body(record, "upstreamRequestBody", body.to_string().as_bytes());
+    push_log_stage(
+        record,
+        "upstream_request_prepared",
+        "转换完成，准备发送上游请求",
+        json!({
+            "url": record["upstreamUrl"],
+            "method": record["upstreamMethod"],
+            "headersField": "upstreamRequestHeaders",
+            "bodyField": "upstreamRequestBody",
+            "protocol": record["upstreamProtocol"],
+            "model": record["physicalModel"]
+        }),
+    );
     if context.service_mode {
         service::start_attempt(&context.paths, target, &auth, record)?;
-    } else {
-        log_body(record, "upstreamRequestBody", body.to_string().as_bytes());
+    }
+    {
+        let _guard = context.store_lock.lock().await;
+        if let Err(error) = persist_gateway_log(&context.paths, record).await {
+            eprintln!("AI 请求进行中日志保存失败：{error}");
+        }
     }
     if let Some(tracking) = &mut tracking {
         tracking.start();
@@ -1028,15 +1278,45 @@ async fn send_to_target(
         .json(&body)
         .send()
         .await
-        .map_err(|_| GatewayFailure {
-            status: StatusCode::BAD_GATEWAY,
-            message: "无法连接上游，请检查目标地址、网络与代理配置".into(),
+        .map_err(|error| {
+            let detail = error.without_url().to_string();
+            record["transportError"] = json!(detail);
+            push_log_stage(
+                record,
+                "upstream_transport_error",
+                "连接上游失败",
+                json!({"error": record["transportError"]}),
+            );
+            GatewayFailure {
+                status: StatusCode::BAD_GATEWAY,
+                message: "无法连接上游，请检查目标地址、网络与代理配置".into(),
+            }
         })?;
     let status = upstream.status();
-    if context.service_mode {
-        record["upstreamRequestId"] = json!(upstream.headers().get("x-request-id").and_then(|v|v.to_str().ok()).unwrap_or(""));
-    }
+    record["upstreamResponseHeaders"] = headers_for_log(upstream.headers());
+    record["upstreamRequestId"] = json!(
+        upstream
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+    );
     record["upstreamStatusCode"] = json!(status.as_u16());
+    push_log_stage(
+        record,
+        "upstream_response_headers",
+        "收到上游响应头",
+        json!({
+            "statusCode": record["upstreamStatusCode"],
+            "headersField": "upstreamResponseHeaders"
+        }),
+    );
+    {
+        let _guard = context.store_lock.lock().await;
+        if let Err(error) = persist_gateway_log(&context.paths, record).await {
+            eprintln!("AI 请求上游响应头日志保存失败：{error}");
+        }
+    }
     let is_sse = upstream
         .headers()
         .get("content-type")
@@ -1052,11 +1332,16 @@ async fn send_to_target(
         }
         use futures_util::StreamExt;
         let mut body = LogBody::default();
+        let mut response_truncated = false;
         let mut chunks = upstream.bytes_stream();
         while let Some(Ok(chunk)) = chunks.next().await {
-            if body.bytes.len()+chunk.len()>MAX_BODY_SIZE { break; }
+            if body.bytes.len() + chunk.len() > MAX_BODY_SIZE {
+                response_truncated = true;
+                break;
+            }
             body.push(&chunk);
         }
+        record["upstreamResponseTruncated"] = json!(response_truncated);
         let detail = serde_json::from_slice::<Value>(&body.bytes)
             .ok()
             .and_then(|payload| {
@@ -1069,6 +1354,16 @@ async fn send_to_target(
             })
             .filter(|message| !message.trim().is_empty());
         body.save(record, "upstreamResponseBody");
+        push_log_stage(
+            record,
+            "upstream_response_received",
+            "收到上游错误响应原文",
+            json!({
+                "statusCode": record["upstreamStatusCode"],
+                "headersField": "upstreamResponseHeaders",
+                "bodyField": "upstreamResponseBody"
+            }),
+        );
         let message = match detail {
             Some(detail) => format!(
                 "上游返回 HTTP {}（{}）：{}",
@@ -1085,6 +1380,21 @@ async fn send_to_target(
         return Err(GatewayFailure { status, message });
     }
     if request.stream {
+        record["clientResponseStatusCode"] = json!(200);
+        record["clientResponseHeaders"] = json!({
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            "x-accel-buffering": "no"
+        });
+        push_log_stage(
+            record,
+            "client_response_stream_started",
+            "开始向客户端返回流式响应",
+            json!({
+                "statusCode": 200,
+                "headersField": "clientResponseHeaders"
+            }),
+        );
         let context = context.clone();
         let request = request.clone();
         let model = physical_model.to_string();
@@ -1122,7 +1432,29 @@ async fn send_to_target(
             parser
                 .upstream_body
                 .save(&mut record, "upstreamResponseBody");
+            push_log_stage(
+                &mut record,
+                "upstream_response_body",
+                "读取上游原始响应数据",
+                json!({"bodyField": "upstreamResponseBody"}),
+            );
+            record["parsedResponse"] = model_response_log(&parser.response);
+            push_log_stage(
+                &mut record,
+                "response_parsed",
+                "解析上游响应并提取模型结果",
+                json!({"dataField": "parsedResponse"}),
+            );
             parser.client_body.save(&mut record, "responseBody");
+            push_log_stage(
+                &mut record,
+                "client_response_body",
+                "转换并返回客户端响应数据",
+                json!({
+                    "headersField": "clientResponseHeaders",
+                    "bodyField": "responseBody"
+                }),
+            );
             finish_usage(
                 &context,
                 record,
@@ -1158,7 +1490,28 @@ async fn send_to_target(
     )
     .await;
     parser.upstream_body.save(record, "upstreamResponseBody");
+    push_log_stage(
+        record,
+        "upstream_response_body",
+        "读取上游原始响应数据",
+        json!({"bodyField": "upstreamResponseBody"}),
+    );
+    record["parsedResponse"] = model_response_log(&parser.response);
+    push_log_stage(
+        record,
+        "response_parsed",
+        "解析上游响应并提取模型结果",
+        json!({"dataField": "parsedResponse"}),
+    );
     if let Err(message) = result {
+        record["clientResponseStatusCode"] = json!(502);
+        record["clientResponseHeaders"] = json!({"content-type": "application/json"});
+        push_log_stage(
+            record,
+            "client_response_error",
+            "生成客户端错误响应",
+            json!({"statusCode": 502, "headersField": "clientResponseHeaders"}),
+        );
         if let Some(tracking) = &mut tracking {
             tracking.fail("response");
         }
@@ -1189,6 +1542,17 @@ async fn send_to_target(
         body["id"] = json!(service::client_message_id(record));
     }
     log_body(record, "responseBody", body.to_string().as_bytes());
+    record["clientResponseStatusCode"] = json!(200);
+    record["clientResponseHeaders"] = json!({"content-type": "application/json"});
+    push_log_stage(
+        record,
+        "client_response_body",
+        "转换并返回客户端响应数据",
+        json!({
+            "headersField": "clientResponseHeaders",
+            "bodyField": "responseBody"
+        }),
+    );
     finish_usage(
         context,
         record.clone(),
@@ -2465,22 +2829,7 @@ async fn update_usage(context: &GatewayContext, record: Value) -> Result<(), Man
         token["lastUsedAt"] = json!(now_millis());
     }
     write_config(&context.paths, &normalize_config(&config)).await?;
-    // 每条请求独立保存完整正文，摘要索引不携带正文，也不写入总 SQLite。
-    let directory = gateway_log_dir(&context.paths);
-    tokio::fs::create_dir_all(&directory).await?;
-    codex_models::write_atomic(
-        &directory.join(format!("{}.json", record["id"].as_str().unwrap())),
-        &serde_json::to_string(&record)?,
-    )
-    .await?;
-    let mut logs = read_logs(&context.paths)?;
-    logs.insert(0, log_summary(&record));
-    logs.truncate(MAX_LOGS);
-    codex_models::write_atomic(
-        &directory.join("index.json"),
-        &format!("{}\n", serde_json::to_string(&logs)?),
-    )
-    .await
+    persist_gateway_log(&context.paths, &record).await
 }
 
 fn usage_summary(logs: &[Value]) -> Value {
@@ -2499,7 +2848,7 @@ fn usage_summary(logs: &[Value]) -> Value {
         result["requestCount"] = json!(number_value(result.get("requestCount"), 0) + 1);
         if log["ok"] == true {
             result["successCount"] = json!(number_value(result.get("successCount"), 0) + 1);
-        } else {
+        } else if log["ok"] == false {
             result["failureCount"] = json!(number_value(result.get("failureCount"), 0) + 1);
         }
         result["inputTokens"] = json!(
@@ -2550,7 +2899,7 @@ fn aggregate_logs(logs: &[Value], field: &str) -> Vec<Value> {
         item["requestCount"] = json!(number_value(item.get("requestCount"), 0) + 1);
         if log["ok"] == true {
             item["successCount"] = json!(number_value(item.get("successCount"), 0) + 1);
-        } else {
+        } else if log["ok"] == false {
             item["failureCount"] = json!(number_value(item.get("failureCount"), 0) + 1);
         }
         item["inputTokens"] = json!(
@@ -2598,21 +2947,103 @@ async fn write_config(paths: &AppPaths, config: &Value) -> Result<(), ManagerErr
 }
 
 fn read_logs(paths: &AppPaths) -> Result<Vec<Value>, ManagerError> {
-    let file = gateway_log_dir(paths).join("index.json");
-    // 兼容功能启用前已有的摘要；新记录统一写入独立日志目录。
-    let file = if file.exists() {
-        file
+    let directory = gateway_log_dir(paths);
+    let index_file = directory.join("index.json");
+    // 兼容迁移前保存的摘要索引；任何读取路径都只返回最近 3 小时的数据。
+    let source_file = if index_file.exists() {
+        index_file
     } else {
         std::path::PathBuf::from(&paths.storage_files.gateway_request_logs)
     };
-    match std::fs::read_to_string(file) {
-        Ok(content) => Ok(serde_json::from_str::<Value>(&content)?
+    let content = match std::fs::read_to_string(source_file) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(ManagerError::Io(error)),
+    };
+    let logs = if content.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str::<Value>(&content)?
             .as_array()
             .cloned()
-            .unwrap_or_default()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(ManagerError::Io(error)),
+            .unwrap_or_default()
+    };
+    Ok(logs.into_iter().filter(is_recent_log).collect())
+}
+
+fn prune_gateway_logs(paths: &AppPaths) -> Result<Vec<Value>, ManagerError> {
+    let mut logs = read_logs(paths)?;
+    let mut known_ids = logs
+        .iter()
+        .filter_map(|log| log["id"].as_str().map(str::to_owned))
+        .collect::<HashSet<_>>();
+    let directory = gateway_log_dir(paths);
+    let index_file = directory.join("index.json");
+    let legacy_file = std::path::PathBuf::from(&paths.storage_files.gateway_request_logs);
+
+    // 详情文件独立存放；同时清理过期文件，并从详情文件恢复索引中遗漏的近期请求。
+    if directory.exists() {
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => continue,
+            };
+            let path = entry.path();
+            if path.file_name().and_then(|name| name.to_str()) == Some("index.json")
+                || path.extension().and_then(|extension| extension.to_str()) != Some("json")
+            {
+                continue;
+            }
+            let detail = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|content| serde_json::from_str::<Value>(&content).ok());
+            if let Some(detail) = detail.filter(is_recent_log) {
+                let id = string_value(detail.get("id"));
+                if !id.is_empty() && known_ids.insert(id) {
+                    logs.push(log_summary(&detail));
+                }
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
+    logs.sort_by(|left, right| {
+        right["createdAt"]
+            .as_u64()
+            .cmp(&left["createdAt"].as_u64())
+    });
+
+    // 索引始终只包含保留期内的记录，旧版摘要也在迁移时写入新目录。
+    if index_file.exists() || legacy_file.exists() || !logs.is_empty() {
+        std::fs::create_dir_all(&directory)?;
+        std::fs::write(&index_file, format!("{}\n", serde_json::to_string(&logs)?))?;
+    }
+    if legacy_file.exists() {
+        let _ = std::fs::remove_file(&legacy_file);
+    }
+    Ok(logs)
+}
+
+async fn persist_gateway_log(paths: &AppPaths, record: &Value) -> Result<(), ManagerError> {
+    let directory = gateway_log_dir(paths);
+    tokio::fs::create_dir_all(&directory).await?;
+    let id = string_value(record.get("id"));
+    if id.is_empty() {
+        return Err(ManagerError::System("AI 请求日志缺少请求 ID".into()));
+    }
+    codex_models::write_atomic(
+        &directory.join(format!("{id}.json")),
+        &serde_json::to_string(record)?,
+    )
+    .await?;
+    let mut logs = prune_gateway_logs(paths)?;
+    logs.retain(|log| log["id"].as_str() != Some(id.as_str()));
+    logs.insert(0, log_summary(record));
+    codex_models::write_atomic(
+        &directory.join("index.json"),
+        &format!("{}\n", serde_json::to_string(&logs)?),
+    )
+    .await
 }
 
 fn gateway_log_dir(paths: &AppPaths) -> std::path::PathBuf {
