@@ -334,7 +334,7 @@ fn run_project_task(target: &Target<'_>, args: &Arguments, task: &str) -> ToolRe
         .unwrap_or_default();
 
     let (program, mut base_args): (String, Vec<String>) = if let Some(custom) = args.get("command").and_then(Value::as_str) {
-        let mut cmd = shell_tools::build_shell_command(custom, None);
+        let cmd = shell_tools::build_shell_command(custom, None);
         let mut res = shell_tools::run_command_sync(cmd, &cwd, timeout, None)?;
         res["project"] = json!(target.id);
         res["task"] = json!(task);

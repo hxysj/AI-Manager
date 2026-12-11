@@ -543,7 +543,7 @@ fn build_registry() -> Vec<Tool> {
     let timeout = integer(1, 600);
     let job_id = string(64);
     let session_id = string(64);
-    let paths = array(path, 1, 200);
+    let paths = array(path.clone(), 1, 200);
     let steps = array(json!({"type":"object"}), 0, 100);
     let tags = array(string(128), 0, 64);
     let edit_text = json!({"type":"string","maxLength":65536});

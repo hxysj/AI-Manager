@@ -32,7 +32,7 @@ struct ProjectEdit {
 
 fn open(path: &Path) -> Result<Connection, ManagerError> {
     fs::create_dir_all(path.parent().unwrap())?;
-    let mut db = Connection::open(path)?;
+    let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(
         "PRAGMA foreign_keys = ON;

@@ -444,7 +444,8 @@ pub(super) fn start_job(rt: &ShellRuntime, target: &Target<'_>, args: &Arguments
             while let Ok(n) = pipe.read(&mut b) {
                 if n == 0 { break; }
                 let mut st = r.state.lock().unwrap();
-                append_capped(&mut st.stdout, &mut st.stdout_truncated, &b[..n], MAX_BUFFER_BYTES);
+                let JobState { stdout, stdout_truncated, .. } = &mut *st;
+                append_capped(stdout, stdout_truncated, &b[..n], MAX_BUFFER_BYTES);
                 r.notify.notify_all();
             }
         });
@@ -456,7 +457,8 @@ pub(super) fn start_job(rt: &ShellRuntime, target: &Target<'_>, args: &Arguments
             while let Ok(n) = pipe.read(&mut b) {
                 if n == 0 { break; }
                 let mut st = r.state.lock().unwrap();
-                append_capped(&mut st.stderr, &mut st.stderr_truncated, &b[..n], MAX_BUFFER_BYTES);
+                let JobState { stderr, stderr_truncated, .. } = &mut *st;
+                append_capped(stderr, stderr_truncated, &b[..n], MAX_BUFFER_BYTES);
                 r.notify.notify_all();
             }
         });
@@ -606,7 +608,8 @@ pub(super) fn open_shell_session(rt: &ShellRuntime, target: &Target<'_>, args: &
             while let Ok(n) = r.read(&mut b) {
                 if n == 0 { break; }
                 let mut buf = sess.buffer.lock().unwrap();
-                append_capped(&mut buf.output, &mut buf.truncated, &b[..n], MAX_BUFFER_BYTES);
+                let ShellBuffer { output, truncated, .. } = &mut *buf;
+                append_capped(output, truncated, &b[..n], MAX_BUFFER_BYTES);
                 sess.notify.notify_all();
             }
             let mut buf = sess.buffer.lock().unwrap();
