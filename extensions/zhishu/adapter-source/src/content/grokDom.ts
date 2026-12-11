@@ -18,6 +18,8 @@ export interface GrokAssistantSignals {
 }
 
 export const GROK_INPUT_SELECTORS = [
+  '[data-testid="chat-input"] .tiptap.ProseMirror[contenteditable="true"][role="textbox"][data-query-bar-editor]',
+  '[data-query-bar-editor][contenteditable="true"][role="textbox"]',
   '[data-testid="chat-input"] textarea[aria-label="Ask Grok anything"]',
   'textarea[aria-label="Ask Grok anything"]',
   '[data-testid="chat-input"] textarea',
@@ -26,13 +28,23 @@ export const GROK_INPUT_SELECTORS = [
   '.ProseMirror[contenteditable="true"]'
 ]
 
-// Explicit blocking card observed after a guest submission, not the ordinary
-// sign-up link that is also present while the guest composer is usable.
+// Grok guest pages expose sign-in links but remain usable until an explicit
+// paywall is shown after submission.
+export const GROK_GUEST_SELECTORS = [
+  'a[href^="/sign-in"]',
+  'a[href^="/sign-up"]'
+]
+export const GROK_ACCOUNT_SELECTORS = [
+  'button[aria-label*="账户菜单"]',
+  '[role="complementary"][aria-label="应用导航"]',
+  'aside[aria-label="应用导航"]'
+]
 export const GROK_LOGGED_OUT_SELECTORS = [
   '[data-testid="anon-paywall-sign-up-card"]'
 ]
 
 export const GROK_STOP_SELECTORS = [
+  '[data-testid="composer-stop"]',
   'button[data-testid="chat-stop"]',
   'button[data-testid="chat-stop-button"]',
   'button[aria-label="Stop"]',
@@ -70,6 +82,8 @@ export function isGrokComposerInput(element: ClosestCapableElement): boolean {
     return false
   return (
     element.getAttribute("aria-label") === "Ask Grok anything" ||
+    element.getAttribute("aria-label") === "向 Grok 发送消息" ||
+    element.getAttribute("data-query-bar-editor") !== null ||
     Boolean(element.closest('[data-testid="chat-input"]')) ||
     Boolean(element.matches?.('.ProseMirror[contenteditable="true"]'))
   )
@@ -87,8 +101,10 @@ export function isGrokSendControl(element: ClosestCapableElement): boolean {
 }
 
 export function isGrokStopControl(element: ClosestCapableElement): boolean {
-  if (element.closest('[data-testid="chat-input"]')) return true
   const form = element.closest("form") as QueryCapableContainer | null
+  if (element.getAttribute("data-testid") === "composer-stop")
+    return Boolean(form?.querySelector('[data-testid="chat-input"]'))
+  if (element.closest('[data-testid="chat-input"]')) return true
   return Boolean(
     form?.querySelector(
       '[data-testid="chat-input"], textarea[aria-label="Ask Grok anything"], .ProseMirror[contenteditable="true"]'
@@ -199,13 +215,30 @@ export function isGrokAssistantResponseCandidate(response: Element): boolean {
   return true
 }
 
-export function grokSessionReady(
+export function grokLoginStatus(
   hasVisibleComposer: boolean,
-  hasVisibleGenerationUi: boolean
+  hasVisibleGenerationUi: boolean,
+  hasVisibleAccountUi: boolean,
+  hasVisibleGuestLinks: boolean
 ): boolean | null {
+  if (hasVisibleAccountUi) return true
+  // Guest links coexist with a usable composer; leave authentication unknown
+  // and let guestReady report that the page can still accept messages.
+  if (hasVisibleGuestLinks) return null
   return hasVisibleComposer || hasVisibleGenerationUi ? true : null
 }
 
+export function grokGuestReady(
+  hasVisibleComposer: boolean,
+  hasVisibleAccountUi: boolean,
+  hasVisibleGuestLinks: boolean
+): boolean {
+  return hasVisibleComposer && hasVisibleGuestLinks && !hasVisibleAccountUi
+}
+
 function isActiveThinkingText(text: string): boolean {
-  return text.includes("Thinking") && !text.includes("Thought for")
+  return (
+    (text.includes("Thinking") && !text.includes("Thought for")) ||
+    /重新连接|正在思考|等待回复|正在处理中|规划下一步行动|撰写/.test(text)
+  )
 }

@@ -99,6 +99,7 @@ export interface ContentScriptConfig {
   }
   readTurnStability?: (userMessage: Element) => (Element | string)[]
   deferUnconfirmedCompletion?: (userMessage?: Element) => boolean
+  isResponseCompletionUnconfirmed?: (userMessage?: Element) => boolean
   stopButtonSelectors?: string[]
   stopButtonFilter?: (element: Element) => boolean
   loginDetector: () => boolean | null
@@ -1003,10 +1004,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     const matchingUsers = queryUserMessages().filter((element) =>
       contentMatchesPrompt(userMessageText(element), activePromptText)
     )
-    if (
-      !matchingUserMessageBaselineCount &&
-      matchingUsers.length === 1
-    )
+    if (!matchingUserMessageBaselineCount && matchingUsers.length === 1)
       return "unique-user-text"
     const index = matchingUsers.indexOf(user)
     if (index >= 0) return "user-text-index:" + index
@@ -1460,6 +1458,9 @@ export function createContentScript(config: ContentScriptConfig): void {
     const thinking = matchingUserMessageElement
       ? config.readTurnThinking?.(matchingUserMessageElement)
       : undefined
+    const completionUnconfirmed =
+      config.isResponseCompletionUnconfirmed?.(matchingUserMessageElement) ===
+      true
     if (requestId && workflowId) {
       recentCompletedRequest = {
         requestId,
@@ -1477,7 +1478,8 @@ export function createContentScript(config: ContentScriptConfig): void {
       requestId,
       workflowId,
       payload: text,
-      ...(thinking ? { thinking } : {})
+      ...(thinking ? { thinking } : {}),
+      ...(completionUnconfirmed ? { completionUnconfirmed: true } : {})
     })
   }
 
@@ -1768,7 +1770,9 @@ export function createContentScript(config: ContentScriptConfig): void {
         )
         if (userTextIndex) {
           const index = Number(userTextIndex[1])
-          return Number.isSafeInteger(index) ? candidates[index] ?? null : null
+          return Number.isSafeInteger(index)
+            ? (candidates[index] ?? null)
+            : null
         }
         return candidates.length === 1 &&
           (!isUniqueText || users.at(-1) === candidates[0])

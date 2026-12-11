@@ -241,14 +241,15 @@ const ask = (id, params = {}) =>
       ...params
     }
   })
-const reply = (id, target, documentId, action, payload) =>
+const reply = (id, target, documentId, action, payload, extra = {}) =>
   runtimeMessages.fire(
     {
       action,
       provider: sent.find((message) => message.requestId === id)?.provider,
       requestId: id,
       workflowId: id,
-      payload
+      payload,
+      ...extra
     },
     { tab: target, frameId: 0, documentId, url: target.url }
   )
@@ -1217,8 +1218,19 @@ try {
       undefined
     )
     target.url = url
-    reply(id, target, documentFor(target.id), "RESPONSE_DONE", "答复")
+    const completionUnconfirmed = provider === "grok"
+    reply(
+      id,
+      target,
+      documentFor(target.id),
+      "RESPONSE_DONE",
+      "答复",
+      completionUnconfirmed ? { completionUnconfirmed: true } : {}
+    )
     const { session } = resultFor(id).data
+    assert.equal(resultFor(id).data.completionUnconfirmed, completionUnconfirmed ? true : undefined)
+    if (provider === "grok")
+      assert.equal(resultFor(id).data.responseState, "completion_unconfirmed")
     assert.equal(session.recordId, recordId)
     assert.equal(session.conversationId, conversationId)
     assert.equal(session.pathname, new URL(url).pathname)

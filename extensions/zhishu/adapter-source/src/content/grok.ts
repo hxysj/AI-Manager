@@ -3,6 +3,8 @@ import { focusWithoutScroll } from "./focusWithoutScroll"
 import {
   GROK_ANCHOR_RESPONSES_AFTER_MATCHING_USER_MESSAGE,
   GROK_ASSISTANT_SELECTOR,
+  GROK_ACCOUNT_SELECTORS,
+  GROK_GUEST_SELECTORS,
   GROK_INPUT_SELECTORS,
   GROK_LOGGED_OUT_SELECTORS,
   GROK_REQUIRE_MATCHING_USER_MESSAGE_FOR_GENERATION_SIGNALS,
@@ -18,7 +20,8 @@ import {
   readGrokComposerText,
   grokResponseContentRoots,
   isGrokAssistantResponseCandidate,
-  grokSessionReady,
+  grokGuestReady,
+  grokLoginStatus,
   updateGrokTextControl
 } from "./grokDom"
 import { grokUserMessageKey, readGrokUserMessageText } from "./grokUserMessage"
@@ -42,6 +45,9 @@ function queryAll(selectors: readonly string[]): Element[] {
   return Array.from(document.querySelectorAll(selectors.join(", ")))
 }
 
+let completionStatusAtRequestStart = ""
+let completionStatusChangedSinceRequestStart = false
+
 function inConversation(element: Element): boolean {
   // 新版主会话有独立滚动区，老布局继续使用原来的消息候选。
   const transcripts = queryAll([GROK_TRANSCRIPT])
@@ -64,6 +70,54 @@ function turnElements(anchor: Element, selector: string): Element[] {
     ),
     anchor
   )[0]
+
+  // Grok exposes the current assistant turn as rid in the URL and repeats that
+  // identifier in response-{rid}, aria-labelledby and the heading ID. Prefer
+  // this stable key over DOM-order matching whenever the page has published it.
+  const rid = new URLSearchParams(location.search).get("rid")
+  const ridRow =
+    rid && /^[\w-]+$/.test(rid)
+      ? document.getElementById(`response-${rid}`)
+      : null
+  if (ridRow && ridRow.closest(GROK_TRANSCRIPT) === transcript) {
+    const assistant = ridRow.matches(GROK_ASSISTANT_SELECTOR)
+      ? ridRow
+      : ridRow.querySelector(GROK_ASSISTANT_SELECTOR)
+    const headingId = `turn-heading-${rid}`
+    const hasHeading = Boolean(
+      assistant &&
+      Array.from(assistant.querySelectorAll("[id]")).some(
+        (element) => element.id === headingId
+      )
+    )
+    const followsAnchor = Boolean(
+      anchor.compareDocumentPosition(ridRow) & Node.DOCUMENT_POSITION_FOLLOWING
+    )
+    const precedesNextUser =
+      !nextUser ||
+      Boolean(
+        ridRow.compareDocumentPosition(nextUser) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    if (
+      assistant?.getAttribute("aria-labelledby") === headingId &&
+      hasHeading &&
+      followsAnchor &&
+      precedesNextUser
+    ) {
+      const exact = ridRow.matches(selector)
+        ? [ridRow]
+        : Array.from(ridRow.querySelectorAll(selector))
+      const visible = exact.filter(
+        (element) =>
+          isVisible(element) && element.closest(GROK_TRANSCRIPT) === transcript
+      )
+      if (visible.length) return visible
+    }
+  }
+
+  // Older Grok layouts do not publish rid; retain the verified user-anchor
+  // fallback and stop at the next user message.
   return responsesFollowingAnchor<Element>(
     Array.from(scope.querySelectorAll(selector)),
     anchor
@@ -107,12 +161,40 @@ function grokGenerationActive(anchor?: Element): boolean {
             (candidate.getAttribute("data-streaming") === "true" ||
               candidate.getAttribute("data-is-streaming") === "true")
         ),
-        thinkingTexts: thinkingContainers.map(
-          (container) => container.textContent ?? ""
-        )
+        thinkingTexts: [
+          ...thinkingContainers.map((container) => container.textContent ?? ""),
+          ...readGrokStatusTexts()
+        ]
       }
     }
   )
+}
+
+function hasVisibleComposer(): boolean {
+  return queryAll(GROK_INPUT_SELECTORS).some(
+    (element) => isVisible(element) && isGrokComposerInput(element)
+  )
+}
+
+function hasVisibleAccountUi(): boolean {
+  return queryAll(GROK_ACCOUNT_SELECTORS).some(isVisible)
+}
+
+function hasVisibleGuestLinks(): boolean {
+  return queryAll(GROK_GUEST_SELECTORS).some(isVisible)
+}
+
+function readGrokStatusTexts(): string[] {
+  const texts = queryAll(['[role="status"][aria-live="polite"]']).map(
+    (status) => status.textContent ?? ""
+  )
+  if (texts.join("\\n") !== completionStatusAtRequestStart)
+    completionStatusChangedSinceRequestStart = true
+  return texts
+}
+
+function hasGrokCompletedStatus(): boolean {
+  return readGrokStatusTexts().some((text) => text.includes("Grok 已完成回复"))
 }
 
 createContentScript({
@@ -172,14 +254,19 @@ createContentScript({
   stopButtonSelectors: GROK_STOP_SELECTORS,
   stopButtonFilter: isGrokStopControl,
 
-  loginDetector: () => {
-    return grokSessionReady(
-      queryAll(GROK_INPUT_SELECTORS).some(
-        (element) => isVisible(element) && isGrokComposerInput(element)
-      ),
-      grokGenerationActive()
-    )
-  },
+  loginDetector: () =>
+    grokLoginStatus(
+      hasVisibleComposer(),
+      grokGenerationActive(),
+      hasVisibleAccountUi(),
+      hasVisibleGuestLinks()
+    ),
+  guestReady: () =>
+    grokGuestReady(
+      hasVisibleComposer(),
+      hasVisibleAccountUi(),
+      hasVisibleGuestLinks()
+    ),
   loginLossDelay: 2500,
   loggedOutDetector: () => queryAll(GROK_LOGGED_OUT_SELECTORS).some(isVisible),
 
@@ -193,6 +280,12 @@ createContentScript({
     text: string,
     isActive: () => boolean = () => true
   ) => {
+    completionStatusAtRequestStart = queryAll([
+      '[role="status"][aria-live="polite"]'
+    ])
+      .map((status) => status.textContent ?? "")
+      .join("\\n")
+    completionStatusChangedSinceRequestStart = false
     const editor = el as HTMLElement
     focusWithoutScroll(editor)
     if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
@@ -246,8 +339,29 @@ createContentScript({
     )
   },
 
-  // Round 5 of roundtable carries 4 rounds × 4 speakers of history — generation can
-  // have natural multi-second pauses. Long doneDelay prevents premature finalization.
+  readTurnStability: (anchor) => [
+    ...turnElements(anchor, GROK_ASSISTANT_SELECTOR),
+    hasGrokCompletedStatus() ? "completed-status" : "completion-status-missing",
+    queryAll(GROK_STOP_SELECTORS).some(
+      (element) => isGrokStopControl(element) && isVisible(element)
+    )
+      ? "stop-visible"
+      : "stop-hidden",
+    ...turnElements(anchor, '[data-testid="response-footer-actions"]')
+  ],
+  // A stop disappearing with stable text is sufficient to return the captured
+  // body, but without Grok's completed status it must not be presented as a
+  // confirmed natural completion (e.g. the user manually stopped generation).
+  isResponseCompletionUnconfirmed: () => {
+    const completed = hasGrokCompletedStatus()
+    const staleCompletionStatus =
+      completionStatusAtRequestStart.includes("Grok 已完成回复") &&
+      !completionStatusChangedSinceRequestStart
+    return !completed || staleCompletionStatus
+  },
+
+  // Grok can pause for several seconds. Wait for stop to disappear and the body
+  // plus turn state to remain unchanged before finalizing.
   doneDelay: 8000,
   completeAfterIdle: true,
   streamWhileThinking: true,

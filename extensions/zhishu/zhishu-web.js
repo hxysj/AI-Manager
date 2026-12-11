@@ -15,7 +15,8 @@ const websites = {
     url: "https://grok.com/",
     hosts: ["grok.com"],
     newPath: /^\/(?:chat\/?)?$/,
-    conversationPath: /^\/c\/([\w-]+)\/?$/
+    conversationPath: /^\/c\/([\w-]+)\/?$/,
+    preserveUnconfirmedResponse: true
   },
   deepseek: {
     url: "https://chat.deepseek.com/",
@@ -142,8 +143,8 @@ function matchesPageTransition(provider, previousPath, nextPath) {
     (website.newPath?.test(previousPath) &&
       (website.temporaryPath?.test(nextPath) ||
         website.conversationPath?.test(nextPath))) ||
-      (website.temporaryPath?.test(previousPath) &&
-        website.conversationPath?.test(nextPath))
+    (website.temporaryPath?.test(previousPath) &&
+      website.conversationPath?.test(nextPath))
   )
 }
 
@@ -581,11 +582,7 @@ export function attachZhishuWeb(port) {
     if (
       entry.session.pathname &&
       (entry.session.origin !== page.origin ||
-        !matchesPageTransition(
-          provider,
-          entry.session.pathname,
-          page.pathname
-        ))
+        !matchesPageTransition(provider, entry.session.pathname, page.pathname))
     ) {
       finish(requestId, { error: "网页已切换到另一段会话，本次请求已中断" })
       return
@@ -676,10 +673,16 @@ export function attachZhishuWeb(port) {
     ) {
       finishWithSnapshot(requestId, entry, providerError(text))
     } else if (text.trim()) {
-      finishPageResponse(requestId, entry, page, {
-        text: message.payload,
-        thinking: message.thinking || entry.partialResponse?.thinking
-      })
+      finishPageResponse(
+        requestId,
+        entry,
+        page,
+        {
+          text: message.payload,
+          thinking: message.thinking || entry.partialResponse?.thinking
+        },
+        message.completionUnconfirmed === true
+      )
     } else {
       finish(requestId, { error: "网页已结束生成，适配器没有读到回答" })
     }
@@ -1358,11 +1361,7 @@ export function attachZhishuWeb(port) {
       !state.supportsDeepSeekModes
     )
       throw new Error("当前 DeepSeek 标签页无法同步模式，请刷新该网页后重试")
-    if (
-      provider === "doubao" &&
-      params.doubaoMode &&
-      !state.supportsDoubaoMode
-    )
+    if (provider === "doubao" && params.doubaoMode && !state.supportsDoubaoMode)
       throw new Error("当前豆包标签页无法同步快速/专家模式，请刷新该网页后重试")
     if (
       provider === "doubao" &&
