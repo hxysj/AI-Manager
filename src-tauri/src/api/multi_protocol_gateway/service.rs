@@ -363,17 +363,18 @@ pub(super) async fn handle_request(
             .map_err(|_|GatewayFailure{status:StatusCode::PAYLOAD_TOO_LARGE,message:"请求体过大或读取失败".into()})?.to_bytes();
         log_body(&mut record, "requestBody", &bytes);
         record["requestBodyCaptureComplete"] = json!(true);
+        let request_stage_data = json!({
+            "method": record["requestMethod"].clone(),
+            "path": record["requestPath"].clone(),
+            "contentType": record["requestContentType"].clone(),
+            "headers": record["requestHeaders"].clone(),
+            "bodyField": "requestBody"
+        });
         push_log_stage(
             &mut record,
             "client_request_received",
             "收到客户端原始请求",
-            json!({
-                "method": record["requestMethod"],
-                "path": record["requestPath"],
-                "contentType": record["requestContentType"],
-                "headers": record["requestHeaders"],
-                "bodyField": "requestBody"
-            }),
+            request_stage_data,
         );
         let mut payload:Value=serde_json::from_slice(&bytes).ok().filter(Value::is_object)
             .ok_or_else(||GatewayFailure{status:StatusCode::BAD_REQUEST,message:"请求体必须是 JSON 对象".into()})?;
@@ -459,16 +460,17 @@ pub(super) async fn handle_request(
             "转换为统一内部请求",
             json!({"dataField": "canonicalRequest"}),
         );
+        let target_stage_data = json!({
+            "providerId": record["providerId"].clone(),
+            "providerName": record["providerName"].clone(),
+            "physicalModel": record["physicalModel"].clone(),
+            "requestedModel": record["requestedModel"].clone()
+        });
         push_log_stage(
             &mut record,
             "target_selected",
             "确定上游服务商与模型",
-            json!({
-                "providerId": record["providerId"],
-                "providerName": record["providerName"],
-                "physicalModel": record["physicalModel"],
-                "requestedModel": record["requestedModel"]
-            }),
+            target_stage_data,
         );
         send_to_target(&context,&target,physical,&canonical,&mut record,started).await
     }.await;

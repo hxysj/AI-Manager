@@ -721,17 +721,18 @@ async fn handle_request(
             .to_bytes();
         log_body(&mut record, "requestBody", &body);
         record["requestBodyCaptureComplete"] = json!(true);
+        let request_stage_data = json!({
+            "method": record["requestMethod"].clone(),
+            "path": record["requestPath"].clone(),
+            "contentType": record["requestContentType"].clone(),
+            "headers": record["requestHeaders"].clone(),
+            "bodyField": "requestBody"
+        });
         push_log_stage(
             &mut record,
             "client_request_received",
             "收到客户端原始请求",
-            json!({
-                "method": record["requestMethod"],
-                "path": record["requestPath"],
-                "contentType": record["requestContentType"],
-                "headers": record["requestHeaders"],
-                "bodyField": "requestBody"
-            }),
+            request_stage_data,
         );
         let payload: Value = serde_json::from_slice(&body)
             .ok()
@@ -772,17 +773,18 @@ async fn handle_request(
         record["providerId"] = json!(target.id);
         record["providerName"] = json!(target.name);
         record["providerType"] = json!(target.provider_type);
+        let target_stage_data = json!({
+            "providerId": record["providerId"].clone(),
+            "providerName": record["providerName"].clone(),
+            "providerType": record["providerType"].clone(),
+            "requestedModel": record["requestedModel"].clone(),
+            "physicalModel": record["physicalModel"].clone()
+        });
         push_log_stage(
             &mut record,
             "target_selected",
             "确定上游服务商与模型",
-            json!({
-                "providerId": record["providerId"],
-                "providerName": record["providerName"],
-                "providerType": record["providerType"],
-                "requestedModel": record["requestedModel"],
-                "physicalModel": record["physicalModel"]
-            }),
+            target_stage_data,
         );
         send_to_target(
             &context,
@@ -859,18 +861,19 @@ async fn finish_usage(
             record["serviceTier"]=response.native.as_ref().map(|v|v["service_tier"].clone()).unwrap_or(Value::Null);
         }
     }
+    let finish_stage_data = json!({
+        "statusCode": record["statusCode"].clone(),
+        "success": record["ok"].clone(),
+        "durationMs": record["latencyMs"].clone(),
+        "inputTokens": record["inputTokens"].clone(),
+        "outputTokens": record["outputTokens"].clone(),
+        "error": record["errorMessage"].clone()
+    });
     push_log_stage(
         &mut record,
         "request_finished",
         "AI 请求处理完成",
-        json!({
-            "statusCode": record["statusCode"],
-            "success": record["ok"],
-            "durationMs": record["latencyMs"],
-            "inputTokens": record["inputTokens"],
-            "outputTokens": record["outputTokens"],
-            "error": record["errorMessage"]
-        }),
+        finish_stage_data,
     );
     if context.service_mode {
         if let Err(error) = service::settle(&context.paths, &record) {
