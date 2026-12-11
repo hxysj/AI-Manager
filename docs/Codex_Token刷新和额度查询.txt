@@ -1,0 +1,479 @@
+# Codex 多账号状态管理 - Token 刷新和额度查询完整指南
+
+## 目录
+1. 自动刷新机制
+2. Token 刷新实现
+3. 获取额度信息
+4. 完整代码示例
+5. API 端点配置
+
+---
+
+## 1. 自动刷新机制
+
+### 自动刷新循环（每30分钟）
+
+```python
+async def _auto_refresh_loop():
+    while True:
+        try:
+            await asyncio.sleep(1800)  # 每 30 分钟检查一次
+            await _do_auto_refresh()
+        except Exception as e:
+            logger.error(f"Auto-refresh 异常: {e}")
+```
+
+**核心逻辑：**
+- 每 30 分钟自动执行一次刷新
+- 调用 `_do_auto_refresh()` 函数执行实际刷新操作
+
+### 自动刷新执行逻辑
+
+```python
+async def _do_auto_refresh():
+    # 1. 获取代理池
+    proxy_pool = [...]
+
+    # 2. 查询即将过期的账号（10分钟内）
+    threshold = (datetime.now(timezone.utc) + timedelta(minutes=10))
+
+    rows = conn.execute(
+        """SELECT id, refresh_token, proxy_used FROM accounts
+           WHERE auto_refresh=1 AND alive != 'dead'
+           AND refresh_token IS NOT NULL
+           AND (expired IS NULL OR expired <= ?)""",
+        (threshold,)
+    )
+
+    # 3. 并发刷新（最多3个并发）
+    async def _refresh_one(row):
+        # 调用 check_alive() 刷新token
+        result = await check_alive(row["refresh_token"], proxy)
+        alive_status, new_access, new_refresh, new_id,
+        plan_type, expires_at, usage_json = result
+
+        # 4. 更新数据库
+        UPDATE accounts SET
+            access_token=?, refresh_token=?, id_token=?,
+            plan_type=?, expired=?, usage_json=?
+```
+
+**关键点：**
+- 查询 `auto_refresh=1` 且未过期的账号
+- 使用 `check_alive()` 函数刷新token
+- 返回新的 access_token、refresh_token、usage_json（额度信息）
+
+---
+
+## 2. Token 刷新实现（三步流程）
+
+### API 端点配置
+
+```python
+TOKEN_URL = "https://auth.openai.com/oauth/token"
+CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+```
+
+### Step 1: 刷新 Token
+
+#### 输入参数
+- `refresh_token`: 从 auth.json 中获取的 refresh_token
+- `proxy`: 代理地址（可选），格式: "http://ip:port"
+
+#### 完整代码
+
+```python
+import requests
+import json
+
+def refresh_token(refresh_token: str, proxy: str = None) -> dict:
+    """
+    使用 refresh_token 换取新的 access_token
+
+    参数:
+        refresh_token: 旧的 refresh_token
+        proxy: 代理地址（可选），格式: "http://ip:port"
+
+    返回:
+        {
+            "access_token": "新的访问令牌",
+            "refresh_token": "新的刷新令牌",
+            "id_token": "身份令牌",
+            "expires_in": 过期时间（秒）
+        }
+    """
+    TOKEN_URL = "https://auth.openai.com/oauth/token"
+    CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+
+    # 配置代理
+    proxies = {"http": proxy, "https": proxy} if proxy else None
+
+    # 发送请求
+    response = requests.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "refresh_token",
+            "client_id": CLIENT_ID,
+            "refresh_token": refresh_token,
+        },
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json"
+        },
+        proxies=proxies,
+        timeout=20
+    )
+
+    # 检查响应
+    if response.status_code == 400 or response.status_code == 401:
+        raise Exception("Token 已失效或无效")
+
+    if response.status_code != 200:
+        raise Exception(f"请求失败: {response.status_code}")
+
+    return response.json()
+```
+
+#### API 请求格式
+
+```
+POST https://auth.openai.com/oauth/token
+Headers:
+  Content-Type: application/x-www-form-urlencoded
+  Accept: application/json
+Body:
+  grant_type=refresh_token
+  client_id=app_EMoamEEZ73f0CkXaXp7hrann
+  refresh_token=<你的refresh_token>
+```
+
+#### 返回示例
+
+```json
+{
+  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Ik1UaEVOVUpHTkVNMVFURTRNMEZCTWpkQ05UZzVNRFUxUlRVd1FVSkRNRU13UmtGRVFrRXpSZyJ9...",
+  "refresh_token": "v1.MZ-xxx-new-refresh-token-xxx",
+  "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Ik1UaEVOVUpHTkVNMVFURTRNMEZCTWpkQ05UZzVNRFUxUlRVd1FVSkRNRU13UmtGRVFrRXpSZyJ9...",
+  "scope": "openid profile email offline_access model.request model.read organization.write",
+  "expires_in": 86400,
+  "token_type": "Bearer"
+}
+```
+
+---
+
+### Step 2: 解析 account_id
+
+#### 输入参数
+- `id_token`: 从 Step 1 返回的 id_token
+
+#### 完整代码
+
+```python
+import base64
+import json
+
+def parse_account_id(id_token: str) -> str:
+    """
+    从 id_token 中解析 account_id
+
+    参数:
+        id_token: JWT 格式的 id_token
+
+    返回:
+        account_id: ChatGPT 账号 ID
+    """
+    try:
+        # JWT 格式: header.payload.signature
+        # 我们只需要 payload 部分
+        parts = id_token.split('.')
+        if len(parts) != 3:
+            raise ValueError("Invalid JWT format")
+
+        # Base64 解码 payload（第二部分）
+        payload = parts[1]
+
+        # 添加必要的填充
+        padding = len(payload) % 4
+        if padding:
+            payload += '=' * (4 - padding)
+
+        # 解码
+        decoded = base64.urlsafe_b64decode(payload)
+        claims = json.loads(decoded)
+
+        # 提取 account_id
+        auth_claims = claims.get("https://api.openai.com/auth", {})
+        account_id = auth_claims.get("chatgpt_account_id", "")
+
+        return str(account_id).strip()
+
+    except Exception as e:
+        raise Exception(f"解析 account_id 失败: {e}")
+```
+
+#### id_token Payload 示例
+
+```json
+{
+  "https://api.openai.com/profile": {
+    "email": "user@example.com",
+    "email_verified": true
+  },
+  "https://api.openai.com/auth": {
+    "user_id": "user-xxx",
+    "chatgpt_account_id": "acc_xxxxxxxxxxxxx",
+    "organizations": []
+  },
+  "iss": "https://auth.openai.com/",
+  "sub": "user-xxx",
+  "aud": ["app_EMoamEEZ73f0CkXaXp7hrann"],
+  "iat": 1234567890,
+  "exp": 1234654290
+}
+```
+
+#### 返回示例
+```
+"acc_xxxxxxxxxxxxx"
+```
+
+---
+
+### Step 3: 获取额度信息
+
+#### 输入参数
+- `access_token`: 从 Step 1 返回的 access_token
+- `account_id`: 从 Step 2 解析的 account_id
+- `proxy`: 代理地址（可选）
+
+#### 完整代码
+
+```python
+import requests
+import json
+
+def get_usage_info(access_token: str, account_id: str, proxy: str = None) -> dict:
+    """
+    获取账号的额度和使用情况
+
+    参数:
+        access_token: 访问令牌
+        account_id: 账号 ID
+        proxy: 代理地址（可选）
+
+    返回:
+        包含 plan_type 和 usage 信息的字典
+    """
+    CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
+
+    # 配置代理
+    proxies = {"http": proxy, "https": proxy} if proxy else None
+
+    # 构建请求头
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {access_token}",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+
+    # 如果有 account_id，添加到请求头
+    if account_id:
+        headers["Chatgpt-Account-Id"] = account_id
+
+    # 发送请求
+    response = requests.get(
+        CODEX_USAGE_URL,
+        headers=headers,
+        proxies=proxies,
+        timeout=20
+    )
+
+    # 检查响应
+    if response.status_code == 401 or response.status_code == 403:
+        raise Exception("Token 已失效或无权限")
+
+    if response.status_code != 200:
+        raise Exception(f"请求失败: {response.status_code}")
+
+    return response.json()
+```
+
+#### API 请求格式
+
+```
+GET https://chatgpt.com/backend-api/wham/usage
+Headers:
+  Authorization: Bearer <access_token>
+  Chatgpt-Account-Id: <account_id>
+  Content-Type: application/json
+  User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
+```
+
+#### 返回示例
+
+```json
+{
+  "plan_type": "chatgptplusplan",
+  "usage": {
+    "gpt_4": {
+      "limit": 80,
+      "used": 15,
+      "remaining": 65
+    },
+    "gpt_4o": {
+      "limit": 80,
+      "used": 8,
+      "remaining": 72
+    },
+    "o1": {
+      "limit": 50,
+      "used": 3,
+      "remaining": 47
+    }
+  },
+  "reset_at": "2026-05-17T00:00:00Z",
+  "is_paid": true
+}
+```
+
+---
+
+## 3. 完整使用示例
+
+```python
+def refresh_and_get_quota(refresh_token: str, proxy: str = None):
+    """
+    完整流程：刷新 token 并获取最新额度
+
+    参数:
+        refresh_token: 从 auth.json 中获取的 refresh_token
+        proxy: 代理地址（可选）
+
+    返回:
+        {
+            "access_token": "新的访问令牌",
+            "refresh_token": "新的刷新令牌",
+            "id_token": "身份令牌",
+            "account_id": "账号ID",
+            "plan_type": "套餐类型",
+            "usage": "额度信息",
+            "expires_at": "过期时间"
+        }
+    """
+    import time
+    from datetime import datetime, timedelta
+
+    # Step 1: 刷新 Token
+    print("Step 1: 刷新 Token...")
+    token_data = refresh_token(refresh_token, proxy)
+
+    new_access_token = token_data["access_token"]
+    new_refresh_token = token_data["refresh_token"]
+    new_id_token = token_data["id_token"]
+    expires_in = token_data.get("expires_in", 86400)
+
+    # 计算过期时间
+    expires_at = (datetime.utcnow() + timedelta(seconds=expires_in)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Step 2: 解析 account_id
+    print("Step 2: 解析 account_id...")
+    account_id = parse_account_id(new_id_token)
+
+    # Step 3: 获取额度信息
+    print("Step 3: 获取额度信息...")
+    usage_data = get_usage_info(new_access_token, account_id, proxy)
+
+    # 返回完整结果
+    return {
+        "access_token": new_access_token,
+        "refresh_token": new_refresh_token,
+        "id_token": new_id_token,
+        "account_id": account_id,
+        "plan_type": usage_data.get("plan_type"),
+        "usage": usage_data.get("usage"),
+        "expires_at": expires_at,
+        "full_usage_data": usage_data
+    }
+
+
+# 使用示例
+if __name__ == "__main__":
+    # 从 auth.json 读取 refresh_token
+    with open("auth.json", "r") as f:
+        auth_data = json.load(f)
+
+    refresh_token = auth_data["refresh_token"]
+    proxy = "http://127.0.0.1:7890"  # 可选
+
+    # 执行刷新和获取额度
+    result = refresh_and_get_quota(refresh_token, proxy)
+
+    # 打印结果
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+```
+
+---
+
+## 4. 参数总结
+
+### 所需参数表
+
+| 步骤 | 输入参数 | 输出结果 |
+|------|---------|---------|
+| **Step 1** | `refresh_token` | `access_token`, `refresh_token`, `id_token`, `expires_in` |
+| **Step 2** | `id_token` | `account_id` |
+| **Step 3** | `access_token`, `account_id` | `plan_type`, `usage`（额度详情） |
+
+### auth.json 文件格式
+
+```json
+{
+  "refresh_token": "v1.MZ-xxx-your-refresh-token-xxx",
+  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Ik1UaEVOVUpHTkVNMVFURTRNMEZCTWpkQ05UZzVNRFUxUlRVd1FVSkRNRU13UmtGRVFrRXpSZyJ9...",
+  "id_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Ik1UaEVOVUpHTkVNMVFURTRNMEZCTWpkQ05UZzVNRFUxUlRVd1FVSkRNRU13UmtGRVFrRXpSZyJ9...",
+  "account_id": "acc_xxxxxxxxxxxxx"
+}
+```
+
+---
+
+## 5. 使用建议
+
+### 自动刷新配置
+1. **刷新频率**：每 30 分钟自动检查即将过期的账号
+2. **并发控制**：最多 3 个并发刷新任务
+3. **过期阈值**：提前 10 分钟刷新即将过期的 token
+
+### 代理配置
+- 支持 HTTP/HTTPS 代理
+- 格式：`http://ip:port` 或 `https://ip:port`
+- 可配置代理池轮换使用
+
+### 数据库存储
+- 所有 token 和额度信息存储在 SQLite
+- 字段包含：email, account_id, refresh_token, id_token, access_token, expired, last_refresh, usage_json
+
+### 错误处理
+- **400/401 状态码**：Token 已失效，标记为 dead
+- **403 状态码**：无权限访问
+- **其他错误**：标记为 error，保留 token 信息
+
+
+## 7. 常见问题
+
+### Q1: Token 刷新失败怎么办？
+- 检查 refresh_token 是否有效
+- 检查网络连接和代理配置
+- 查看返回的状态码和错误信息
+
+### Q2: 如何批量管理多个账号？
+- 使用 Code-Patch 项目的 Web 界面
+- 支持批量导入 auth.json 文件
+- 自动刷新功能会定期更新所有账号
+
+### Q3: 额度信息多久更新一次？
+- 自动刷新：每 30 分钟
+- 手动刷新：随时可以通过 API 触发
+- 数据库会保存最新的 usage_json

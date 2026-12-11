@@ -1,0 +1,595 @@
+# OAuth 登录流程完整指南
+
+## 目录
+1. OAuth 登录流程概述
+2. Step 1: 生成 OAuth URL
+3. Step 2: 用户登录授权
+4. Step 3: 处理回调并获取 Token
+5. OAuth 登录成功返回结构
+6. 完整代码示例
+7. 常见问题
+
+---
+
+## 1. OAuth 登录流程概述
+
+OAuth 2.0 授权码流程（Authorization Code Flow with PKCE）：
+
+```
+用户 → 生成OAuth URL → 浏览器登录 → 回调URL → 获取Token → 完成
+```
+
+**核心步骤：**
+1. 生成 OAuth 授权 URL（包含 state 和 code_challenge）
+2. 用户在浏览器中访问 URL 并登录
+3. 登录成功后重定向到回调 URL（包含 code 和 state）
+4. 使用 code 换取 access_token、refresh_token、id_token
+5. 从 id_token 中解析 account_id 和 email
+
+---
+
+## 2. Step 1: 生成 OAuth URL
+
+### API 端点
+
+```python
+AUTH_URL = "https://auth.openai.com/oauth/authorize"
+CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+DEFAULT_REDIRECT_URI = "http://localhost:1455/auth/callback"
+DEFAULT_SCOPE = "openid profile email offline_access model.request model.read organization.write"
+```
+
+### 生成函数
+
+```python
+import urllib.parse
+import hashlib
+import base64
+import secrets
+
+def generate_oauth_url(redirect_uri: str = None, scope: str = None):
+    """
+    生成 OAuth 授权 URL
+
+    返回:
+        {
+            "auth_url": "完整的授权URL",
+            "state": "状态码（用于验证）",
+            "code_verifier": "PKCE验证码",
+            "redirect_uri": "回调地址"
+        }
+    """
+    AUTH_URL = "https://auth.openai.com/oauth/authorize"
+    CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+
+    if not redirect_uri:
+        redirect_uri = "http://localhost:1455/auth/callback"
+
+    if not scope:
+        scope = "openid profile email offline_access model.request model.read organization.write"
+
+    # 生成随机 state（防止 CSRF 攻击）
+    state = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+
+    # 生成 PKCE code_verifier 和 code_challenge
+    code_verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    code_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(code_verifier.encode()).digest()
+    ).decode().rstrip("=")
+
+    # 构建授权 URL 参数
+    params = {
+        "client_id": CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "scope": scope,
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+        "prompt": "login",
+        "id_token_add_organizations": "true",
+        "codex_cli_simplified_flow": "true",
+    }
+
+    auth_url = f"{AUTH_URL}?{urllib.parse.urlencode(params)}"
+
+    return {
+        "auth_url": auth_url,
+        "state": state,
+        "code_verifier": code_verifier,
+        "redirect_uri": redirect_uri
+    }
+```
+
+### 返回示例
+
+```python
+{
+    "auth_url": "https://auth.openai.com/oauth/authorize?client_id=app_EMoamEEZ73f0CkXaXp7hrann&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&scope=openid+profile+email+offline_access+model.request+model.read+organization.write&state=xxx&code_challenge=yyy&code_challenge_method=S256&prompt=login&id_token_add_organizations=true&codex_cli_simplified_flow=true",
+    "state": "randomStateString123",
+    "code_verifier": "randomVerifierString456",
+    "redirect_uri": "http://localhost:1455/auth/callback"
+}
+```
+
+---
+
+## 3. Step 2: 用户登录授权
+
+### 操作步骤
+
+1. **打开浏览器**访问 `auth_url`
+2. **用户登录** OpenAI 账号（输入邮箱密码）
+3. **授权确认**（如果需要）
+4. **自动重定向**到回调 URL
+
+### 回调 URL 格式
+
+**成功时：**
+```
+http://localhost:1455/auth/callback?code=xxx&state=yyy
+```
+
+**失败时：**
+```
+http://localhost:1455/auth/callback?error=access_denied&error_description=User+cancelled
+```
+
+---
+
+## 4. Step 3: 处理回调并获取 Token
+
+### 解析回调 URL
+
+```python
+from urllib.parse import urlparse, parse_qs
+
+def parse_callback_url(callback_url: str):
+    """
+    解析回调 URL，提取 code、state、error
+
+    返回:
+        {
+            "code": "授权码",
+            "state": "状态码",
+            "error": "错误类型",
+            "error_description": "错误描述"
+        }
+    """
+    parsed = urlparse(callback_url.strip())
+    params = parse_qs(parsed.query)
+
+    return {
+        "code": params.get("code", [""])[0],
+        "state": params.get("state", [""])[0],
+        "error": params.get("error", [""])[0],
+        "error_description": params.get("error_description", [""])[0]
+    }
+```
+
+### 使用 code 换取 Token
+
+```python
+import requests
+import json
+import time
+from datetime import datetime, timedelta
+
+def submit_callback_url(callback_url: str, expected_state: str,
+                       code_verifier: str, redirect_uri: str):
+    """
+    处理 OAuth 回调，获取 Token
+
+    参数:
+        callback_url: 回调 URL（包含 code 和 state）
+        expected_state: 预期的 state（用于验证）
+        code_verifier: PKCE 验证码
+        redirect_uri: 回调地址（必须与生成时一致）
+
+    返回:
+        JSON 字符串，包含所有 token 信息
+    """
+    TOKEN_URL = "https://auth.openai.com/oauth/token"
+    CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+
+    # 1. 解析回调 URL
+    cb = parse_callback_url(callback_url)
+
+    # 2. 检查错误
+    if cb["error"]:
+        raise RuntimeError(f"OAuth 错误: {cb['error']}: {cb['error_description']}")
+
+    if not cb["code"]:
+        raise ValueError("回调 URL 缺少 code 参数")
+
+    if not cb["state"]:
+        raise ValueError("回调 URL 缺少 state 参数")
+
+    # 3. 验证 state
+    if cb["state"] != expected_state:
+        raise ValueError("state 不匹配，可能存在 CSRF 攻击")
+
+    # 4. 使用 code 换取 token
+    response = requests.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "authorization_code",
+            "client_id": CLIENT_ID,
+            "code": cb["code"],
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+        },
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded"
+        },
+        timeout=20
+    )
+
+    if response.status_code != 200:
+        raise Exception(f"获取 token 失败: {response.status_code} - {response.text}")
+
+    token_data = response.json()
+
+    # 5. 提取 token 信息
+    access_token = token_data.get("access_token", "").strip()
+    refresh_token = token_data.get("refresh_token", "").strip()
+    id_token = token_data.get("id_token", "").strip()
+    expires_in = token_data.get("expires_in", 86400)
+
+    # 6. 从 id_token 解析用户信息
+    import base64
+
+    parts = id_token.split('.')
+    payload = parts[1]
+    padding = len(payload) % 4
+    if padding:
+        payload += '=' * (4 - padding)
+
+    decoded = base64.urlsafe_b64decode(payload)
+    claims = json.loads(decoded)
+
+    email = claims.get("email", "").strip()
+    auth_claims = claims.get("https://api.openai.com/auth", {})
+    account_id = str(auth_claims.get("chatgpt_account_id", "")).strip()
+
+    # 7. 计算过期时间
+    now = int(time.time())
+    expired_rfc3339 = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                    time.gmtime(now + max(expires_in, 0)))
+    now_rfc3339 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+    # 8. 返回完整结果
+    return json.dumps({
+        "id_token": id_token,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "account_id": account_id,
+        "last_refresh": now_rfc3339,
+        "email": email,
+        "type": "codex",
+        "expired": expired_rfc3339,
+    }, ensure_ascii=False, separators=(",", ":"))
+```
+
+---
+
+## 5. OAuth 登录成功返回结构
+
+### 完整返回示例
+
+```json
+{
+  "id_token": "eyJhbGci123213VCIsImtpZCI6Ik1UaEVOVUpHTkVNMVFURTRNMEZCTWpkQ05UZzVNRFUxUlRVd1FVSkRNRU13UmtGRVFrRXpSZyJ9.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL3Byb2ZpbGUiOnsiZW1haWwiOiJ1c2VyQGV4YW1wbGUuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWV9LCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsidXNlcl9pZCI6InVzZXIteHh4IiwiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjX3h4eHh4eHh4eHh4eHgiLCJvcmdhbml6YXRpb25zIjpbXX0sImlzcyI6Imh0dHBzOi8vYXV0aC5vcGVuYWkuY29tLyIsInN1YiI6InVzZXIteHh4IiwiYXVkIjpbImFwcF9FTW9hbUVFWjczZjBDa1hhWHA3aHJhbm4iXSwiaWF0IjoxNzE1ODQ1OTY2LCJleHAiOjE3MTU5MzIzNjZ9.signature",
+  "access_token": "eyJhbGciOiJS123213ImtpZCI6Ik1UaEVOVUpHTkVNMVFURTRNMEZCTWpkQ05UZzVNRFUxUlRVd1FVSkRNRU13UmtGRVFrRXpSZyJ9...",
+  "refresh_token": "v1.MZ-xxx-refresh-token-xxx",
+  "account_id": "acc_xxxxxxxxxxxxx",
+  "last_refresh": "2026-05-16T08:12:46Z",
+  "email": "user@example.com",
+  "type": "codex",
+  "expired": "2026-05-17T08:12:46Z"
+}
+```
+
+### 字段说明
+
+| 字段 | 类型 | 说明 | 有效期 |
+|------|------|------|--------|
+| `id_token` | string | JWT 身份令牌，包含用户信息 | 24小时 |
+| `access_token` | string | 访问令牌，用于调用 API | 24小时 |
+| `refresh_token` | string | 刷新令牌，用于获取新的 access_token | 长期有效 |
+| `account_id` | string | ChatGPT 账号 ID | - |
+| `last_refresh` | string | 最后刷新时间（RFC3339 格式） | - |
+| `email` | string | 账号邮箱地址 | - |
+| `type` | string | 固定值 "codex" | - |
+| `expired` | string | access_token 过期时间（RFC3339 格式） | - |
+
+---
+
+## 6. 完整代码示例
+
+### 完整的 OAuth 登录流程
+
+```python
+import requests
+import json
+import time
+import secrets
+import hashlib
+import base64
+from urllib.parse import urlparse, parse_qs, urlencode
+
+# ============================================================================
+# 配置常量
+# ============================================================================
+
+AUTH_URL = "https://auth.openai.com/oauth/authorize"
+TOKEN_URL = "https://auth.openai.com/oauth/token"
+CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+DEFAULT_REDIRECT_URI = "http://localhost:1455/auth/callback"
+DEFAULT_SCOPE = "openid profile email offline_access model.request model.read organization.write"
+
+# ============================================================================
+# 辅助函数
+# ============================================================================
+
+def parse_callback_url(callback_url: str):
+    """解析回调 URL"""
+    parsed = urlparse(callback_url.strip())
+    params = parse_qs(parsed.query)
+    return {
+        "code": params.get("code", [""])[0],
+        "state": params.get("state", [""])[0],
+        "error": params.get("error", [""])[0],
+        "error_description": params.get("error_description", [""])[0]
+    }
+
+# ============================================================================
+# 主要函数
+# ============================================================================
+
+def generate_oauth_url(redirect_uri: str = None, scope: str = None):
+    """生成 OAuth 授权 URL"""
+    if not redirect_uri:
+        redirect_uri = DEFAULT_REDIRECT_URI
+    if not scope:
+        scope = DEFAULT_SCOPE
+
+    # 生成随机 state
+    state = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+
+    # 生成 PKCE code_verifier 和 code_challenge
+    code_verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    code_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(code_verifier.encode()).digest()
+    ).decode().rstrip("=")
+
+    # 构建参数
+    params = {
+        "client_id": CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "scope": scope,
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+        "prompt": "login",
+        "id_token_add_organizations": "true",
+        "codex_cli_simplified_flow": "true",
+    }
+
+    auth_url = f"{AUTH_URL}?{urlencode(params)}"
+
+    return {
+        "auth_url": auth_url,
+        "state": state,
+        "code_verifier": code_verifier,
+        "redirect_uri": redirect_uri
+    }
+
+
+def submit_callback_url(callback_url: str, expected_state: str,
+                       code_verifier: str, redirect_uri: str):
+    """处理 OAuth 回调，获取 Token"""
+
+    # 1. 解析回调 URL
+    cb = parse_callback_url(callback_url)
+
+    # 2. 检查错误
+    if cb["error"]:
+        raise RuntimeError(f"OAuth 错误: {cb['error']}: {cb['error_description']}")
+    if not cb["code"]:
+        raise ValueError("回调 URL 缺少 code 参数")
+    if not cb["state"]:
+        raise ValueError("回调 URL 缺少 state 参数")
+    if cb["state"] != expected_state:
+        raise ValueError("state 不匹配")
+
+    # 3. 使用 code 换取 token
+    response = requests.post(
+        TOKEN_URL,
+        data={
+            "grant_type": "authorization_code",
+            "client_id": CLIENT_ID,
+            "code": cb["code"],
+            "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier,
+        },
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=20
+    )
+
+    if response.status_code != 200:
+        raise Exception(f"获取 token 失败: {response.status_code}")
+
+    token_data = response.json()
+
+    # 4. 提取信息
+    access_token = token_data.get("access_token", "").strip()
+    refresh_token = token_data.get("refresh_token", "").strip()
+    id_token = token_data.get("id_token", "").strip()
+    expires_in = token_data.get("expires_in", 86400)
+
+    # 5. 解析 id_token
+    parts = id_token.split('.')
+    payload = parts[1]
+    padding = len(payload) % 4
+    if padding:
+        payload += '=' * (4 - padding)
+
+    decoded = base64.urlsafe_b64decode(payload)
+    claims = json.loads(decoded)
+
+    email = claims.get("email", "").strip()
+    auth_claims = claims.get("https://api.openai.com/auth", {})
+    account_id = str(auth_claims.get("chatgpt_account_id", "")).strip()
+
+    # 6. 计算时间
+    now = int(time.time())
+    expired_rfc3339 = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                    time.gmtime(now + max(expires_in, 0)))
+    now_rfc3339 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+
+    # 7. 返回结果
+    return json.dumps({
+        "id_token": id_token,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "account_id": account_id,
+        "last_refresh": now_rfc3339,
+        "email": email,
+        "type": "codex",
+        "expired": expired_rfc3339,
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+# ============================================================================
+# 使用示例
+# ============================================================================
+
+def oauth_login_flow():
+    """完整的 OAuth 登录流程"""
+
+    # Step 1: 生成 OAuth URL
+    print("Step 1: 生成 OAuth URL...")
+    oauth_data = generate_oauth_url()
+
+    print(f"\n请在浏览器中打开以下 URL 并登录：")
+    print(oauth_data["auth_url"])
+    print(f"\n保存以下信息（稍后需要）：")
+    print(f"state: {oauth_data['state']}")
+    print(f"code_verifier: {oauth_data['code_verifier']}")
+    print(f"redirect_uri: {oauth_data['redirect_uri']}")
+
+    # Step 2: 等待用户登录并获取回调 URL
+    print("\n\nStep 2: 登录后，请复制完整的回调 URL（包含 ?code=xxx&state=xxx）")
+    callback_url = input("请粘贴回调 URL: ").strip()
+
+    # Step 3: 处理回调并获取 Token
+    print("\nStep 3: 处理回调并获取 Token...")
+    try:
+        result_json = submit_callback_url(
+            callback_url=callback_url,
+            expected_state=oauth_data["state"],
+            code_verifier=oauth_data["code_verifier"],
+            redirect_uri=oauth_data["redirect_uri"]
+        )
+
+        # 解析并打印结果
+        result = json.loads(result_json)
+        print("\n✅ 登录成功！")
+        print(f"\n账号信息：")
+        print(f"  Email: {result['email']}")
+        print(f"  Account ID: {result['account_id']}")
+        print(f"  过期时间: {result['expired']}")
+
+        # 保存到文件
+        with open("auth.json", "w", encoding="utf-8") as f:
+            f.write(result_json)
+
+        print(f"\n✅ Token 已保存到 auth.json")
+
+        return result
+
+    except Exception as e:
+        print(f"\n❌ 错误: {e}")
+        return None
+
+
+if __name__ == "__main__":
+    oauth_login_flow()
+```
+
+---
+
+## 7. 常见问题
+
+### Q1: 回调 URL 必须是 localhost 吗？
+
+不一定。可以使用任何有效的 URL，但必须满足：
+- 在生成 OAuth URL 时指定
+- 在换取 token 时使用相同的 URL
+- OpenAI 允许的回调地址（通常 localhost 是允许的）
+
+### Q2: state 和 code_verifier 的作用是什么？
+
+- **state**: 防止 CSRF 攻击，确保回调来自同一个会话
+- **code_verifier**: PKCE 机制，防止授权码被拦截后被滥用
+
+### Q3: 如果用户取消登录会怎样？
+
+回调 URL 会包含 error 参数：
+```
+http://localhost:1455/auth/callback?error=access_denied&error_description=User+cancelled
+```
+
+### Q4: Token 过期后怎么办？
+
+使用 refresh_token 刷新（参考《Token刷新和额度查询完整指南》）：
+```python
+# 使用 refresh_token 获取新的 access_token
+new_tokens = refresh_token(refresh_token, proxy)
+```
+
+### Q5: 可以在无头浏览器中自动化吗？
+
+可以，使用 Selenium 或 Playwright 自动化登录流程：
+1. 打开 auth_url
+2. 自动填写邮箱密码
+3. 自动点击登录按钮
+4. 捕获回调 URL
+
+### Q6: 如何验证 Token 是否有效？
+
+调用 API 测试：
+```python
+response = requests.get(
+    "https://chatgpt.com/backend-api/wham/usage",
+    headers={
+        "Authorization": f"Bearer {access_token}",
+        "Chatgpt-Account-Id": account_id
+    }
+)
+
+if response.status_code == 200:
+    print("Token 有效")
+else:
+    print("Token 无效或已过期")
+```
+
+---
+
+## 8. 安全建议
+
+1. **保护 refresh_token**：永远不要将 refresh_token 提交到公共仓库
+2. **验证 state**：始终验证回调中的 state 参数
+3. **使用 HTTPS**：生产环境中使用 HTTPS 回调地址
+4. **定期刷新**：在 token 过期前主动刷新
+5. **安全存储**：使用加密方式存储 token 信息
+
+---
+
+## 9. 相关文档
+
+- **Token 刷新和额度查询**：参考《Codex_Token刷新和额度查询_完整指南.txt》
+- **OpenAI OAuth 文档**：https://platform.openai.com/docs/guides/authentication
+- **OAuth 2.0 规范**：https://oauth.net/2/
