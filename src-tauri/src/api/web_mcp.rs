@@ -6,6 +6,7 @@ mod git_tools;
 mod http;
 mod oauth;
 pub(super) mod project_files;
+mod runtime_engine;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -22,7 +23,7 @@ use sha2::{Digest, Sha256};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex as SyncMutex},
+    sync::{Arc, Mutex as SyncMutex, RwLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -133,6 +134,9 @@ struct Runtime {
     state: SyncMutex<Observation>,
     oauth: SyncMutex<oauth::Store>,
     dcr: bool,
+    engine_mode: String,
+    engine_dir: String,
+    engine: RwLock<Option<Arc<runtime_engine::EngineEndpoint>>>,
 }
 
 #[derive(Default)]
@@ -186,6 +190,7 @@ impl Runtime {
     ) -> Result<Self, ManagerError> {
         let generation = Uuid::new_v4();
         let nonce = random()?;
+        let engine_cfg = config::read_runtime_engine(paths)?;
         let (state, oauth) = if let Ingress::Named(named) = &ingress {
             (
                 Observation {
@@ -205,6 +210,9 @@ impl Runtime {
             state: SyncMutex::new(state),
             oauth: SyncMutex::new(oauth),
             dcr,
+            engine_mode: engine_cfg.mode,
+            engine_dir: engine_cfg.runtime_dir,
+            engine: RwLock::new(None),
         })
     }
 
@@ -240,7 +248,9 @@ impl Runtime {
             "activityError": state.activity_error,
             "manualClient": self.oauth.lock().unwrap().manual_client(),
             "diagnostics": state.diagnostics,
-            "error": state.error
+            "error": state.error,
+            "engineMode": self.engine_mode,
+            "engineReady": self.engine.read().unwrap().is_some()
         })
     }
 }
@@ -258,6 +268,7 @@ impl WebMcp {
                 let profile = config::read(paths)?;
                 let api_key = profile.as_ref().and_then(|profile| profile.api_key().ok());
                 let gemini = config::read_gemini(paths)?;
+                let engine_cfg = config::read_runtime_engine(paths)?;
                 return Ok(json!({
                     "chatgpt": connections.chatgpt.as_ref().map(Launch::snapshot)
                         .unwrap_or_else(|| json!({"startRequested":false,"lifecycle":"stopped"})),
@@ -276,8 +287,27 @@ impl WebMcp {
                         "origin": gemini.named.as_ref().map(|named| named.origin.as_str().trim_end_matches('/')),
                         "port": gemini.named.as_ref().map_or(8788, |named| named.port),
                         "lastMcpUrl": config::saved_gemini_url(paths)?
+                    },
+                    "engineConfig": {
+                        "revision": engine_cfg.revision,
+                        "mode": engine_cfg.mode,
+                        "runtimeDir": engine_cfg.runtime_dir,
+                        "binaries": runtime_engine::inspect_binaries(paths, &engine_cfg.runtime_dir)
                     }
                 }));
+            }
+            "save-engine" => {
+                if connections.chatgpt.as_ref().is_some_and(Launch::is_active)
+                    || connections.gemini.as_ref().is_some_and(Launch::is_active)
+                {
+                    return Err(error("请先停止已启动的连接再切换运行引擎"));
+                }
+                config::save_runtime_engine(
+                    paths,
+                    serde_json::from_value(payload)
+                        .map_err(|_| error("运行引擎配置格式无效"))?,
+                )?;
+                return Ok(Value::Null);
             }
             "save-gemini" => {
                 if connections.gemini.as_ref().is_some_and(Launch::is_active) {
@@ -306,19 +336,24 @@ impl WebMcp {
             | "activity" => {
                 let uses_grants =
                     matches!(action, "projects" | "register-project" | "set-project-grant");
+                let sync_needed = matches!(
+                    action,
+                    "register-project" | "set-project-grant" | "unregister-project"
+                );
                 let profile = if uses_grants {
                     config::read(paths)?
                 } else {
                     None
                 };
                 let storage = config::directory(paths).join("workspace.sqlite");
+                let storage_sync = storage.clone();
                 let named = if uses_grants {
                     config::read_gemini(paths)?.named.map(|named| named.id)
                 } else {
                     None
                 };
                 let action = action.to_owned();
-                return tokio::task::spawn_blocking(move || {
+                let result = tokio::task::spawn_blocking(move || {
                     workspace::admin(
                         &storage,
                         &action,
@@ -328,7 +363,27 @@ impl WebMcp {
                     )
                 })
                 .await
-                .map_err(|_| error("项目或活动操作被中断"))?;
+                .map_err(|_| error("项目或活动操作被中断"))??;
+                if sync_needed {
+                    for launch in [connections.chatgpt.as_ref(), connections.gemini.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(conn) = launch.connection() {
+                            if let Some(endpoint) = conn.runtime.engine.read().unwrap().clone() {
+                                let (provider, binding) = conn.runtime.binding();
+                                runtime_engine::sync_and_reload(
+                                    &endpoint,
+                                    &storage_sync,
+                                    provider,
+                                    binding,
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+                return Ok(result);
             }
             _ => {}
         }

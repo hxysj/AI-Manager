@@ -222,6 +222,87 @@ pub(super) fn read(paths: &AppPaths) -> Result<Option<Profile>, ManagerError> {
     query(&Connection::open(file)?)
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct RuntimeEngineConfig {
+    pub revision: u64,
+    pub mode: String,
+    pub runtime_dir: String,
+}
+
+impl Default for RuntimeEngineConfig {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            mode: "builtin".to_owned(),
+            runtime_dir: String::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RuntimeEngineInput {
+    expected_revision: u64,
+    mode: String,
+    #[serde(default)]
+    runtime_dir: String,
+}
+
+pub(super) fn read_runtime_engine(paths: &AppPaths) -> Result<RuntimeEngineConfig, ManagerError> {
+    if !directory(paths).join("connections.sqlite").try_exists()? {
+        return Ok(RuntimeEngineConfig::default());
+    }
+    let db = open_connections(paths)?;
+    query_runtime_engine(&db)
+}
+
+fn query_runtime_engine(db: &Connection) -> Result<RuntimeEngineConfig, ManagerError> {
+    let row = db
+        .query_row(
+            "SELECT revision, mode, runtime_dir FROM runtime_engine WHERE id = 1",
+            [],
+            |row| {
+                Ok(RuntimeEngineConfig {
+                    revision: row.get(0)?,
+                    mode: row.get(1)?,
+                    runtime_dir: row.get(2)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or_default())
+}
+
+pub(super) fn save_runtime_engine(
+    paths: &AppPaths,
+    input: RuntimeEngineInput,
+) -> Result<(), ManagerError> {
+    let mode = input.mode.trim();
+    if !matches!(mode, "builtin" | "full") {
+        return Err(error("运行引擎模式无效，仅支持 builtin 或 full"));
+    }
+    let runtime_dir = input.runtime_dir.trim();
+    if runtime_dir.chars().count() > 1024
+        || runtime_dir.chars().any(char::is_control)
+        || (!runtime_dir.is_empty() && !Path::new(runtime_dir).is_absolute())
+    {
+        return Err(error("完整引擎组件目录必须为空（自动探测）或本机绝对路径"));
+    }
+    let mut db = open_connections(paths)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let saved = query_runtime_engine(&tx)?;
+    if saved.revision != input.expected_revision {
+        return Err(error("运行引擎配置已更新，请刷新后重试"));
+    }
+    tx.execute(
+        "INSERT INTO runtime_engine (id, revision, mode, runtime_dir) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, mode=excluded.mode, runtime_dir=excluded.runtime_dir",
+        params![saved.revision + 1, mode, runtime_dir],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn open_connections(paths: &AppPaths) -> Result<Connection, ManagerError> {
     let dir = directory(paths);
     std::fs::create_dir_all(&dir)?;
@@ -235,6 +316,9 @@ fn open_connections(paths: &AppPaths) -> Result<Connection, ManagerError> {
         );
         CREATE TABLE IF NOT EXISTS connection_start (
             provider TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS runtime_engine (
+            id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, mode TEXT NOT NULL, runtime_dir TEXT NOT NULL
         );",
     )?;
     Ok(db)

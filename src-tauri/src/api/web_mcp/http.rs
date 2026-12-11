@@ -1,13 +1,73 @@
-use super::{hash, oauth, workspace, Ingress, Runtime};
+use super::{hash, oauth, runtime_engine, workspace, Ingress, Runtime};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
 use http::{header, HeaderMap, Method, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Incoming, Request, Response};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
+use tokio::sync::mpsc;
 
-pub(super) type Reply = Response<Full<Bytes>>;
+pub(super) enum ReplyBody {
+    Full(Full<Bytes>),
+    Stream(mpsc::Receiver<Result<Bytes, io::Error>>),
+}
+
+impl ReplyBody {
+    pub(super) fn full(bytes: Bytes) -> Self {
+        Self::Full(Full::new(bytes))
+    }
+
+    pub(super) fn stream(rx: mpsc::Receiver<Result<Bytes, io::Error>>) -> Self {
+        Self::Stream(rx)
+    }
+}
+
+impl hyper::body::Body for ReplyBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        match self.get_mut() {
+            Self::Full(full) => match Pin::new(full).poll_frame(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Some(Ok(frame))) => Poll::Ready(Some(Ok(frame))),
+                Poll::Ready(Some(Err(never))) => match never {},
+                Poll::Ready(None) => Poll::Ready(None),
+            },
+            Self::Stream(rx) => match rx.poll_recv(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Some(Ok(bytes))) => Poll::Ready(Some(Ok(hyper::body::Frame::data(bytes)))),
+                Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+                Poll::Ready(None) => Poll::Ready(None),
+            },
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Full(full) => full.is_end_stream(),
+            Self::Stream(_) => false,
+        }
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        match self {
+            Self::Full(full) => full.size_hint(),
+            Self::Stream(_) => hyper::body::SizeHint::default(),
+        }
+    }
+}
+
+pub(super) type Reply = Response<ReplyBody>;
 pub(super) const PROBE: &str = "/.well-known/ai-manager-connection";
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
@@ -64,6 +124,7 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
             Some(origin.clone())
         }
     };
+    let mut oauth_client_id = None;
     if let Some(origin) = &public {
         if path != "/mcp" {
             return oauth::handle(&runtime, origin, &request, body).await;
@@ -71,14 +132,32 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
         let Some(token) = bearer(headers).filter(|value| value.len() == 43) else {
             return oauth::challenge(origin, false);
         };
-        if runtime.oauth.lock().unwrap().client_id(token).is_none() {
+        let Some(client) = runtime.oauth.lock().unwrap().client_id(token) else {
             runtime
                 .state
                 .lock()
                 .unwrap()
                 .record("bearer", Some(401), Some("invalid_token"));
             return oauth::challenge(origin, true);
+        };
+        oauth_client_id = Some(client);
+    }
+    if let Some(endpoint) = runtime.engine.read().unwrap().clone() {
+        if public.is_some() {
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .record("bearer", None, Some("token_accepted"));
         }
+        return runtime_engine::proxy_mcp(
+            &endpoint,
+            &runtime,
+            oauth_client_id.as_deref(),
+            request,
+            body,
+        )
+        .await;
     }
     if request.method != Method::POST {
         let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
@@ -336,6 +415,6 @@ pub(super) fn reply(status: StatusCode, content_type: &'static str, body: Bytes)
         .header(header::CACHE_CONTROL, "no-store")
         .header("x-content-type-options", "nosniff")
         .header("referrer-policy", "no-referrer")
-        .body(Full::new(body))
+        .body(ReplyBody::full(body))
         .unwrap()
 }

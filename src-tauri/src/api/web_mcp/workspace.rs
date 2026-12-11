@@ -260,6 +260,93 @@ fn open_project_terminal(_: &Path) -> Result<(), ManagerError> {
     Err(error("此入口目前支持 Windows，请从系统终端打开项目目录"))
 }
 
+pub(super) struct GrantedProject {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+    pub relative_root: String,
+    pub allow_write: bool,
+}
+
+pub(super) fn granted_projects(
+    path: &Path,
+    provider: Provider,
+    binding: &str,
+) -> Result<Vec<GrantedProject>, ManagerError> {
+    let db = open(path)?;
+    let mut stmt = db.prepare(
+        "SELECT p.id, p.name, p.root, g.relative_root, g.allow_write
+         FROM projects p
+         JOIN project_grants g ON g.project_id = p.id
+         WHERE g.provider = ?1 AND g.binding = ?2
+         ORDER BY p.name COLLATE NOCASE, p.id",
+    )?;
+    let rows = stmt
+        .query_map(params![provider.name(), binding], |row| {
+            Ok(GrantedProject {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                root: row.get(2)?,
+                relative_root: row.get(3)?,
+                allow_write: row.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub(super) fn record_proxy_activity(
+    runtime: &Runtime,
+    client_id: Option<&str>,
+    tool: &str,
+    duration_ms: u64,
+    outcome: &str,
+    summary: Option<&str>,
+) {
+    let (provider, _) = runtime.binding();
+    let started_at = chrono::Utc::now().to_rfc3339();
+    let saved = (|| -> Result<(), ManagerError> {
+        let mut db = open(&runtime.workspace)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO activity (id,started_at,duration_ms,provider,generation,client_id,tool,project_id,project_name,outcome,summary)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8,?9)",
+            params![
+                Uuid::new_v4().to_string(),
+                started_at,
+                duration_ms,
+                provider.name(),
+                runtime.generation.to_string(),
+                client_id,
+                tool,
+                outcome,
+                summary
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM activity WHERE sequence <= (SELECT max(sequence)-2000 FROM activity)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })();
+    let mut state = runtime.state.lock().unwrap();
+    if saved.is_err() {
+        state.activity_error = true;
+    }
+    if matches!(provider, Provider::Gemini) {
+        let detail = (outcome != "success").then_some(match outcome {
+            "denied" => "denied",
+            "invalid" => "invalid",
+            _ => "failed",
+        });
+        state.record("tool", Some(200), detail);
+    }
+    if outcome == "success" {
+        state.last_tool_call = Some(chrono::Utc::now().to_rfc3339());
+    }
+}
+
 pub(super) fn definitions() -> Value {
     tools::definitions()
 }
