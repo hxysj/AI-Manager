@@ -228,6 +228,19 @@ fn agent_version<'a>(targets: &'a Value, agent: &str) -> &'a str {
         .map(|target| store::text(target, "version")).unwrap_or("")
 }
 
+fn should_fetch_models_before_start(kind: &str, has_models: bool) -> bool {
+    kind == "api" || (kind == "codex_account" && !has_models)
+}
+
+#[cfg(test)]
+#[test]
+fn official_codex_catalog_is_fetched_before_agent_start_when_empty() {
+    assert!(should_fetch_models_before_start("api", true));
+    assert!(should_fetch_models_before_start("codex_account", false));
+    assert!(!should_fetch_models_before_start("codex_account", true));
+    assert!(!should_fetch_models_before_start("google_account", false));
+}
+
 pub(crate) async fn start_provider(
     paths: &AppPaths, targets: &Value, action: &str, mut value: Value,
 ) -> Result<Value, ManagerError> {
@@ -237,13 +250,22 @@ pub(crate) async fn start_provider(
     let provider = store::text(&value, "providerId");
     let agent = store::text(&value, "agentType");
     if !provider.is_empty() {
-        let config = store::config(&database::open(paths)?, provider)?;
-        if config["kind"] == "api" {
+        let c = database::open(paths)?;
+        let config = store::config(&c, provider)?;
+        let has_models = !store::query(
+            &c,
+            "SELECT id FROM service_provider_models WHERE provider_id=?1 LIMIT 1",
+            &[&provider],
+        )?.is_empty();
+        drop(c);
+        if should_fetch_models_before_start(store::text(&config, "kind"), has_models) {
             let catalog = multi_protocol_gateway::service::fetch_models_before_start(paths, &json!({
                 "providerId":provider,"revision":value["revision"].as_i64().or(config["revision"].as_i64()),
                 "agentVersion":agent_version(targets, agent)
             })).await?;
-            value["revision"] = catalog["catalogRevision"].clone();
+            if !catalog["catalogRevision"].is_null() {
+                value["revision"] = catalog["catalogRevision"].clone();
+            }
         }
     }
     match action {

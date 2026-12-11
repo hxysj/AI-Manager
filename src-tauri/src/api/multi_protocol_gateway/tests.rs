@@ -1003,6 +1003,33 @@ fn tool_gateway_reads_official_accounts_and_model_catalogs_from_service_tables()
 }
 
 #[test]
+fn official_codex_models_must_be_synced_before_the_gateway_advertises_or_resolves_them() {
+    run(async {
+        use crate::core::{database, service_provider_store as store};
+        let fixture = Fixture::new();
+        store::initialize(&fixture.paths).unwrap();
+        let provider = store::save(&fixture.paths, &json!({
+            "name":"尚未同步模型的 Codex 官方账号","kind":"codex_account"
+        })).unwrap()["id"].as_str().unwrap().to_owned();
+        let c = database::open(&fixture.paths).unwrap();
+        store::save_account(&c, &provider, &json!({
+            "account_id":"official-account-id","access_token":"official-access-token"
+        })).unwrap();
+        crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
+        let target = build_target(&fixture.paths, &json!({}), &provider).unwrap();
+        assert!(list_target_models(&fixture.paths, &target).is_empty());
+        let identity = json!({"providerId":provider,"agentType":"codex","modelId":""});
+        assert!(service::resolve(&fixture.paths, &identity, "official-codex-model").is_err());
+        store::save_model(&c, &provider, &json!({
+            "upstreamModelId":"official-codex-model","displayName":"官方模型"
+        })).unwrap();
+        assert_eq!(list_target_models(&fixture.paths, &target), ["official-codex-model"]);
+        let (_, model) = service::resolve(&fixture.paths, &identity, "official-codex-model").unwrap();
+        assert_eq!(model["upstreamModelId"], "official-codex-model");
+    });
+}
+
+#[test]
 fn service_gateway_skill_usage_is_available_without_session_logs() {
     run(async {
         use crate::api::usage;

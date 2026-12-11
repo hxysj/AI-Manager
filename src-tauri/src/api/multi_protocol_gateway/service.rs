@@ -245,12 +245,21 @@ pub(super) async fn handle_request(
         .unwrap_or("")
         .to_string();
     if request.method() == Method::GET && ["/models", "/v1/models"].contains(&path.as_str()) {
-        let result = (|| {
+        let auth = match (|| {
             let c = database::open(&context.paths)?;
             if !accepting(&c)? {
                 return Err(store::fail("共享网关未启用"));
             }
-            let auth = authorize(&c, &secret)?;
+            authorize(&c, &secret)
+        })() {
+            Ok(auth) => auth,
+            Err(error) => return error_response(StatusCode::UNAUTHORIZED, &error.to_string()),
+        };
+        if let Err(error) = ensure_official_catalog_if_empty(&context.paths, &auth).await {
+            return error_response(StatusCode::BAD_GATEWAY, &error.to_string());
+        }
+        let result = (|| {
+            let c = database::open(&context.paths)?;
             let models = store::query(
                 &c,
                 "SELECT upstream_model_id AS id,'model' AS object FROM service_provider_model_catalog
@@ -261,7 +270,7 @@ pub(super) async fn handle_request(
         })();
         return match result {
             Ok(v) => json_response(StatusCode::OK, v),
-            Err(e) => error_response(StatusCode::UNAUTHORIZED, &e.to_string()),
+            Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
     }
     let compact = ["/responses/compact", "/v1/responses/compact"].contains(&path.as_str());
@@ -291,6 +300,23 @@ pub(super) async fn handle_request(
         .unwrap_or("").to_string();
     let user_agent = request.headers().get("user-agent")
         .and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
+    // 官方账号的模型目录可能尚未首次同步。先在 receive() 记录请求修订前补齐目录，
+    // 避免目录同步提升 provider revision 后使本次请求被误判为配置并发变更。
+    if request.method() == Method::POST && route.is_some() {
+        let preflight_identity = (|| {
+            let c = database::open(&context.paths)?;
+            if !accepting(&c)? {
+                return Err(store::fail("共享网关未启用"));
+            }
+            authorize(&c, &secret)
+        })()
+        .ok();
+        if let Some(identity) = preflight_identity {
+            if let Err(error) = ensure_official_catalog_if_empty(&context.paths, &identity).await {
+                return error_response(StatusCode::BAD_GATEWAY, &error.to_string());
+            }
+        }
+    }
     let (identity, mut record) = match receive(&context.paths, &secret, &path, protocol, &client_id)
     {
         Ok(v) => v,
@@ -613,11 +639,37 @@ pub(super) fn target_models(paths: &AppPaths, target: &GatewayTarget) -> Result<
         "SELECT upstream_model_id AS name FROM service_provider_model_catalog WHERE provider_id=?1 AND enabled=1 ORDER BY created_at,id",
         &[&target.id],
     )?;
-    let mut names = models.iter().map(|model| store::text(model, "name").to_owned()).collect::<Vec<_>>();
-    if target.kind == TargetKind::CodexAccount && names.is_empty() {
-        names = runtime_provider::codex_model_list(&json!({}));
+    Ok(models.iter().map(|model| store::text(model, "name").to_owned()).collect())
+}
+
+fn should_refresh_official_catalog(kind: &str, has_models: bool) -> bool {
+    matches!(kind, "codex_account" | "google_account") && !has_models
+}
+
+async fn ensure_official_catalog_if_empty(
+    paths: &AppPaths,
+    identity: &Value,
+) -> Result<(), ManagerError> {
+    let provider = store::text(identity, "providerId");
+    if provider.is_empty() {
+        return Ok(());
     }
-    Ok(names)
+    let c = database::open(paths)?;
+    let config = store::config(&c, provider)?;
+    let kind = store::text(&config, "kind");
+    if !matches!(kind, "codex_account" | "google_account") {
+        return Ok(());
+    }
+    let has_models: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_provider_models WHERE provider_id=?1)",
+        [provider],
+        |row| row.get(0),
+    )?;
+    drop(c);
+    if should_refresh_official_catalog(kind, has_models) {
+        refresh_catalog(paths, &json!({"providerId":provider}), true, false).await?;
+    }
+    Ok(())
 }
 
 pub async fn fetch_models(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError> {
@@ -730,7 +782,9 @@ async fn download_and_apply_catalog(
     }
     if target.kind == TargetKind::GoogleAccount {
         crate::api::google_account::refresh(paths, &target.id).await?;
-        crate::api::service_provider::sync_provider(paths, &target.id)?;
+        if sync {
+            crate::api::service_provider::sync_provider(paths, &target.id)?;
+        }
         return store::state(paths);
     }
     let auth = if let Some(key) = &api_key {

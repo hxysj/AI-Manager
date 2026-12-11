@@ -1952,14 +1952,14 @@ async function refreshQuota(provider, notify = true) {
   }
 }
 
-async function perform(action, payload, notify = true) {
+async function perform(action, payload, notify = true, returnResult = false) {
   if (busy.value) return false
   busy.value = true
   try {
     const result = await serviceProviderApi.invoke(action, payload)
     data.value = await serviceProviderApi.invoke("state")
     if (notify) createMessage.success("操作已完成")
-    return true
+    return returnResult ? result : true
   } catch (error) {
     createMessage.error(error?.message || String(error))
     // 回滚失败也会更新冲突状态，重新读取后给出可处理的文件。
@@ -2045,37 +2045,60 @@ async function closeOfficialLogin() {
 }
 
 async function completeOfficialLogin(providerId) {
+  const loginKind = officialLogin.value?.kind
+  const savedProviderId =
+    providerId ||
+    officialLoginState.value?.providerId ||
+    officialLogin.value?.provider?.id ||
+    ""
   if (officialLogin.value?.provider?.id)
     delete officialQuotaErrors.value[officialLogin.value.provider.id]
   officialLogin.value = null
   officialLoginState.value = null
   // 从 Antigravity 添加账号后回到原弹窗，授权成功后仍需用户确认应用。
   const fromAntigravity = Boolean(antigravityClientId.value)
-  if (fromAntigravity) antigravityProviderId.value = providerId || ""
+  if (fromAntigravity) antigravityProviderId.value = savedProviderId
   const refreshed = await refresh()
+  let modelSyncError = ""
+  if (loginKind === "codex_account" && savedProviderId) {
+    try {
+      await serviceProviderApi.invoke("fetch-models", {
+        providerId: savedProviderId,
+        agentVersion: agentVersion("codex")
+      })
+      data.value = await serviceProviderApi.invoke("state")
+    } catch (error) {
+      modelSyncError = error?.message || String(error)
+    }
+  }
   if (!fromAntigravity && providerTab.value !== "codex_account") {
     providerTab.value = "codex_account"
-  } else if (!fromAntigravity && refreshed && providerId) {
+  } else if (!fromAntigravity && refreshed && savedProviderId) {
     // 已停在当前标签时不会触发切换监听，直接刷新新授权的 Google 账号。
-    const provider = data.value.providers.find((item) => item.id === providerId)
+    const provider = data.value.providers.find(
+      (item) => item.id === savedProviderId
+    )
     if (provider?.kind === "google_account") void refreshQuota(provider, false)
   }
-  createMessage.success("官方账号已保存，名称已根据登录信息自动生成")
+  if (modelSyncError) {
+    createMessage.error(`官方账号已保存，但模型目录同步失败：${modelSyncError}`)
+  } else {
+    createMessage.success("官方账号已保存，名称已根据登录信息自动生成")
+  }
 }
 
 async function importOfficialAccount(payload) {
-  if (
-    await perform(
-      "import-account",
-      {
-        id: payload.accountId,
-        proxy: payload.proxy,
-        content: payload.content
-      },
-      false
-    )
+  const result = await perform(
+    "import-account",
+    {
+      id: payload.accountId,
+      proxy: payload.proxy,
+      content: payload.content
+    },
+    false,
+    true
   )
-    await completeOfficialLogin()
+  if (result) await completeOfficialLogin(result.id)
 }
 
 onUnmounted(() => {
@@ -2248,25 +2271,28 @@ async function runAntigravity(apply) {
   }
 }
 
-async function selectAgentProvider(fetchIfEmpty = true) {
+async function selectAgentProvider(refreshCatalog = true) {
   form.value = null
   if (!agentProviderId.value) return
   const provider = data.value.providers.find(
     (item) => item.id === agentProviderId.value
   )
   if (!provider?.enabled || !provider.hasCredential) return
-  if (fetchIfEmpty && !providerModels(provider.id).length) {
-    if (
-      !(await perform(
-        "fetch-models",
-        {
-          providerId: provider.id,
-          agentVersion: agentVersion("codex")
-        },
-        false
-      ))
+  // 官方 Codex 模型目录是远端动态目录；即使本地已有记录，也要在打开/切换账号时刷新，避免长期展示旧模型。
+  // 自定义 API 服务商仍只在目录为空时首次获取；保存并应用时会按原流程刷新。
+  const shouldRefreshCatalog =
+    provider.kind === "codex_account" || !providerModels(provider.id).length
+  if (refreshCatalog && shouldRefreshCatalog) {
+    const refreshed = await perform(
+      "fetch-models",
+      {
+        providerId: provider.id,
+        agentVersion: agentVersion("codex")
+      },
+      false
     )
-      return
+    // 网络刷新失败时保留已缓存的官方目录；首次获取失败且没有缓存则不打开空选择器。
+    if (!refreshed && !providerModels(provider.id).length) return
   }
   await editProvider(provider, "agent")
   if (form.value) {

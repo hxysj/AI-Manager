@@ -244,6 +244,13 @@ const invoke = async (action, payload) => {
     const previousRevision = state.providers.find(
       (item) => item.id === payload.providerId
     )?.revision
+    const targetProvider = state.providers.find(
+      (item) => item.id === payload.providerId
+    )
+    const existingModels =
+      targetProvider?.kind === "codex_account"
+        ? state.models.filter((item) => item.providerId !== payload.providerId)
+        : state.models
     state = {
       ...state,
       providers: state.providers.map((item) =>
@@ -252,7 +259,7 @@ const invoke = async (action, payload) => {
           : item
       ),
       models: [
-        ...state.models,
+        ...existingModels,
         {
           id: "fetched",
           providerId: payload.providerId,
@@ -1199,7 +1206,10 @@ assert.ok(
 )
 assert.ok(editHtml.includes("获取上游模型") && editHtml.includes("批量编辑"))
 assert.ok(editHtml.includes("添加 Key") && editHtml.includes("当前使用"))
-assert.ok(editHtml.includes('type="text"') && editHtml.includes('value=" saved-edit-test-value "'))
+assert.ok(
+  editHtml.includes('type="text"') &&
+    editHtml.includes('value=" saved-edit-test-value "')
+)
 bindings.agentConfig.value = cliTargets[0]
 bindings.agentProviderId.value = "p"
 await bindings.selectAgentProvider()
@@ -1814,6 +1824,17 @@ state = {
     },
     { ...official, id: "disabled-account", enabled: 0 },
     { ...official, id: "uncredentialed-account", hasCredential: 0 }
+  ],
+  // 即使官方账号已有旧目录，打开 Agent 配置也必须重新发现上游模型。
+  models: [
+    ...previousState.models,
+    {
+      id: "stale-official-model",
+      providerId: official.id,
+      upstreamModelId: "stale-official-model",
+      displayName: "旧模型",
+      enabled: 1
+    }
   ]
 }
 const testRenderer = createRenderer({
