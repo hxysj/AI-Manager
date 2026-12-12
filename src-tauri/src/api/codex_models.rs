@@ -2,34 +2,9 @@ use crate::core::error::ManagerError;
 use serde_json::{json, Value};
 use std::path::Path;
 
+pub(crate) mod official_catalog;
+
 pub(crate) const CATALOG_FILE: &str = ".monkey_thief_model_catalog.json";
-
-// Codex 官方账号目录不可用时使用的静态兜底清单。
-// GPT-6.2 / GPT-6.1 / GPT-6 系列按当前 Work 与 Codex 官方可用模型 ID 固定；
-// 该清单不代表账号权限，实际请求仍由官方上游校验。
-pub(crate) const DEFAULT_OFFICIAL_CODEX_MODEL_IDS: &[&str] = &[
-    "gpt-6.2-astra",
-    "gpt-6.2-sol",
-    "gpt-6.1-sol",
-    "gpt-6.1-terra",
-    "gpt-6-astra",
-    "gpt-6-sol",
-    "gpt-6-luna",
-    "gpt-5.6-luna",
-];
-
-pub(crate) fn default_official_catalog() -> Result<Value, ManagerError> {
-    let catalog = normalize_catalog(&json!({
-        "models": DEFAULT_OFFICIAL_CODEX_MODEL_IDS
-    }))?;
-    if catalog["models"]
-        .as_array()
-        .is_none_or(|models| models.is_empty())
-    {
-        return Err(ManagerError::System("内置官方 Codex 模型目录为空".into()));
-    }
-    Ok(catalog)
-}
 
 pub(crate) fn effort(value: &Value) -> Option<String> {
     let effort = value.as_str()?.trim().to_ascii_lowercase();
@@ -607,23 +582,6 @@ pub(crate) async fn write_atomic(path: &Path, content: &str) -> Result<(), Manag
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn built_in_official_catalog_contains_current_codex_model_ids() {
-        let catalog = default_official_catalog().unwrap();
-        let ids = catalog["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|model| model["slug"].as_str().unwrap())
-            .collect::<Vec<_>>();
-
-        assert_eq!(ids.as_slice(), DEFAULT_OFFICIAL_CODEX_MODEL_IDS);
-        assert!(ids.contains(&"gpt-6.2-astra"));
-        assert!(ids.contains(&"gpt-6.2-sol"));
-        assert!(ids.contains(&"gpt-6.1-terra"));
-        assert!(ids.contains(&"gpt-6-luna"));
-    }
 
     #[test]
     fn capability_distinguishes_missing_and_unsupported_and_validates_overrides() {

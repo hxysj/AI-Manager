@@ -478,7 +478,33 @@ pub async fn get_proxy_auth(
 }
 
 // 共享网关只管理新账号凭据，不读取客户端 auth.json，也不激活旧账号。
-pub(crate) async fn service_proxy_auth(paths: &AppPaths, provider_id: &str) -> Result<Value, ManagerError> {
+pub(crate) async fn service_proxy_auth(
+    paths: &AppPaths,
+    provider_id: &str,
+) -> Result<Value, ManagerError> {
+    service_proxy_auth_after_observed_token(paths, provider_id, None).await
+}
+
+// 官方上游返回 401 时，只有在数据库中的 access_token 仍是本次请求使用的旧令牌
+// 时才刷新。这样并发请求不会重复轮换 refresh_token，也不会覆盖已经写入的新令牌。
+pub(crate) async fn service_proxy_auth_after_unauthorized(
+    paths: &AppPaths,
+    provider_id: &str,
+    observed_access_token: &str,
+) -> Result<Value, ManagerError> {
+    service_proxy_auth_after_observed_token(
+        paths,
+        provider_id,
+        Some(observed_access_token),
+    )
+    .await
+}
+
+async fn service_proxy_auth_after_observed_token(
+    paths: &AppPaths,
+    provider_id: &str,
+    observed_access_token: Option<&str>,
+) -> Result<Value, ManagerError> {
     use crate::core::{database, service_provider_store as store};
     let _guard = crate::api::service_provider::lock_account_token(paths, provider_id).await;
     let (mut account, proxy) = {
@@ -489,11 +515,21 @@ pub(crate) async fn service_proxy_auth(paths: &AppPaths, provider_id: &str) -> R
         }
         (store::account(&connection, provider_id)?, store::text(&config,"proxy").to_string())
     };
+    if let Some(observed_access_token) = observed_access_token {
+        let current_access_token = store::text(&account, "accessToken");
+        if !current_access_token.is_empty() && current_access_token != observed_access_token {
+            return Ok(json!({"id":account["id"],"accessToken":account["accessToken"],
+                "accountId":account["external_account_id"],
+                "tokenGeneration":account["token_generation"]}));
+        }
+    }
     let expires = account["expires_at"].as_i64().or_else(|| {
         decode_jwt_payload(store::text(&account, "accessToken")).ok()
             .and_then(|claims| claims["exp"].as_i64()).map(|seconds| seconds * 1000)
     });
-    if expires.is_some_and(|expires| expires <= store::now() + 60000) {
+    if observed_access_token.is_some()
+        || expires.is_some_and(|expires| expires <= store::now() + 60000)
+    {
         let refresh = store::text(&account, "refreshToken");
         if refresh.is_empty() {
             return Err(ManagerError::System("官方账号凭据已过期且缺少 refresh_token，请重新导入或登录".into()));

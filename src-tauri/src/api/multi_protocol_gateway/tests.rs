@@ -98,6 +98,24 @@ fn ai_request_logs_redact_auth_headers_and_secret_query_values() {
 }
 
 #[test]
+fn upstream_error_details_keep_nested_messages_and_string_errors() {
+    assert_eq!(
+        upstream_error_detail(br#"{"error":{"detail":{"message":"nested failure"}}}"#)
+            .as_deref(),
+        Some("nested failure")
+    );
+    assert_eq!(
+        upstream_error_detail(br#"{"error":"plain failure"}"#).as_deref(),
+        Some("plain failure")
+    );
+    assert_eq!(
+        upstream_error_detail(br#"{"response":{"error":{"message":"response failure"}}}"#)
+            .as_deref(),
+        Some("response failure")
+    );
+}
+
+#[test]
 fn codex_official_responses_request_includes_native_auth_context_headers() {
     let fixture = Fixture::new();
     let context = GatewayContext {
@@ -137,7 +155,15 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
     .unwrap();
 
     let (url, body, headers, format, tracking) =
-        build_upstream_request(&context, &target, &auth, "gpt-test", &request).unwrap();
+        build_upstream_request(
+            &context,
+            &target,
+            &auth,
+            "gpt-test",
+            &request,
+            Some("client-session-id"),
+        )
+        .unwrap();
 
     assert_eq!(url, format!("{CODEX_OFFICIAL_BASE_URL}/responses"));
     assert_eq!(format, UpstreamFormat::OpenAiResponses);
@@ -157,7 +183,7 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
         headers
             .get("originator")
             .and_then(|value| value.to_str().ok()),
-        Some("codex_cli_rs")
+        Some("codex-tui")
     );
     assert_eq!(
         headers
@@ -173,7 +199,24 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
         headers.get("version").and_then(|value| value.to_str().ok()),
         Some("0.153.4")
     );
+    let expected_user_agent = format!(
+        "codex-tui/0.153.4 ({}; {})",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    assert_eq!(
+        headers
+            .get("user-agent")
+            .and_then(|value| value.to_str().ok()),
+        Some(expected_user_agent.as_str())
+    );
     assert_eq!(headers.get("session_id"), headers.get("conversation_id"));
+    assert_eq!(
+        headers
+            .get("session_id")
+            .and_then(|value| value.to_str().ok()),
+        Some("client-session-id")
+    );
     assert_eq!(body["stream"], true);
     assert!(tracking.is_none());
 }
@@ -1740,6 +1783,10 @@ fn tool_gateway_reads_official_accounts_and_model_catalogs_from_service_tables()
             }),
         )
         .unwrap();
+        c.execute(
+            "UPDATE service_provider_configs SET codex_catalog_models_json='[\"official-codex-model\"]' WHERE id=?1",
+            [&codex],
+        ).unwrap();
         crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
         let target = build_target(&fixture.paths, &json!({}), &codex).unwrap();
         assert!(target.service_source && target.kind == TargetKind::CodexAccount);
@@ -1750,6 +1797,15 @@ fn tool_gateway_reads_official_accounts_and_model_catalogs_from_service_tables()
         let auth = service::target_auth(&fixture.paths, &target).await.unwrap();
         assert_eq!(auth.token, "new-official-access");
         assert_eq!(auth.account_id, "new-official-id");
+        let current_auth = crate::api::codex_account::service_proxy_auth_after_unauthorized(
+            &fixture.paths,
+            &codex,
+            "stale-access-token",
+        )
+        .await
+        .unwrap();
+        assert_eq!(current_auth["accessToken"], "new-official-access");
+        assert_eq!(current_auth["accountId"], "new-official-id");
         let target = build_target(&fixture.paths, &json!({}), &google).unwrap();
         assert!(target.service_source && target.kind == TargetKind::GoogleAccount);
         assert_eq!(
@@ -1783,13 +1839,6 @@ fn official_codex_catalog_refresh_discovers_missing_models_but_preserves_disable
         .to_owned();
     let identity = json!({"providerId":provider,"agentType":"codex"});
 
-    assert!(service::should_discover_models_in_background(
-        "codex_account"
-    ));
-    assert!(!service::should_discover_models_in_background("api"));
-    assert!(!service::should_discover_models_in_background(
-        "google_account"
-    ));
     assert!(service::should_refresh_official_model_on_miss(
         &fixture.paths,
         &identity,
@@ -1807,7 +1856,7 @@ fn official_codex_catalog_refresh_discovers_missing_models_but_preserves_disable
         }),
     )
     .unwrap();
-    assert!(!service::should_refresh_official_model_on_miss(
+    assert!(service::should_refresh_official_model_on_miss(
         &fixture.paths,
         &identity,
         "gpt-6.1-sol"
@@ -1827,123 +1876,34 @@ fn official_codex_catalog_refresh_discovers_missing_models_but_preserves_disable
 }
 
 #[test]
-fn official_codex_catalog_falls_back_for_network_empty_and_invalid_payloads() {
-    use crate::core::service_provider_store as store;
-
-    let (network_fallback, used_fallback) =
-        service::codex_catalog_or_fallback(true, Err(store::fail("network unavailable"))).unwrap();
-    assert!(used_fallback);
-    assert_eq!(network_fallback["source"], "builtin_fallback");
-    assert_eq!(network_fallback["fallback"], true);
-    assert!(network_fallback["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|model| model["slug"] == "gpt-6.2-astra"));
-
-    let (remote_catalog, used_fallback) = service::codex_catalog_or_fallback(
-        true,
-        Ok(json!({"models":[{"slug":"remote-official-model"}]})),
-    )
-    .unwrap();
-    assert!(!used_fallback);
-    assert_eq!(remote_catalog["models"][0]["slug"], "remote-official-model");
-
-    let (empty_fallback, used_fallback) =
-        service::codex_catalog_or_fallback(true, Ok(json!({"models":[]}))).unwrap();
-    assert!(used_fallback);
-    assert!(!empty_fallback["models"].as_array().unwrap().is_empty());
-
-    let malformed = serde_json::from_slice::<Value>(b"{")
-        .map_err(|error| store::fail(format!("模型目录 JSON 无效：{error}")));
-    let (parse_fallback, used_fallback) =
-        service::codex_catalog_or_fallback(true, malformed).unwrap();
-    assert!(used_fallback);
-    assert!(parse_fallback["fallbackReason"]
-        .as_str()
-        .unwrap()
-        .contains("JSON"));
-
-    // API Key 目录严格沿用 Key 自己的授权范围，不继承官方账号兜底目录。
-    let (api_empty, used_fallback) =
-        service::codex_catalog_or_fallback(false, Ok(json!({"models":[]}))).unwrap();
-    assert!(!used_fallback);
-    assert_eq!(api_empty["models"], json!([]));
-    assert!(
-        service::codex_catalog_or_fallback(false, Err(store::fail("network unavailable"))).is_err()
-    );
-}
-
-#[test]
-fn official_codex_fallback_is_persisted_resolvable_and_preserves_disabled_models() {
+fn official_codex_catalog_replacement_stops_routing_removed_models() {
     use crate::core::{database, service_provider_store as store};
 
     let fixture = Fixture::new();
-    store::initialize(&fixture.paths).unwrap();
-    let provider = store::save(
-        &fixture.paths,
-        &json!({
-            "name":"Codex 官方兜底测试",
-            "kind":"codex_account"
-        }),
-    )
-    .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
+    let saved = store::save(&fixture.paths, &json!({"name":"Codex 官方","kind":"codex_account"})).unwrap();
+    let provider = store::text(&saved, "id");
     let c = database::open(&fixture.paths).unwrap();
-    store::save_model(
-        &c,
-        &provider,
-        &json!({
-            "upstreamModelId":"gpt-6.2-sol",
-            "displayName":"GPT-6.2 Sol",
-            "enabled":false,
-            "contextWindow":123456,
-            "catalog":{"slug":"gpt-6.2-sol","customMetadata":"keep-me"}
-        }),
-    )
-    .unwrap();
-    drop(c);
+    store::save_account(&c, provider, &json!({"account_id":"account-a","access_token":"test-token"})).unwrap();
+    store::save_model(&c, provider, &json!({"upstreamModelId":"disabled","enabled":false})).unwrap();
 
-    let (catalog, used_fallback) =
-        service::codex_catalog_or_fallback(true, Err(store::fail("network unavailable"))).unwrap();
-    assert!(used_fallback);
-    let (_, revision) = service::configured_target(&fixture.paths, &provider).unwrap();
-    let applied = service::apply_official_codex_catalog(
-        &fixture.paths,
-        &provider,
-        revision,
-        true,
-        false,
-        catalog,
-    )
-    .unwrap();
-    assert_eq!(applied["fallback"], true);
-
-    let (target, _) = service::configured_target(&fixture.paths, &provider).unwrap();
-    let models = service::target_models(&fixture.paths, &target).unwrap();
-    assert!(models.iter().any(|model| model == "gpt-6.2-astra"));
-    assert!(!models.iter().any(|model| model == "gpt-6.2-sol"));
-
-    let disabled = store::query(
-        &database::open(&fixture.paths).unwrap(),
-        "SELECT enabled,context_window AS contextWindow,catalog_json AS catalogJson
-         FROM service_provider_models
-         WHERE provider_id=?1 AND upstream_model_id='gpt-6.2-sol'",
-        &[&provider],
-    )
-    .unwrap()
-    .pop()
-    .unwrap();
-    assert_eq!(disabled["enabled"], 0);
-    assert_eq!(disabled["contextWindow"], 123456);
-    assert_eq!(disabled["catalog"]["customMetadata"], "keep-me");
-
-    let identity = json!({"providerId":provider,"agentType":"codex","modelId":""});
-    let (_, resolved) = service::resolve(&fixture.paths, &identity, "gpt-6.2-astra").unwrap();
-    assert_eq!(resolved["upstreamModelId"], "gpt-6.2-astra");
+    let apply = |catalog| {
+        let (_, revision) = service::configured_target(&fixture.paths, provider).unwrap();
+        service::apply_official_codex_catalog(&fixture.paths, provider, revision, true, false, catalog).unwrap()
+    };
+    apply(json!({"models":[{"slug":"confirmed"},{"slug":"withdrawn"},{"slug":"disabled"}]}));
+    apply(json!({"models":[
+        {"slug":"confirmed","context_window":100000,"supported_reasoning_levels":[{"effort":"low"}]},
+        {"slug":"disabled"}
+    ]}));
+    let listing = service::official_models_response(&c, provider).unwrap();
+    assert_eq!(listing["models"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["models"][0]["context_window"], 100000);
+    assert_eq!(listing["data"][0]["id"], "confirmed");
+    let identity = json!({"providerId":provider,"agentType":"codex"});
+    assert!(service::resolve(&fixture.paths, &identity, "confirmed").is_ok());
+    assert!(service::resolve(&fixture.paths, &identity, "withdrawn").is_err());
+    assert!(service::resolve(&fixture.paths, &identity, "disabled").is_err());
+    assert_eq!(c.query_row("SELECT count(*) FROM service_provider_models WHERE provider_id=?1", [provider], |r| r.get::<_,i64>(0)).unwrap(), 3);
 }
 
 #[test]
@@ -1984,6 +1944,11 @@ fn official_codex_models_must_be_synced_before_the_gateway_advertises_or_resolve
             }),
         )
         .unwrap();
+        assert!(list_target_models(&fixture.paths, &target).is_empty());
+        c.execute(
+            "UPDATE service_provider_configs SET codex_catalog_models_json='[\"official-codex-model\"]' WHERE id=?1",
+            [&provider],
+        ).unwrap();
         assert_eq!(
             list_target_models(&fixture.paths, &target),
             ["official-codex-model"]
@@ -1991,6 +1956,31 @@ fn official_codex_models_must_be_synced_before_the_gateway_advertises_or_resolve
         let (_, model) =
             service::resolve(&fixture.paths, &identity, "official-codex-model").unwrap();
         assert_eq!(model["upstreamModelId"], "official-codex-model");
+    });
+}
+
+#[test]
+fn official_codex_cold_start_populates_models_from_the_bundled_catalog() {
+    run(async {
+        use crate::core::{database, service_provider_store as store};
+        let fixture = Fixture::new();
+        let saved = store::save(&fixture.paths, &json!({"name":"官方账号","kind":"codex_account"})).unwrap();
+        let provider = store::text(&saved, "id");
+        let c = database::open(&fixture.paths).unwrap();
+        store::save_account(&c, provider, &json!({
+            "account_id":"fixture-account","access_token":"offline-fixture-token"
+        })).unwrap();
+        let catalog = service::fetch_models_before_start(&fixture.paths, &json!({"providerId":provider})).await.unwrap();
+        assert_eq!(catalog["source"], "embedded_catalog");
+        let added = catalog["models"].as_array().unwrap();
+        assert!(added.iter().any(|model| model["slug"] == "gpt-6.2-sol"));
+        assert!(!added.iter().any(|model| model["slug"] == "gpt-reserve"));
+        let listing = service::official_models_response(&c, provider).unwrap();
+        let sol = listing["data"].as_array().unwrap().iter()
+            .find(|model| model["id"] == "gpt-6.2-sol").unwrap();
+        assert!(sol["model_info"]["context_length"].is_number());
+        assert!(sol["model_info"]["supported_reasoning_efforts"].is_array());
+        assert!(service::resolve(&fixture.paths, &json!({"providerId":provider,"agentType":"codex"}), "gpt-6.2-sol").is_ok());
     });
 }
 

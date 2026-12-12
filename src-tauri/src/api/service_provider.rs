@@ -252,11 +252,9 @@ pub(crate) async fn start_provider(
     if !provider.is_empty() {
         let c = database::open(paths)?;
         let config = store::config(&c, provider)?;
-        let has_models = !store::query(
-            &c,
-            "SELECT id FROM service_provider_models WHERE provider_id=?1 LIMIT 1",
-            &[&provider],
-        )?.is_empty();
+        let has_models = multi_protocol_gateway::service::official_catalog_initialized(
+            &c, provider, store::text(&config, "kind"),
+        )?;
         drop(c);
         if should_fetch_models_before_start(store::text(&config, "kind"), has_models) {
             let catalog = multi_protocol_gateway::service::fetch_models_before_start(paths, &json!({
@@ -513,8 +511,10 @@ pub(crate) fn sync_provider(paths: &AppPaths, provider: &str) -> Result<(), Mana
     let instances = store::query(&c,"SELECT i.id,i.agent_type,i.config_path,i.agent_version,b.enabled,
         coalesce((SELECT id FROM service_provider_model_catalog WHERE provider_id=i.provider_id AND id=b.default_model_id AND enabled=1),
         (SELECT id FROM service_provider_model_catalog WHERE provider_id=i.provider_id AND id=i.model_id AND enabled=1),
-        (SELECT id FROM service_provider_model_catalog WHERE provider_id=i.provider_id AND enabled=1 ORDER BY created_at,id LIMIT 1)) AS model_id
+        (SELECT id FROM service_provider_model_catalog WHERE provider_id=i.provider_id AND enabled=1 ORDER BY created_at,id LIMIT 1),
+        CASE WHEN p.kind='codex_account' AND i.agent_type='codex' THEN i.model_id END) AS model_id
         FROM service_agent_instances i JOIN service_provider_agent_bindings b ON b.provider_id=i.provider_id AND b.agent_type=i.agent_type
+        JOIN service_provider_configs p ON p.id=i.provider_id
         WHERE i.provider_id=?1 AND i.status='active' AND i.config_path NOT LIKE 'internal:%'
         AND i.config_path NOT LIKE 'test:%' AND i.config_path NOT LIKE 'external:%'",&[&provider])?;
     let mut failures = Vec::new();
@@ -524,7 +524,8 @@ pub(crate) fn sync_provider(paths: &AppPaths, provider: &str) -> Result<(), Mana
         } else {
             let agent = store::text(&instance,"agent_type");
             apply(paths,&json!([{"id":agent,"version":instance["agent_version"]}]),
-                &json!({"agentType":agent,"providerId":provider,"modelId":instance["model_id"],"configPath":instance["config_path"]}),Some(&instance)).map(|_|())
+                &json!({"agentType":agent,"providerId":provider,"modelId":instance["model_id"],"configPath":instance["config_path"],
+                    "syncExisting":true}),Some(&instance)).map(|_|())
         };
         if let Err(error) = result {
             c.execute("UPDATE service_agent_instances SET last_error=?2 WHERE id=?1",params![store::text(&instance,"id"),error.to_string()])?;
@@ -627,14 +628,39 @@ fn apply(
             options.extend(profile.as_object().unwrap().clone());
         }
     }
+    if agent == "codex" && config["kind"] == "codex_account" {
+        let options = &mut binding["options"];
+        options.as_object_mut().unwrap().remove("reasoningOverrides");
+        let subagent = store::text(options, "defaultSubagentModel");
+        let supports_subagent = models.iter().any(|model| {
+            if model["upstreamModelId"] != subagent {
+                return false;
+            }
+            let capability = codex_models::reasoning(subagent, &model["catalog"]);
+            capability["levels"].as_array().is_none_or(|levels| {
+                options["defaultSubagentReasoningEffort"].is_null()
+                    || levels.contains(&options["defaultSubagentReasoningEffort"])
+            })
+        });
+        if !subagent.is_empty() && !supports_subagent {
+            options["defaultSubagentModel"] = Value::Null;
+            options["defaultSubagentReasoningEffort"] = Value::Null;
+        }
+    }
     store::validate_agent_options(&c, provider, agent, true, &binding["options"])?;
     let model_id = value["modelId"]
         .as_str()
         .filter(|s| !s.is_empty())
         .or(binding["defaultModelId"].as_str())
         .unwrap_or("");
-    let model = models.iter().find(|model| store::text(model, "id") == model_id)
-        .ok_or_else(|| store::fail("请选择已启用的模型"))?;
+    let unavailable = Value::Null;
+    let model = models.iter().find(|model| store::text(model, "id") == model_id);
+    let model = match model {
+        Some(model) => model,
+        None if config["kind"] == "codex_account" && models.is_empty() && agent == "codex"
+            && refresh.is_some() && value["syncExisting"] == true && !model_id.is_empty() => &unavailable,
+        None => return Err(store::fail("请选择已启用的模型")),
+    };
     let mut managed = if let Some(instance) = refresh {
         store::query(&c, "SELECT * FROM service_managed_files WHERE instance_id=?1 AND restore_status<>'restored'", &[&store::text(instance,"id")])?
     } else { Vec::new() };
@@ -674,13 +700,8 @@ fn apply(
         let sync = binding["options"]["syncModelList"].as_bool()
             .or_else(|| binding["options"]["syncModelList"].as_i64().map(|n| n == 1))
             .unwrap_or(true);
-        let has_overrides = binding["options"]["reasoningOverrides"]
-            .as_object().is_some_and(|overrides| !overrides.is_empty());
-        // 官方 Codex 优先沿用客户端目录，只有此实例配置了档位覆盖才投影快照。
-        let catalog = if (sync && (config["kind"] == "api"
-            || (config["kind"] == "codex_account" && has_overrides)))
-            || config["kind"] == "google_account"
-        {
+        // 官方 Codex 始终使用客户端目录，目录覆盖仅用于 API 服务商和 Google。
+        let catalog = if (sync && config["kind"] == "api") || config["kind"] == "google_account" {
             let entries = models.iter().map(|item| {
                 let mut entry = item["catalog"].clone();
                 entry["slug"] = item["upstreamModelId"].clone();
@@ -707,13 +728,17 @@ fn apply(
         // 只接管模型和独立 provider 节点，保留用户已有 MCP、权限和项目配置。
         let root = [
             ("model_provider", json!("ai_manager_service")),
-            ("model", json!(name)),
             ("disable_response_storage", json!(true)),
         ];
         for (key, val) in root {
             content =
                 runtime_provider::set_toml_root_line(&content, key, &format!("{key} = {val}"));
         }
+        content = if name.is_empty() {
+            runtime_provider::remove_toml_root_line(&content, "model")
+        } else {
+            runtime_provider::set_toml_root_line(&content, "model", &format!("model = {}", json!(name)))
+        };
         if catalog.is_some() {
             content = runtime_provider::set_toml_root_line(
                 &content,
@@ -723,6 +748,9 @@ fn apply(
         } else {
             content = runtime_provider::remove_toml_root_line(&content, "model_catalog_json");
         }
+        if config["kind"] == "codex_account" {
+            clean_codex_named_catalogs(&directory, &mut content, &mut files, &mut originals, &baseline)?;
+        }
         for (key, option) in [("model_reasoning_effort", "modelReasoningEffort")] {
             if let Some(effort) = codex_models::effort(&binding["options"][option]) {
                 let capability = codex_models::effective_reasoning(
@@ -730,7 +758,11 @@ fn apply(
                 )?;
                 if let Some(levels) = capability["levels"].as_array() {
                     if !levels.contains(&json!(&effort)) {
-                        return Err(store::fail(format!("模型 {name} 不支持 {effort} 档位")));
+                        if config["kind"] != "codex_account" {
+                            return Err(store::fail(format!("模型 {name} 不支持 {effort} 档位")));
+                        }
+                        content = runtime_provider::remove_toml_root_line(&content, key);
+                        continue;
                     }
                 }
                 // 沿用旧配置中未知模型的 ultra 兼容回退。
@@ -1065,6 +1097,63 @@ fn restoration_changes(before: Option<&Value>, after: Option<&Value>, current: O
         }
     }
     changes
+}
+
+fn clean_codex_named_catalogs(
+    directory: &Path,
+    content: &mut String,
+    files: &mut Vec<(PathBuf, String)>,
+    originals: &mut HashMap<PathBuf, Option<String>>,
+    baseline: &impl Fn(&Path, &Option<String>) -> Result<Option<String>, ManagerError>,
+) -> Result<(), ManagerError> {
+    let managed_reference = |table: &mut dyn toml_edit::TableLike| {
+        let owned = table.get("model_catalog_json").and_then(|item| item.as_str())
+            .is_some_and(|location| {
+                let path = directory.join(location);
+                [".ai_manager_service_models.json", codex_models::CATALOG_FILE]
+                    .iter().any(|name| {
+                        path.file_name().is_some_and(|file| file == *name)
+                            && normalized(&path).ok().zip(normalized(&directory.join(name)).ok())
+                                .is_some_and(|(path, expected)| path == expected)
+                    })
+            });
+        owned && table.remove("model_catalog_json").is_some()
+    };
+    let mut doc: toml_edit::DocumentMut = content.parse()
+        .map_err(|_| store::fail("Codex config.toml 格式无效"))?;
+    let mut changed = false;
+    if let Some(profiles) = doc.get_mut("profiles").and_then(|item| item.as_table_like_mut()) {
+        for (_, profile) in profiles.iter_mut() {
+            if let Some(table) = profile.as_table_like_mut() {
+                changed |= managed_reference(table);
+            }
+        }
+    }
+    if changed {
+        *content = doc.to_string();
+    }
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().ends_with(".config.toml")
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let path = entry.path();
+        let before = read_file(&path)?;
+        let Some(original) = baseline(&path, &before)? else { continue };
+        let Ok(mut profile) = original.parse::<toml_edit::DocumentMut>() else { continue };
+        if managed_reference(profile.as_table_mut()) {
+            originals.insert(path.clone(), before);
+            files.push((path, profile.to_string()));
+        }
+    }
+    Ok(())
 }
 
 fn restored_content(path: &Path, before: Option<&str>, after: &str, current: Option<&str>) -> Result<Option<String>, ManagerError> {

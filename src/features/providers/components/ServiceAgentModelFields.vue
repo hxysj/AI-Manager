@@ -72,7 +72,11 @@
           <Layers3 :size="18" />
         </template>
       </ProviderModelListEditor>
-      <section class="agent-config-section" aria-label="模型思考档位">
+      <section
+        v-if="providerKind !== 'codex_account'"
+        class="agent-config-section"
+        aria-label="模型思考档位"
+      >
         <header class="agent-section-heading">
           <SlidersHorizontal :size="18" />
           <h3 class="agent-section-title">模型思考档位</h3>
