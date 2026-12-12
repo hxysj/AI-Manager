@@ -643,11 +643,20 @@ fn spawn_listener_with_catalog_refresh(
             }
         });
         if service_mode {
-            tokio::select! {
-                _ = listener_task => {},
-                _ = service::refresh_active_catalogs(&paths) => {},
-                _ = service::refresh_official_catalogs(&paths), if refresh_official => {},
-            }
+            let refresh_task = async {
+                let active_catalogs = service::refresh_active_catalogs(&paths);
+                if refresh_official {
+                    futures_util::future::join(
+                        active_catalogs,
+                        service::refresh_official_catalogs(&paths),
+                    )
+                    .await;
+                } else {
+                    active_catalogs.await;
+                }
+            };
+            futures_util::pin_mut!(listener_task, refresh_task);
+            let _ = futures_util::future::select(listener_task, refresh_task).await;
         } else {
             listener_task.await;
         }
@@ -1376,10 +1385,10 @@ async fn send_to_target(
             status: StatusCode::UNAUTHORIZED,
             message: error.to_string(),
         })?;
-        let refreshed_token = store::text(&refreshed, "accessToken");
+        let refreshed_token = refreshed["accessToken"].as_str().unwrap_or_default();
         if !refreshed_token.is_empty() && refreshed_token != observed_token {
             auth.token = refreshed_token.to_owned();
-            auth.account_id = store::text(&refreshed, "accountId").to_owned();
+            auth.account_id = string_value(refreshed.get("accountId"));
             headers.insert(
                 "authorization",
                 HeaderValue::from_str(&format!("Bearer {}", auth.token)).map_err(|error| {
