@@ -102,6 +102,9 @@ impl Parser {
         if self.format == UpstreamFormat::OpenAiResponses && value["status"] == "failed" {
             return Err("上游 Responses 生成失败".into());
         }
+        if native {
+            self.response.native = Some(value.clone());
+        }
         if !native {
             let unsupported = match self.format {
                 UpstreamFormat::OpenAiChat => {
@@ -212,7 +215,10 @@ impl Parser {
 
     fn event(&mut self, event: &Value, native: bool) -> Result<Vec<Delta>, String> {
         if event.get("error").is_some_and(|value| !value.is_null()) {
-            return Err("上游返回生成错误，请检查目标账号和上游服务".into());
+            return Err(upstream_error_message(
+                event.get("error").unwrap_or(event),
+                "上游返回生成错误，请检查目标账号和上游服务",
+            ));
         }
         let mut deltas = Vec::new();
         match self.format {
@@ -304,7 +310,12 @@ impl Parser {
                     "response.completed" | "response.incomplete" => {
                         return self.snapshot(&event["response"], native)
                     }
-                    "response.failed" | "error" => return Err("上游 Responses 生成失败".into()),
+                    "response.failed" | "error" => {
+                        return Err(upstream_error_message(
+                            event.get("error").unwrap_or(event),
+                            "上游 Responses 生成失败",
+                        ))
+                    }
                     _ if !native
                         && (kind.contains("refusal")
                             || kind.contains("reasoning")
@@ -378,7 +389,12 @@ impl Parser {
                     );
                 }
                 "message_stop" => self.done = true,
-                "error" => return Err("上游 Anthropic 生成失败".into()),
+                "error" => {
+                    return Err(upstream_error_message(
+                        event.get("error").unwrap_or(event),
+                        "上游 Anthropic 生成失败",
+                    ))
+                }
                 _ => {}
             },
             UpstreamFormat::Gemini => {
@@ -529,7 +545,10 @@ pub(super) async fn consume(
         let value: Value =
             serde_json::from_slice(&pending).map_err(|_| "上游返回不是有效 JSON 或 SSE")?;
         if value.get("error").is_some_and(|v| !v.is_null()) {
-            return Err("上游返回生成错误".into());
+            return Err(upstream_error_message(
+                value.get("error").unwrap_or(&value),
+                "上游返回生成错误",
+            ));
         }
         if parser.format == UpstreamFormat::OpenAiResponses
             && !matches!(value["status"].as_str(), Some("completed" | "incomplete"))
@@ -614,6 +633,28 @@ async fn send(
             .map_err(|_| "客户端已断开")?;
     }
     Ok(())
+}
+
+fn upstream_error_message(value: &Value, fallback: &str) -> String {
+    for candidate in [
+        value.get("message"),
+        value.get("detail").and_then(|detail| detail.get("message")),
+        value.get("error").and_then(|error| error.get("message")),
+        value
+            .get("response")
+            .and_then(|response| response.get("error"))
+            .and_then(|error| error.get("message")),
+        value.get("code"),
+    ] {
+        if let Some(message) = candidate.and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
+            return message.chars().take(800).collect();
+        }
+    }
+    value
+        .as_str()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.chars().take(800).collect())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 pub(super) struct Encoder {

@@ -668,6 +668,7 @@ pub(super) async fn handle_request(
     match result {
         Ok(response) => response,
         Err(error) => {
+            let upstream_request_id = record["upstreamRequestId"].as_str().map(str::to_owned);
             finish_usage(
                 &context,
                 record,
@@ -677,7 +678,11 @@ pub(super) async fn handle_request(
                 started,
             )
             .await;
-            error_response(error.status, &error.message)
+            super::error_response_with_request_id(
+                error.status,
+                &error.message,
+                upstream_request_id.as_deref(),
+            )
         }
     }
 }
@@ -818,6 +823,38 @@ pub(super) fn response_started(
             store::text(record, "upstreamRequestId")
         ],
     )?;
+    Ok(())
+}
+
+pub(super) fn update_attempt_credential(
+    paths: &AppPaths,
+    target: &GatewayTarget,
+    record: &Value,
+) -> Result<(), ManagerError> {
+    if target.kind != TargetKind::CodexAccount {
+        return Ok(());
+    }
+    let mut c = database::open(paths)?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let row = store::query(
+        &tx,
+        "SELECT id,account_email AS email,credential_generation AS token_generation
+         FROM service_provider_configs WHERE id=?1 AND kind='codex_account'",
+        &[&target.id],
+    )?
+    .pop()
+    .ok_or_else(|| store::fail("官方账号不存在"))?;
+    tx.execute(
+        "UPDATE service_gateway_attempts
+         SET credential_id=?2,credential_name=?3
+         WHERE id=?1 AND finished_at IS NULL",
+        params![
+            store::text(record, "attemptId"),
+            format!("{}:{}", store::text(&row, "id"), row["token_generation"]),
+            store::text(&row, "email")
+        ],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1256,7 +1293,16 @@ async fn download_and_apply_catalog(
             "chatgpt-account-id",
             HeaderValue::from_str(&auth.account_id).map_err(|_| store::fail("账号标识无效"))?,
         );
-        headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+        headers.insert("originator", HeaderValue::from_static("codex-tui"));
+        headers.insert(
+            "user-agent",
+            HeaderValue::from_str(&format!(
+                "codex-tui/0.153.4 ({}; {})",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+            .map_err(|error| store::fail(error.to_string()))?,
+        );
         let version = value["agentVersion"]
             .as_str()
             .filter(|v| !v.is_empty())

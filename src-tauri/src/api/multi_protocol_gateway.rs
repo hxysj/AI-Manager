@@ -1242,10 +1242,18 @@ async fn send_to_target(
     if let Some(limit) = record["reasoningEffortLimit"].as_str() {
         check_reasoning_limit(limit, record["requestedReasoningEffort"].as_str())?;
     }
-    let auth = target_auth(context, target).await?;
+    let mut auth = target_auth(context, target).await?;
     let client = target_client(target)?;
-    let (mut url, mut body, headers, format, mut tracking) =
-        build_upstream_request(context, target, &auth, physical_model, request).map_err(
+    let (mut url, mut body, mut headers, format, mut tracking) =
+        build_upstream_request(
+            context,
+            target,
+            &auth,
+            physical_model,
+            request,
+            record["sessionId"].as_str(),
+        )
+        .map_err(
             |error| GatewayFailure {
                 status: StatusCode::BAD_REQUEST,
                 message: error.to_string(),
@@ -1320,11 +1328,7 @@ async fn send_to_target(
     if let Some(tracking) = &mut tracking {
         tracking.start();
     }
-    let upstream = client
-        .post(&url)
-        .headers(headers)
-        .json(&body)
-        .send()
+    let mut upstream = send_upstream_request(&client, &url, &headers, &body)
         .await
         .map_err(|error| {
             let detail = error.without_url().to_string();
@@ -1340,6 +1344,66 @@ async fn send_to_target(
                 message: "无法连接上游，请检查目标地址、网络与代理配置".into(),
             }
         })?;
+    if upstream.status() == StatusCode::UNAUTHORIZED
+        && context.service_mode
+        && target.service_source
+        && target.kind == TargetKind::CodexAccount
+    {
+        let observed_token = auth.token.clone();
+        push_log_stage(
+            record,
+            "official_auth_refresh_started",
+            "官方上游返回 401，开始刷新 OAuth 凭据",
+            json!({"providerId": target.id}),
+        );
+        let refreshed = codex_account::service_proxy_auth_after_unauthorized(
+            &context.paths,
+            &target.id,
+            &observed_token,
+        )
+        .await
+        .map_err(|error| GatewayFailure {
+            status: StatusCode::UNAUTHORIZED,
+            message: error.to_string(),
+        })?;
+        let refreshed_token = store::text(&refreshed, "accessToken");
+        if !refreshed_token.is_empty() && refreshed_token != observed_token {
+            auth.token = refreshed_token.to_owned();
+            auth.account_id = store::text(&refreshed, "accountId").to_owned();
+            headers.insert(
+                "authorization",
+                HeaderValue::from_str(&format!("Bearer {}", auth.token)).map_err(|error| {
+                    GatewayFailure {
+                        status: StatusCode::BAD_GATEWAY,
+                        message: error.to_string(),
+                    }
+                })?,
+            );
+            headers.insert(
+                "chatgpt-account-id",
+                HeaderValue::from_str(&auth.account_id).map_err(|error| GatewayFailure {
+                    status: StatusCode::BAD_GATEWAY,
+                    message: error.to_string(),
+                })?,
+            );
+            push_log_stage(
+                record,
+                "official_auth_refreshed",
+                "官方 OAuth 凭据刷新完成，重试原始请求",
+                json!({"providerId": target.id}),
+            );
+            if context.service_mode {
+                service::update_attempt_credential(&context.paths, target, record)?;
+            }
+            record["upstreamRequestHeaders"] = headers_for_log(&headers);
+            upstream = send_upstream_request(&client, &url, &headers, &body)
+                .await
+                .map_err(|error| GatewayFailure {
+                    status: StatusCode::BAD_GATEWAY,
+                    message: format!("官方账号凭据刷新后重试失败：{}", error.without_url()),
+                })?;
+        }
+    }
     let status = upstream.status();
     record["upstreamResponseHeaders"] = headers_for_log(upstream.headers());
     record["upstreamRequestId"] = json!(upstream
@@ -1368,6 +1432,31 @@ async fn send_to_target(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("text/event-stream"));
+    if let Some(encoding) = upstream
+        .headers()
+        .get("content-encoding")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("identity"))
+    {
+        if let Some(tracking) = &mut tracking {
+            tracking.fail("encoding");
+        }
+        let message = format!(
+            "上游返回未协商的 Content-Encoding {encoding}，当前请求要求 identity"
+        );
+        record["upstreamResponseEncoding"] = json!(encoding);
+        push_log_stage(
+            record,
+            "upstream_response_encoding_rejected",
+            "拒绝未协商的上游响应编码",
+            json!({"encoding": encoding}),
+        );
+        return Err(GatewayFailure {
+            status: StatusCode::BAD_GATEWAY,
+            message,
+        });
+    }
     if context.service_mode {
         service::response_started(&context.paths, record, is_sse)?;
     }
@@ -1381,26 +1470,28 @@ async fn send_to_target(
         use futures_util::StreamExt;
         let mut body = LogBody::default();
         let mut response_truncated = false;
+        let mut response_read_error = None;
         let mut chunks = upstream.bytes_stream();
-        while let Some(Ok(chunk)) = chunks.next().await {
-            if body.bytes.len() + chunk.len() > MAX_BODY_SIZE {
-                response_truncated = true;
-                break;
+        while let Some(chunk) = chunks.next().await {
+            match chunk {
+                Ok(chunk) => {
+                    if body.bytes.len() + chunk.len() > MAX_BODY_SIZE {
+                        response_truncated = true;
+                        break;
+                    }
+                    body.push(&chunk);
+                }
+                Err(error) => {
+                    response_read_error = Some(error.without_url().to_string());
+                    break;
+                }
             }
-            body.push(&chunk);
         }
         record["upstreamResponseTruncated"] = json!(response_truncated);
-        let detail = serde_json::from_slice::<Value>(&body.bytes)
-            .ok()
-            .and_then(|payload| {
-                let error = payload.get("error").unwrap_or(&payload);
-                error
-                    .get("message")
-                    .or_else(|| error.get("code"))
-                    .and_then(Value::as_str)
-                    .map(|message| message.chars().take(400).collect::<String>())
-            })
-            .filter(|message| !message.trim().is_empty());
+        if let Some(error) = &response_read_error {
+            record["upstreamResponseReadError"] = json!(error);
+        }
+        let detail = upstream_error_detail(&body.bytes);
         body.save(record, "upstreamResponseBody");
         push_log_stage(
             record,
@@ -1425,14 +1516,23 @@ async fn send_to_target(
                 status.canonical_reason().unwrap_or("请求失败")
             ),
         };
+        let message = match response_read_error {
+            Some(error) => format!("{message}，读取错误：{error}"),
+            None => message,
+        };
         return Err(GatewayFailure { status, message });
     }
     if request.stream {
+        let upstream_request_id = record["upstreamRequestId"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
         record["clientResponseStatusCode"] = json!(200);
         record["clientResponseHeaders"] = json!({
             "content-type": "text/event-stream",
             "cache-control": "no-cache",
-            "x-accel-buffering": "no"
+            "x-accel-buffering": "no",
+            "x-request-id": upstream_request_id.clone()
         });
         push_log_stage(
             record,
@@ -1520,10 +1620,14 @@ async fn send_to_target(
         let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
             receiver.recv().await.map(|frame| (frame, receiver))
         });
-        return Ok(Response::builder()
+        let mut response = Response::builder()
             .header("content-type", "text/event-stream")
             .header("cache-control", "no-cache")
-            .header("x-accel-buffering", "no")
+            .header("x-accel-buffering", "no");
+        if !upstream_request_id.is_empty() {
+            response = response.header("x-request-id", upstream_request_id);
+        }
+        return Ok(response
             .body(StreamBody::new(stream).boxed_unsync())
             .unwrap());
     }
@@ -1553,7 +1657,10 @@ async fn send_to_target(
     );
     if let Err(message) = result {
         record["clientResponseStatusCode"] = json!(502);
-        record["clientResponseHeaders"] = json!({"content-type": "application/json"});
+        record["clientResponseHeaders"] = json!({
+            "content-type": "application/json",
+            "x-request-id": record["upstreamRequestId"].clone()
+        });
         push_log_stage(
             record,
             "client_response_error",
@@ -1573,7 +1680,11 @@ async fn send_to_target(
             started,
         )
         .await;
-        return Ok(error_response(StatusCode::BAD_GATEWAY, &message));
+        return Ok(json_response_with_request_id(
+            StatusCode::BAD_GATEWAY,
+            error_body(&message),
+            record["upstreamRequestId"].as_str(),
+        ));
     }
     if let Some(tracking) = &mut tracking {
         tracking.finish();
@@ -1591,7 +1702,10 @@ async fn send_to_target(
     }
     log_body(record, "responseBody", body.to_string().as_bytes());
     record["clientResponseStatusCode"] = json!(200);
-    record["clientResponseHeaders"] = json!({"content-type": "application/json"});
+    record["clientResponseHeaders"] = json!({
+        "content-type": "application/json",
+        "x-request-id": record["upstreamRequestId"].clone()
+    });
     push_log_stage(
         record,
         "client_response_body",
@@ -1610,7 +1724,11 @@ async fn send_to_target(
         started,
     )
     .await;
-    Ok(json_response(StatusCode::OK, body))
+    Ok(json_response_with_request_id(
+        StatusCode::OK,
+        body,
+        record["upstreamRequestId"].as_str(),
+    ))
 }
 
 fn native_protocol(protocol: Protocol, format: UpstreamFormat) -> bool {
@@ -2136,6 +2254,7 @@ fn build_upstream_request(
     auth: &TargetAuth,
     model: &str,
     request: &CanonicalRequest,
+    client_session_id: Option<&str>,
 ) -> Result<(String, Value, HeaderMap, UpstreamFormat, Option<KeyRequest>), ManagerError> {
     let format = upstream_format(target);
     let mut body = upstream_body(model, request, format)?;
@@ -2174,16 +2293,40 @@ fn build_upstream_request(
                 HeaderValue::from_str(&auth.account_id)
                     .map_err(|e| ManagerError::System(e.to_string()))?,
             );
-            headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
+            headers.insert("originator", HeaderValue::from_static("codex-tui"));
             // Codex 官方 Responses 接口要求的客户端上下文头；与图片工作台中已验证的
             // 官方账号请求保持一致，不能只发送普通 OpenAI API 的 Bearer 头。
             headers.insert("version", HeaderValue::from_static("0.153.4"));
+            headers.insert(
+                "user-agent",
+                HeaderValue::from_str(&format!(
+                    "codex-tui/0.153.4 ({}; {})",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ))
+                .map_err(|error| ManagerError::System(error.to_string()))?,
+            );
             headers.insert(
                 "openai-beta",
                 HeaderValue::from_static("responses=experimental"),
             );
             headers.insert("accept", HeaderValue::from_static("text/event-stream"));
-            let session_id = uuid::Uuid::new_v4().to_string();
+            let session_id = client_session_id
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    request.original["session_id"]
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    request.original["conversation_id"]
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             headers.insert(
                 "session_id",
                 HeaderValue::from_str(&session_id)
@@ -2282,8 +2425,44 @@ async fn target_auth(
     }
 }
 
+async fn send_upstream_request(
+    client: &Client,
+    url: &str,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let max_retries = 2;
+    let mut last_error = None;
+    for attempt in 0..=max_retries {
+        match client
+            .post(url)
+            .headers(headers.clone())
+            .json(body)
+            .send()
+            .await
+        {
+            Ok(response) => return Ok(response),
+            Err(error) => {
+                let retryable =
+                    error.is_connect() || error.is_timeout() || error.is_request();
+                if !retryable || attempt == max_retries {
+                    return Err(error);
+                }
+                last_error = Some(error);
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    250_u64.saturating_mul(1_u64 << attempt),
+                ))
+                .await;
+            }
+        }
+    }
+    Err(last_error.expect("upstream retry loop must retain an error"))
+}
+
 fn target_client(target: &GatewayTarget) -> Result<Client, ManagerError> {
-    let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(None);
     if target.kind == TargetKind::GoogleAccount {
         builder = builder.no_proxy();
     } else if !target.proxy.is_empty() {
@@ -3296,14 +3475,65 @@ fn error_response(status: StatusCode, message: &str) -> Response<GatewayBody> {
     json_response(status, error_body(message))
 }
 
+pub(super) fn error_response_with_request_id(
+    status: StatusCode,
+    message: &str,
+    request_id: Option<&str>,
+) -> Response<GatewayBody> {
+    json_response_with_request_id(status, error_body(message), request_id)
+}
+
 fn error_body(message: &str) -> Value {
     json!({"error": {"type": "gateway_error", "message": message}})
+}
+
+fn upstream_error_detail(bytes: &[u8]) -> Option<String> {
+    let payload = serde_json::from_slice::<Value>(bytes).ok()?;
+    let error = payload
+        .get("error")
+        .filter(|value| !value.is_null())
+        .unwrap_or(&payload);
+    for candidate in [
+        error.get("message"),
+        error.get("detail").and_then(|detail| detail.get("message")),
+        payload.get("detail").and_then(|detail| detail.get("message")),
+        payload
+            .get("response")
+            .and_then(|response| response.get("error"))
+            .and_then(|nested| nested.get("message")),
+        payload.get("message"),
+        error.get("code"),
+    ] {
+        if let Some(message) = candidate.and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
+            return Some(message.chars().take(800).collect());
+        }
+    }
+    error
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.chars().take(800).collect())
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response<GatewayBody> {
     Response::builder()
         .status(status)
         .header("content-type", "application/json")
+        .body(Full::new(Bytes::from(body.to_string())).boxed_unsync())
+        .unwrap()
+}
+
+fn json_response_with_request_id(
+    status: StatusCode,
+    body: Value,
+    request_id: Option<&str>,
+) -> Response<GatewayBody> {
+    let mut response = Response::builder()
+        .status(status)
+        .header("content-type", "application/json");
+    if let Some(request_id) = request_id.filter(|value| !value.is_empty()) {
+        response = response.header("x-request-id", request_id);
+    }
+    response
         .body(Full::new(Bytes::from(body.to_string())).boxed_unsync())
         .unwrap()
 }

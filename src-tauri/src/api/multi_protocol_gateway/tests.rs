@@ -98,6 +98,24 @@ fn ai_request_logs_redact_auth_headers_and_secret_query_values() {
 }
 
 #[test]
+fn upstream_error_details_keep_nested_messages_and_string_errors() {
+    assert_eq!(
+        upstream_error_detail(br#"{"error":{"detail":{"message":"nested failure"}}}"#)
+            .as_deref(),
+        Some("nested failure")
+    );
+    assert_eq!(
+        upstream_error_detail(br#"{"error":"plain failure"}"#).as_deref(),
+        Some("plain failure")
+    );
+    assert_eq!(
+        upstream_error_detail(br#"{"response":{"error":{"message":"response failure"}}}"#)
+            .as_deref(),
+        Some("response failure")
+    );
+}
+
+#[test]
 fn codex_official_responses_request_includes_native_auth_context_headers() {
     let fixture = Fixture::new();
     let context = GatewayContext {
@@ -137,7 +155,15 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
     .unwrap();
 
     let (url, body, headers, format, tracking) =
-        build_upstream_request(&context, &target, &auth, "gpt-test", &request).unwrap();
+        build_upstream_request(
+            &context,
+            &target,
+            &auth,
+            "gpt-test",
+            &request,
+            Some("client-session-id"),
+        )
+        .unwrap();
 
     assert_eq!(url, format!("{CODEX_OFFICIAL_BASE_URL}/responses"));
     assert_eq!(format, UpstreamFormat::OpenAiResponses);
@@ -157,7 +183,7 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
         headers
             .get("originator")
             .and_then(|value| value.to_str().ok()),
-        Some("codex_cli_rs")
+        Some("codex-tui")
     );
     assert_eq!(
         headers
@@ -173,7 +199,24 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
         headers.get("version").and_then(|value| value.to_str().ok()),
         Some("0.153.4")
     );
+    let expected_user_agent = format!(
+        "codex-tui/0.153.4 ({}; {})",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    assert_eq!(
+        headers
+            .get("user-agent")
+            .and_then(|value| value.to_str().ok()),
+        Some(expected_user_agent.as_str())
+    );
     assert_eq!(headers.get("session_id"), headers.get("conversation_id"));
+    assert_eq!(
+        headers
+            .get("session_id")
+            .and_then(|value| value.to_str().ok()),
+        Some("client-session-id")
+    );
     assert_eq!(body["stream"], true);
     assert!(tracking.is_none());
 }
@@ -1750,6 +1793,15 @@ fn tool_gateway_reads_official_accounts_and_model_catalogs_from_service_tables()
         let auth = service::target_auth(&fixture.paths, &target).await.unwrap();
         assert_eq!(auth.token, "new-official-access");
         assert_eq!(auth.account_id, "new-official-id");
+        let current_auth = crate::api::codex_account::service_proxy_auth_after_unauthorized(
+            &fixture.paths,
+            &codex,
+            "stale-access-token",
+        )
+        .await
+        .unwrap();
+        assert_eq!(current_auth["accessToken"], "new-official-access");
+        assert_eq!(current_auth["accountId"], "new-official-id");
         let target = build_target(&fixture.paths, &json!({}), &google).unwrap();
         assert!(target.service_source && target.kind == TargetKind::GoogleAccount);
         assert_eq!(
