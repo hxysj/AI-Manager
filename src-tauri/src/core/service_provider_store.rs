@@ -20,11 +20,12 @@ pub const ACCOUNT_LOCAL_COLUMNS: &[&str] = &[
     "account_id", "account_email", "credentials_ciphertext", "token_expires_at",
     "credential_generation", "refresh_status", "quota_json", "account_updated_at",
     "account_metadata_json", "google_local_key_ciphertext", "google_gateway_port",
+    "codex_catalog_models_json",
 ];
 
 pub fn account_local_default(column: &str) -> Value {
     match column {
-        "token_expires_at" | "account_updated_at" | "google_gateway_port" => Value::Null,
+        "token_expires_at" | "account_updated_at" | "google_gateway_port" | "codex_catalog_models_json" => Value::Null,
         "credential_generation" => json!(0),
         "quota_json" | "account_metadata_json" => json!("{}"),
         _ => json!(""),
@@ -127,18 +128,18 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             |r| r.get(0),
         )
         .optional()?;
-    if version.as_deref().is_some_and(|v| !matches!(v, "1" | "2" | "3" | "4" | "5" | "6" | "7")) {
+    if version.as_deref().is_some_and(|v| !matches!(v, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")) {
         return Err(fail("服务商配置数据库版本高于当前程序支持的版本"));
     }
-    if !matches!(version.as_deref(), Some("5" | "6" | "7")) {
+    if !matches!(version.as_deref(), Some("5" | "6" | "7" | "8")) {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7")) {
+    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8")) {
         migration::add_account_columns(&transaction)?;
     }
     transaction.execute_batch(SCHEMA)?;
-    if !matches!(version.as_deref(), Some("2" | "3" | "4" | "5" | "6" | "7")) {
+    if !matches!(version.as_deref(), Some("2" | "3" | "4" | "5" | "6" | "7" | "8")) {
         let columns = query(
             &transaction,
             "SELECT name FROM pragma_table_info('service_provider_configs')",
@@ -171,7 +172,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             )?;
         }
     }
-    if !matches!(version.as_deref(), Some("3" | "4" | "5" | "6" | "7")) {
+    if !matches!(version.as_deref(), Some("3" | "4" | "5" | "6" | "7" | "8")) {
         let definition: String = transaction.query_row(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='service_provider_configs'",
             [], |row| row.get(0))?;
@@ -192,16 +193,16 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             return Err(fail("服务商配置升级发现关联数据不完整，已回滚升级"));
         }
     }
-    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7")) {
+    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8")) {
         migration::merge_account_storage(&transaction)?;
     }
-    if !matches!(version.as_deref(), Some("5" | "6" | "7")) {
+    if !matches!(version.as_deref(), Some("5" | "6" | "7" | "8")) {
         migration::merge_operation_storage(&transaction)?;
         if !query(&transaction, "SELECT * FROM pragma_foreign_key_check WHERE \"table\" LIKE 'service_%'", &[])?.is_empty() {
             return Err(fail("服务商操作记录升级发现关联数据不完整，已回滚升级"));
         }
     }
-    if !matches!(version.as_deref(), Some("6" | "7")) {
+    if !matches!(version.as_deref(), Some("6" | "7" | "8")) {
         for (table, column, kind) in [
             ("service_gateway_tokens", "reasoning_effort_limit", "TEXT"),
             ("service_gateway_requests", "requested_reasoning_effort", "TEXT"),
@@ -217,7 +218,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             }
         }
     }
-    if version.as_deref() != Some("7") {
+    if !matches!(version.as_deref(), Some("7" | "8")) {
         let exists: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('service_provider_keys') WHERE name='models_json')",
             [], |row| row.get(0),
@@ -226,21 +227,24 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             transaction.execute("ALTER TABLE service_provider_keys ADD COLUMN models_json TEXT
                 CHECK(models_json IS NULL OR (json_valid(models_json) AND json_type(models_json)='object'))", [])?;
         }
-        transaction.execute("INSERT INTO app_metadata(key,value) VALUES('service_provider:schema_version','7')
+    }
+    if version.as_deref() != Some("8") {
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('service_provider_configs')
+             WHERE name='codex_catalog_models_json')", [], |row| row.get(0),
+        )?;
+        if !exists {
+            transaction.execute_batch(
+                "ALTER TABLE service_provider_configs ADD COLUMN codex_catalog_models_json TEXT
+                 CHECK(codex_catalog_models_json IS NULL OR (json_valid(codex_catalog_models_json)
+                    AND json_type(codex_catalog_models_json)='array'));",
+            )?;
+        }
+        transaction.execute_batch("DROP VIEW IF EXISTS service_provider_model_catalog;")?;
+        transaction.execute("INSERT INTO app_metadata(key,value) VALUES('service_provider:schema_version','8')
             ON CONFLICT(key) DO UPDATE SET value=excluded.value", [])?;
     }
-    // 旧目录只在凭据归属明确时展示。每个 Key 曾拉取的空目录也独立保存。
-    transaction.execute_batch("CREATE VIEW IF NOT EXISTS service_provider_model_catalog AS
-        SELECT m.id,m.provider_id,m.upstream_model_id,m.display_name,m.context_window,m.catalog_json,
-            CASE WHEN k.models_json IS NULL THEN m.enabled ELSE CAST(entry.value AS INTEGER) END AS enabled,
-            m.input_price_micros,m.cached_input_price_micros,m.output_price_micros,m.currency,m.created_at
-        FROM service_provider_models m JOIN service_provider_configs p ON p.id=m.provider_id
-        LEFT JOIN service_provider_keys k ON k.provider_id=m.provider_id AND k.is_active=1
-            AND k.is_current=1 AND k.status='active' AND k.secret_ciphertext<>''
-        LEFT JOIN json_each(k.models_json) entry ON entry.key=m.upstream_model_id
-        WHERE p.kind<>'api' OR entry.key IS NOT NULL OR (k.models_json IS NULL AND NOT EXISTS(
-            SELECT 1 FROM service_provider_keys other WHERE other.provider_id=m.provider_id AND other.id IS NOT k.id
-        ));")?;
+    transaction.execute_batch(include_str!("service_provider_store/model_catalog.sql"))?;
     transaction.commit()?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     backfill_usage_costs(&mut connection)?;
@@ -1250,6 +1254,7 @@ pub fn save_account(c: &Connection, provider: &str, value: &Value) -> Result<(),
     let changed = c.execute("UPDATE service_provider_configs SET account_id=?2,account_email=?3,
         credentials_ciphertext=?4,token_expires_at=?5,credential_generation=credential_generation+1,
         quota_json=CASE WHEN account_id=?2 THEN json_remove(quota_json,'$.refreshError') ELSE '{}' END,
+        codex_catalog_models_json=CASE WHEN account_id=?2 THEN codex_catalog_models_json END,
         refresh_status='',account_updated_at=?6 WHERE id=?1 AND kind='codex_account' AND deleted_at IS NULL",
         params![provider,identity,text(value,"email"),encrypt_provider_key(&credentials.to_string())?,expires,now()])?;
     if changed != 1 {

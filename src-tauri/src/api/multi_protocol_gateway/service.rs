@@ -58,7 +58,7 @@ pub async fn start(registry: &GatewayServerRegistry, paths: &AppPaths) -> Result
         .map_err(|cause| ManagerError::System(format!("共享网关无法监听 {address}：{cause}")))?;
     *guard = Some((
         address,
-        spawn_listener(
+        spawn_listener_with_catalog_refresh(
             listener,
             GatewayContext {
                 paths: paths.clone(),
@@ -68,6 +68,7 @@ pub async fn start(registry: &GatewayServerRegistry, paths: &AppPaths) -> Result
                 legacy_request: None,
                 _service_request: None,
             },
+            true,
         ),
     ));
     Ok(())
@@ -185,11 +186,6 @@ pub(super) fn resolve(
     ))
 }
 
-pub(super) fn should_discover_models_in_background(kind: &str) -> bool {
-    // API Key 模型必须遵循 Key 的授权目录；官方 Codex 账号则可以发现账号实际可用的新模型。
-    kind == "codex_account"
-}
-
 pub(super) fn should_refresh_official_model_on_miss(
     paths: &AppPaths,
     identity: &Value,
@@ -206,13 +202,17 @@ pub(super) fn should_refresh_official_model_on_miss(
         return Ok(false);
     }
     // 已存在但被用户停用的模型不能因自动刷新而重新启用。
-    let exists: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM service_provider_models
-         WHERE provider_id=?1 AND upstream_model_id=?2)",
+    let blocked_or_known: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_provider_models m
+         JOIN service_provider_configs p ON p.id=m.provider_id
+         WHERE p.id=?1 AND m.upstream_model_id=?2 AND (m.enabled=0 OR EXISTS(
+             SELECT 1 FROM json_each(p.codex_catalog_models_json) WHERE value=?2)))
+         OR EXISTS(SELECT 1 FROM service_agent_model_routes
+             WHERE provider_id=?1 AND agent_type='codex' AND client_model_name=?2 AND enabled=1)",
         params![provider, requested],
         |row| row.get(0),
     )?;
-    Ok(!exists)
+    Ok(!blocked_or_known)
 }
 
 async fn resolve_with_catalog_refresh(
@@ -322,6 +322,7 @@ fn codex_tool_models(
     provider: &str,
     overrides: &Value,
 ) -> Result<Vec<Value>, ManagerError> {
+    let official = store::config(c, provider)?["kind"] == "codex_account";
     let entries = store::query(c, "
         SELECT m.upstream_model_id AS name,m.upstream_model_id AS upstreamModelId,m.catalog_json AS catalogJson
         FROM service_provider_model_catalog m WHERE m.provider_id=?1 AND m.enabled=1
@@ -337,11 +338,58 @@ fn codex_tool_models(
         .filter(|entry| entry["catalog"]["visibility"] != "hide")
         .map(|mut entry| {
             let name = store::text(&entry, "upstreamModelId");
-            entry["reasoning"] =
-                codex_models::effective_reasoning(name, &entry["catalog"], &overrides[name])?;
+            entry["reasoning"] = if official {
+                codex_models::reasoning(name, &entry["catalog"])
+            } else {
+                codex_models::effective_reasoning(name, &entry["catalog"], &overrides[name])?
+            };
             Ok(entry)
         })
         .collect()
+}
+
+pub(super) fn official_models_response(c: &Connection, provider: &str) -> Result<Value, ManagerError> {
+    let entries = store::query(c, "
+        SELECT upstream_model_id AS name,catalog_json AS catalogJson,context_window AS contextWindow
+        FROM service_provider_model_catalog WHERE provider_id=?1 AND enabled=1
+        ORDER BY coalesce(json_extract(catalog_json,'$.priority'),2147483647),upstream_model_id",
+        &[&provider])?;
+    let models = entries.into_iter().map(|entry| {
+            let mut model = entry["catalog"].clone();
+            model["slug"] = entry["name"].clone();
+            model["prefer_websockets"] = json!(false);
+            if !entry["contextWindow"].is_null() {
+                model["context_window"] = entry["contextWindow"].clone();
+            }
+            model
+        })
+        .collect::<Vec<_>>();
+    let data = models.iter().map(|model| {
+        let modalities = model.get("input_modalities").cloned().unwrap_or_else(|| json!(["text"]));
+        let levels = model["supported_reasoning_levels"].as_array().into_iter().flatten()
+            .filter_map(|level| level["effort"].as_str()).collect::<Vec<_>>();
+        let mut capabilities = vec!["completion", "tools"];
+        if modalities.as_array().is_some_and(|items| items.iter().any(|item| item == "image")) {
+            capabilities.push("vision");
+        }
+        if levels.iter().any(|effort| *effort != "none") {
+            capabilities.push("thinking");
+        }
+        let mut entry = json!({
+            "id":model["slug"], "object":"model", "created":0, "owned_by":"configured-upstream",
+            "display_name":model["display_name"], "description":model["description"],
+            "capabilities":capabilities, "model_info":{
+                "upstream_id":model["slug"], "supported_reasoning_efforts":levels,
+                "default_reasoning_effort":model["default_reasoning_level"], "input_modalities":modalities
+            }
+        });
+        if model["context_window"].is_number() {
+            entry["context_length"] = model["context_window"].clone();
+            entry["model_info"]["context_length"] = model["context_window"].clone();
+        }
+        entry
+    }).collect::<Vec<_>>();
+    Ok(json!({"object":"list","data":data,"models":models}))
 }
 
 pub(super) async fn handle_request(
@@ -414,13 +462,29 @@ pub(super) async fn handle_request(
         if let Err(error) = ensure_official_catalog_if_empty(&context.paths, &auth).await {
             return error_response(StatusCode::BAD_GATEWAY, &error.to_string());
         }
+        let c = match database::open(&context.paths) {
+            Ok(c) => c,
+            Err(error) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        };
+        let auth = match accepting(&c).and_then(|accepting| {
+            if !accepting {
+                return Err(store::fail("共享网关未启用"));
+            }
+            authorize(&c, &secret)
+        }) {
+            Ok(auth) => auth,
+            Err(error) => return error_response(StatusCode::UNAUTHORIZED, &error.to_string()),
+        };
         let result = (|| {
-            let c = database::open(&context.paths)?;
+            let provider = store::text(&auth, "providerId");
+            if store::config(&c, provider)?["kind"] == "codex_account" {
+                return official_models_response(&c, provider);
+            }
             let models = store::query(
                 &c,
                 "SELECT upstream_model_id AS id,'model' AS object FROM service_provider_model_catalog
                 WHERE provider_id=?1 AND enabled=1",
-                &[&store::text(&auth, "providerId")],
+                &[&provider],
             )?;
             Ok::<_, ManagerError>(json!({"object":"list","data":models}))
         })();
@@ -609,7 +673,11 @@ pub(super) async fn handle_request(
                 let candidates = codex_tool_models(&c, &target.id, overrides)?;
                 codex_models::project_spawn_tools(&mut payload, &user_agent, &candidates);
             }
-            codex_models::effective_reasoning(physical,&model["catalog"],&overrides[physical])?
+            if target.kind == TargetKind::CodexAccount {
+                codex_models::reasoning(physical,&model["catalog"])
+            } else {
+                codex_models::effective_reasoning(physical,&model["catalog"],&overrides[physical])?
+            }
         };
         if let Some((requested_effort, numeric)) = suffix_effort {
             record["requestedReasoningEffort"] = json!(requested_effort);
@@ -958,16 +1026,23 @@ async fn ensure_official_catalog_if_empty(
     if !matches!(kind, "codex_account" | "google_account") {
         return Ok(());
     }
-    let has_models: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM service_provider_models WHERE provider_id=?1)",
-        [provider],
-        |row| row.get(0),
-    )?;
+    let has_models = official_catalog_initialized(&c, provider, kind)?;
     drop(c);
     if should_refresh_official_catalog(kind, has_models) {
         refresh_catalog(paths, &json!({"providerId":provider}), true, false).await?;
     }
     Ok(())
+}
+
+pub(crate) fn official_catalog_initialized(
+    c: &Connection, provider: &str, kind: &str,
+) -> Result<bool, ManagerError> {
+    let sql = if kind == "codex_account" {
+        "SELECT codex_catalog_models_json IS NOT NULL FROM service_provider_configs WHERE id=?1"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM service_provider_models WHERE provider_id=?1)"
+    };
+    Ok(c.query_row(sql, [provider], |row| row.get(0))?)
 }
 
 pub async fn fetch_models(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError> {
@@ -979,6 +1054,38 @@ pub(crate) async fn fetch_models_before_start(
     value: &Value,
 ) -> Result<Value, ManagerError> {
     refresh_catalog(paths, value, true, false).await
+}
+
+pub(super) async fn refresh_official_catalogs(paths: &AppPaths) {
+    use std::time::Duration;
+    loop {
+        if let Err(error) = codex_models::official_catalog::refresh(paths).await {
+            eprintln!("{error}");
+        }
+        let providers = database::open(paths).and_then(|c| {
+            if !accepting(&c)? {
+                return Ok(Vec::new());
+            }
+            store::query(&c, "SELECT p.id AS providerId FROM service_provider_configs p
+                WHERE p.kind='codex_account' AND p.enabled=1 AND p.deleted_at IS NULL
+                AND p.credentials_ciphertext<>'' AND NOT EXISTS(
+                    SELECT 1 FROM service_gateway_requests r
+                    JOIN service_agent_instances i ON i.id=r.instance_id
+                    WHERE i.provider_id=p.id AND r.finished_at IS NULL
+                )", &[])
+        });
+        match providers {
+            Ok(providers) => {
+                for provider in providers {
+                    if let Err(error) = refresh_catalog(paths, &provider, true, true).await {
+                        eprintln!("同步官方模型列表失败：{error}");
+                    }
+                }
+            }
+            Err(error) => eprintln!("读取官方账号失败：{error}"),
+        }
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
 }
 
 pub(super) async fn refresh_active_catalogs(paths: &AppPaths) {
@@ -993,10 +1100,10 @@ pub(super) async fn refresh_active_catalogs(paths: &AppPaths) {
             if !accepting(&c)? {
                 return Ok(Vec::new());
             }
-            store::query(&c, "SELECT p.id AS providerId,p.kind AS providerKind,max(i.agent_version) AS agentVersion
+            store::query(&c, "SELECT p.id AS providerId
                 FROM service_provider_configs p JOIN service_agent_instances i ON i.provider_id=p.id
                 JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type='codex'
-                WHERE p.kind IN ('api','codex_account') AND p.enabled=1 AND p.deleted_at IS NULL
+                WHERE p.kind='api' AND p.enabled=1 AND p.deleted_at IS NULL
                 AND i.agent_type='codex' AND i.status='active' AND i.sync_status='synced' AND b.enabled=1
                 AND coalesce(json_extract(b.options_json,'$.syncModelList'),1)<>0
                 AND NOT EXISTS(SELECT 1 FROM service_gateway_requests r
@@ -1006,13 +1113,7 @@ pub(super) async fn refresh_active_catalogs(paths: &AppPaths) {
         match active {
             Ok(providers) => {
                 for provider in providers {
-                    let discover_models = should_discover_models_in_background(store::text(
-                        &provider,
-                        "providerKind",
-                    ));
-                    if let Err(error) =
-                        refresh_catalog(paths, &provider, discover_models, true).await
-                    {
+                    if let Err(error) = refresh_catalog(paths, &provider, false, true).await {
                         eprintln!("后台模型目录刷新失败：{error}");
                     }
                 }
@@ -1105,37 +1206,6 @@ async fn refresh_catalog(
     result.map_err(store::fail)
 }
 
-pub(super) fn codex_catalog_or_fallback(
-    official_codex: bool,
-    remote: Result<Value, ManagerError>,
-) -> Result<(Value, bool), ManagerError> {
-    if !official_codex {
-        return remote.map(|catalog| (catalog, false));
-    }
-
-    match remote {
-        Ok(catalog)
-            if catalog["models"]
-                .as_array()
-                .is_some_and(|models| !models.is_empty()) =>
-        {
-            Ok((catalog, false))
-        }
-        result => {
-            let reason = match result {
-                Ok(_) => "官方模型目录为空或格式无效".to_owned(),
-                Err(error) => error.to_string(),
-            };
-            eprintln!("官方 Codex 模型目录获取失败，使用内置模型列表兜底：{reason}");
-            let mut catalog = codex_models::default_official_catalog()?;
-            catalog["source"] = json!("builtin_fallback");
-            catalog["fallback"] = json!(true);
-            catalog["fallbackReason"] = json!(reason);
-            Ok((catalog, true))
-        }
-    }
-}
-
 pub(super) fn apply_official_codex_catalog(
     paths: &AppPaths,
     provider: &str,
@@ -1146,13 +1216,23 @@ pub(super) fn apply_official_codex_catalog(
 ) -> Result<Value, ManagerError> {
     let mut c = database::open(paths)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let previous: Option<String> = tx.query_row(
+        "SELECT codex_catalog_models_json FROM service_provider_configs
+         WHERE id=?1 AND kind='codex_account'",
+        [provider], |row| row.get(0),
+    )?;
     if store::config(&tx, provider)?["revision"].as_i64() != Some(revision)
         || (!discover_models && !accepting(&tx)?)
     {
         return Err(store::fail("获取模型期间服务商已发生变化，请重新获取"));
     }
 
-    let mut changed = false;
+    let mut names = catalog["models"].as_array().into_iter().flatten()
+        .map(|model| store::text(model, "slug"))
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    let model_scope = serde_json::to_string(&names)?;
+    let mut changed = previous.as_deref() != Some(model_scope.as_str());
     for item in catalog["models"].as_array().into_iter().flatten() {
         let name = store::text(item, "slug");
         let existing = store::query(
@@ -1164,27 +1244,18 @@ pub(super) fn apply_official_codex_catalog(
         .pop();
 
         if let Some(existing) = existing {
-            // 兜底目录只补充缺失模型；不覆盖任何已有模型的能力、上下文窗口或用户配置。
-            if catalog["fallback"] == true {
-                continue;
-            }
             if existing["catalog"] == *item && existing["contextWindow"] == item["context_window"] {
-                continue;
-            }
-            // 兜底模板不能覆盖此前从官方目录确认过的真实能力。
-            if item["reasoning_source"] == "template"
-                && codex_models::reasoning(name, &existing["catalog"])["state"] != "unknown"
-            {
                 continue;
             }
             tx.execute(
                 "UPDATE service_provider_models
-                 SET catalog_json=?2,context_window=?3,updated_at=?4 WHERE id=?1",
+                 SET catalog_json=?2,context_window=?3,updated_at=?4,display_name=?5 WHERE id=?1",
                 params![
                     store::text(&existing, "id"),
                     item.to_string(),
                     item["context_window"].as_i64(),
-                    store::now()
+                    store::now(),
+                    item["display_name"].as_str().unwrap_or(name)
                 ],
             )?;
             // 只更新目录元数据，不触碰 enabled、价格或用户路由。
@@ -1204,56 +1275,32 @@ pub(super) fn apply_official_codex_catalog(
         }
     }
 
-    if !changed {
+    if changed {
+        tx.execute(
+            "UPDATE service_provider_configs SET revision=revision+1,updated_at=?2,
+                codex_catalog_models_json=?3 WHERE id=?1",
+            params![provider, store::now(), model_scope],
+        )?;
+    }
+    let catalog_revision = revision + i64::from(changed);
+    let needs_sync = if sync && !changed {
         let projection_pending = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_agent_instances WHERE provider_id=?1 AND status='active'
              AND config_path NOT LIKE 'external:%' AND config_path NOT LIKE 'internal:%' AND config_path NOT LIKE 'test:%'
-             AND last_error<>'' AND applied_revision<>?2)",
+             AND applied_revision IS NOT ?2)",
             params![provider, revision],
             |row| row.get::<_, bool>(0),
         )?;
-        tx.commit()?;
-        if sync && projection_pending {
-            crate::api::service_provider::sync_provider(paths, provider)?;
-        }
-        catalog["catalogRevision"] = json!(revision);
-        return Ok(catalog);
-    }
-
-    if let Some(binding) = store::query(
-        &tx,
-        "SELECT enabled,options_json AS optionsJson FROM service_provider_agent_bindings
-         WHERE provider_id=?1 AND agent_type='codex'",
-        &[&provider],
-    )?
-    .pop()
-    {
-        store::validate_agent_options(
-            &tx,
-            provider,
-            "codex",
-            binding["enabled"] == 1,
-            &binding["options"],
-        )?;
-    }
-    for profile in store::query(
-        &tx,
-        "SELECT options_json AS optionsJson FROM service_codex_reasoning_profiles
-         WHERE provider_id=?1",
-        &[&provider],
-    )? {
-        store::validate_agent_options(&tx, provider, "codex", false, &profile["options"])?;
-    }
-
-    tx.execute(
-        "UPDATE service_provider_configs SET revision=revision+1,updated_at=?2 WHERE id=?1",
-        params![provider, store::now()],
-    )?;
+        projection_pending
+    } else {
+        sync && changed
+    };
+    catalog["models"] = official_models_response(&tx, provider)?["models"].clone();
     tx.commit()?;
-    if sync {
+    if needs_sync {
         crate::api::service_provider::sync_provider(paths, provider)?;
     }
-    catalog["catalogRevision"] = json!(revision + 1);
+    catalog["catalogRevision"] = json!(catalog_revision);
     Ok(catalog)
 }
 
@@ -1276,53 +1323,22 @@ async fn download_and_apply_catalog(
         }
         return store::state(paths);
     }
-    let auth = if let Some(key) = &api_key {
-        TargetAuth {
-            token: store::text(key, "secret").into(),
-            key_id: store::text(key, "id").into(),
-            account_id: String::new(),
-        }
-    } else {
-        target_auth(paths, &target).await?
+    if target.kind == TargetKind::CodexAccount {
+        store::validate_credential(&database::open(paths)?, &target.id)?;
+        let mut catalog = codex_models::official_catalog::recommended(paths);
+        catalog["previousRevision"] = json!(revision);
+        return apply_official_codex_catalog(paths, &target.id, revision, discover_models, sync, catalog);
+    }
+    let key = api_key.as_ref().ok_or_else(|| store::fail("服务商缺少可用的 API Key"))?;
+    let auth = TargetAuth {
+        token: store::text(key, "secret").into(),
+        key_id: store::text(key, "id").into(),
+        account_id: String::new(),
     };
     let client = target_client(&target)?;
     let mut headers = HeaderMap::new();
     add_custom_headers(&mut headers, &target.headers)?;
-    let url = if target.kind == TargetKind::CodexAccount {
-        headers.insert(
-            "chatgpt-account-id",
-            HeaderValue::from_str(&auth.account_id).map_err(|_| store::fail("账号标识无效"))?,
-        );
-        headers.insert("originator", HeaderValue::from_static("codex-tui"));
-        headers.insert(
-            "user-agent",
-            HeaderValue::from_str(&format!(
-                "codex-tui/0.153.4 ({}; {})",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ))
-            .map_err(|error| store::fail(error.to_string()))?,
-        );
-        let version = value["agentVersion"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .and_then(|raw| {
-                raw.split_whitespace().find(|part| {
-                    let numbers = part.split('.').collect::<Vec<_>>();
-                    numbers.len() == 3
-                        && numbers.iter().all(|number| {
-                            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-                        })
-                })
-            })
-            .unwrap_or("0.166.0");
-        let mut url = url::Url::parse(&format!("{CODEX_OFFICIAL_BASE_URL}/models"))
-            .map_err(|_| store::fail("官方模型地址无效"))?;
-        url.query_pairs_mut().append_pair("client_version", version);
-        url.to_string()
-    } else {
-        codex_models::models_url(&target.base_url)?.to_string()
-    };
+    let url = codex_models::models_url(&target.base_url)?;
     let remote_catalog = async {
         let mut response = client
             .get(url)
@@ -1332,10 +1348,10 @@ async fn download_and_apply_catalog(
             .await
             .map_err(|error| store::fail(format!("无法获取模型列表：{error}")))?;
         if !response.status().is_success() {
-            return Err(store::fail(format!(
-                "获取模型失败：HTTP {}",
-                response.status().as_u16()
-            )));
+            return Err(ManagerError::OpenAiRequest {
+                status_code: response.status().as_u16(),
+                message: "获取模型目录失败".into(),
+            });
         }
         const MAX_CATALOG_SIZE: usize = 8 * 1024 * 1024;
         if response
@@ -1358,31 +1374,15 @@ async fn download_and_apply_catalog(
         let raw: Value = serde_json::from_slice(&raw)
             .map_err(|error| store::fail(format!("模型目录 JSON 无效：{error}")))?;
         codex_models::validate_remote_reasoning(&raw)?;
-        let items = raw
-            .get("models")
-            .or_else(|| raw.get("data"))
-            .unwrap_or(&raw);
-        let catalog = if api_key.is_some() && items.as_array().is_some_and(Vec::is_empty) {
-            json!({"models":[]})
+        let items = raw.get("models").or_else(|| raw.get("data")).unwrap_or(&raw);
+        if items.as_array().is_some_and(Vec::is_empty) {
+            Ok(json!({"models":[]}))
         } else {
-            codex_models::normalize_catalog(&raw)?
-        };
-        Ok::<Value, ManagerError>(catalog)
-    }
-    .await;
-    let (mut catalog, _) =
-        codex_catalog_or_fallback(target.kind == TargetKind::CodexAccount, remote_catalog)?;
+            codex_models::normalize_catalog(&raw)
+        }
+    }.await;
+    let mut catalog = remote_catalog?;
     catalog["previousRevision"] = json!(revision);
-    if target.kind == TargetKind::CodexAccount {
-        return apply_official_codex_catalog(
-            paths,
-            &target.id,
-            revision,
-            discover_models,
-            sync,
-            catalog,
-        );
-    }
     // 先完整校验，再一次性写入；已有模型的价格和启用状态保持不变。
     let mut c = database::open(paths)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;

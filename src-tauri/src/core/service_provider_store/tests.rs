@@ -94,7 +94,7 @@ fn service_schema_four_merges_official_accounts_without_changing_legacy_or_usage
     initialize(&f.paths).unwrap();
     assert!(!table_exists(&c, "service_provider_accounts").unwrap());
     assert!(!table_exists(&c, "service_google_accounts").unwrap());
-    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"7");
+    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"8");
     let account = account(&c, text(&codex,"id")).unwrap();
     assert_eq!(account["accessToken"], "old-access");
     assert_eq!(account["refreshToken"], "old-refresh");
@@ -219,7 +219,7 @@ fn service_schema_five_merges_operation_history_and_preserves_typed_recovery() {
     assert_eq!(query(&c,"SELECT * FROM service_provider_configs",&[]).unwrap(),configs);
     assert_eq!(query(&c,"SELECT * FROM service_gateway_requests",&[]).unwrap(),requests);
     assert!(query(&c,"PRAGMA foreign_key_check",&[]).unwrap().is_empty());
-    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"7");
+    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"8");
     let operations = query(&c,"SELECT * FROM service_operations ORDER BY id",&[]).unwrap();
     initialize(&f.paths).unwrap();
     assert_eq!(query(&c,"SELECT * FROM service_operations ORDER BY id",&[]).unwrap(),operations);
@@ -753,18 +753,24 @@ fn service_official_codex_uses_official_catalog_even_when_legacy_sync_is_enabled
     let provider = text(&provider, "id");
     let c = database::open(&f.paths).unwrap();
     save_account(&c, provider, &json!({"access_token":"access","account_id":"official-id"})).unwrap();
+    c.execute("UPDATE service_provider_configs SET codex_catalog_models_json='[\"official-model\"]' WHERE id=?1", [provider]).unwrap();
     service_provider::switch_backend(&f.paths, "service").unwrap();
     let directory = f.root.join("official-codex");
     std::fs::create_dir_all(&directory).unwrap();
-    let original = "model = \"before\"\nmodel_catalog_json = \"before.json\"\n";
+    let original = "model = \"before\"\nmodel_catalog_json = \"before.json\"\n\n[profiles.default]\nmodel_catalog_json = \".ai_manager_service_models.json\"\n";
     std::fs::write(directory.join("config.toml"), original).unwrap();
+    let named = directory.join("work.config.toml");
+    let named_original = "model_catalog_json = \".monkey_thief_model_catalog.json\"\n";
+    std::fs::write(&named, named_original).unwrap();
     let instance = service_provider::activate(&f.paths, &json!([]),
         &json!({"agentType":"codex","providerId":provider,"configPath":directory})).unwrap();
     let content = std::fs::read_to_string(directory.join("config.toml")).unwrap();
     assert!(!content.contains("model_catalog_json"));
+    assert!(!std::fs::read_to_string(&named).unwrap().contains("model_catalog_json"));
     assert!(!directory.join(".ai_manager_service_models.json").exists());
     service_provider::detach(&f.paths, text(&instance, "instanceId")).unwrap();
     assert_eq!(std::fs::read_to_string(directory.join("config.toml")).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(named).unwrap(), named_original);
 }
 
 #[test]

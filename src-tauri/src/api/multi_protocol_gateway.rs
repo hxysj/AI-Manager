@@ -600,6 +600,14 @@ pub fn read_log_detail(paths: &AppPaths, payload: &Value) -> Result<Value, Manag
 }
 
 fn spawn_listener(listener: TcpListener, context: GatewayContext) -> tokio::task::JoinHandle<()> {
+    spawn_listener_with_catalog_refresh(listener, context, false)
+}
+
+fn spawn_listener_with_catalog_refresh(
+    listener: TcpListener,
+    context: GatewayContext,
+    refresh_official: bool,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let paths = context.paths.clone();
         let service_mode = context.service_mode;
@@ -635,9 +643,11 @@ fn spawn_listener(listener: TcpListener, context: GatewayContext) -> tokio::task
             }
         });
         if service_mode {
-            let refresh_task = service::refresh_active_catalogs(&paths);
-            futures_util::pin_mut!(listener_task, refresh_task);
-            let _ = futures_util::future::select(listener_task, refresh_task).await;
+            tokio::select! {
+                _ = listener_task => {},
+                _ = service::refresh_active_catalogs(&paths) => {},
+                _ = service::refresh_official_catalogs(&paths), if refresh_official => {},
+            }
         } else {
             listener_task.await;
         }
@@ -2460,9 +2470,7 @@ async fn send_upstream_request(
 }
 
 fn target_client(target: &GatewayTarget) -> Result<Client, ManagerError> {
-    let mut builder = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(None);
+    let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
     if target.kind == TargetKind::GoogleAccount {
         builder = builder.no_proxy();
     } else if !target.proxy.is_empty() {

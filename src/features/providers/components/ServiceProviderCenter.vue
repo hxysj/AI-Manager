@@ -1081,7 +1081,7 @@
           <ServiceAgentModelFields
             v-model="agentBinding"
             :provider-kind="form?.kind || 'api'"
-            :models="draftModels.filter((item) => item.enabled)"
+            :models="availableAgentModels"
             :schema="runtimeConfigSchemas[agentConfig.id] || {}"
             :desktop-routes="data.desktopModelRoutes || []"
             :disabled="busy"
@@ -1598,6 +1598,14 @@ const draftModels = computed(() => {
     return []
   }
 })
+const availableAgentModels = computed(() =>
+  draftModels.value.filter(
+    (item) =>
+      item.enabled &&
+      (form.value?.kind !== "codex_account" ||
+        item.catalog?.visibility !== "hide")
+  )
+)
 const draftModelNames = computed(() =>
   draftModels.value
     .filter((item) => item.enabled)
@@ -2185,6 +2193,11 @@ async function editProvider(provider = {}, section = "provider") {
             delete options.defaultSubagentReasoningEffort
             Object.assign(options, detail.codexReasoning)
           }
+          if (
+            detail.kind === "codex_account" ||
+            provider.kind === "codex_account"
+          )
+            delete options.reasoningOverrides
           options.syncModelList = Boolean(
             options.syncModelList ?? Boolean(provider.id)
           )
@@ -2278,7 +2291,7 @@ async function selectAgentProvider(refreshCatalog = true) {
     (item) => item.id === agentProviderId.value
   )
   if (!provider?.enabled || !provider.hasCredential) return
-  // 官方 Codex 模型目录是远端动态目录；即使本地已有记录，也要在打开/切换账号时刷新，避免长期展示旧模型。
+  // 打开官方账号时应用最新共享目录，远程更新由后台任务负责。
   // 自定义 API 服务商仍只在目录为空时首次获取；保存并应用时会按原流程刷新。
   const shouldRefreshCatalog =
     provider.kind === "codex_account" || !providerModels(provider.id).length
@@ -2291,15 +2304,30 @@ async function selectAgentProvider(refreshCatalog = true) {
       },
       false
     )
-    // 网络刷新失败时保留已缓存的官方目录；首次获取失败且没有缓存则不打开空选择器。
-    if (!refreshed && !providerModels(provider.id).length) return
+    if (
+      !refreshed &&
+      (provider.kind === "codex_account" || !providerModels(provider.id).length)
+    )
+      return
   }
   await editProvider(provider, "agent")
   if (form.value) {
     const binding = form.value.bindings[agentBindingIndex.value]
     binding.enabled = true
-    binding.defaultModelName ||=
-      draftModels.value.find((item) => item.enabled)?.upstreamModelId || ""
+    const usable = availableAgentModels.value
+    if (
+      !usable.some((item) => item.upstreamModelId === binding.defaultModelName)
+    )
+      binding.defaultModelName = usable[0]?.upstreamModelId || ""
+    if (
+      provider.kind === "codex_account" &&
+      !usable.some(
+        (item) => item.upstreamModelId === binding.options.defaultSubagentModel
+      )
+    ) {
+      delete binding.options.defaultSubagentModel
+      delete binding.options.defaultSubagentReasoningEffort
+    }
   }
 }
 

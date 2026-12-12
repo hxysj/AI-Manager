@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS service_provider_configs (
   account_metadata_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(account_metadata_json) AND json_type(account_metadata_json)='object'),
   google_local_key_ciphertext TEXT NOT NULL DEFAULT '',
   google_gateway_port INTEGER CHECK(google_gateway_port BETWEEN 1 AND 65535),
+  codex_catalog_models_json TEXT CHECK(codex_catalog_models_json IS NULL OR
+    (json_valid(codex_catalog_models_json) AND json_type(codex_catalog_models_json)='array')),
   CHECK(kind='api' OR upstream_protocol='responses')
 ) STRICT;
 CREATE TABLE IF NOT EXISTS service_provider_keys (
