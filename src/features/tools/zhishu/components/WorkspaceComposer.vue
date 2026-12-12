@@ -143,16 +143,6 @@
                   </small>
                 </span>
               </label>
-              <button
-                type="button"
-                class="workspace-btn small scholar-open"
-                :aria-label="`打开 ${modelName(member.provider)} 网页`"
-                title="打开网页"
-                :disabled="!connected || working || opening"
-                @click="openModels([member])"
-              >
-                <ExternalLink :size="14" aria-hidden="true" />
-              </button>
               <div class="scholar-picker-actions">
                 <DeepSeekModeSwitches
                   v-if="member.provider === 'deepseek'"
@@ -178,20 +168,21 @@
                 />
                 <DoubaoModeSwitches
                   v-if="member.provider === 'doubao'"
-                  :mode="
-                    mode === 'council'
-                      ? workspace.councilDoubaoMode(member.role)
-                      : doubaoMode
-                  "
-                  :disabled="working || opening"
-                  @select="
-                    setDoubaoMode(
-                      $event,
-                      mode === 'council' ? member.role : undefined
-                    )
-                  "
+                  :mode="doubaoMode"
+                  :disabled="working"
+                  @select="setDoubaoMode($event)"
                 />
               </div>
+              <button
+                type="button"
+                class="workspace-btn small scholar-open"
+                :aria-label="`打开 ${modelName(member.provider)} 网页`"
+                title="打开网页"
+                :disabled="!connected || working || opening"
+                @click="openModels([member])"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />
+              </button>
             </div>
           </div>
         </ElPopover>
@@ -210,8 +201,8 @@
         <DoubaoModeSwitches
           v-if="mode === 'consultation' && followup?.provider === 'doubao'"
           :mode="doubaoMode"
-          :disabled="working || opening"
-          @select="setDoubaoMode"
+          :disabled="working"
+          @select="setDoubaoMode($event)"
         />
         <button
           v-if="working"
@@ -510,11 +501,12 @@ function restoreScholarPickerFocus() {
         flex: 1 1 0;
         flex-wrap: nowrap;
         align-items: center;
-        justify-content: flex-start;
-        gap: 5px;
-        margin-inline-start: 0;
         overflow-x: auto;
         scrollbar-width: none;
+
+        > :first-child {
+          margin-inline-start: auto;
+        }
 
         &::-webkit-scrollbar {
           display: none;

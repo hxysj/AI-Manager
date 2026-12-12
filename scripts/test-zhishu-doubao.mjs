@@ -137,8 +137,9 @@ try {
       modelItems.forEach((item) => item.addEventListener("click", () => {
         modelItems.forEach((entry) => entry.removeAttribute("data-model-selected"))
         item.setAttribute("data-model-selected", "true")
-        modelChip.textContent = item.textContent
         modelMenu.hidden = true
+        // 豆包会先关闭菜单，再异步刷新输入区模型按钮。
+        setTimeout(() => { modelChip.textContent = item.textContent }, 80)
       }))
 
       ;(async () => {
@@ -233,6 +234,37 @@ try {
         $("main").replaceChildren()
         clicks = 0
 
+        history.pushState({}, "", "/chat")
+        await send("fresh-route-remount", prompt)
+        await delay(150)
+        $("main").insertAdjacentHTML("beforeend",
+          '<div data-testid="union_message"><div data-testid="message-block-container">' +
+          '<div data-testid="send_message"><div data-testid="message_content">' +
+          '<div data-testid="message_text_content"><div>DOUBAO-CHECK</div>' +
+          '<div>请用中文回答</div></div>' +
+          '</div></div></div></div>' +
+          turn("receive_message",
+            '<div data-testid="message_text_content" data-streaming="true">首轮重挂回答</div>'))
+        await delay(150)
+        history.pushState({}, "", "/chat/local-route-remount")
+        $("main").firstElementChild.outerHTML =
+          '<div data-testid="union_message"><div data-testid="message-block-container">' +
+          '<div data-testid="send_message"><div data-testid="message_content" ' +
+          'data-message-id="doubao-stable-first-turn">' +
+          '<div data-testid="message_text_content"><div>DOUBAO-CHECK</div>' +
+          '<div>请用中文回答</div></div></div></div></div></div>'
+        history.pushState({}, "", "/chat/formal-route-remount")
+        $("main").lastElementChild.querySelector('[data-testid="message_text_content"]')
+          .textContent = "正式会话首轮正文"
+        await delay(150)
+        const remounted = snapshot("fresh-route-remount")
+        expect(remounted?.response === "正式会话首轮正文" &&
+          remounted.recoveryState === "bound",
+          "首轮临时路由节点在正式会话重挂并补充消息 ID 后仍应绑定本轮")
+        listener({ action: "STOP_GENERATION", provider: "doubao", workflowId: "fresh-route-remount", requestId: "fresh-route-remount" }, {}, () => {})
+        $("main").replaceChildren()
+        clicks = 0
+
         history.pushState({}, "", "/chat/fixture")
         $("main").insertAdjacentHTML("beforeend",
           turn("send_message", '<div data-testid="message_text_content">旧问题</div>') +
@@ -260,7 +292,7 @@ try {
           '<div class="group/thinking-box-root"><div data-thinking-box="content">' +
           '<div data-thinking-box="title">已完成思考</div>' +
           '<div id="steps" style="content-visibility:hidden"><p>公开步骤一</p><p>公开步骤二</p></div>' +
-          '</div></div><div data-testid="message_text_content"><div>第一段</div></div>'))
+          '</div></div><div data-testid="message_text_content" data-streaming="true"><div>第一段</div></div>'))
         await delay(4900)
         const firstChunk = events.find((event) =>
           event.requestId === "ask" && event.action === "RESPONSE_CHUNK")

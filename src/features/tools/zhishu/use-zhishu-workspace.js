@@ -664,8 +664,7 @@ export function useZhishuWorkspace() {
   }
 
   function setDoubaoMode(value, role) {
-    if (working.value || opening.value || !["quick", "expert"].includes(value))
-      return
+    if (working.value || !["quick", "expert"].includes(value)) return
     if (role) {
       if (
         mode.value !== "council" ||

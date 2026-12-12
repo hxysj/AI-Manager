@@ -51,6 +51,19 @@ function rendered(element: Element): boolean {
   )
 }
 
+async function waitFor(
+  predicate: () => boolean,
+  isActive: () => boolean,
+  timeoutMs = 1400
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (isActive() && Date.now() < deadline) {
+    if (predicate()) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return isActive() && predicate()
+}
+
 function userRows(): Element[] {
   return Array.from(document.querySelectorAll(turns)).flatMap((row) => {
     const bubble = row.matches(user) ? row : row.querySelector(user)
@@ -150,7 +163,12 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       if (formal) phase = "formal"
     }
     const rows = userRows()
-    if (bound && rows.includes(bound) && matchesUser(bound, text)) return bound
+    if (bound && rows.includes(bound) && matchesUser(bound, text)) {
+      // 豆包首轮可能先挂载没有消息 ID 的临时用户节点，再在正式会话地址下
+      // 补上 data-message-id。把降级定位升级为稳定定位，避免后续重挂载丢失本轮。
+      locator = turnLocator(bound) ?? locator
+      return bound
+    }
     if (locator) {
       const recovered = rows.filter(
         (row) => matchesUser(row, text) && turnLocator(row) === locator
@@ -158,6 +176,16 @@ function createSubmissionTracker(text: string): (() => Element | null) | null {
       if (recovered.length === 1) {
         bound = recovered[0]
         return bound
+      }
+      // 首轮从 /chat/local_* 进入正式会话时，临时节点的降级定位可能已经
+      // 无法对应正式节点。新会话没有历史用户消息，此时唯一匹配项就是本轮。
+      if (fresh && phase === "formal") {
+        const candidates = rows.filter((row) => matchesUser(row, text))
+        if (candidates.length === 1) {
+          bound = candidates[0]
+          locator = turnLocator(bound) ?? locator
+          return bound
+        }
       }
       return null
     }
@@ -359,39 +387,15 @@ function modelChipFor(input: Element): HTMLElement | null {
 }
 
 function visibleModelMenuItems(): HTMLElement[] {
-  const labelMatches = (item: HTMLElement) =>
-    /^(快速|专家)(?:\s|模式|$)/.test(modelItemLabel(item))
   const menus = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      '[role="menu"], [role="listbox"], [role="dialog"], [data-radix-popper-content-wrapper], [data-floating-ui-portal], [class*="popover"], [class*="dropdown"], [class*="menu"], [class*="popup"]'
-    )
+    document.querySelectorAll<HTMLElement>('[role="menu"]')
   ).filter(rendered)
-  const semanticItems = menus
+  return menus
     .flatMap((menu) =>
-      Array.from(
-        menu.querySelectorAll<HTMLElement>(
-          '[role="menuitem"], [role="option"], button, [role="button"], [tabindex="0"], [class*="item"]'
-        )
-      )
+      Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
     )
     .filter(rendered)
-    .filter(labelMatches)
-  if (semanticItems.length) return semanticItems
-
-  const fallback = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      '[role="menuitem"], [role="option"], button, [role="button"], [tabindex="0"], li, [class*="item"]'
-    )
-  )
-    .filter(rendered)
-    .filter(labelMatches)
-  // 同一选项可能同时命中外层 item 和内部 button，保留最具体的可点击节点。
-  return fallback.filter(
-    (item) =>
-      !fallback.some(
-        (other) => other !== item && item.contains(other) && labelMatches(other)
-      )
-  )
+    .filter((item) => /^(快速|专家)(?:\s|模式|$)/.test(modelItemLabel(item)))
 }
 function modelItemLabel(item: HTMLElement): string {
   return (
@@ -493,11 +497,9 @@ async function applyDoubaoMode(
       const currentChip =
         modelChipFor(input)?.textContent?.replace(/\s+/g, " ").trim() ?? ""
       if (currentChip.includes(modeLabels[mode])) return true
-      const currentItems = visibleModelMenuItems().filter((item) =>
-        modelItemLabel(item).startsWith(modeLabels[mode])
-      )
-      if (currentItems.some(isSelectedModelMenuItem)) return true
-      return !currentItems.length
+      return visibleModelMenuItems()
+        .filter((item) => modelItemLabel(item).startsWith(modeLabels[mode]))
+        .some(isSelectedModelMenuItem)
     },
     isActive,
     1400

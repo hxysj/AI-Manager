@@ -8,12 +8,21 @@
       width="80"
       height="80"
     />
+    <image
+      v-else-if="provider === 'qianwen'"
+      :href="qianwenIcon"
+      x="10"
+      y="13"
+      width="80"
+      height="80"
+    />
     <use v-else :href="`${portraits}#${provider}`" />
   </svg>
 </template>
 
 <script setup>
 import kimiIcon from "@/assets/ai-icons/kimi.svg"
+import qianwenIcon from "../assets/site-icons/qianwen.png"
 import portraits from "@/assets/zhishu/scholar-art.svg"
 
 defineProps({ provider: { type: String, required: true } })

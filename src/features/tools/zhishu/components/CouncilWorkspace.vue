@@ -60,7 +60,7 @@
           <template #doubao-settings="{ role }">
             <DoubaoModeSwitches
               :mode="workspace.councilDoubaoMode(role)"
-              :disabled="workspace.working || workspace.opening"
+              :disabled="workspace.working"
               @select="workspace.setDoubaoMode($event, role)"
             />
           </template>

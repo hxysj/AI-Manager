@@ -146,7 +146,7 @@ import doubaoLogo from "../assets/site-icons/doubao.png"
 import geminiLogo from "../assets/site-icons/gemini.png"
 import grokLogo from "../assets/site-icons/grok.png"
 import kimiLogo from "../assets/site-icons/kimi.ico"
-import qianwenLogo from "../assets/site-icons/qianwen.svg"
+import qianwenLogo from "../assets/site-icons/qianwen.png"
 import { models, statusLabel } from "../models"
 
 // ChatGPT、Gemini 和 Grok 使用官方发布的应用图标，其余使用官网站点图标。
