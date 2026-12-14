@@ -110,6 +110,8 @@ export function useZhishuWorkspace() {
     councilSeats: {}
   })
   const doubaoMode = computed(() => doubaoModesByWork[mode.value])
+  // 与 QianwenModeSwitches.vue / 扩展侧 qianwenSupportsThinking 保持一致。
+  const qianwenThinkingModels = ["Qwen-快速"]
   const defaultQianwenSettings = () => ({
     model: "Qwen-快速",
     conversationMode: "quick",
@@ -627,6 +629,13 @@ export function useZhishuWorkspace() {
       thinkingResearch: [true, false]
     }
     if (!Object.hasOwn(valid, key) || !valid[key].includes(value)) return
+    // Qwen3.7-Max 不支持思考研究，切换模型后强制关闭，避免带着无效设置发请求。
+    if (key === "model" && !qianwenThinkingModels.includes(value)) {
+      const target = role
+        ? councilQianwenSettings(role)
+        : qianwenModesByWork[mode.value]
+      target.thinkingResearch = false
+    }
     if (role) {
       if (
         mode.value !== "council" ||

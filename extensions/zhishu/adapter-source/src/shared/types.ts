@@ -215,6 +215,16 @@ export interface QianwenSettings {
   thinkingResearch: boolean
 }
 
+// 千问各模型支持的能力不同（实测：Qwen3.7-Max 的「思考研究」按钮点击无效，
+// aria-pressed 恒为 false），界面据此禁用开关，适配器据此跳过该设置。
+export const qianwenThinkingModels = ["Qwen-快速"] as const
+
+export function qianwenSupportsThinking(
+  model: QianwenSettings["model"]
+): boolean {
+  return (qianwenThinkingModels as readonly string[]).includes(model)
+}
+
 export interface ExtensionMessage {
   action: MessageAction
   provider?: AIProvider

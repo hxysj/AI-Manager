@@ -1,4 +1,5 @@
 import type { QianwenSettings } from "../shared/types"
+import { qianwenSupportsThinking } from "../shared/types"
 import { createContentScript } from "./base"
 import {
   readStructuredComposerText,
@@ -309,6 +310,13 @@ async function applyQianwenSettings(
   if (!isActive() || composer() !== input) return false
   if (!(await selectModel(settings.model, isActive))) return false
   if (!isActive() || composer() !== input) return false
+  // Qwen3.7-Max 没有「思考研究」能力：按钮仍在 DOM 里、也不是 disabled，
+  // 但点击后 aria-pressed 永远是 false（实测 2026-12-14）。
+  // 此时不能按「必须切换成功」处理，否则每次 Max 请求都会报
+  // error.qianwen_mode_unconfirmed；直接跳过该设置即可。
+  if (!qianwenSupportsThinking(settings.model)) {
+    return isActive() && composer() === input
+  }
   if (
     !(await setPressedMode(
       'button, [role="button"]',
@@ -446,6 +454,44 @@ function hasGuestLoginEntry(): boolean {
     return /登录|注册|sign\s?in|log\s?in/i.test(label)
   })
 }
+// 千问的风控验证由阿里 baxia 在请求链路上按需注入（实测 2026-12-14：
+// 页面常驻 `window.baxiaCommon`、`__baxia__.options.renderNC=false`，
+// 验证层是动态插入的容器/弹层，平时 DOM 里不存在）。
+// 这里只做「识别」，识别到就停手并提示用户手动完成，不尝试任何自动通过。
+const verificationSelectors = [
+  "#baxia-dialog-content",
+  "#nocaptcha",
+  "#nc_1_wrapper",
+  "#aliyunCaptcha",
+  "#aliyunCaptcha-window-placeholder",
+  "[id^='baxia-dialog']",
+  "[class*='nc-container']",
+  "[class*='baxia-dialog']",
+  "[class*='baxia-punish']",
+  "iframe[src*='punish']",
+  "iframe[src*='captcha']",
+  "iframe[src*='nocaptcha']"
+].join(", ")
+
+function humanVerificationVisible(): boolean {
+  const container = Array.from(
+    document.querySelectorAll(verificationSelectors)
+  ).find(visible)
+  if (container) return true
+  // 兜底：baxia 的验证弹层也会以普通弹层形式出现，文案固定。
+  return Array.from(
+    document.querySelectorAll(
+      '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]'
+    )
+  ).some(
+    (element) =>
+      visible(element) &&
+      /人机验证|安全验证|拖动滑块|滑动验证|请完成.{0,6}验证|请按住滑块/.test(
+        element.textContent ?? ""
+      )
+  )
+}
+
 function hasAccountIndicator(): boolean {
   const selectors = [
     'button[aria-haspopup="menu"] img',
@@ -510,6 +556,7 @@ createContentScript({
   readTurnError: (user) =>
     networkError(user) ? "error.qianwen_send_network" : undefined,
   applyQianwenSettings,
+  humanVerificationDetector: humanVerificationVisible,
   isResponseStopped: (user) => {
     const round = roundFor(user)
     return Boolean(round && manuallyStoppedRounds.has(round))

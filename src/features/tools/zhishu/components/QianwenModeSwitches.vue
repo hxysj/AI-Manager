@@ -1,10 +1,11 @@
 <template>
   <div class="qianwen-mode-switches" role="group" aria-label="千问网页模式">
     <button
+      v-if="thinkingSupported"
       type="button"
       class="workspace-btn small mode-toggle"
       role="switch"
-      :aria-checked="settings.thinkingResearch"
+      :aria-checked="Boolean(settings.thinkingResearch)"
       :disabled="disabled"
       title="发送时同步切换千问思考研究"
       @click="change('thinkingResearch', !settings.thinkingResearch)"
@@ -46,11 +47,12 @@
 </template>
 
 <script setup>
+import { computed } from "vue"
 import { ChevronDown } from "lucide-vue-next"
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from "element-plus"
 import "element-plus/es/components/dropdown/style/css"
 
-defineProps({
+const props = defineProps({
   settings: { type: Object, required: true },
   disabled: Boolean,
   appendTo: { type: [String, Object], default: undefined }
@@ -58,6 +60,12 @@ defineProps({
 const emit = defineEmits(["change"])
 
 const models = ["Qwen-快速", "Qwen3.7-Max"]
+// 实测：Qwen3.7-Max 的「思考研究」按钮点击无效（aria-pressed 恒为 false），
+// 即该模型不支持深度思考。此时直接隐藏开关，而不是给一个按不动的禁用按钮。
+const thinkingModels = ["Qwen-快速"]
+const thinkingSupported = computed(() =>
+  thinkingModels.includes(props.settings.model)
+)
 
 function change(key, value) {
   emit("change", { key, value })

@@ -197,6 +197,8 @@ try {
     all('[role="tab"]').forEach((item) => item.setAttribute("aria-selected", String(item === tab)))
   }))
   all('button[aria-pressed]').forEach((button) => button.addEventListener("click", () => {
+    // 实测：Qwen3.7-Max 下「思考研究」点击后 aria-pressed 仍是 false。
+    if (button.id === "thinking" && selectedModel() === "Qwen3.7-Max") return
     button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"))
   }))
 
@@ -345,8 +347,9 @@ try {
     expect(selectedModel() === "Qwen3.7-Max", "发送前应切换到 Qwen3.7-Max")
     expect($('[role="tab"][aria-selected="true"]').textContent.trim() === "快速",
       "千问 Go 暂不接入时应保持快速对话模式")
-    expect($("#thinking").getAttribute("aria-pressed") === "true",
-      "发送前应打开思考研究")
+    // Max 不支持思考研究，按 qianwenSupportsThinking 跳过；后续用快速验证开关。
+    expect($("#thinking").getAttribute("aria-pressed") === "false",
+      "Qwen3.7-Max 不支持思考研究时不能把开关打开")
     expect(!all('nav button[aria-pressed="true"]').length,
       "旧设置中的代码工具模式不应生效")
     expect(sendCount === 1 && posted[0].includes("保留 Markdown"),
@@ -369,15 +372,15 @@ try {
     const secondSettings = {
       model: "Qwen-快速",
       conversationMode: "quick",
-      thinkingResearch: false
+      thinkingResearch: true
     }
     await send("qwen-second", firstPrompt, { ...secondSettings, toolMode: "none" })
     await until(() => sendCount === 2)
     expect(selectedModel() === "Qwen-快速", "重复问题发送前应恢复所选模型")
     expect($('[role="tab"][aria-selected="true"]').textContent.trim() === "快速",
       "重复问题发送前应切回快速对话模式")
-    expect($("#thinking").getAttribute("aria-pressed") === "false",
-      "重复问题发送前应关闭思考研究")
+    expect($("#thinking").getAttribute("aria-pressed") === "true",
+      "Qwen-快速 发送前应打开思考研究")
     expect($("#ppt-tool").getAttribute("aria-pressed") === "true",
       "兼容字段不能关闭用户在千问网页选中的工具")
     const secondRound = pendingRound
@@ -421,6 +424,50 @@ try {
     await delay(1100)
     expect(done("qwen-residue")?.payload === "残留场景回答",
       "残留节点场景应正常完成本轮")
+
+    // Qwen3.7-Max 不支持思考研究：请求里即使带 thinkingResearch=true，
+    // 也必须跳过该设置照常发送，不能报 error.qianwen_mode_unconfirmed。
+    const maxThinkingPrompt = "Max 不支持思考研究时也要能发送"
+    await send("qwen-max-thinking", maxThinkingPrompt, {
+      model: "Qwen3.7-Max",
+      conversationMode: "quick",
+      thinkingResearch: true
+    })
+    await until(() => sendCount === 6)
+    expect(selectedModel() === "Qwen3.7-Max", "Max 请求应切到 Qwen3.7-Max")
+    expect(posted.at(-1) === maxThinkingPrompt,
+      "Max 不支持思考研究时不得因设置未生效而中止发送")
+    expect(!done("qwen-max-thinking"),
+      "不能以 error.qianwen_mode_unconfirmed 结束: " +
+        JSON.stringify(done("qwen-max-thinking")))
+    setResponse(pendingRound, "Max 回答", true)
+    await delay(1100)
+    expect(done("qwen-max-thinking")?.payload === "Max 回答",
+      "Max 跳过思考研究后应正常完成本轮")
+
+    // 风控人机验证：出现验证层时必须立刻停手并给出明确原因，
+    // 不能继续点击发送、也不能退化成含糊的「等待超时」。
+    const captcha = document.createElement("div")
+    captcha.id = "baxia-dialog-content"
+    captcha.textContent = "请按住滑块，拖动到最右边"
+    captcha.style.cssText = "position:fixed;inset:0;width:300px;height:200px;background:#fff"
+    document.body.append(captcha)
+    const beforeCaptcha = sendCount
+    await send("qwen-verify", "出现人机验证时不应继续发送", {
+      model: "Qwen-快速",
+      conversationMode: "quick",
+      thinkingResearch: false
+    })
+    await until(() => done("qwen-verify"), 6000)
+    const verifyFailure = done("qwen-verify")
+    expect(verifyFailure?.failed === true &&
+      String(verifyFailure.payload).includes("error.human_verification_required"),
+      "出现人机验证时应以 human_verification_required 结束: " +
+        JSON.stringify(verifyFailure))
+    expect(sendCount === beforeCaptcha,
+      "出现人机验证时不得点击发送按钮")
+    captcha.remove()
+    await delay(200)
 
     result.textContent = "通过"
   })().catch((error) => {

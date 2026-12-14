@@ -327,6 +327,11 @@ function providerError(text) {
           "未能确认千问网页的模型设置，请核对网页模型下拉框后重试",
         "error.qianwen_send_network":
           "千问网页提示请求异常，请检查网络连接并核对当前会话",
+        "error.human_verification_required":
+          "千问网页弹出了人机验证，已暂停本次任务。请切到浏览器手动完成验证，再重新发送；扩展不会代做验证",
+        // 其它站点也可能复用同一状态；文案不点名站点。
+        "error.verification_required":
+          "网页弹出了人机验证，已暂停本次任务。请切到浏览器手动完成验证后重试",
         "error.deepseek_send_network":
           "DeepSeek 网页提示网络异常，请在当前会话核对",
         "error.deepseek_response_stopped":

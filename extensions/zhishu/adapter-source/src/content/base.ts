@@ -67,6 +67,9 @@ export interface ContentScriptConfig {
     isActive: () => boolean
   ) => Promise<boolean>
   verifyDeepSeekModes?: (input: Element, modes: DeepSeekModes) => boolean
+  // 风控/人机验证层：只用于「识别并停手」，绝不自动完成验证。
+  // 返回 true 时本次请求立即以 error.human_verification_required 结束。
+  humanVerificationDetector?: () => boolean
   applyDoubaoMode?: (
     input: Element,
     mode: DoubaoMode,
@@ -206,6 +209,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     loggedOutDetector = () => false,
     loginLossDelay = 0,
     isThinking = () => false,
+    humanVerificationDetector,
     streamWhileThinking = false,
     injectInput = defaultInjectInput,
     doneDelay = 3000,
@@ -542,6 +546,15 @@ export function createContentScript(config: ContentScriptConfig): void {
       }
     }
     const injectionStartedAt = Date.now()
+    // 风控人机验证（如千问的 baxia）出现时立即停手：继续重试只会加重风控评分，
+    // 而且这类验证只能由用户在浏览器手动完成，扩展不参与、不伪造。
+    if (humanVerificationDetector?.()) {
+      const reason = encodeError("error.human_verification_required", {
+        provider
+      })
+      finishWithError(reason, requestId, workflowId, generation)
+      throw new Error(reason)
+    }
     try {
       if (!isActiveRequest(requestId, generation))
         throw new Error("request cancelled before input injection")
@@ -861,6 +874,12 @@ export function createContentScript(config: ContentScriptConfig): void {
       // 查找期间页面可能重挂载按钮，点击前重新确认它仍是当前输入区的唯一候选。
       if (sendButton && config.sendButtonScope)
         sendButton = querySendButton(input)
+      if (humanVerificationDetector?.())
+        return {
+          ok: false,
+          path: "button-click",
+          errorKey: "error.human_verification_required"
+        }
       if (!sendButton)
         return {
           ok: false,
@@ -1127,6 +1146,12 @@ export function createContentScript(config: ContentScriptConfig): void {
 
   function sendStarted(): boolean {
     if (!waitingForResponse) return true
+    // 发送后风控弹验证时，页面不会继续生成；此处先停手并明确告知用户，
+    // 不要让它在超时后才报一个含糊的「等待回答超时」。
+    if (humanVerificationDetector?.()) {
+      finishWithError(encodeError("error.human_verification_required", { provider }))
+      return false
+    }
     if (sendDispatched && config.confirmTrackedSubmission) {
       if (!hasNewMatchingUserMessage() || !matchingUserMessageElement)
         return submissionAccepted
