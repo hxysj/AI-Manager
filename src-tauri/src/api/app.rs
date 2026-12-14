@@ -540,6 +540,8 @@ fn tool_window_title(tool_id: &str) -> Result<&'static str, ManagerError> {
         "traffic-monitor" => Ok("流量观测"),
         "zhishu" => Ok("智枢"),
         "multi-protocol-gateway" => Ok("多协议反代"),
+        "browser-guide" => Ok("SIMO"),
+        "web-mcp" => Ok("网页端 MCP"),
         "git" => Ok("Git 管理"),
         "lan-share" => Ok("设备快传"),
         "input-share" => Ok("键鼠共享"),

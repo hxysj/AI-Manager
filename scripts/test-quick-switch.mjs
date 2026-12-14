@@ -158,7 +158,7 @@ function loadComponent(path) {
         { format: "cjs" }
       ).code
       new Function("require", "module", "exports", "globAssets", code)(
-        require,
+        localRequire,
         imported,
         imported.exports,
         (pattern) => {
@@ -446,6 +446,28 @@ handlers.getReleaseAnnouncement = () => null
 
 const Quick = loadComponent("src/components/QuickSwitchPanel.vue")
 const state = fixture()
+const nativeToolWindowRegistry = readFileSync(
+  "src-tauri/src/api/app.rs",
+  "utf8"
+).match(/^fn tool_window_title\([^\n]*\n([\s\S]*?)^}/m)?.[1]
+assert.ok(nativeToolWindowRegistry, "未找到独立窗口注册表")
+const nativeToolWindowTitles = Object.fromEntries(
+  Array.from(
+    nativeToolWindowRegistry.matchAll(/^\s*"([\w-]+)" => Ok\("([^"]+)"\),/gm),
+    ([, id, title]) => [id, title]
+  )
+)
+const { getToolItems } = modules.get("@/features/tools/constant")
+assert.deepEqual(
+  nativeToolWindowTitles,
+  {
+    ...Object.fromEntries(
+      getToolItems(state).map(({ id, label }) => [id, label])
+    ),
+    assistant: "NOVA"
+  },
+  "悬浮窗入口与原生独立窗口注册表必须匹配"
+)
 const panel = mount(Quick, { state })
 await tick()
 assert.equal(panel.state.expanded, false)
@@ -1243,6 +1265,7 @@ chat.unmount()
 assert.deepEqual(chat.errors, [])
 assert.deepEqual(chat.warnings, [])
 assistantSnapshot = { status: "idle" }
+noteSnapshot = {}
 
 // 独立输入窗支持键盘、模型校验、流式回复与关闭竞态。
 handlers.bootstrapQuickSwitch = () => chatState
@@ -1753,6 +1776,7 @@ const settings = mount(SystemSettings, {
   settings: floatingSettings,
   cliTargets: fixture().cliTargets,
   pending: false,
+  switchProviderBackend: async () => true,
   saveSettings: async (patch) => {
     savedSettings.push(patch)
     Object.assign(
