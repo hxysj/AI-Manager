@@ -51,28 +51,6 @@
     >
       思考研究
     </button>
-    <label class="qianwen-setting qianwen-tool">
-      <span>工具模式</span>
-      <select
-        class="workspace-btn small"
-        :value="settings.toolMode"
-        :disabled="disabled"
-        aria-label="千问工具模式"
-        @change="change('toolMode', $event.target.value)"
-      >
-        <option value="none">默认</option>
-        <option value="qwen-go-work">千问Go!工作</option>
-        <option value="video">AI生视频</option>
-        <option value="ppt">PPT创作</option>
-        <option value="image">AI生图</option>
-        <option value="code">代码</option>
-        <option value="translate">翻译</option>
-        <option value="writing">AI写作</option>
-        <option value="meeting">录音纪要</option>
-        <option value="gaokao">千问高考</option>
-        <option value="audio-video">音视频速读</option>
-      </select>
-    </label>
   </div>
 </template>
 
@@ -118,11 +96,6 @@ function change(key, value) {
     color: var(--text);
     background: var(--surface);
     font-size: 11px;
-  }
-
-  .qianwen-tool select.workspace-btn {
-    width: 88px;
-    max-width: 88px;
   }
 
   .mode-toggle.workspace-btn.small {

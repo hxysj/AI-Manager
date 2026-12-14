@@ -213,18 +213,6 @@ export interface QianwenSettings {
   model: "Qwen-快速" | "Qwen3.7-Max"
   conversationMode: "quick" | "qwen-go"
   thinkingResearch: boolean
-  toolMode:
-    | "none"
-    | "qwen-go-work"
-    | "video"
-    | "ppt"
-    | "image"
-    | "code"
-    | "translate"
-    | "writing"
-    | "meeting"
-    | "gaokao"
-    | "audio-video"
 }
 
 export interface ExtensionMessage {

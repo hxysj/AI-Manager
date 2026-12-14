@@ -76,7 +76,7 @@
             scholarPickerTrigger?.closest('.zhishu-workspace') || undefined
           "
           popper-class="zhishu-scholar-picker"
-          :width="460"
+          width="clamp(560px, 64vw, 720px)"
           role="dialog"
           title="选择学士"
           :show-arrow="false"
@@ -423,7 +423,7 @@ function restoreScholarPickerFocus() {
 .zhishu-scholar-picker.el-popover {
   --el-bg-color-overlay: var(--surface);
   --el-border-color-light: var(--line-strong);
-  width: min(460px, calc(100vw - 24px)) !important;
+  min-width: 0;
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
   padding: 8px;
@@ -460,9 +460,8 @@ function restoreScholarPickerFocus() {
       }
       .scholar-choice {
         display: flex;
-        min-width: 0;
-        max-width: 132px;
-        flex: 0 1 120px;
+        min-width: min-content;
+        flex: 0 1 clamp(132px, 25%, 172px);
         align-items: center;
         gap: 8px;
         padding: 4px 2px;
@@ -483,14 +482,15 @@ function restoreScholarPickerFocus() {
         }
         .scholar-choice-name {
           display: grid;
-          min-width: 0;
           flex: 1;
           color: var(--text);
-          overflow-wrap: anywhere;
+          white-space: nowrap;
 
           small {
             color: var(--text-2);
             font-size: 12px;
+            white-space: normal;
+            overflow-wrap: anywhere;
           }
         }
       }
@@ -506,6 +506,13 @@ function restoreScholarPickerFocus() {
 
         > :first-child {
           margin-inline-start: auto;
+        }
+
+        > .qianwen-mode-switches {
+          flex: 0 1 auto;
+          max-width: 100%;
+          flex-wrap: wrap;
+          justify-content: flex-end;
         }
 
         &::-webkit-scrollbar {

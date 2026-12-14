@@ -15,18 +15,6 @@ const userSelector =
   ".message-list-container .chat-round .message-card-wrap.question"
 const answerSelector = ".answer-common-card .qk-markdown"
 const modelNames = ["Qwen-快速", "Qwen3.7-Max"] as const
-const toolLabels = {
-  "qwen-go-work": "千问Go!工作",
-  video: "AI生视频",
-  ppt: "PPT创作",
-  image: "AI生图",
-  code: "代码",
-  translate: "翻译",
-  writing: "AI写作",
-  meeting: "录音纪要",
-  gaokao: "千问高考",
-  "audio-video": "音视频速读"
-} as const
 
 type StopState = { rounds: WeakSet<Element> }
 const globalScope = window as unknown as Record<string, unknown>
@@ -288,37 +276,6 @@ async function setConversationMode(
   )
 }
 
-async function setToolMode(
-  mode: QianwenSettings["toolMode"],
-  isActive: () => boolean
-): Promise<boolean> {
-  const selector = 'button, [role="button"]'
-  const active = Object.values(toolLabels)
-    .map((label) => findExactControl(selector, label))
-    .filter((control): control is HTMLElement => Boolean(control))
-    .filter((control) => pressedState(control) === true)
-
-  if (mode === "none") {
-    for (const control of active) {
-      if (!isUsableControl(control)) return false
-      const label = control.textContent?.replace(/\s+/g, " ").trim() ?? ""
-      control.click()
-      if (
-        !(await waitFor(
-          () => pressedState(findExactControl(selector, label)) === false,
-          isActive
-        ))
-      )
-        return false
-    }
-    return true
-  }
-
-  const label = toolLabels[mode]
-  if (!label) return false
-  return setPressedMode(selector, label, true, isActive)
-}
-
 async function applyQianwenSettings(
   input: Element,
   settings: QianwenSettings,
@@ -339,8 +296,7 @@ async function applyQianwenSettings(
     ))
   )
     return false
-  if (!isActive() || composer() !== input) return false
-  return setToolMode(settings.toolMode, isActive)
+  return isActive() && composer() === input
 }
 
 async function injectQianwenPrompt(

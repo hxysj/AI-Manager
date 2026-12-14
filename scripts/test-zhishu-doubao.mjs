@@ -41,20 +41,26 @@ try {
       #input-engine-container textarea,#input-engine-container .ProseMirror{position:absolute;inset:0;width:100%;height:100%;margin:0}
       #input-engine-container .ProseMirror{z-index:0}
       #input-engine-container textarea{z-index:1}
+      body.model-menu-open{pointer-events:none}
+      #model-menu{pointer-events:auto}
     </style>
     <nav><button aria-haspopup="menu"><img width="24" height="24" data-testid="chat_header_avatar_button"></button></nav>
     <main data-testid="message-list"></main>
     <div id="input-engine-container">
       <textarea data-testid="chat_input_input"></textarea>
       <div class="tiptap ProseMirror" contenteditable="true">原有草稿</div>
-      <div data-testid="chat_input_action_mode">
+      <button type="button" data-testid="chat_input_action_mode">对话</button>
+      <div id="model-trigger" data-valid-btn="model-select-action-btn" aria-haspopup="menu" aria-expanded="false">
         <button type="button" data-testid="chat_input_action_model">快速</button>
       </div>
       <div class="guidance-input-actions"><button id="flow-end-msg-send" data-testid="chat_input_send_button" hidden>提交</button></div>
     </div>
+    <div id="zero-size-menu" role="menu" style="width:0;height:0;overflow:hidden" hidden>
+      <div role="menuitem">快速</div>
+    </div>
     <div id="model-menu" role="menu" hidden>
-      <button type="button" role="menuitem" data-model-selected="true">快速</button>
-      <button type="button" role="menuitem">专家</button>
+      <div role="menuitem" data-model-selected="true" data-mode-label="快速">豆包 快速</div>
+      <div role="menuitem" class="active:bg-fixture" data-model-selected="false" data-mode-label="专家">豆包 专家</div>
     </div>
     <button id="edit-send">发送</button>
     <output id="result"></output>
@@ -131,15 +137,30 @@ try {
           '<div data-testid="' + type + '">' + content + '</div></div></div>'
       }
       const modelChip = $('[data-testid="chat_input_action_model"]')
+      const modeChip = $('[data-testid="chat_input_action_mode"]')
+      const modelTrigger = $("#model-trigger")
       const modelMenu = $("#model-menu")
       const modelItems = Array.from(modelMenu.querySelectorAll('[role="menuitem"]'))
-      modelChip.addEventListener("click", () => { modelMenu.hidden = !modelMenu.hidden })
+      let modelMenuOpenings = 0
+      const setModelMenu = (open) => {
+        modelMenu.hidden = !open
+        modelTrigger.setAttribute("aria-expanded", String(open))
+        if (open) modelTrigger.setAttribute("aria-controls", "model-menu")
+        else modelTrigger.removeAttribute("aria-controls")
+        document.body.classList.toggle("model-menu-open", open)
+      }
+      modelTrigger.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return
+        const open = modelMenu.hidden
+        setModelMenu(open)
+        if (open) modelMenuOpenings++
+      })
       modelItems.forEach((item) => item.addEventListener("click", () => {
         modelItems.forEach((entry) => entry.removeAttribute("data-model-selected"))
         item.setAttribute("data-model-selected", "true")
-        modelMenu.hidden = true
+        setModelMenu(false)
         // 豆包会先关闭菜单，再异步刷新输入区模型按钮。
-        setTimeout(() => { modelChip.textContent = item.textContent }, 80)
+        setTimeout(() => { modelChip.textContent = item.dataset.modeLabel }, 80)
       }))
 
       ;(async () => {
@@ -179,6 +200,17 @@ try {
         expect(status() === false && statusReport()?.guestReady === true,
           "移出视口的登录入口不应改变访客聊天能力")
         guestLogin.style.cssText = ""
+
+        modeChip.textContent = "云电脑"
+        modelChip.innerHTML = "自动<br>高"
+        await send("work-mode", prompt, "expert")
+        await delay(120)
+        expect(done("work-mode")?.payload.includes("error.doubao_requires_conversation") &&
+          modelMenuOpenings === 0 && clicks === 0 && !input.value,
+          "工作模式应提示先切到对话，且不打开模型菜单或发送")
+        modeChip.textContent = "对话"
+        modelChip.textContent = "快速"
+
         const guestSend = await send("guest-send", prompt, "expert")
         await delay(180)
         expect(guestSend?.ok && clicks === 1 && modelChip.textContent === "专家",
@@ -270,6 +302,7 @@ try {
           turn("send_message", '<div data-testid="message_text_content">旧问题</div>') +
           turn("receive_message", '<div data-testid="message_text_content">旧回答</div>'))
         input.value = "待替换草稿"
+        $("#zero-size-menu").hidden = false
         await send("ask", prompt, "quick")
         await delay(150)
         expect(clicks === 1 && editClicks === 0 && submitted === prompt &&

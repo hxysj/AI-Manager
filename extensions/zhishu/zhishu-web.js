@@ -153,20 +153,7 @@ function validQianwenSettings(settings) {
     settings &&
     ["Qwen-快速", "Qwen3.7-Max"].includes(settings.model) &&
     ["quick", "qwen-go"].includes(settings.conversationMode) &&
-    typeof settings.thinkingResearch === "boolean" &&
-    [
-      "none",
-      "qwen-go-work",
-      "video",
-      "ppt",
-      "image",
-      "code",
-      "translate",
-      "writing",
-      "meeting",
-      "gaokao",
-      "audio-video"
-    ].includes(settings.toolMode)
+    typeof settings.thinkingResearch === "boolean"
   )
 }
 
@@ -329,6 +316,12 @@ function providerError(text) {
           "未能确认 DeepSeek 网页的深度思考或智能搜索设置，请核对开关后重试",
         "error.doubao_mode_unconfirmed":
           "未能确认豆包网页的快速或专家模式，请核对模式后重试",
+        "error.doubao_requires_conversation":
+          "豆包网页当前处于工作模式，请先切到「对话」，再选择快速或专家",
+        "error.doubao_model_unavailable":
+          "未在豆包网页找到可用的快速或专家选项，请打开豆包网页核对模型菜单",
+        "error.doubao_model_menu_not_open":
+          "豆包网页的快速／专家菜单未打开，请在网页核对该按钮后重试",
         "error.qianwen_mode_unconfirmed":
           "未能确认千问网页的模型或模式设置，请核对网页选项后重试",
         "error.qianwen_send_network":

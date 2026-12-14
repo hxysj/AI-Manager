@@ -51,7 +51,7 @@ try {
 <nav>
   <button aria-pressed="false">千问Go!工作</button>
   <button aria-pressed="false">AI生视频</button>
-  <button aria-pressed="false">PPT创作</button>
+  <button id="ppt-tool" aria-pressed="false">PPT创作</button>
   <button aria-pressed="false">AI生图</button>
   <button aria-pressed="false">代码</button>
   <button aria-pressed="false">翻译</button>
@@ -246,8 +246,8 @@ try {
       "发送前应切换顶部千问Go!对话模式")
     expect($("#thinking").getAttribute("aria-pressed") === "true",
       "发送前应打开思考研究")
-    expect(all('button[aria-pressed="true"]').some((button) => button.textContent.trim() === "代码"),
-      "发送前应切换代码工具模式")
+    expect(!all('nav button[aria-pressed="true"]').length,
+      "旧设置中的代码工具模式不应生效")
     expect(sendCount === 1 && posted[0].includes("保留 Markdown"),
       "Slate 输入应先触发清空输入事件，再写入并提交完整文本")
     expect(accepted("qwen-first"), "新增 question round 和 answer placeholder 应确认本轮提交")
@@ -262,21 +262,21 @@ try {
     expect(done("qwen-first")?.payload === "第一轮回答正文",
       "必须等待 qk-markdown-complete 和叶子 complete 后才完成")
 
+    $("#ppt-tool").click()
     const secondSettings = {
       model: "Qwen-快速",
       conversationMode: "quick",
-      thinkingResearch: false,
-      toolMode: "none"
+      thinkingResearch: false
     }
-    await send("qwen-second", firstPrompt, secondSettings)
+    await send("qwen-second", firstPrompt, { ...secondSettings, toolMode: "none" })
     await delay(200)
     expect(selectedModel() === "Qwen-快速", "重复问题发送前应恢复所选模型")
     expect($('[role="tab"][aria-selected="true"]').textContent.trim() === "快速",
       "重复问题发送前应切回快速对话模式")
     expect($("#thinking").getAttribute("aria-pressed") === "false",
       "重复问题发送前应关闭思考研究")
-    expect(all('button[aria-pressed="true"]').every((button) => button.textContent.trim() !== "代码"),
-      "默认工具模式应清除先前激活的工具模式")
+    expect($("#ppt-tool").getAttribute("aria-pressed") === "true",
+      "兼容字段不能关闭用户在千问网页选中的工具")
     const secondRound = pendingRound
     setResponse(secondRound, "第二轮回答", true)
     await delay(1100)

@@ -113,8 +113,7 @@ export function useZhishuWorkspace() {
   const defaultQianwenSettings = () => ({
     model: "Qwen-快速",
     conversationMode: "quick",
-    thinkingResearch: false,
-    toolMode: "none"
+    thinkingResearch: false
   })
   const qianwenModesByWork = reactive({
     consultation: defaultQianwenSettings(),
@@ -625,20 +624,7 @@ export function useZhishuWorkspace() {
     const valid = {
       model: ["Qwen-快速", "Qwen3.7-Max"],
       conversationMode: ["quick", "qwen-go"],
-      thinkingResearch: [true, false],
-      toolMode: [
-        "none",
-        "qwen-go-work",
-        "video",
-        "ppt",
-        "image",
-        "code",
-        "translate",
-        "writing",
-        "meeting",
-        "gaokao",
-        "audio-video"
-      ]
+      thinkingResearch: [true, false]
     }
     if (!Object.hasOwn(valid, key) || !valid[key].includes(value)) return
     if (role) {
@@ -1248,7 +1234,9 @@ export function useZhishuWorkspace() {
                   qianwenSettings: {
                     ...(work.mode === "council"
                       ? councilQianwenSettings(role)
-                      : qianwenModesByWork.consultation)
+                      : qianwenModesByWork.consultation),
+                    // 旧版扩展仍要求此字段，使用默认值屏蔽历史工具设置。
+                    toolMode: "none"
                   }
                 }
               : {}),
@@ -1487,22 +1475,7 @@ export function useZhishuWorkspace() {
         thinkingResearch:
           typeof saved?.thinkingResearch === "boolean"
             ? saved.thinkingResearch
-            : false,
-        toolMode: [
-          "none",
-          "qwen-go-work",
-          "video",
-          "ppt",
-          "image",
-          "code",
-          "translate",
-          "writing",
-          "meeting",
-          "gaokao",
-          "audio-video"
-        ].includes(saved?.toolMode)
-          ? saved.toolMode
-          : "none"
+            : false
       })
       for (const workMode of ["consultation", "council"])
         qianwenModesByWork[workMode] = validQianwenSettings(

@@ -71,7 +71,7 @@ export interface ContentScriptConfig {
     input: Element,
     mode: DoubaoMode,
     isActive: () => boolean
-  ) => Promise<boolean>
+  ) => Promise<true | string>
   verifyDoubaoMode?: (input: Element, mode: DoubaoMode) => boolean
   applyQianwenSettings?: (
     input: Element,
@@ -496,18 +496,23 @@ export function createContentScript(config: ContentScriptConfig): void {
       }
     }
     if (doubaoMode) {
-      const stillInComposer = () =>
+      const stillInConversation = () =>
         isActiveRequest(requestId, generation) &&
         !conversationError(pathname, requireEmptyThread) &&
-        queryInput() === input &&
+        input.isConnected &&
         !isThinking()
-      if (
-        !config.applyDoubaoMode ||
-        !(await config.applyDoubaoMode(input, doubaoMode, stillInComposer))
-      ) {
-        const reason = encodeError("error.doubao_mode_unconfirmed", {
-          provider
-        })
+      // 模型菜单打开时可能拦截页面的指针，等菜单关闭后再校验可交互的编辑器。
+      const modeResult =
+        (await config.applyDoubaoMode?.(
+          input,
+          doubaoMode,
+          stillInConversation
+        )) ?? "error.doubao_mode_unconfirmed"
+      if (modeResult !== true || queryInput() !== input) {
+        const reason = encodeError(
+          modeResult === true ? "error.doubao_mode_unconfirmed" : modeResult,
+          { provider }
+        )
         finishWithError(reason, requestId, workflowId, generation)
         throw new Error(reason)
       }

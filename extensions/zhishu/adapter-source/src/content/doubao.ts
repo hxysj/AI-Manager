@@ -16,6 +16,7 @@ const blockingDialog =
   '[data-testid="search-dialog-content"], #search-dialog-content, .search-dialog-content, [role="dialog"][aria-modal="true"], dialog:modal'
 const actionArea = '[data-testid="chat_input_action_mode"]'
 const modelChip = '[data-testid="chat_input_action_model"]'
+const modelMenuTrigger = '[data-valid-btn="model-select-action-btn"]'
 const sendButton =
   'button#flow-end-msg-send[data-testid="chat_input_send_button"], button#flow-end-msg-send, .guidance-input-actions button#flow-end-msg-send'
 const stopButton = 'div[data-testid="chat_input_local_break_button"]'
@@ -51,17 +52,18 @@ function rendered(element: Element): boolean {
   )
 }
 
-async function waitFor(
-  predicate: () => boolean,
+async function waitFor<T>(
+  read: () => T | undefined,
   isActive: () => boolean,
-  timeoutMs = 1400
-): Promise<boolean> {
+  timeoutMs: number
+): Promise<T | undefined> {
   const deadline = Date.now() + timeoutMs
   while (isActive() && Date.now() < deadline) {
-    if (predicate()) return true
+    const value = read()
+    if (value !== undefined) return value
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  return isActive() && predicate()
+  return isActive() ? read() : undefined
 }
 
 function userRows(): Element[] {
@@ -379,134 +381,138 @@ const modeLabels: Record<"quick" | "expert", string> = {
   quick: "快速",
   expert: "专家"
 }
-const appliedModes = new WeakMap<Element, "quick" | "expert">()
 
-function modelChipFor(input: Element): HTMLElement | null {
-  const chip = input.closest(inputRoot)?.querySelector<HTMLElement>(modelChip)
-  return chip && rendered(chip) ? chip : null
+function visibleComposerControl(
+  input: Element,
+  selector: string
+): HTMLElement | undefined {
+  return Array.from(
+    input.closest(inputRoot)?.querySelectorAll<HTMLElement>(selector) ?? []
+  ).find(rendered)
 }
 
-function visibleModelMenuItems(): HTMLElement[] {
-  const menus = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="menu"]')
-  ).filter(rendered)
-  return menus
-    .flatMap((menu) =>
-      Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'))
-    )
-    .filter(rendered)
-    .filter((item) => /^(快速|专家)(?:\s|模式|$)/.test(modelItemLabel(item)))
-}
-function modelItemLabel(item: HTMLElement): string {
+function modelItemLabel(item?: HTMLElement): string {
   return (
-    item.innerText?.replace(/\s+/g, " ").trim() ||
-    item.getAttribute("aria-label")?.trim() ||
-    item.textContent?.replace(/\s+/g, " ").trim() ||
+    item?.innerText?.trim() ||
+    item?.getAttribute("aria-label")?.trim() ||
     ""
-  )
+  ).replace(/\s+/g, " ")
 }
 
-function isSelectedModelMenuItem(item: HTMLElement): boolean {
-  let current: Element | null = item
-  for (let depth = 0; current && depth < 5; depth++) {
-    const selected =
-      current.getAttribute("data-model-selected") === "true" ||
-      current.getAttribute("aria-checked") === "true" ||
-      current.getAttribute("aria-selected") === "true" ||
-      current.getAttribute("aria-pressed") === "true" ||
-      current.getAttribute("data-selected") === "true" ||
-      current.getAttribute("data-state") === "active" ||
-      current.getAttribute("data-state") === "checked" ||
-      Array.from(current.classList).some((name) =>
-        /(?:selected|active|checked|current)/i.test(name)
-      )
-    if (selected) return true
-    current = current.parentElement
+function modeLabel(item: HTMLElement | undefined): string {
+  return modelItemLabel(item).replace(/^豆包\s*/, "")
+}
+
+function toggleModelMenu(chip: HTMLElement): void {
+  if (!chip.closest(modelMenuTrigger)) {
+    chip.click()
+    return
   }
-  return Boolean(
-    item.querySelector(
-      '[aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [data-state="checked"], [class*="check"], [data-testid*="check"]'
+  // 豆包把下拉触发器装在可见按钮外层，由冒泡的 pointerdown 打开菜单。
+  const { left, top, width, height } = chip.getBoundingClientRect()
+  const pointer: PointerEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+    button: 0,
+    clientX: left + width / 2,
+    clientY: top + height / 2
+  }
+  chip.dispatchEvent(
+    new PointerEvent("pointerdown", { ...pointer, buttons: 1 })
+  )
+  chip.dispatchEvent(new PointerEvent("pointerup", { ...pointer, buttons: 0 }))
+}
+
+function modelMenuItems(
+  mode: "quick" | "expert",
+  trigger: Element | null
+): HTMLElement[] {
+  const label = modeLabels[mode]
+  const controls = trigger?.getAttribute("aria-controls")
+  const scope = controls ? document.getElementById(controls) : document
+  return Array.from(
+    scope?.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]') ??
+      []
+  ).filter((item) => {
+    const menu = item.closest('[role="menu"]')
+    if (!menu || !rendered(menu) || !isUsableControl(item)) return false
+    // 页面另有一个 0×0 菜单空壳，它的子节点仍可能有 client rect。
+    const { width, height } = menu.getBoundingClientRect()
+    const text = modeLabel(item)
+    return (
+      width > 0 &&
+      height > 0 &&
+      (text === label ||
+        text.startsWith(`${label} `) ||
+        text.startsWith(`${label}模式`))
     )
-  )
+  })
 }
 
-function selectedDoubaoMode(): "quick" | "expert" | null {
-  for (const item of visibleModelMenuItems()) {
-    const label = modelItemLabel(item)
-    if (isSelectedModelMenuItem(item) && label.startsWith("快速"))
-      return "quick"
-    if (isSelectedModelMenuItem(item) && label.startsWith("专家"))
-      return "expert"
-  }
-  return null
-}
 function doubaoModeMatches(input: Element, mode: "quick" | "expert"): boolean {
-  const root = input.closest(inputRoot) ?? input
-  const chipText =
-    modelChipFor(input)?.textContent?.replace(/\s+/g, " ").trim() ?? ""
-  const chipMode = chipText.includes("快速")
-    ? "quick"
-    : chipText.includes("专家")
-      ? "expert"
-      : null
-  if (chipMode) return chipMode === mode
-  const selected = selectedDoubaoMode()
-  if (selected) return selected === mode
-  return appliedModes.get(root) === mode
+  const label = modeLabels[mode]
+  const text = modeLabel(visibleComposerControl(input, modelChip))
+  return text === label || text === `${label}模式` || text === `${label} 模式`
+}
+
+function isDoubaoWorkMode(input: Element): boolean {
+  return /云电脑|^工作(?:任务)?(?:\s|$)/.test(
+    modelItemLabel(visibleComposerControl(input, actionArea))
+  )
 }
 
 async function applyDoubaoMode(
   input: Element,
   mode: "quick" | "expert",
   isActive: () => boolean
-): Promise<boolean> {
-  if (!isActive()) return false
-  const root = input.closest(inputRoot) ?? input
-  if (doubaoModeMatches(input, mode)) {
-    appliedModes.set(root, mode)
-    return true
-  }
-  const chip = modelChipFor(input)
-  if (!chip || !isUsableControl(chip)) return false
-  chip.click()
-  const deadline = Date.now() + 1800
-  let target: HTMLElement | undefined
-  while (isActive() && Date.now() < deadline) {
-    const matches = visibleModelMenuItems().filter((item) => {
-      const label = modelItemLabel(item).replace(/\s+/g, " ").trim()
-      return (
-        label === modeLabels[mode] ||
-        label.startsWith(modeLabels[mode] + " ") ||
-        label.startsWith(modeLabels[mode] + "模式")
-      )
-    })
-    if (matches.length === 1 && isUsableControl(matches[0])) {
-      target = matches[0]
-      break
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  if (!isActive() || !target) return false
+): Promise<true | string> {
+  const unconfirmed = "error.doubao_mode_unconfirmed"
+  if (!isActive()) return unconfirmed
+  if (isDoubaoWorkMode(input)) return "error.doubao_requires_conversation"
+  if (doubaoModeMatches(input, mode)) return true
 
-  const alreadySelected = isSelectedModelMenuItem(target)
-  if (!alreadySelected) target.click()
-  else modelChipFor(input)?.click()
+  const chip = visibleComposerControl(input, modelChip)
+  if (!chip || !isUsableControl(chip)) return "error.doubao_model_unavailable"
+  const trigger = chip.closest(modelMenuTrigger)
+  if (
+    trigger?.getAttribute("aria-expanded") !== "true" &&
+    !modelMenuItems(mode, trigger).length
+  )
+    toggleModelMenu(chip)
 
-  const applied = await waitFor(
+  const target = await waitFor(
     () => {
-      const currentChip =
-        modelChipFor(input)?.textContent?.replace(/\s+/g, " ").trim() ?? ""
-      if (currentChip.includes(modeLabels[mode])) return true
-      return visibleModelMenuItems()
-        .filter((item) => modelItemLabel(item).startsWith(modeLabels[mode]))
-        .some(isSelectedModelMenuItem)
+      const items = modelMenuItems(mode, trigger)
+      if (items.length === 1) return items[0]
     },
     isActive,
-    1400
+    1800
   )
-  if (!isActive() || !applied) return false
-  if (visibleModelMenuItems().length) modelChipFor(input)?.click()
-  appliedModes.set(root, mode)
+  if (!isActive()) return unconfirmed
+  if (!target)
+    return trigger?.getAttribute("aria-expanded") === "false"
+      ? "error.doubao_model_menu_not_open"
+      : "error.doubao_model_unavailable"
+
+  // active: 等样式类也会出现在未选中的菜单项上。以网页的属性为准。
+  if (target.getAttribute("data-model-selected") !== "true") target.click()
+  const applied = await waitFor(
+    () => (doubaoModeMatches(input, mode) ? true : undefined),
+    isActive,
+    1800
+  )
+  if (!isActive() || !applied) return unconfirmed
+  if (
+    trigger?.getAttribute("aria-expanded") === "true" ||
+    modelMenuItems(mode, trigger).includes(target)
+  ) {
+    const currentChip = visibleComposerControl(input, modelChip)
+    if (currentChip) toggleModelMenu(currentChip)
+  }
   return true
 }
 function isStop(element: Element): boolean {
@@ -590,7 +596,8 @@ createContentScript({
   createSubmissionTracker,
   turnLocator: (anchor) => turnLocator(anchor),
   applyDoubaoMode,
-  verifyDoubaoMode: (input, mode) => doubaoModeMatches(input, mode),
+  verifyDoubaoMode: (input, mode) =>
+    !isDoubaoWorkMode(input) && doubaoModeMatches(input, mode),
 
   recoverTurn: (text, locator) => {
     const matches = userRows().filter((row) => {
