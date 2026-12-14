@@ -59,6 +59,7 @@
           </template>
           <template #doubao-settings="{ role }">
             <DoubaoModeSwitches
+              append-to=".zhishu-deepseek-seat-settings"
               :mode="workspace.councilDoubaoMode(role)"
               :disabled="workspace.working"
               @select="workspace.setDoubaoMode($event, role)"
@@ -66,9 +67,12 @@
           </template>
           <template #qianwen-settings="{ role }">
             <QianwenModeSwitches
+              append-to=".zhishu-deepseek-seat-settings"
               :settings="workspace.councilQianwenSettings(role)"
               :disabled="workspace.working || workspace.opening"
-              @change="workspace.setQianwenSetting($event.key, $event.value, role)"
+              @change="
+                workspace.setQianwenSetting($event.key, $event.value, role)
+              "
             />
           </template>
         </CouncilHall>

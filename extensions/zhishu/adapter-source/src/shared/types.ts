@@ -211,7 +211,7 @@ export interface DeepSeekModes {
 
 export interface QianwenSettings {
   model: "Qwen-快速" | "Qwen3.7-Max"
-  conversationMode: "quick" | "qwen-go"
+  conversationMode?: "quick"
   thinkingResearch: boolean
 }
 

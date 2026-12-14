@@ -8,13 +8,31 @@ import { extractResponseContent } from "./responseSerializer"
 import { controlLabel, isUsableControl, isVisible } from "./webChatDom"
 
 const inputSelector =
-  '[role="textbox"][contenteditable="true"][data-placeholder="向千问提问"]'
+  '[role="textbox"][contenteditable="true"][data-slate-editor="true"], [role="textbox"][contenteditable="true"][data-placeholder="向千问提问"]'
 const sendSelector = 'button[aria-label="发送消息"]'
 const stopSelector = 'button[aria-label="停止回答"]'
 const userSelector =
   ".message-list-container .chat-round .message-card-wrap.question"
 const answerSelector = ".answer-common-card .qk-markdown"
 const modelNames = ["Qwen-快速", "Qwen3.7-Max"] as const
+// 实测（2026-12-14，Chrome 158）：千问的模型入口是
+// <div type="button" aria-haspopup="dialog" aria-label="Qwen-快速">，不是 button；
+// 点开后是 radix 弹层 [data-radix-popper-content-wrapper] > [role="dialog"]，
+// 选项是没有 role 的可点击 div（class 含 cursor-pointer），文本为「名称+说明」。
+// 因此不能按 listbox/menu 的 ARIA 语义实现，只能按 aria-haspopup + 文本前缀查找。
+const modelTriggerSelector =
+  '[aria-haspopup], [role="combobox"], button[aria-expanded]'
+const modelPopupSelector =
+  '[data-radix-popper-content-wrapper] [role="dialog"], [role="dialog"]'
+const modelOptionSelector = [
+  "button",
+  '[role="option"]',
+  '[role="menuitem"]',
+  '[role="radio"]',
+  '[role="button"]',
+  '[type="button"]',
+  '[class*="cursor-pointer"]'
+].join(", ")
 
 type StopState = { rounds: WeakSet<Element> }
 const globalScope = window as unknown as Record<string, unknown>
@@ -186,43 +204,62 @@ async function waitFor(
   return isActive() && predicate()
 }
 
+function normalizedText(element: Element): string {
+  return (element.textContent ?? "").replace(/\s+/g, " ").trim()
+}
+
+function findModelOption(
+  model: string,
+  trigger: HTMLElement
+): HTMLElement | undefined {
+  // 模型弹层内每个选项是「名称 + 说明」的可点击容器，文本以模型名开头；
+  // 取文本最短的匹配节点，避免点到包含全部选项的弹层。
+  const popup = Array.from(
+    document.querySelectorAll<HTMLElement>(modelPopupSelector)
+  ).find(
+    (element) =>
+      visible(element) &&
+      normalizedText(element).includes("模型") &&
+      normalizedText(element).includes(model)
+  )
+  const root: ParentNode = popup ?? document
+  return Array.from(root.querySelectorAll<HTMLElement>(modelOptionSelector))
+    .filter(
+      (element) =>
+        visible(element) &&
+        element !== trigger &&
+        !element.contains(trigger) &&
+        normalizedText(element).startsWith(model)
+    )
+    .sort((a, b) => normalizedText(a).length - normalizedText(b).length)[0]
+}
+
 async function selectModel(
   model: QianwenSettings["model"],
   isActive: () => boolean
 ): Promise<boolean> {
-  const triggerSelector =
-    'button[aria-haspopup], button[aria-expanded], [role="combobox"], button, [role="button"]'
-  const trigger = Array.from(
-    document.querySelectorAll<HTMLElement>(triggerSelector)
-  ).find(
-    (element) =>
-      visible(element) &&
-      !element.matches('[role="option"], [role="menuitem"]') &&
-      modelNames.some((name) => matchesControlLabel(element, name))
-  )
+  const findModelTrigger = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>(modelTriggerSelector)
+    ).find(
+      (element) =>
+        visible(element) &&
+        modelNames.some((name) => matchesControlLabel(element, name))
+    )
+  const trigger = findModelTrigger()
   if (!trigger) return false
   if (matchesControlLabel(trigger, model)) return true
   if (!isUsableControl(trigger)) return false
   trigger.click()
   let option: HTMLElement | undefined
   const found = await waitFor(() => {
-    option = findExactControl(
-      '[role="option"], [role="menuitem"], button, [role="button"]',
-      model
-    )
-    return Boolean(option && option !== trigger)
+    option = findModelOption(model, trigger)
+    return Boolean(option)
   }, isActive)
   if (!found || !option || !isUsableControl(option)) return false
   option.click()
   return waitFor(() => {
-    const current = Array.from(
-      document.querySelectorAll<HTMLElement>(triggerSelector)
-    ).find(
-      (element) =>
-        visible(element) &&
-        !element.matches('[role="option"], [role="menuitem"]') &&
-        modelNames.some((name) => matchesControlLabel(element, name))
-    )
+    const current = findModelTrigger()
     return current ? matchesControlLabel(current, model) : false
   }, isActive)
 }
@@ -234,7 +271,8 @@ async function setPressedMode(
   isActive: () => boolean
 ): Promise<boolean> {
   const control = findExactControl(selector, label)
-  if (!control) return false
+  // 页面改版可能把开关收进菜单；要求关闭时视为已满足，要求开启时必须找到控件。
+  if (!control) return !enabled
   const current = pressedState(control)
   if (current === enabled) return true
 
@@ -263,19 +301,6 @@ async function setPressedMode(
   }
   return verified
 }
-async function setConversationMode(
-  mode: QianwenSettings["conversationMode"],
-  isActive: () => boolean
-): Promise<boolean> {
-  const label = mode === "quick" ? "快速" : "千问Go!"
-  return setPressedMode(
-    '[role="tab"], button, [role="button"], [aria-selected], [aria-pressed]',
-    label,
-    true,
-    isActive
-  )
-}
-
 async function applyQianwenSettings(
   input: Element,
   settings: QianwenSettings,
@@ -283,9 +308,6 @@ async function applyQianwenSettings(
 ): Promise<boolean> {
   if (!isActive() || composer() !== input) return false
   if (!(await selectModel(settings.model, isActive))) return false
-  if (!isActive() || composer() !== input) return false
-  if (!(await setConversationMode(settings.conversationMode, isActive)))
-    return false
   if (!isActive() || composer() !== input) return false
   if (
     !(await setPressedMode(
@@ -299,6 +321,47 @@ async function applyQianwenSettings(
   return isActive() && composer() === input
 }
 
+function selectEditorContents(editor: HTMLElement): void {
+  const selection = window.getSelection()
+  if (!selection) throw new Error("千问编辑器无法获得文本选区")
+  const range = document.createRange()
+  range.selectNodeContents(editor)
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+function slateAcceptedPrompt(editor: HTMLElement, text: string): boolean {
+  // 必须同时满足两点，否则会把「只改了 DOM、没进 React」的写入当成成功：
+  // 1. 结构化读取的文本与目标一致；
+  // 2. Slate 真的渲染了 data-slate-string（纯 DOM 写入不会产生该节点）。
+  // 不能只用 querySelector 判断存在性，否则编辑器里残留任意一个
+  // data-slate-string 时，文本不匹配也会被误判为成功。
+  if (!composerMatchesPrompt(editor, text)) return false
+  const leaves = Array.from(
+    editor.querySelectorAll<HTMLElement>('[data-slate-string="true"]')
+  ).filter((element) => !element.closest('[data-slate-placeholder="true"]'))
+  if (!leaves.length) return false
+  // 按段落聚合再比对：空行在 Slate 里是 <br>，不会产生 data-slate-string，
+  // 直接用 "\n" 拼接会少行，导致多行文本永远判失败。
+  const rendered = Array.from(
+    editor.querySelectorAll<HTMLElement>("[data-slate-node='element']")
+  )
+    .map((paragraph) =>
+      Array.from(paragraph.querySelectorAll('[data-slate-string="true"]'))
+        .map((leaf) => leaf.textContent ?? "")
+        .join("")
+    )
+    .join("\n")
+  const normalize = (value: string) =>
+    value.replace(/\r\n?/g, "\n").replace(/\n+$/, "")
+  if (normalize(rendered) === normalize(text)) return true
+  // 结构异常时退回到「所有 string 叶子拼接」再比一次。
+  const flattened = normalize(
+    leaves.map((element) => element.textContent ?? "").join("\n")
+  )
+  return flattened === normalize(text)
+}
+
 async function injectQianwenPrompt(
   input: Element,
   text: string,
@@ -307,27 +370,29 @@ async function injectQianwenPrompt(
   const editor = input as HTMLElement
   if (!isActive() || composer() !== input) throw new Error("千问输入框已切换")
   editor.focus()
-  editor.replaceChildren()
-  // 先发送一次空输入事件，让 Slate/React 同步清空受控编辑器状态。
-  editor.dispatchEvent(
-    new InputEvent("input", {
-      bubbles: true,
-      inputType: "deleteContentBackward"
-    })
-  )
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // 重试/恢复可能再次进入这里；文本已经正确时直接复用，避免追加成两份。
+  if (slateAcceptedPrompt(editor, text)) return
+  selectEditorContents(editor)
+  // 等 Slate 把 DOM 选区同步到自己的模型选区。同步前派发 beforeinput 会插到
+  // 旧光标（通常是末尾），重试时就会出现「你好你好」这种追加。
+  await new Promise((resolve) => setTimeout(resolve, 150))
   if (!isActive() || composer() !== input) throw new Error("千问输入框已切换")
-  const selection = window.getSelection()
-  if (!selection) throw new Error("千问编辑器无法获得文本选区")
-  const range = document.createRange()
-  range.selectNodeContents(editor)
-  selection.removeAllRanges()
-  selection.addRange(range)
-  const inserted =
-    typeof document.execCommand === "function" &&
-    document.execCommand("insertText", false, text)
-  if (!inserted || !composerMatchesPrompt(editor, text)) {
-    editor.textContent = text
+
+  const accepted = () =>
+    isActive() && composer() === input && slateAcceptedPrompt(editor, text)
+
+  // 首选 Slate 的受控插入路径：beforeinput 会被 Slate 接管并写回模型。
+  // 不能先 replaceChildren，否则会破坏 data-slate-node 结构，后续输入只改
+  // DOM、不进 React 状态，发送按钮会一直保持 disabled。
+  const beforeInput = new InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data: text
+  })
+  const notHandled = editor.dispatchEvent(beforeInput)
+  // Slate 已接管（preventDefault）时不要再补发 input，部分版本会因此插入两次。
+  if (notHandled)
     editor.dispatchEvent(
       new InputEvent("input", {
         bubbles: true,
@@ -335,9 +400,30 @@ async function injectQianwenPrompt(
         data: text
       })
     )
+  // Slate 的提交是异步的：beforeinput 派发后编辑器可能仍显示 placeholder，
+  // 需要等它真正渲染出 data-slate-string，不能按 800ms 直接判失败。
+  if (await waitFor(accepted, isActive, 3000)) return
+
+  // 回退：Slate 的 paste 处理器同样会把纯文本写回编辑器模型。
+  if (slateAcceptedPrompt(editor, text)) return
+  try {
+    selectEditorContents(editor)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const data = new DataTransfer()
+    data.setData("text/plain", text)
+    editor.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: data
+      })
+    )
+  } catch {
+    // 环境不支持构造 ClipboardEvent 时直接报错。
   }
-  if (!composerMatchesPrompt(editor, text))
-    throw new Error("千问编辑器未回读到完整问题")
+  if (await waitFor(accepted, isActive, 1500)) return
+
+  throw new Error("千问编辑器未接收问题")
 }
 
 function loginDialogVisible(): boolean {
@@ -392,8 +478,9 @@ createContentScript({
   inputFilter: (element) =>
     element instanceof HTMLElement &&
     element.isContentEditable &&
-    element.getAttribute("data-placeholder") === "向千问提问" &&
-    visible(element),
+    visible(element) &&
+    (element.getAttribute("data-slate-editor") === "true" ||
+      element.getAttribute("data-placeholder") === "向千问提问"),
   readInputText: readStructuredComposerText,
   inputMatchesPrompt: composerMatchesPrompt,
   injectInput: injectQianwenPrompt,
@@ -431,10 +518,13 @@ createContentScript({
   loggedOutDetector: loginDialogVisible,
   loginDetector: () => {
     if (loginDialogVisible()) return false
-    if (!composer()) return null
-    if (hasGuestLoginEntry()) return false
-    // 编辑器可用且没有账户头像/菜单时按访客态显示，不再长期停留在「状态未知」。
-    return hasAccountIndicator()
+    if (composer()) {
+      if (hasGuestLoginEntry()) return false
+      return hasAccountIndicator()
+    }
+    // 发送后 SPA 会切到 /chat/<id>，编辑器可能短暂卸载；账户入口仍在
+    // 说明登录态没有丢失，不要因此把连接卡片降级成「检查中」。
+    return hasAccountIndicator() ? true : null
   },
   responseSelectors: [".chat-round " + answerSelector],
   responseFilter: (element) =>
@@ -483,6 +573,9 @@ createContentScript({
     Array.from(document.querySelectorAll(stopSelector)).some(visible),
   acknowledgeOnRequestStart: true,
   immediateSendAfterInsertion: true,
+  // 千问的发送按钮在 Slate 提交输入后需要一段时间才解除 disabled，
+  // 与豆包一样轮询等待按钮可用，不能按 800ms 默认窗口直接报错。
+  sendButtonTimeoutMs: 5000,
   sendConfirmationTimeoutMs: 30_000,
   streamWhileThinking: true,
   requireStableResponse: true,

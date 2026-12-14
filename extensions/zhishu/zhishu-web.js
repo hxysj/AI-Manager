@@ -152,7 +152,8 @@ function validQianwenSettings(settings) {
   return (
     settings &&
     ["Qwen-快速", "Qwen3.7-Max"].includes(settings.model) &&
-    ["quick", "qwen-go"].includes(settings.conversationMode) &&
+    (settings.conversationMode === undefined ||
+      settings.conversationMode === "quick") &&
     typeof settings.thinkingResearch === "boolean"
   )
 }
@@ -323,7 +324,7 @@ function providerError(text) {
         "error.doubao_model_menu_not_open":
           "豆包网页的快速／专家菜单未打开，请在网页核对该按钮后重试",
         "error.qianwen_mode_unconfirmed":
-          "未能确认千问网页的模型或模式设置，请核对网页选项后重试",
+          "未能确认千问网页的模型设置，请核对网页模型下拉框后重试",
         "error.qianwen_send_network":
           "千问网页提示请求异常，请检查网络连接并核对当前会话",
         "error.deepseek_send_network":
@@ -939,6 +940,14 @@ export function attachZhishuWeb(port) {
         result = await sendToPage(binding, message)
       }
       await reported
+      // SPA 切会话时首个状态报告可能是「未知」，等编辑器/账户入口挂载后
+      // 会补发 ready。给一个短暂稳定窗口，避免连接卡片闪成「检查中」。
+      if (binding.status === "checking") {
+        const settleDeadline = Date.now() + 1600
+        while (binding.status === "checking" && Date.now() < settleDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
       const page = new URL(frame.result)
       const website = websites[provider]
       return {
@@ -1441,9 +1450,9 @@ export function attachZhishuWeb(port) {
       throw new Error("豆包模式配置无效，请重新选择快速或专家模式")
     if (provider === "qianwen" && params.qianwenSettings) {
       if (!state.supportsQianwenSettings)
-        throw new Error("当前千问标签页无法同步模型或模式，请刷新该网页后重试")
+        throw new Error("当前千问标签页无法同步模型，请刷新该网页后重试")
       if (!validQianwenSettings(params.qianwenSettings))
-        throw new Error("千问模式配置无效，请重新选择模型和模式")
+        throw new Error("千问模型配置无效，请重新选择模型")
     }
     const binding = bindings.get(session.tabId)
     if (

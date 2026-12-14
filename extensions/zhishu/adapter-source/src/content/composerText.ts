@@ -38,6 +38,9 @@ function readInline(element: Element): string {
     if (child.nodeType === 3) text += child.textContent ?? ""
     else if (child.nodeType === 1) {
       const nested = child as Element
+      // Slate 的空编辑器会把 placeholder 文本渲染进 DOM；它不是用户输入，
+      // 否则清空后的编辑器会被误判为仍有内容。
+      if (nested.getAttribute("data-slate-placeholder") === "true") continue
       text += nested.tagName === "BR" ? "\n" : readInline(nested)
     }
   }

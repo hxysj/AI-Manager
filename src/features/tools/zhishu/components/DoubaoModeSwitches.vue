@@ -1,25 +1,49 @@
 <template>
   <div class="doubao-mode-switches" role="radiogroup" aria-label="豆包网页模式">
-    <button
-      v-for="[value, label] in modes"
-      :key="value"
-      type="button"
-      class="workspace-btn small mode-toggle"
-      role="radio"
-      :aria-checked="mode === value"
-      :title="label + '，发送时应用到豆包网页'"
+    <ElDropdown
+      class="doubao-mode-dropdown"
+      trigger="click"
+      placement="bottom-start"
+      :teleported="true"
+      :append-to="appendTo"
       :disabled="disabled"
-      @click="$emit('select', value)"
+      @command="$emit('select', $event)"
     >
-      {{ label }}
-    </button>
+      <button
+        type="button"
+        class="workspace-btn small mode-trigger"
+        aria-label="豆包网页模式"
+        :disabled="disabled"
+      >
+        <span>{{ modeLabel }}</span>
+        <ChevronDown :size="12" aria-hidden="true" />
+      </button>
+      <template #dropdown>
+        <ElDropdownMenu class="doubao-mode-menu">
+          <ElDropdownItem
+            v-for="[value, label] in modes"
+            :key="value"
+            :command="value"
+            :class="{ 'mode-option-selected': mode === value }"
+          >
+            {{ label }}
+          </ElDropdownItem>
+        </ElDropdownMenu>
+      </template>
+    </ElDropdown>
   </div>
 </template>
 
 <script setup>
-defineProps({
+import { computed } from "vue"
+import { ChevronDown } from "lucide-vue-next"
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from "element-plus"
+import "element-plus/es/components/dropdown/style/css"
+
+const props = defineProps({
   mode: { type: String, required: true },
-  disabled: Boolean
+  disabled: Boolean,
+  appendTo: { type: [String, Object], default: undefined }
 })
 defineEmits(["select"])
 
@@ -27,6 +51,9 @@ const modes = [
   ["quick", "快速"],
   ["expert", "专家"]
 ]
+const modeLabel = computed(
+  () => modes.find(([value]) => value === props.mode)?.[1] || "快速"
+)
 </script>
 
 <style scoped lang="less">
@@ -34,49 +61,35 @@ const modes = [
   display: flex;
   flex: none;
   align-items: center;
-  gap: 5px;
 
-  .mode-toggle.workspace-btn.small {
+  .mode-trigger.workspace-btn.small {
+    display: inline-flex;
+    width: 58px;
+    min-width: 0;
     height: var(--workspace-control-height);
+    align-items: center;
     justify-content: center;
+    gap: 4px;
     padding-block: 0;
-    font-size: 13px;
+    padding-inline: 5px;
+    font-size: 11px;
     line-height: 1;
-    cursor: pointer;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      color 140ms ease,
-      box-shadow 140ms ease,
-      transform 100ms ease;
 
-    &[aria-checked="true"] {
-      border-color: var(--blue-border);
-      background: var(--blue-soft);
-      color: var(--blue);
-    }
-    &:hover:not(:disabled) {
-      border-color: var(--blue);
-      background: var(--blue-soft);
-      color: var(--blue);
-      box-shadow: 0 1px 3px color-mix(in srgb, var(--blue) 18%, transparent);
-    }
-    &[aria-checked="true"]:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--blue) 14%, var(--surface));
-    }
-    &:active:not(:disabled) {
-      transform: translateY(1px) scale(0.96);
-      box-shadow: none;
-    }
-    &:disabled {
-      cursor: not-allowed;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      transition: none;
-      &:active:not(:disabled) {
-        transform: none;
-      }
+    span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
   }
+}
+
+:global(.doubao-mode-menu .el-dropdown-menu__item) {
+  min-width: 72px;
+  font-size: 12px;
+}
+
+:global(.doubao-mode-menu .mode-option-selected) {
+  color: var(--blue);
+  background: var(--blue-soft);
 }
 </style>

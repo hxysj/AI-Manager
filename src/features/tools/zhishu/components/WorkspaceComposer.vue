@@ -76,7 +76,7 @@
             scholarPickerTrigger?.closest('.zhishu-workspace') || undefined
           "
           popper-class="zhishu-scholar-picker"
-          width="clamp(560px, 64vw, 720px)"
+          width="clamp(420px, 48vw, 520px)"
           role="dialog"
           title="选择学士"
           :show-arrow="false"
@@ -152,6 +152,7 @@
                 />
                 <QianwenModeSwitches
                   v-if="member.provider === 'qianwen'"
+                  :append-to="scholarPickerMenuTarget"
                   :settings="
                     mode === 'council'
                       ? workspace.councilQianwenSettings(member.role)
@@ -168,6 +169,7 @@
                 />
                 <DoubaoModeSwitches
                   v-if="member.provider === 'doubao'"
+                  :append-to="scholarPickerMenuTarget"
                   :mode="doubaoMode"
                   :disabled="working"
                   @select="setDoubaoMode($event)"
@@ -185,6 +187,11 @@
               </button>
             </div>
           </div>
+          <div
+            ref="scholarPickerMenuTarget"
+            class="scholar-picker-menu-target"
+            aria-hidden="true"
+          />
         </ElPopover>
         <DeepSeekModeSwitches
           v-if="mode === 'consultation' && followup?.provider === 'deepseek'"
@@ -273,6 +280,7 @@ const {
 
 const scholarPickerOpen = ref(false)
 const scholarPickerList = ref(null)
+const scholarPickerMenuTarget = ref(null)
 const scholarPickerTrigger = ref(null)
 let returnScholarPickerFocus = false
 
@@ -460,8 +468,8 @@ function restoreScholarPickerFocus() {
       }
       .scholar-choice {
         display: flex;
-        min-width: min-content;
-        flex: 0 1 clamp(132px, 25%, 172px);
+        min-width: 0;
+        flex: 0 1 clamp(116px, 25%, 172px);
         align-items: center;
         gap: 8px;
         padding: 4px 2px;
@@ -483,14 +491,17 @@ function restoreScholarPickerFocus() {
         .scholar-choice-name {
           display: grid;
           flex: 1;
+          min-width: 0;
           color: var(--text);
           white-space: nowrap;
 
           small {
+            min-width: 0;
+            overflow: hidden;
             color: var(--text-2);
             font-size: 12px;
-            white-space: normal;
-            overflow-wrap: anywhere;
+            text-overflow: ellipsis;
+            white-space: nowrap;
           }
         }
       }
@@ -511,7 +522,7 @@ function restoreScholarPickerFocus() {
         > .qianwen-mode-switches {
           flex: 0 1 auto;
           max-width: 100%;
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
           justify-content: flex-end;
         }
 

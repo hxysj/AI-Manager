@@ -128,6 +128,9 @@ export interface ContentScriptConfig {
   immediateSendAfterInsertion?: boolean
   // Longer background-tab acknowledgement window; does not repeat a click.
   sendConfirmationTimeoutMs?: number
+  // Some editors only enable Send after React/Slate commits the injected text.
+  // Providers can extend the readiness poll without changing the global default.
+  sendButtonTimeoutMs?: number
   logSubmissionDiagnostics?: boolean
   // Release the delivery reply port after synchronous request reservation.
   // Slow background editor work reports its outcome through scoped events.
@@ -817,7 +820,7 @@ export function createContentScript(config: ContentScriptConfig): void {
     lastActivatedInput = input
     let sendButton = await retryLookup(
       () => querySendButton(input),
-      SEND_BUTTON_TIMEOUT_MS,
+      config.sendButtonTimeoutMs ?? SEND_BUTTON_TIMEOUT_MS,
       () => isActiveRequest(requestId, generation)
     )
     const tracker = config.createSubmissionTracker

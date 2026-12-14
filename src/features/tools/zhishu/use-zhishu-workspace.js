@@ -623,7 +623,7 @@ export function useZhishuWorkspace() {
     if (working.value || opening.value) return
     const valid = {
       model: ["Qwen-快速", "Qwen3.7-Max"],
-      conversationMode: ["quick", "qwen-go"],
+      conversationMode: ["quick"],
       thinkingResearch: [true, false]
     }
     if (!Object.hasOwn(valid, key) || !valid[key].includes(value)) return
@@ -1469,9 +1469,8 @@ export function useZhishuWorkspace() {
         model: ["Qwen-快速", "Qwen3.7-Max"].includes(saved?.model)
           ? saved.model
           : "Qwen-快速",
-        conversationMode: ["quick", "qwen-go"].includes(saved?.conversationMode)
-          ? saved.conversationMode
-          : "quick",
+        // 千问 Go 暂不接入，历史缓存统一回退到快速模式。
+        conversationMode: "quick",
         thinkingResearch:
           typeof saved?.thinkingResearch === "boolean"
             ? saved.thinkingResearch
