@@ -440,6 +440,77 @@ mod layout_tests {
     }
 
     #[test]
+    fn input_share_allows_reverse_link_while_receiving() {
+        tauri::async_runtime::block_on(async {
+            let registry = LanShareServerRegistry::for_input_share();
+            let root = std::env::temp_dir().join(format!("input-share-reverse-{}", Uuid::new_v4()));
+            let paths = crate::core::paths::resolve_app_paths(&root);
+            let peer = Peer {
+                id: "native-input-reverse-peer".into(),
+                ip: "127.0.0.1".into(),
+                port: PORT,
+                ..Peer::default()
+            };
+            let outbound_id = Uuid::new_v4();
+            let inbound_id = Uuid::new_v4();
+            {
+                let mut runtime = registry.inner.lock().await;
+                runtime.handle = Some(tauri::async_runtime::spawn(std::future::pending::<()>()));
+                runtime.native.config.id = "native-input-reverse-local".into();
+                runtime.native.config.peers.push(super::super::TrustedPeer {
+                    peer: peer.clone(),
+                    secret: "reverse-secret".into(),
+                    secure: true,
+                });
+                runtime.native.input_share.outbound = Some(Outbound {
+                    id: Uuid::new_v4(),
+                    capture: Arc::new(Capture::default()),
+                    links: BTreeMap::from([(peer.id.clone(), (outbound_id, true))]),
+                    departed: HashSet::new(),
+                    clipboard: broadcast::channel(16).0,
+                    clipboard_generation: 1,
+                });
+            }
+
+            remote(
+                &registry,
+                &paths,
+                &peer,
+                "input-open",
+                json!({"id": inbound_id, "edge": "left", "clipboard": false}),
+                Bytes::new(),
+            )
+            .await
+            .unwrap();
+            {
+                let runtime = registry.inner.lock().await;
+                assert!(runtime.native.input_share.outbound.is_some());
+                assert!(runtime.native.input_share.inbound.is_some());
+            }
+
+            remote(
+                &registry,
+                &paths,
+                &peer,
+                "input-close",
+                json!({"id": inbound_id}),
+                Bytes::new(),
+            )
+            .await
+            .unwrap();
+            let mut runtime = registry.inner.lock().await;
+            assert!(runtime.native.input_share.outbound.is_some());
+            assert!(runtime.native.input_share.inbound.is_none());
+            runtime.native.stop();
+            runtime.handle.take().unwrap().abort();
+            drop(runtime);
+            if root.is_dir() {
+                std::fs::remove_dir_all(root).unwrap();
+            }
+        });
+    }
+
+    #[test]
     fn input_share_listener_skips_busy_port() {
         tauri::async_runtime::block_on(async {
             let occupied = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
@@ -696,8 +767,7 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    pub(super) fn stop(&mut self) {
-        self.inbound = None;
+    fn stop_outbound(&mut self) {
         if let Some(session) = self.outbound.take() {
             session.capture.cancel.cancel();
             if let Some(peer) = session.capture.target() {
@@ -706,28 +776,65 @@ impl Sessions {
         }
     }
 
+    pub(super) fn stop(&mut self) {
+        self.inbound = None;
+        self.stop_outbound();
+    }
+
     fn snapshot(&self) -> Value {
-        if let Some(session) = &self.outbound {
-            json!({
-                "mode": if session.capture.active() { "controlling" } else if session.capture.started() && session.links.values().any(|(_, ready)| *ready) { "ready" } else { "connecting" },
-                "peerId": session.capture.target(),
-                "connectedPeerIds": session.links.iter().filter_map(|(peer, (_, ready))| ready.then_some(peer)).collect::<Vec<_>>(),
-                "departedPeerIds": session.departed,
-                "hosting": true,
-                "edge": session.capture.edge(),
-                "error": self.error
-            })
-        } else if let Some(session) = &self.inbound {
-            json!({
-                "mode": if session.active { "receiving" } else { "connected" },
-                "peerId": session.peer_id,
-                "edge": session.edge.opposite(),
-                "sharedLayout": session.topology,
-                "error": self.error
-            })
+        let outbound = self.outbound.as_ref();
+        let inbound = self.inbound.as_ref();
+        let outbound_ready = outbound.is_some_and(|session| {
+            session.capture.started() && session.links.values().any(|(_, ready)| *ready)
+        });
+        let outbound_active = outbound.is_some_and(|session| session.capture.active());
+        let mode = if outbound_active {
+            "controlling"
+        } else if inbound.is_some_and(|session| session.active) {
+            "receiving"
+        } else if outbound_ready {
+            "ready"
+        } else if inbound.is_some() {
+            "connected"
+        } else if outbound.is_some() {
+            "connecting"
         } else {
-            json!({"mode":"idle","error":self.error})
-        }
+            "idle"
+        };
+        let outbound_peer_id = outbound.and_then(|session| session.capture.target());
+        let inbound_peer_id = inbound.map(|session| session.peer_id.clone());
+        let peer_id = outbound_peer_id
+            .clone()
+            .or_else(|| inbound_peer_id.clone());
+        let edge = outbound
+            .and_then(|session| session.capture.edge())
+            .or_else(|| inbound.map(|session| session.edge.opposite()));
+        let connected_peer_ids = outbound
+            .map(|session| {
+                session
+                    .links
+                    .iter()
+                    .filter_map(|(peer, (_, ready))| ready.then_some(peer))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let departed_peer_ids = outbound
+            .map(|session| session.departed.clone())
+            .unwrap_or_default();
+        json!({
+            "mode": mode,
+            "peerId": peer_id,
+            "outboundPeerId": outbound_peer_id,
+            "inboundPeerId": inbound_peer_id,
+            "connectedPeerIds": connected_peer_ids,
+            "departedPeerIds": departed_peer_ids,
+            "hosting": outbound.is_some(),
+            "sharing": outbound.is_some(),
+            "receiving": inbound.is_some(),
+            "edge": edge,
+            "sharedLayout": inbound.and_then(|session| session.topology.clone()),
+            "error": self.error
+        })
     }
 }
 
@@ -870,7 +977,7 @@ pub(super) async fn action(
             }
             let leaving = sessions.inbound.as_ref().map(|session| {
                 let link = runtime.native.authenticate(&session.peer_id)
-                    .ok_or_else(|| error("主设备的配对已失效"))
+                    .ok_or_else(|| error("对端的配对已失效"))
                     .and_then(|trusted| Link::new(&config.id, trusted));
                 (session.id, link)
             });
@@ -879,18 +986,8 @@ pub(super) async fn action(
                 .as_ref()
                 .map(|session| session.peer_id.as_str())
                 .unwrap_or(&peer_id);
-            let hosting = sessions.outbound.is_some()
-                || sessions.inbound.is_none()
-                    && config
-                        .input_preference
-                        .as_ref()
-                        .is_some_and(|pref| pref.role == InputRole::Source);
             let clear_preference = config.input_preference.as_ref().is_some_and(|pref| {
-                if hosting {
-                    pref.role == InputRole::Source
-                } else {
-                    pref.peer_id == target
-                }
+                sessions.outbound.is_some() || pref.peer_id == target
             });
             if clear_preference {
                 config.input_preference = None;
@@ -899,12 +996,14 @@ pub(super) async fn action(
             }
             let sessions = &mut runtime.native.input_share;
             if let Some(inbound) = sessions.inbound.as_mut() {
-                // 等主设备确认退出，避免在途帧先报错并触发自动重连。
+                // 等对端确认退出，避免在途帧先报错并触发自动重连。
                 inbound.closing = true;
                 inbound.active = false;
-                inbound.held = HeldInput::default();
+                inbound.held.release();
                 inbound.touched = Instant::now();
-            } else {
+            }
+            sessions.stop_outbound();
+            if sessions.inbound.is_none() {
                 sessions.stop();
             }
             sessions.paused = true;
@@ -914,7 +1013,7 @@ pub(super) async fn action(
             if let Some((id, link)) = leaving {
                 let result = match link {
                     Ok(link) => link.call("input-close", json!({"id":id})).await.map_err(|cause| {
-                        error(&format!("本机已退出共享，主设备未确认退出：{cause}"))
+                        error(&format!("本机已退出共享，对端未确认退出：{cause}"))
                     }),
                     Err(cause) => Err(cause),
                 };
@@ -932,8 +1031,11 @@ pub(super) async fn action(
                 return Err(error("请先启动设备快传服务"));
             }
             let sessions = &runtime.native.input_share;
-            if sessions.outbound.is_some() || sessions.inbound.is_some() {
-                return Err(error("请先结束当前键鼠连接"));
+            if sessions.outbound.is_some() {
+                runtime.native.input_share.paused = false;
+                runtime.native.input_share.error.clear();
+                reconcile_source(&mut runtime, registry);
+                return Ok(json!(true));
             }
             let (peer_id, edge) = if let Some(layout) = runtime.native.config.input_layout.as_ref() {
                 layout
@@ -988,7 +1090,7 @@ fn reconcile_source(runtime: &mut LanShareRuntime, registry: &LanShareServerRegi
         return;
     };
     let sessions = &runtime.native.input_share;
-    if runtime.handle.is_none() || sessions.paused || sessions.inbound.is_some() {
+    if runtime.handle.is_none() || sessions.paused {
         return;
     }
     let members = layout.members();
@@ -1117,7 +1219,7 @@ pub(super) async fn remote(
     if operation != "input-frame" && !bytes.is_empty() {
         return Err(error("键鼠数据帧无效"));
     }
-    let _storage = if operation == "input-close" {
+    let _storage = if matches!(operation, "input-open" | "input-close") {
         Some(registry.storage.lock().await)
     } else {
         None
@@ -1138,40 +1240,69 @@ pub(super) async fn remote(
     }
     let id: Uuid = serde_json::from_value(payload["id"].clone())?;
     if operation == "input-close" {
-        if let Some(source) = runtime.native.input_share.outbound.as_mut() {
-            if !source.links.get(&peer.id).is_some_and(|(link_id, _)| *link_id == id) {
-                return Err(error("待关闭的设备连接已失效"));
-            }
+        let closes_outbound = runtime
+            .native
+            .input_share
+            .outbound
+            .as_ref()
+            .and_then(|source| source.links.get(&peer.id))
+            .is_some_and(|(link_id, _)| *link_id == id);
+        if closes_outbound {
+            let source = runtime.native.input_share.outbound.as_mut().unwrap();
             if source.links.iter().any(|(peer_id, (_, ready))| peer_id != &peer.id && *ready) {
                 source.links.remove(&peer.id);
                 source.departed.insert(peer.id.clone());
                 source.capture.return_from(&peer.id);
                 reconcile_source(&mut runtime, registry);
             } else {
-                // 最后一台成员主动退出时，同时关闭主设备的自动连接。
+                // 最后一台成员主动退出时，同时关闭对端的自动连接。
                 let mut config = runtime.native.config.clone();
                 config.input_preference = None;
                 super::write_json(&registry.config_file(paths), &json!(config)).await?;
                 runtime.native.config = config;
-                runtime.native.input_share.stop();
+                runtime.native.input_share.stop_outbound();
                 runtime.native.input_share.error.clear();
             }
             return Ok(json!({}));
         }
     }
     let local_id = runtime.native.config.id.clone();
-    let sessions = &mut runtime.native.input_share;
     if operation == "input-open" {
         let edge: Edge = serde_json::from_value(payload["edge"].clone())?;
-        if sessions.inbound.is_some() || sessions.outbound.is_some() {
-            return Err(error("目标设备正在共享键鼠"));
+        if runtime.native.input_share.inbound.is_some() {
+            return Err(error("目标设备已连接另一台控制设备"));
         }
         // 当前客户端总是请求同步，握手字段允许旧版对端保留原选择。
         let clipboard = (payload["clipboard"] == true).then(ClipboardSync::new).flatten();
         let clipboard_images = clipboard.is_some() && payload["clipboardImages"] == true;
         let clipboard_enabled = clipboard.is_some();
+        let has_reverse_link = runtime
+            .native
+            .input_share
+            .outbound
+            .as_ref()
+            .is_some_and(|source| source.links.contains_key(&peer.id));
+        let reverse_edge = edge.opposite();
+        let should_start_reverse = !has_reverse_link;
+        if should_start_reverse {
+            let mut discovered = peer.clone();
+            discovered.last_seen_at = super::now_millis();
+            runtime
+                .native
+                .nearby
+                .insert(peer.id.clone(), discovered);
+            let mut config = runtime.native.config.clone();
+            config.input_preference = Some(InputPreference {
+                peer_id: peer.id.clone(),
+                role: InputRole::Source,
+                edge: reverse_edge,
+            });
+            super::write_json(&registry.config_file(paths), &json!(config)).await?;
+            runtime.native.config = config;
+        }
         let mut clipboard_membership = ClipboardMembership::default();
         clipboard_membership.observe(payload["clipboardGeneration"].as_u64(), Instant::now());
+        let sessions = &mut runtime.native.input_share;
         sessions.inbound = Some(Inbound {
             peer_id: peer.id.clone(),
             id,
@@ -1187,11 +1318,20 @@ pub(super) async fn remote(
             topology: None,
         });
         sessions.error.clear();
+        sessions.paused = false;
         let registry = registry.clone();
+        if should_start_reverse {
+            reconcile_source(&mut runtime, &registry);
+        }
         tauri::async_runtime::spawn(async move { watch_receiver(registry, id).await });
         return Ok(json!({"clipboard":clipboard_enabled,"clipboardImages":clipboard_images}));
     }
 
+    let sessions = &mut runtime.native.input_share;
+    let reverse_capture = sessions
+        .outbound
+        .as_ref()
+        .map(|source| source.capture.clone());
     let inbound = sessions
         .inbound
         .as_mut()
@@ -1262,6 +1402,9 @@ pub(super) async fn remote(
                 if let Input::Enter { offset, edge } = event {
                     if let Some(edge) = edge {
                         inbound.edge = edge;
+                    }
+                    if let Some(capture) = reverse_capture.as_ref() {
+                        capture.return_from(&peer.id);
                     }
                     inbound.held.release();
                     windows::place_cursor(inbound.edge.opposite(), offset)
@@ -1446,6 +1589,22 @@ async fn run_source(
                 _ => None,
             }) {
                 entry = edge;
+            }
+            if events
+                .iter()
+                .any(|event| matches!(event, Input::Enter { .. }))
+            {
+                let mut runtime = registry.inner.lock().await;
+                if let Some(inbound) = runtime
+                    .native
+                    .input_share
+                    .inbound
+                    .as_mut()
+                    .filter(|inbound| inbound.peer_id == link.peer.id)
+                {
+                    inbound.held.release();
+                    inbound.active = false;
+                }
             }
             let copied = clipboard.as_mut().and_then(|clipboard| {
                 clipboard

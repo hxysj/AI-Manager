@@ -25,17 +25,21 @@
               :disabled="Boolean(busy && busy !== 'stop')"
               :loading="busy === 'stop'"
               @click="dispatch('stop')"
-              >{{ isMember ? "退出共享" : "关闭共享" }}</el-button
+              >{{
+                status.receiving && status.hosting
+                  ? "关闭双向共享"
+                  : isMember
+                    ? "退出共享"
+                    : "关闭共享"
+              }}</el-button
             >
             <el-button
-              v-if="!isMember && (!isSharing || status.paused)"
+              v-if="!isSharing"
               type="primary"
               :disabled="Boolean(busy || savingLayout || !hostEdges.length)"
               :loading="busy === 'start'"
               @click="dispatch('start')"
-              >{{
-                status.paused && isSharing ? "恢复连接" : "连接并共享"
-              }}</el-button
+              >{{ status.paused ? "恢复连接" : "连接并共享" }}</el-button
             >
           </div>
         </header>
@@ -392,7 +396,7 @@ const deviceMenuItems = computed(() => {
   const items = []
   if (!status.value.sharedLayout && layout.value.slots.includes(id))
     items.push({ action: "remove-layout", label: "移出布局" })
-  // 主设备可以重新连接仍在布局中的成员，无需重启整个共享。
+  // 仍在布局中的设备可以单独重新连接，无需重启整个共享。
   if (
     status.value.departedPeerIds?.includes(id) &&
     layout.value.slots.includes(id)
@@ -429,17 +433,13 @@ const slots = computed(() => {
       return {
         id: "local",
         name: status.value.localName || "本机",
-        local: true,
-        host:
-          !shared &&
-          (status.value.hosting || status.value.automatic?.role === "source")
+        local: true
       }
     const paired = pairedPeers.value.find((peer) => peer.id === id)
     return shared
       ? {
           id,
           name: shared.names[id],
-          host: id === shared.hostId,
           online: shared.connectedIds?.includes(id)
         }
       : paired
@@ -456,15 +456,18 @@ const ready = computed(() =>
   )
 )
 const isMember = computed(
-  () => Boolean(status.value?.peerId) && !status.value?.hosting
+  () => Boolean(status.value?.receiving) && !status.value?.sharing
 )
 const isSharing = computed(
   () => status.value?.hosting || status.value?.automatic?.role === "source"
 )
 const hostEdges = computed(() => {
-  if (!layout.value || status.value?.sharedLayout) return []
-  const { slots, twoRows } = layout.value
-  const local = slots.indexOf("local")
+  const currentLayout = displayLayout.value
+  if (!currentLayout) return []
+  const { slots, twoRows } = currentLayout
+  const local = slots.findIndex(
+    (id) => id === "local" || id === status.value?.localId
+  )
   if (local < 0) return []
   const columns = twoRows ? 2 : 4
   const edges = new Set()
@@ -480,9 +483,11 @@ const hostEdges = computed(() => {
 const stateText = computed(() => {
   const state = status.value
   if (ready.value)
-    return state.hosting
-      ? `已连接 ${state.connectedPeerIds.length} 台设备`
-      : "已连接"
+    return state.hosting && state.receiving
+      ? "双向共享已连接"
+      : state.hosting
+        ? `已连接 ${state.connectedPeerIds.length} 台设备`
+        : "已连接"
   if (state.paused && state.automatic?.role === "source")
     return "自动连接已暂停"
   if (state.mode === "connecting" || state.automatic?.role === "source")
@@ -502,7 +507,6 @@ const stateDetail = computed(() => {
 })
 
 function cardBadge(device) {
-  if (device.host) return device.local ? "主设备 · 本机" : "主设备"
   if (device.local)
     return status.value.mode === "receiving" ? "本机 · 正在接收键鼠" : "本机"
   if (controllingId.value === device.id) return "正在接收键鼠"
