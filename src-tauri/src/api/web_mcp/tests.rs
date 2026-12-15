@@ -1238,3 +1238,65 @@ fn pages_bridge_config_is_independent_and_keeps_oauth_identity() {
     let quick = config::read_gemini(&paths).unwrap();
     assert!(quick.named.is_none() && quick.pages.is_none());
 }
+
+#[test]
+fn oauth_authorize_accepts_offline_access_for_clients_registered_without_it() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let host = "fixture.trycloudflare.com";
+        let origin = format!("https://{host}");
+        let fixture = WorkspaceFixture::new();
+        let runtime = Arc::new(Runtime::new(Ingress::Public, &fixture.paths()).unwrap());
+        {
+            let mut state = runtime.state.lock().unwrap();
+            state.origin = Some(Url::parse(&origin).unwrap());
+            state.verified = Some(Instant::now());
+            state.admitted = Some(Instant::now());
+        }
+        let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
+        let client = fixture_client();
+        let post = |path: &str| client.post(format!("{base}{path}")).header(header::HOST, host);
+        let redirect = "https://oauth-redirect.googleusercontent.com/r/offline-test";
+        // 模拟旧客户端：注册时不传 scope 且只声明 authorization_code grant。
+        let response = post("/oauth/register")
+            .json(&json!({"redirect_uris":[redirect],"token_endpoint_auth_method":"none",
+                "grant_types":["authorization_code"]}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let registration: Value = response.json().await.unwrap();
+        assert!(!registration["scope"].as_str().unwrap()
+            .split_ascii_whitespace().any(|scope| scope == "offline_access"));
+        let id = registration["client_id"].as_str().unwrap();
+        let verifier = random().unwrap();
+        let challenge = URL_SAFE_NO_PAD.encode(hash(&verifier));
+        let scope = "runtime:read project:read project:write job:run browser:read browser:control browser:launch computer:read computer:control memory:read memory:manage offline_access";
+        let page = client.get(format!("{base}/oauth/authorize"))
+            .header(header::HOST, host)
+            .query(&[
+                ("client_id", id), ("redirect_uri", redirect), ("response_type", "code"),
+                ("state", "state-1"), ("scope", scope), ("resource", "https://fixture.trycloudflare.com/mcp"),
+                ("code_challenge_method", "S256"), ("code_challenge", &challenge),
+            ])
+            .send().await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let page = page.text().await.unwrap();
+        let session = page.split(r#"name="session" value=""#).nth(1).unwrap().split('"').next().unwrap();
+        let pairing = runtime.oauth.lock().unwrap().issue_pairing_code().unwrap();
+        let form = [("session", session), ("pairing_code", pairing.as_str()), ("decision", "allow")];
+        let allowed = post("/oauth/consent").header(header::ORIGIN, &origin)
+            .form(&form).send().await.unwrap();
+        let callback = callback_url(allowed).await;
+        let values: std::collections::HashMap<_, _> = callback.query_pairs().collect();
+        let exchange = post("/oauth/token").form(&[
+            ("grant_type", "authorization_code"), ("client_id", id), ("redirect_uri", redirect),
+            ("code", &values["code"]), ("code_verifier", &verifier),
+        ]).send().await.unwrap();
+        assert_eq!(exchange.status(), StatusCode::OK);
+        let granted: Value = exchange.json().await.unwrap();
+        // 授权请求包含 offline_access 后，即便注册时未声明 refresh_token 也会签发 refresh_token。
+        assert!(granted["refresh_token"].is_string());
+        assert!(granted["scope"].as_str().unwrap().contains("offline_access"));
+        server.abort();
+    });
+}
