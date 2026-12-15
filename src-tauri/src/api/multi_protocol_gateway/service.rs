@@ -1581,9 +1581,9 @@ pub async fn test(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError
         body["stream"]=json!(true);
         let second=client.post(&url).bearer_auth(&token).json(&body).send().await.map_err(|_|store::fail("工具结果测试连接失败"))?;
         if !second.status().is_success(){return Err(store::fail(format!("工具结果测试失败：HTTP {}",second.status().as_u16())));}
-        let is_sse=second.headers().get("content-type").and_then(|v|v.to_str().ok()).is_some_and(|v|v.contains("text/event-stream"));
+        let declared_sse = stream::declares_sse(second.headers());
         let mut parser=stream::Parser::new(if protocol=="responses"{UpstreamFormat::OpenAiResponses}else{UpstreamFormat::Anthropic});
-        stream::consume(second,is_sse,&mut parser,None,true,&mut None).await.map_err(store::fail)?;
+        stream::consume(second,declared_sse,&mut parser,None,true,&mut None).await.map_err(store::fail)?;
         if parser.response.text.is_empty(){return Err(store::fail("工具结果返回后未收到完整文本，测试未通过"));}
         if store::config(&database::open(paths)?,provider)?["revision"].as_i64()!=Some(revision){
             return Err(store::fail("测试期间配置已变化，不能确认当前修订兼容"));
