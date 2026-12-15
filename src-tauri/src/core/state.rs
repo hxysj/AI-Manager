@@ -2146,7 +2146,6 @@ impl ManagerState {
                 runtime_provider::fetch_codex_models(
                     &self.paths,
                     payload.unwrap_or_else(|| json!({})),
-                    &self.state["cliTargets"],
                 )
                 .await
             }

@@ -2148,7 +2148,7 @@ fn official_codex_models_must_be_synced_before_the_gateway_advertises_or_resolve
 }
 
 #[test]
-fn official_codex_cold_start_populates_models_from_the_bundled_catalog() {
+fn official_codex_merges_remote_cache_with_bundled_models() {
     run(async {
         use crate::core::{database, service_provider_store as store};
         let fixture = Fixture::new();
@@ -2158,10 +2158,34 @@ fn official_codex_cold_start_populates_models_from_the_bundled_catalog() {
         store::save_account(&c, provider, &json!({
             "account_id":"fixture-account","access_token":"offline-fixture-token"
         })).unwrap();
+        store::save_model(&c, provider, &json!({"upstreamModelId":"old-catalog-model"})).unwrap();
+        c.execute(
+            "UPDATE service_provider_configs SET codex_catalog_models_json='[\"old-catalog-model\"]' WHERE id=?1",
+            [provider],
+        ).unwrap();
+        let bundled = crate::api::codex_models::official_catalog::recommended(&fixture.paths);
+        let sol = bundled["models"].as_array().unwrap().iter()
+            .find(|model| model["slug"] == "gpt-6.2-sol").unwrap();
+        let mut duplicate = sol.clone();
+        duplicate["slug"] = json!("GPT-6.2-SOL");
+        duplicate["display_name"] = json!("Name from the remote cache");
+        let mut remote_only = sol.clone();
+        remote_only["slug"] = json!("gpt-6.3-fixture");
+        std::fs::write(
+            std::path::Path::new(&fixture.paths.storage_dir).join("codex-client-models.cache.json"),
+            serde_json::to_vec(&json!({"models":[duplicate, remote_only]})).unwrap(),
+        ).unwrap();
+
         let catalog = service::fetch_models_before_start(&fixture.paths, &json!({"providerId":provider})).await.unwrap();
-        assert_eq!(catalog["source"], "embedded_catalog");
+        assert_eq!(catalog["source"], "shared_catalog_cache");
         let added = catalog["models"].as_array().unwrap();
-        assert!(added.iter().any(|model| model["slug"] == "gpt-6.2-sol"));
+        let variants = added.iter().filter(|model| model["slug"].as_str().unwrap()
+            .eq_ignore_ascii_case("gpt-6.2-sol")).collect::<Vec<_>>();
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0]["display_name"], sol["display_name"]);
+        assert!(added.iter().any(|model| model["slug"] == "gpt-6.3-fixture"));
+        assert!(added.iter().any(|model| model["slug"] == "gpt-6.3-astra"));
+        assert!(!added.iter().any(|model| model["slug"] == "old-catalog-model"));
         assert!(!added.iter().any(|model| model["slug"] == "gpt-reserve"));
         let listing = service::official_models_response(&c, provider).unwrap();
         let sol = listing["data"].as_array().unwrap().iter()

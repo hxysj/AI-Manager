@@ -111,11 +111,26 @@ pub fn read_public_accounts(paths: &AppPaths) -> Result<Value, ManagerError> {
         return Ok(crate::core::service_provider_store::public_catalog(paths)?["codexAccounts"].clone());
     }
     let accounts = provider_store::read_codex_accounts(paths)?;
+    if accounts.is_empty() {
+        return Ok(json!([]));
+    }
     let active_account_id = read_active_account_id(paths)?;
+    let catalog = codex_models::official_catalog::recommended(paths);
+    let model_names = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["visibility"] == "list" && model["slug"] != "gpt-reserve")
+        .map(|model| &model["slug"])
+        .collect::<Vec<_>>();
 
     Ok(json!(accounts
         .into_iter()
-        .map(|account| public_account(&account, &active_account_id, false))
+        .map(|account| {
+            let mut public = public_account(&account, &active_account_id, false);
+            public["modelNames"] = json!(model_names);
+            public
+        })
         .collect::<Vec<_>>()))
 }
 
@@ -611,60 +626,18 @@ pub(crate) async fn refresh_service_quota(paths:&AppPaths,provider:&str)->Result
     result
 }
 
-pub async fn fetch_models(
-    paths: &AppPaths,
-    account_id: &str,
-    cli_target: &Value,
-) -> Result<Value, ManagerError> {
-    let account = prepare_account_for_switch(paths, account_id, cli_target).await?;
-    let cache_path =
-        Path::new(&string_value(cli_target.get("configPath"))).join("models_cache.json");
-    let cache = match tokio::fs::read_to_string(cache_path).await {
-        Ok(content) => serde_json::from_str::<Value>(&content).unwrap_or(Value::Null),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(error) => return Err(error.into()),
-    };
-    let version = cache["client_version"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .unwrap_or("0.153.4");
-    let response = http_client(&string_value(account.get("proxy")))?
-        .get("https://chatgpt.com/backend-api/codex/models")
-        .query(&[("client_version", version)])
-        .bearer_auth(account_access_token(&account))
-        .header(
-            "Chatgpt-Account-Id",
-            first_string(
-                account.get("account_id"),
-                account.get("accountId"),
-                account_id,
-            ),
-        )
-        .header("Originator", "codex_cli_rs")
-        .header(
-            "User-Agent",
-            format!(
-                "codex_cli_rs/{} ({}; {})",
-                version,
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ),
-        )
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|error| ManagerError::System(error.to_string()))?;
-    if !response.status().is_success() {
-        return Err(ManagerError::System(format!(
-            "获取官方模型列表失败：HTTP {}",
-            response.status().as_u16()
-        )));
+pub async fn fetch_models(paths: &AppPaths, account_id: &str) -> Result<Value, ManagerError> {
+    let account = provider_store::read_codex_accounts(paths)?
+        .into_iter()
+        .find(|account| account["id"] == account_id)
+        .ok_or_else(|| ManagerError::System("Codex 官方账号不存在".into()))?;
+    if account["disabled"] == true {
+        return Err(ManagerError::System("Codex 官方账号已禁用".into()));
     }
-    let catalog = response
-        .json::<Value>()
-        .await
-        .map_err(|error| ManagerError::System(error.to_string()))?;
-    codex_models::normalize_catalog(&catalog)
+    if let Err(error) = codex_models::official_catalog::refresh(paths).await {
+        eprintln!("更新远程 Codex 模型目录失败，将使用已有目录：{error}");
+    }
+    Ok(codex_models::official_catalog::recommended(paths))
 }
 
 pub async fn state_patch(

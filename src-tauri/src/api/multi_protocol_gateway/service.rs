@@ -1124,7 +1124,7 @@ pub(super) async fn refresh_official_catalogs(paths: &AppPaths) {
     use std::time::Duration;
     loop {
         if let Err(error) = codex_models::official_catalog::refresh(paths).await {
-            eprintln!("{error}");
+            eprintln!("更新远程 Codex 模型目录失败，将使用已有目录：{error}");
         }
         let providers = database::open(paths).and_then(|c| {
             if !accepting(&c)? {
@@ -1244,7 +1244,7 @@ async fn refresh_catalog(
             let paths = paths.clone();
             let value = value.clone();
             tokio::spawn(async move {
-                let result = download_and_apply_catalog(
+                let result = load_and_apply_catalog(
                     &paths,
                     &value,
                     api_key,
@@ -1368,7 +1368,7 @@ pub(super) fn apply_official_codex_catalog(
     Ok(catalog)
 }
 
-async fn download_and_apply_catalog(
+async fn load_and_apply_catalog(
     paths: &AppPaths,
     value: &Value,
     api_key: Option<Value>,

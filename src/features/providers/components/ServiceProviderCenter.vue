@@ -2733,7 +2733,7 @@ async function selectAgentProvider(refreshCatalog = true) {
     (item) => item.id === agentProviderId.value
   )
   if (!provider?.enabled || !provider.hasCredential) return
-  // 打开官方账号时应用最新共享目录，远程更新由后台任务负责。
+  // 打开 Codex 官方账号时同步后台合并的模型目录。
   // 自定义 API 服务商仍只在目录为空时首次获取；保存并应用时会按原流程刷新。
   const shouldRefreshCatalog =
     provider.kind === "codex_account" || !providerModels(provider.id).length

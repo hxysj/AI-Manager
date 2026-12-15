@@ -230,16 +230,10 @@ pub async fn sync_active_provider_config(
 pub async fn fetch_codex_models(
     paths: &AppPaths,
     payload: Value,
-    cli_targets: &Value,
 ) -> Result<Value, ManagerError> {
     let account_id = string_value(payload.get("accountId"));
     if !account_id.is_empty() {
-        return codex_account::fetch_models(
-            paths,
-            &account_id,
-            &find_cli_target(cli_targets, "codex")?,
-        )
-        .await;
+        return codex_account::fetch_models(paths, &account_id).await;
     }
     let value = fetch_provider_model_catalog(paths, &payload, false).await?;
     codex_models::normalize_catalog(&value)
@@ -4693,7 +4687,7 @@ mod tests {
                 let body = r#"{"data":[{"id":"custom-model","context_window":64000}]}"#;
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
             });
-            let catalog = fetch_codex_models(&paths, json!({ "providerId": "provider-codex", "baseUrl": format!("http://{address}/v1") }), &json!([])).await.unwrap();
+            let catalog = fetch_codex_models(&paths, json!({ "providerId": "provider-codex", "baseUrl": format!("http://{address}/v1") })).await.unwrap();
             assert_eq!(catalog["models"][0]["slug"], "custom-model");
             assert_eq!(catalog["models"][0]["context_window"], 64000);
             server.await.unwrap();

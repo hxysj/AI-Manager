@@ -1,7 +1,7 @@
 use crate::api::claude_desktop;
 use crate::core::{error::ManagerError, paths::AppPaths};
 use serde_json::{json, Value};
-use std::{collections::HashSet, io::Read, path::PathBuf, sync::OnceLock};
+use std::{collections::HashSet, io::Read, path::PathBuf, sync::OnceLock, time::Duration};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const PROJECT_CONFIG: &str =
@@ -10,59 +10,94 @@ const PROJECT: &str = "https://raw.githubusercontent.com/jlcodes99/cockpit-tools
 const PRIMARY: &str =
     "https://raw.githubusercontent.com/router-for-me/models/refs/heads/main/codex_client_models.json";
 const MIRROR: &str = "https://models.router-for.me/codex_client_models.json";
-// Snapshot of cockpit-tools resources/codex at 6c6bc86a.
 const EMBEDDED: &str = include_str!("codex_client_models.json");
 const RECOMMENDED_ORDER: [&str; 10] = [
     "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra",
     "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
     "gpt-5.6-terra", "gpt-5.6-luna",
 ];
-const PINNED_FRONTIER: &[&str] = &[
-    "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra",
-    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
-];
+
+fn bundled() -> &'static Value {
+    static BUNDLED: OnceLock<Value> = OnceLock::new();
+    BUNDLED.get_or_init(|| parse(EMBEDDED.as_bytes()).expect("bundled Codex model data must be valid"))
+}
 
 fn cache_path(paths: &AppPaths) -> PathBuf {
     PathBuf::from(&paths.storage_dir).join("codex-client-models.cache.json")
 }
 
+fn read_cache(paths: &AppPaths) -> Option<Value> {
+    let file = std::fs::File::open(cache_path(paths)).ok()?;
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    parse(&bytes)
+}
+
 pub(crate) fn recommended(paths: &AppPaths) -> Value {
-    let cached = std::fs::File::open(cache_path(paths)).ok().and_then(|file| {
-        let mut bytes = Vec::new();
-        file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes).ok()?;
-        parse_with_embedded_defaults(&bytes)
-    });
-    if let Some(catalog) = cached {
-        return candidates(&catalog, "shared_catalog_cache");
-    }
-    static BUNDLED: OnceLock<Value> = OnceLock::new();
-    BUNDLED.get_or_init(|| {
-        let catalog = parse(EMBEDDED.as_bytes()).expect("bundled Codex model data must be valid");
-        candidates(&catalog, "embedded_catalog")
-    }).clone()
+    let cached = read_cache(paths);
+    let source = if cached.is_some() {
+        "shared_catalog_cache"
+    } else {
+        "embedded_catalog"
+    };
+    let models = merge_models(std::iter::once(bundled()).chain(cached.as_ref()));
+    candidates(&models, source)
 }
 
 pub(crate) async fn refresh(paths: &AppPaths) -> Result<(), ManagerError> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::limited(3))
-        .build().map_err(|error| ManagerError::System(error.to_string()))?;
-    let prefer_project = download(&client, PROJECT_CONFIG, 64 * 1024).await
+        .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|error| ManagerError::System(error.to_string()))?;
+    let (config, project, primary, mirror) = tokio::join!(
+        download(&client, PROJECT_CONFIG, 64 * 1024),
+        download_catalog(&client, PROJECT),
+        download_catalog(&client, PRIMARY),
+        download_catalog(&client, MIRROR),
+    );
+    let prefer_project = config
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|config| config["codexModelCatalogSource"] == "project");
-    let sources = prefer_project.then_some(PROJECT).into_iter().chain([PRIMARY, MIRROR]);
-    for url in sources {
-        let Some(bytes) = download(&client, url, MAX_BYTES).await else { continue };
-        if let Some(catalog) = parse_with_embedded_defaults(&bytes) {
-            return claude_desktop::atomic_write(&cache_path(paths), &serde_json::to_vec(&catalog)?);
-        }
+    let sources = if prefer_project {
+        [project, primary, mirror]
+    } else {
+        [primary, mirror, project]
+    };
+    if sources.iter().all(Option::is_none) {
+        return Err(ManagerError::System(
+            "所有远程 Codex 模型目录均不可用".into(),
+        ));
     }
-    Err(ManagerError::System("远程 Codex 模型列表不可用，继续使用本地目录".into()))
+    // 某个来源临时不可用时先保留已有条目，等全部来源重新可用后再替换目录。
+    let previous = sources
+        .iter()
+        .any(Option::is_none)
+        .then(|| read_cache(paths))
+        .flatten();
+    let models = merge_models(sources.iter().flatten().chain(previous.as_ref()));
+    let bytes = serde_json::to_vec(&json!({"models": models}))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(ManagerError::System("合并后的远程 Codex 模型目录超过 8 MiB".into()));
+    }
+    // 仅缓存远程条目。内置目录随程序更新，读取时始终用当前版本去重。
+    claude_desktop::atomic_write(&cache_path(paths), &bytes)
+}
+
+async fn download_catalog(client: &reqwest::Client, url: &str) -> Option<Value> {
+    parse(&download(client, url, MAX_BYTES).await?)
 }
 
 async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Option<Vec<u8>> {
     let mut response = client.get(url).send().await.ok()?;
-    if response.status() != reqwest::StatusCode::OK {
+    if response.status() != reqwest::StatusCode::OK
+        || response.content_length().is_some_and(|size| size > limit as u64)
+    {
         return None;
     }
     let mut bytes = Vec::new();
@@ -75,55 +110,21 @@ async fn download(client: &reqwest::Client, url: &str, limit: usize) -> Option<V
     Some(bytes)
 }
 
-fn parse_with_embedded_defaults(bytes: &[u8]) -> Option<Value> {
-    let mut catalog = parse(bytes)?;
-    let models = catalog["models"].as_array_mut()?;
-    let present = models.iter().map(|model| model["slug"].as_str().unwrap().to_ascii_lowercase())
-        .collect::<HashSet<_>>();
-    static DEFAULTS: OnceLock<Value> = OnceLock::new();
-    let defaults = DEFAULTS.get_or_init(|| parse(EMBEDDED.as_bytes()).expect("invalid bundled catalog"));
-    let templates = defaults["models"].as_array()?;
-    for &id in PINNED_FRONTIER {
-        if !present.contains(id) {
-            models.push(templates.iter().find(|model| model["slug"] == id)?.clone());
-        }
-    }
-    if let Some(model) = models.iter_mut().find(|model| {
-        model["slug"] == "gpt-6.1-sol" && model["context_window"] == 272_000
-            && model["max_context_window"] == 872_000
-            && (model["auto_compact_token_limit"].is_null() || model["auto_compact_token_limit"] == 244_800)
-    }) {
-        let template = templates.iter().find(|entry| entry["slug"] == "gpt-6.1-sol")?;
-        model["context_window"] = template["context_window"].clone();
-        model["auto_compact_token_limit"] = template["auto_compact_token_limit"].clone();
-    }
-    for model in models.iter_mut().filter(|model| {
-        matches!(model["slug"].as_str(), Some("gpt-6.2-sol" | "gpt-6.2-astra"))
-    }) {
-        for (field, tier) in [
-            ("additional_speed_tiers", json!("ultrafast")),
-            ("service_tiers", json!({"id":"ultrafast","name":"Ultrafast","description":""})),
-        ] {
-            if model[field].is_null() {
-                model[field] = json!([]);
-            }
-            if let Some(tiers) = model[field].as_array_mut() {
-                if !tiers.iter().any(|value| value == "ultrafast" || value["id"] == "ultrafast") {
-                    tiers.push(tier);
-                }
-            }
-        }
-    }
-    (serde_json::to_vec(&catalog).ok()?.len() <= MAX_BYTES).then_some(catalog)
+fn merge_models<'a>(catalogs: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    catalogs.into_iter()
+        .flat_map(|catalog| catalog["models"].as_array().unwrap())
+        .filter(|model| seen.insert(model["slug"].as_str().unwrap().to_ascii_lowercase()))
+        .cloned()
+        .collect()
 }
 
-fn parse(bytes: &[u8]) -> Option<Value> {
-    if bytes.len() > MAX_BYTES {
+fn parse(contents: &[u8]) -> Option<Value> {
+    if contents.len() > MAX_BYTES {
         return None;
     }
-    let mut catalog: Value = serde_json::from_slice(bytes).ok()?;
+    let mut catalog: Value = serde_json::from_slice(contents).ok()?;
     let models = catalog.get_mut("models")?.as_array_mut().filter(|models| !models.is_empty())?;
-    let mut seen = HashSet::new();
     for model in models {
         for field in ["slug", "display_name", "description", "visibility",
             "minimal_client_version", "default_reasoning_level"] {
@@ -147,8 +148,7 @@ fn parse(bytes: &[u8]) -> Option<Value> {
             })?;
             *value = json!(integer);
         }
-        if !seen.insert(model["slug"].as_str()?.to_ascii_lowercase())
-            || model["context_window"].as_u64()? == 0
+        if model["context_window"].as_u64()? == 0
             || model["context_window"].as_u64()? > model["max_context_window"].as_u64()?
             || model["priority"].as_u64().is_none()
             || model.get("supported_in_api").is_some_and(|value| !value.is_boolean())
@@ -172,8 +172,7 @@ fn parse(bytes: &[u8]) -> Option<Value> {
     Some(catalog)
 }
 
-fn candidates(catalog: &Value, source: &str) -> Value {
-    let original = catalog["models"].as_array().unwrap();
+fn candidates(original: &[Value], source: &str) -> Value {
     let mut models = original.iter().filter(|model| {
         let slug = model["slug"].as_str().unwrap().to_ascii_lowercase();
         let version = slug.strip_prefix("gpt-").and_then(|version| {
@@ -193,7 +192,9 @@ fn candidates(catalog: &Value, source: &str) -> Value {
     ));
     // 隐藏内部评审条目保留给 Codex。Reserve 的可用性由账号额度决定。
     for (slug, visibility) in [("codex-auto-review", "hide"), ("gpt-reserve", "list")] {
-        if let Some(model) = original.iter().find(|model| model["slug"] == slug) {
+        if let Some(model) = original.iter().find(|model| {
+            model["slug"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(slug))
+        }) {
             let mut model = model.clone();
             model["visibility"] = json!(visibility);
             models.push(model);
@@ -207,36 +208,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn official_catalog_uses_a_valid_shared_cache_or_the_bundled_catalog() {
-        let directory = std::env::temp_dir().join(format!("codex-catalog-test-{}", uuid::Uuid::new_v4()));
-        let paths = crate::core::paths::resolve_app_paths(&directory);
-        let path = cache_path(&paths);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-
-        let bundled = recommended(&paths);
-        assert_eq!(bundled["source"], "embedded_catalog");
-        let mut catalog = parse(EMBEDDED.as_bytes()).unwrap();
-        let first = bundled["models"][0]["slug"].as_str().unwrap();
-        let entry = catalog["models"].as_array_mut().unwrap().iter_mut()
-            .find(|entry| entry["slug"] == first).unwrap();
-        entry["display_name"] = json!("Remote catalog name");
-        std::fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
-        let cached = recommended(&paths);
-        assert_eq!(cached["source"], "shared_catalog_cache");
-        assert_eq!(cached["models"][0]["display_name"], "Remote catalog name");
-
-        std::fs::write(&path, r#"{"models":[]}"#).unwrap();
-        assert_eq!(recommended(&paths), bundled);
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn official_catalog_backfills_the_same_pinned_models_as_cockpit() {
-        let mut catalog = parse(EMBEDDED.as_bytes()).unwrap();
-        catalog["models"].as_array_mut().unwrap().retain(|model| model["slug"] != "gpt-6.2-sol");
-        let merged = parse_with_embedded_defaults(&serde_json::to_vec(&catalog).unwrap()).unwrap();
-        let sol = merged["models"].as_array().unwrap().iter()
-            .find(|model| model["slug"] == "gpt-6.2-sol").unwrap();
-        assert!(sol["additional_speed_tiers"].as_array().unwrap().contains(&json!("ultrafast")));
+    fn catalog_merge_preserves_unique_models_and_keeps_the_first_slug_case_insensitively() {
+        let embedded = json!({"models":[{"slug":"gpt-6.1-sol","source":"embedded"}]});
+        let primary = json!({"models":[
+            {"slug":"GPT-6.1-SOL","source":"duplicate"},
+            {"slug":"gpt-6.3-astra","source":"primary"},
+            {"slug":"GPT-6.3-ASTRA","source":"duplicate"}
+        ]});
+        let mirror = json!({"models":[
+            {"slug":"gpt-6.3-astra","source":"duplicate"},
+            {"slug":"gpt-6.3-sol","source":"mirror"}
+        ]});
+        assert_eq!(
+            merge_models([&embedded, &primary, &mirror]),
+            vec![
+                json!({"slug":"gpt-6.1-sol","source":"embedded"}),
+                json!({"slug":"gpt-6.3-astra","source":"primary"}),
+                json!({"slug":"gpt-6.3-sol","source":"mirror"}),
+            ]
+        );
     }
 }
