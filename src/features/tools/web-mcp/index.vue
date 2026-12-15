@@ -1,6 +1,5 @@
 <template>
   <main class="mcp-panel">
-    <p v-if="error" class="mcp-message mcp-error" role="alert">{{ error }}</p>
     <template v-if="state">
       <div class="mcp-connections">
         <section
@@ -54,27 +53,13 @@
               <span
                 class="mcp-status"
                 :class="state[item.id].lifecycle"
+                :title="state[item.id].error || undefined"
                 role="status"
               >
                 {{ statusLabels[state[item.id].lifecycle] }}
               </span>
             </div>
           </header>
-
-          <p
-            v-if="state[item.id].error"
-            class="mcp-message mcp-error"
-            role="alert"
-          >
-            {{ state[item.id].error }}
-          </p>
-          <p
-            v-if="state[item.id].activityError"
-            class="mcp-message mcp-error"
-            role="alert"
-          >
-            有调用的活动记录写入失败。
-          </p>
 
           <form
             v-if="item.id === 'chatgpt'"
@@ -305,7 +290,8 @@
                   Gemini 一起启停。Token 请在网关管理界面
                   <code>https://cloudflare-mcp.pages.dev/admin</code>
                   创建：系统会自动生成设备 ID，并给出该设备对应的 Pages
-                  公网域名（<code>https://…/d/&lt;设备&gt;</code>）、Relay 地址（<code>wss://…/d/&lt;设备&gt;/bridge/connect</code>）和
+                  公网域名（<code>https://…/d/&lt;设备&gt;</code>）、Relay
+                  地址（<code>wss://…/d/&lt;设备&gt;/bridge/connect</code>）和
                   Bridge Token。
                 </p>
               </template>
@@ -568,7 +554,7 @@
         </section>
       </div>
     </template>
-    <p v-else-if="!error" class="mcp-message mcp-hint" role="status">
+    <p v-else-if="!stateReadFailed" class="mcp-hint" role="status">
       正在读取连接状态…
     </p>
     <BaseModal
@@ -744,7 +730,7 @@ const diagnostics = computed(() =>
     return entry ? [{ key, label, ...entry }] : []
   })
 )
-const error = ref("")
+const stateReadFailed = ref(false)
 const busy = ref(false)
 const projects = ref([])
 const projectId = ref("")
@@ -783,6 +769,12 @@ let codeExpiry
 let mounted = false
 let reading = false
 let epoch = 0
+
+function showMcpError(cause) {
+  createMessage.error(cause?.message || String(cause), {
+    position: "top-right"
+  })
+}
 
 function hideBridgeToken() {
   ++bridgeTokenRequest
@@ -824,7 +816,7 @@ async function toggleBridgeToken() {
       bridgeTokenVisible.value = true
     }
   } catch (cause) {
-    if (sequence === bridgeTokenRequest) createMessage.error(String(cause))
+    if (sequence === bridgeTokenRequest) showMcpError(cause)
   } finally {
     if (sequence === bridgeTokenRequest) bridgeTokenLoading.value = false
   }
@@ -876,7 +868,18 @@ function applyState(next, action) {
   ) {
     pairingCode.value = ""
   }
+  for (const { id, name } of providers) {
+    const previous = state.value?.[id]
+    const connection = next[id]
+    if (connection.error && connection.error !== previous?.error) {
+      showMcpError(`${name}：${connection.error}`)
+    }
+    if (connection.activityError && !previous?.activityError) {
+      showMcpError(`${name} 的调用活动记录写入失败。`)
+    }
+  }
   state.value = next
+  stateReadFailed.value = false
 }
 
 // 状态轮询只更新观察结果，进行中的编辑和较新的操作结果保持有效。
@@ -887,7 +890,6 @@ async function refresh() {
   try {
     const next = await request("web-mcp:state")
     if (mounted && observed === epoch) {
-      if (!state.value) error.value = ""
       const changed =
         state.value &&
         state.value.chatgptConfig.revision !== next.chatgptConfig.revision
@@ -895,8 +897,15 @@ async function refresh() {
       if (changed) await loadProjects({ resetProvider: "chatgpt" })
     }
   } catch (cause) {
-    if (mounted && observed === epoch && !state.value)
-      error.value = String(cause)
+    if (
+      mounted &&
+      observed === epoch &&
+      !state.value &&
+      !stateReadFailed.value
+    ) {
+      stateReadFailed.value = true
+      showMcpError(cause)
+    }
   } finally {
     reading = false
   }
@@ -906,7 +915,6 @@ async function run(action, payload, onSuccess) {
   if (busy.value) return
   ++epoch
   busy.value = true
-  error.value = ""
   try {
     const result = await request(`web-mcp:${action}`, payload)
     if (mounted && onSuccess) await onSuccess(result)
@@ -919,7 +927,7 @@ async function run(action, payload, onSuccess) {
         })
     }
   } catch (cause) {
-    if (mounted) error.value = String(cause)
+    if (mounted) showMcpError(cause)
   } finally {
     busy.value = false
   }
@@ -966,7 +974,7 @@ async function registerProject() {
       )
     }
   } catch (cause) {
-    if (mounted) error.value = String(cause)
+    if (mounted) showMcpError(cause)
   }
 }
 
@@ -1025,7 +1033,7 @@ async function loadActivity(before = null) {
       nextActivity.value = page.next
     }
   } catch (cause) {
-    if (mounted) error.value = String(cause)
+    if (mounted) showMcpError(cause)
   } finally {
     loadingActivity.value = false
   }
@@ -1082,7 +1090,7 @@ async function copyClientValue(value, label) {
     await navigator.clipboard.writeText(value)
     createMessage.success(`${label} 已复制`)
   } catch (cause) {
-    error.value = String(cause)
+    if (mounted) showMcpError(cause)
   }
 }
 
@@ -1125,7 +1133,7 @@ async function copyCode() {
     await navigator.clipboard.writeText(pairingCode.value)
     createMessage.success("授权码已复制")
   } catch (cause) {
-    error.value = String(cause)
+    if (mounted) showMcpError(cause)
   }
 }
 
@@ -1133,7 +1141,7 @@ onMounted(() => {
   mounted = true
   refresh()
   loadProjects().catch((cause) => {
-    if (mounted) error.value = String(cause)
+    if (mounted) showMcpError(cause)
   })
   loadActivity()
   poll = window.setInterval(refresh, 2500)
@@ -1204,19 +1212,6 @@ onBeforeUnmount(() => {
         font-size: var(--font-size-sm);
         overflow-wrap: anywhere;
       }
-    }
-  }
-
-  .mcp-message {
-    margin: 0;
-    padding: 8px 12px;
-    border-radius: 8px;
-    overflow-wrap: anywhere;
-    font-size: var(--font-size-sm);
-
-    &.mcp-error {
-      background: var(--color-danger-soft);
-      color: var(--color-danger);
     }
   }
 
@@ -1394,10 +1389,6 @@ onBeforeUnmount(() => {
             }
           }
         }
-      }
-
-      .mcp-message {
-        margin-bottom: 8px;
       }
 
       .mcp-provider-row {
