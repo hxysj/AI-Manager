@@ -69,6 +69,11 @@ pub(super) struct PagesBridge {
 }
 
 impl PagesBridge {
+    pub(super) fn token(&self) -> Result<String, ManagerError> {
+        String::from_utf8(protect(&self.encrypted_token, false)?)
+            .map_err(|_| error("Bridge Token 无法读取，请重新保存"))
+    }
+
     // 复用命名隧道的 OAuth 绑定结构，让授权记录按入口 identity/origin 持久化。
     pub(super) fn oauth_binding(&self) -> NamedTunnel {
         NamedTunnel {

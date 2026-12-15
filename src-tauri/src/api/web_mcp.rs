@@ -314,6 +314,14 @@ impl WebMcp {
                     }
                 }));
             }
+            "read-gemini-bridge-token" => {
+                let profile = config::read_gemini(paths)?;
+                if payload["expectedRevision"].as_u64() != Some(profile.revision) {
+                    return Err(error("Gemini 配置已更新，请刷新后重试"));
+                }
+                let pages = profile.pages.ok_or_else(|| error("尚未保存 Bridge Token"))?;
+                return Ok(json!(pages.token()?));
+            }
             "save-gemini" => {
                 if connections.gemini.as_ref().is_some_and(Launch::is_active) {
                     return Err(error("请先停止 Gemini 连接"));
