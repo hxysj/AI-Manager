@@ -5,6 +5,7 @@ src-tauri/target/
 src-tauri/node/translation-agent.cjs
 src-tauri/node/assistant/
 /extensions/simo/markdown.js
+/src-tauri/resources/simo-browser-control/
 /extensions/zhishu/zhishu-adapters/
 src-tauri/resources/web-mcp/
 .env

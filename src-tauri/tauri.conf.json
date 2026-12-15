@@ -38,6 +38,7 @@
       "node/translation-agent.cjs": "node/translation-agent.cjs",
       "node/assistant": "node/assistant",
       "../extensions/simo": "browser-extension",
+      "resources/simo-browser-control": "assets/simo-browser-control",
       "../extensions/zhishu": "zhishu-extension"
     },
     "windows": {

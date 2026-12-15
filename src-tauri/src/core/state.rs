@@ -50,6 +50,14 @@ pub struct AppState {
     cloud_preview: Mutex<Option<(String, CancellationToken)>>,
 }
 
+fn simo_skill_bundle(workspace_root: &Path, resource_dir: &Path) -> PathBuf {
+    if cfg!(debug_assertions) {
+        workspace_root.join("src-tauri/resources/simo-browser-control")
+    } else {
+        resource_dir.join("assets/simo-browser-control")
+    }
+}
+
 impl AppState {
     pub async fn show_assistant_reply(&self, app: &AppHandle, visible: bool) -> Result<bool, ManagerError> {
         let settings = self.manager.lock().await.app_settings.clone();
@@ -85,6 +93,33 @@ impl AppState {
             settings: manager.app_settings.agents.assistant.clone(),
             local_models: self.local_models.clone(),
         }
+    }
+
+    pub(crate) async fn install_simo_bundled_skill(
+        &self,
+        app: &AppHandle,
+    ) -> Result<Value, ManagerError> {
+        let mut manager = self.manager.lock().await;
+        let manager = &mut *manager;
+        let bundle = simo_skill_bundle(&manager.workspace_root, &manager.resource_dir);
+        let result = skills::import_simo_bundled_skill(
+            &manager.paths,
+            &mut manager.state,
+            &bundle,
+        )
+        .await?;
+        manager.emit_state_changed(app)?;
+        Ok(result)
+    }
+
+    pub(crate) async fn simo_bundled_skill_status(&self) -> Result<Value, ManagerError> {
+        let manager = self.manager.lock().await;
+        skills::simo_bundled_skill_status(&manager.paths, &manager.state)
+    }
+
+    pub(crate) async fn simo_skill_bundle(&self) -> PathBuf {
+        let manager = self.manager.lock().await;
+        simo_skill_bundle(&manager.workspace_root, &manager.resource_dir)
     }
 
     pub async fn sync_assistant(&self, app: AppHandle) {

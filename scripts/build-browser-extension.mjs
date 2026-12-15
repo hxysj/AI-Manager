@@ -1,4 +1,25 @@
+import { cp, mkdir } from "node:fs/promises"
 import { build } from "esbuild"
+
+const directSkill = "src-tauri/resources/simo-browser-control"
+await mkdir(`${directSkill}/references`, { recursive: true })
+await Promise.all([
+  cp("skills/simo-browser-control/SKILL.md", `${directSkill}/SKILL.md`),
+  cp(
+    "skills/simo-browser-control/references/protocol.md",
+    `${directSkill}/references/protocol.md`
+  ),
+  cp("node_modules/ws/LICENSE", `${directSkill}/references/ws-LICENSE.txt`),
+  build({
+    entryPoints: ["skills/simo-browser-control/scripts/simo.mjs"],
+    outfile: `${directSkill}/scripts/simo.cjs`,
+    platform: "node",
+    target: "node20",
+    format: "cjs",
+    bundle: true,
+    external: ["bufferutil", "utf-8-validate"]
+  })
+])
 
 // 扩展与桌面端共用 Markdown 解析器。产物随扩展打包，无需联网加载脚本。
 await build({

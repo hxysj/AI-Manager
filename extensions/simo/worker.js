@@ -1,5 +1,8 @@
 import { pageCommand } from "./page.js"
 import { pageTool } from "./page-tools.js"
+import { startDirectControl } from "./direct-control.js"
+import { direct, fault } from "./direct-protocol.js"
+import { directMarker } from "./direct-marker.js"
 import {
   browserDebugger,
   closeAllDebuggers,
@@ -11,6 +14,7 @@ import {
 import { pageInput } from "./input.js"
 import {
   beginAction,
+  findAction,
   listActions,
   reconcileAction,
   settleAction
@@ -35,6 +39,20 @@ const planMethods = new Set(["click_element", "fill_element", "select_option"])
 let native
 let ready = false
 let retryTimer
+const panelOpens = new Set()
+const nativeExecutions = new Set()
+const directControl = startDirectControl({
+  bind: scopeFor,
+  execute: executeDirect,
+  marker: updateDirectMarker,
+  panelWrites: () => Promise.allSettled([...panelOpens]),
+  onReady: connect,
+  handoff: {
+    stopNative,
+    cleanup: (run) =>
+      Promise.allSettled([...(run.debugTabs || [])].map(closeDebugger))
+  }
+})
 
 const storeKey = (tabId) => `page-${tabId}`
 const pauseKey = (tabId) => `paused-${tabId}`
@@ -96,6 +114,7 @@ async function revoke(tabId, paused = false) {
 }
 
 async function setControl(run, page) {
+  if (run.external) return
   const previous = run.controlPage
   if (previous?.id === page?.id) return
   run.controlPage = page
@@ -172,20 +191,28 @@ async function bindPage(tab) {
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
+  if (directControl.blocked()) return
   // 先发出标签级配置，再同步发起打开请求，保留工具栏点击的用户手势。
+  const opening = Promise.allSettled([
+    chrome.sidePanel.setOptions({
+      tabId: tab.id,
+      path: `panel.html?tabId=${tab.id}`,
+      enabled: true
+    }),
+    chrome.sidePanel.open({ tabId: tab.id })
+  ])
+  panelOpens.add(opening)
   try {
-    await Promise.all([
-      chrome.sidePanel.setOptions({
-        tabId: tab.id,
-        path: `panel.html?tabId=${tab.id}`,
-        enabled: true
-      }),
-      chrome.sidePanel.open({ tabId: tab.id })
-    ])
-  } catch (error) {
-    console.warn(error)
-    return
+    for (const result of await opening) {
+      if (result.status === "rejected") {
+        console.warn(result.reason)
+        return
+      }
+    }
+  } finally {
+    panelOpens.delete(opening)
   }
+  if (directControl.blocked()) return
   const origin = /^https?:/.test(tab.url || "") ? new URL(tab.url).origin : ""
   void Promise.all([
     chrome.storage.session.remove(pauseKey(tab.id)),
@@ -196,6 +223,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     .finally(() => broadcast({ type: "scope", tabId: tab.id }))
 })
 chrome.tabs.onRemoved.addListener((tabId) => {
+  directControl.invalidate(tabId)
   void chrome.storage.session.remove([
     pauseKey(tabId),
     sharedKey(tabId),
@@ -227,6 +255,7 @@ chrome.debugger.onEvent.addListener(({ tabId }, method) => {
   }
 })
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.url || change.status === "loading") directControl.invalidate(tabId)
   if (change.url) void closeDebuggerAfterNavigation(tabId, change.url)
   if (change.status === "loading") {
     // 同地址刷新也会换文档，串行撤销旧绑定后才允许绑定新页面。
@@ -258,7 +287,7 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 })
 
 function connect() {
-  if (native) return
+  if (native || directControl.blocked()) return
   let port
   try {
     port = chrome.runtime.connectNative(host)
@@ -268,6 +297,8 @@ function connect() {
   }
   native = port
   port.onMessage.addListener((message) => {
+    if (native !== port) return
+    if (directControl.blocked() && message.type === "tool") return
     if (message.type === "response-part") {
       const request = requests.get(message.id)
       if (!request) return
@@ -310,28 +341,69 @@ function connect() {
   })
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError
-    if (native !== port) return
-    native = null
-    ready = false
-    for (const [id, request] of requests) {
-      request.cancel?.abort()
-      if (request.method === "send") void setControl(request, null)
-      request.complete?.({ error: "与 AI-Manager 的连接已断开" })
-      if (request.panel)
-        send(request.panel, {
-          type: "response",
-          id,
-          error: "与 AI-Manager 的连接已断开"
-        })
-    }
-    requests.clear()
+    if (!clearNative(port, "与 AI-Manager 的连接已断开")) return
     void closeAllDebuggers()
     broadcast({ type: "connection", connected: false })
     scheduleReconnect()
   })
   void chrome.storage.local.get("profileKey").then(({ profileKey }) => {
-    if (native === port) requestNative("catalog", { profileKey })
+    if (native === port && !directControl.blocked())
+      requestNative("catalog", { profileKey })
   })
+}
+
+function clearNative(port, error) {
+  if (native !== port) return false
+  native = null
+  ready = false
+  for (const [id, request] of requests) {
+    request.cancel?.abort()
+    if (request.method === "send") void setControl(request, null)
+    request.complete?.({ error })
+    if (request.panel) send(request.panel, { type: "response", id, error })
+  }
+  requests.clear()
+  return true
+}
+
+async function stopNative() {
+  const port = native
+  const runs = [...requests.values()].filter(({ method }) => method === "send")
+  for (const run of runs) {
+    run.cancel.abort()
+    try {
+      port?.postMessage({
+        type: "request",
+        id: crypto.randomUUID(),
+        method: "cancel",
+        params: { runId: run.id }
+      })
+    } catch {}
+  }
+  const operations = [
+    ...nativeExecutions,
+    ...runs.flatMap((run) => [run.execution, setControl(run, null)]),
+    ...[...picks.values()].map((page) => invokePage(page, "cancel_pick"))
+  ]
+  if (port) {
+    clearNative(port, "已被外部 Agent 接管")
+    port.disconnect()
+  }
+  let timer
+  try {
+    const detach = closeAllDebuggers()
+    await Promise.race([
+      Promise.allSettled([...operations, detach]),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(fault("HANDOFF_INCOMPLETE", "旧任务尚未完成清理")),
+          5000
+        )
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function scheduleReconnect() {
@@ -349,6 +421,7 @@ function requestNative(
   id = crypto.randomUUID(),
   page
 ) {
+  if (directControl.blocked()) throw new Error("已被外部 Agent 接管")
   if (!native) throw new Error("请先在 AI-Manager 的工具页连接 Chrome")
   const cancel = method === "send" ? new AbortController() : undefined
   requests.set(id, {
@@ -377,6 +450,9 @@ async function performTool(message, port) {
         : executeRecordedTool(run, call)
     )
     run.execution = result.catch(() => {})
+    nativeExecutions.add(run.execution)
+    const tracked = run.execution
+    void tracked.then(() => nativeExecutions.delete(tracked))
     const data = await result
     const reply = { type: "tool-result", id, data }
     if (encoder.encode(JSON.stringify(reply)).length > maxToolReplyBytes)
@@ -387,6 +463,87 @@ async function performTool(message, port) {
   } catch (error) {
     if (native === port)
       port.postMessage({ type: "tool-result", id, error: error.message })
+  }
+}
+
+async function updateDirectMarker(run, active) {
+  const next = (run.markerUpdate ?? Promise.resolve()).then(async () => {
+    if (active && run.cancel.signal.aborted) return false
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId: run.page.tabId, documentIds: [run.page.documentId] },
+      func: directMarker,
+      args: [run.id, active, direct.leaseMs, run.approval?.view ?? null]
+    })
+    return frame?.documentId === run.page.documentId && frame.result === true
+  })
+  run.markerUpdate = next.catch(() => {})
+  return next
+}
+
+async function executeDirect(run, method, args, id, write) {
+  await currentDirectPage(run)
+  if (write) {
+    const receipt = await findAction(run.page, id)
+    if (receipt)
+      return {
+        actionReceipt: receipt,
+        code:
+          receipt.state === "unknown" ? "OUTCOME_UNKNOWN" : "ALREADY_DISPATCHED"
+      }
+    if (!run.refs.has(args.target.ref))
+      throw fault("STALE_DOCUMENT", "请先在本次接管中重新观察目标元素")
+  }
+  const call = {
+    id,
+    runId: run.id,
+    method,
+    args: { ...args, tabId: run.bindingId }
+  }
+  return write ? executeRecordedTool(run, call) : executeTool(run, call)
+}
+
+async function currentDirectPage(run) {
+  run.cancel.signal.throwIfAborted()
+  const page = run.page
+  const tab = await chrome.tabs.get(page.tabId).catch(() => null)
+  if (
+    !tab ||
+    tab.status === "loading" ||
+    tab.url !== page.location ||
+    (await binding(page.tabId))?.id !== page.id
+  )
+    throw fault("STALE_DOCUMENT", "目标文档已变化，请重新接管")
+  await invokePage(page, "document_check").catch(() => {
+    throw fault("STALE_DOCUMENT", "目标权限已撤销或文档已变化")
+  })
+  run.cancel.signal.throwIfAborted()
+  return page
+}
+
+async function askDirectApproval(run, { id, method, info, args, page }) {
+  let abort
+  let timer
+  const answer = new Promise((resolve) => {
+    abort = () => resolve(false)
+    run.cancel.signal.addEventListener("abort", abort, { once: true })
+    timer = setTimeout(abort, 60_000)
+    run.approval = {
+      id,
+      resolve,
+      view: { id, method, label: info.label, text: args.text, url: page.url }
+    }
+    if (run.cancel.signal.aborted) abort()
+  })
+  try {
+    if (!(await updateDirectMarker(run, true))) return false
+    run.notify("approval.required", { requestId: id, tool: method })
+    return await answer
+  } finally {
+    clearTimeout(timer)
+    run.cancel.signal.removeEventListener("abort", abort)
+    run.approval = null
+    if (!run.cancel.signal.aborted)
+      await updateDirectMarker(run, true).catch(() => {})
   }
 }
 
@@ -474,6 +631,11 @@ async function executeRecordedTool(run, call) {
 }
 
 async function runPage(run, tabId, origin) {
+  if (run.external) {
+    if (tabId !== run.page.tabId || origin !== run.page.origin)
+      throw fault("TAB_NOT_AUTHORIZED", "当前接管仅授权一个目标文档")
+    return { page: await currentDirectPage(run) }
+  }
   if (run.cancel.signal.aborted) throw new Error("任务已停止")
   const tab = await chrome.tabs.get(tabId)
   if (!tab.url || new URL(tab.url).origin !== origin)
@@ -501,8 +663,18 @@ async function executeTool(
       error: item.error
     }
   }
-  const { autoExecute } = await chrome.storage.local.get("autoExecute")
+  const autoExecute =
+    !run.external && (await chrome.storage.local.get("autoExecute")).autoExecute
   if (method === "list_tabs") {
+    if (run.external) {
+      const page = await currentDirectPage(run)
+      return {
+        targetTabId: page.id,
+        tabs: [
+          { tabId: page.id, title: page.title, url: page.url, scope: "task" }
+        ]
+      }
+    }
     // 重新发现已加载的任务页。自动执行时也检查当前配置中的其他标签。
     const tabs = await chrome.tabs.query({})
     await Promise.allSettled(
@@ -522,10 +694,12 @@ async function executeTool(
   const canAccess = (page) =>
     page?.id &&
     Boolean(page.incognito) === Boolean(run.page.incognito) &&
-    (autoExecute === true ||
-      page.origin === run.page.origin ||
-      stored[sharedKey(page.tabId)] === page.origin ||
-      run.openedTabs.get(page.tabId) === page.origin)
+    (run.external
+      ? page.id === run.bindingId
+      : autoExecute === true ||
+        page.origin === run.page.origin ||
+        stored[sharedKey(page.tabId)] === page.origin ||
+        run.openedTabs.get(page.tabId) === page.origin)
   const pages = Object.values(stored).filter(canAccess)
   let target = run.targetPage || run.page
   if (method === "list_tabs" && !canAccess(target)) target = run.page
@@ -566,6 +740,10 @@ async function executeTool(
     return verifyPage(run, snapshot, autoExecute === true, ...params)
   }
   const requireGrant = async () => {
+    if (run.external) {
+      await currentDirectPage(run)
+      return
+    }
     if (
       (await binding(page.tabId))?.id !== page.id ||
       run.cancel.signal.aborted
@@ -703,7 +881,7 @@ async function executeTool(
               : await invokePage(page, method, { ...args, confirmed: false })
     // 以扩展保存的权限为准，侧栏缓存和工具参数不能决定是否确认。
     if (autoExecute !== true) {
-      const approved = await askApproval(run, {
+      const approval = {
         id,
         runId,
         toolCallId,
@@ -711,8 +889,15 @@ async function executeTool(
         page,
         info,
         args
-      })
-      if (!approved) throw new Error("用户取消了本次网页操作")
+      }
+      const approved = await (run.external
+        ? askDirectApproval(run, approval)
+        : askApproval(run, approval))
+      if (!approved) {
+        if (run.external)
+          throw fault("USER_CANCELLED", "用户取消或未在时限内批准网页操作")
+        throw new Error("用户取消了本次网页操作")
+      }
     }
   }
   await requireGrant()
@@ -996,6 +1181,7 @@ async function verifyPage(
     if (run.cancel.signal.aborted) return { status: "stopped" }
     try {
       const child =
+        !run.external &&
         opened &&
         (await chrome.tabs.query({})).find(
           (tab) => tab.openerTabId === original.tabId && !opened.has(tab.id)
@@ -1100,8 +1286,12 @@ async function askApproval(
   }
 }
 
-chrome.runtime.onInstalled.addListener(connect)
-chrome.runtime.onStartup.addListener(connect)
+chrome.runtime.onInstalled.addListener(
+  () => void directControl.initialized.then(connect)
+)
+chrome.runtime.onStartup.addListener(
+  () => void directControl.initialized.then(connect)
+)
 chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
   // replaceState 更新后，Chrome 提供的发送者地址可能仍含配对片段。
   const senderPage = sender.url?.split("#", 1)[0] || ""
@@ -1110,6 +1300,10 @@ chrome.runtime.onMessageExternal.addListener((message, sender, respond) => {
     !/^http:\/\/127\.0\.0\.1:\d+\/browser-guide\/?$/.test(senderPage)
   )
     return
+  if (directControl.taken()) {
+    respond({ error: "已被外部 Agent 接管", code: "EXTERNAL_TAKEOVER_ACTIVE" })
+    return
+  }
   connect()
   if (!native) {
     respond({ error: "无法连接 AI-Manager" })
@@ -1143,6 +1337,7 @@ chrome.runtime.onConnect.addListener((panel) => {
   const match = /^\?tabId=(\d+)$/.exec(panel.sender.url.slice(panelUrl.length))
   if (!match) return
   const tabId = Number(match[1])
+  if (directControl.taken()) return panel.disconnect()
   panels.add(panel)
   panel.onDisconnect.addListener(() => {
     panels.delete(panel)
@@ -1153,7 +1348,7 @@ chrome.runtime.onConnect.addListener((panel) => {
       for (const tabId of run.debugTabs || []) void closeDebugger(tabId)
       if (native) requestNative("cancel", { runId: id })
     }
-    if (!panels.size) void closeAllDebuggers()
+    if (!panels.size && !directControl.blocked()) void closeAllDebuggers()
     const pick = picks.get(panel)
     if (pick) void invokePage(pick, "cancel_pick").catch(() => {})
     picks.delete(panel)
@@ -1168,6 +1363,8 @@ chrome.runtime.onConnect.addListener((panel) => {
 })
 
 async function handlePanel(panel, tabId, { id, method, params = {} }) {
+  await directControl.initialized
+  if (directControl.blocked()) throw new Error("已被外部 Agent 接管")
   const respond = (data) => send(panel, { type: "response", id, data })
   if (method === "approve") {
     const approval = approvals.get(params.id)
@@ -1204,8 +1401,10 @@ async function handlePanel(panel, tabId, { id, method, params = {} }) {
     return
   }
   const tab = await chrome.tabs.get(tabId)
+  if (directControl.blocked()) throw new Error("已被外部 Agent 接管")
   if (method === "scope") return respond(await scopeFor(tab))
   const page = await binding(tabId)
+  if (directControl.blocked()) throw new Error("已被外部 Agent 接管")
   if (!page || page.id !== params.bindingId || page.location !== tab.url)
     throw new Error("请先在当前网页点击扩展图标授权")
   if (method === "revoke") {

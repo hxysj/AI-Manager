@@ -93,6 +93,12 @@ export function listActions(page) {
   }))
 }
 
+export function findAction(page, id) {
+  return withJournal(page, (entries) => ({
+    value: entries.find((item) => item.id === id && item.origin === page.origin)
+  }))
+}
+
 export function reconcileAction(page, receiptId) {
   return withJournal(page, (entries) => {
     const receipt = entries.find(

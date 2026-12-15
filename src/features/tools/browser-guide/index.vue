@@ -14,6 +14,43 @@
     </div>
 
     <div class="guide-workspace">
+      <section
+        class="guide-card direct-skill"
+        aria-labelledby="direct-skill-title"
+      >
+        <div class="direct-skill-info">
+          <div class="heading-title">
+            <h2 id="direct-skill-title" class="card-title">
+              外部 Agent 浏览器 Skill
+            </h2>
+            <span
+              class="count-badge"
+              :class="{ accent: directSkillStatus === 'installed' }"
+              role="status"
+              >{{ directSkillStatusLabel }}</span
+            >
+          </div>
+          <p>让其他 Agent 通过 SIMO 读取网页和操作表单。同名技能会覆盖更新。</p>
+        </div>
+        <div class="direct-skill-actions">
+          <el-button
+            size="small"
+            type="primary"
+            :loading="skillAction === 'install'"
+            :disabled="Boolean(skillAction)"
+            @click="manageDirectSkill('install')"
+            >{{ directSkillInstallLabel }}</el-button
+          >
+          <el-button
+            size="small"
+            :loading="skillAction === 'export'"
+            :disabled="Boolean(skillAction)"
+            @click="manageDirectSkill('export')"
+            >导出 ZIP</el-button
+          >
+        </div>
+      </section>
+
       <section class="guide-card chrome-profiles">
         <header class="card-heading">
           <div class="heading-title">
@@ -356,7 +393,8 @@ import simoAvatarUrl from "../../../../extensions/simo/simo-avatar.png?url"
 import { ElButton } from "element-plus"
 import "element-plus/es/components/button/style/css"
 import MarkdownContent from "@/components/MarkdownContent.vue"
-import { request } from "@/api/request"
+import { request, subscribe } from "@/api/request"
+import { createMessage } from "@/utils/message"
 
 const emit = defineEmits(["status-change"])
 const status = ref({ available: false, enabled: false })
@@ -364,6 +402,23 @@ const profiles = ref([])
 const loaded = ref(false)
 const working = ref("")
 const failure = ref("")
+const skillAction = ref("")
+const directSkillStatus = ref("checking")
+const directSkillStatusLabel = computed(
+  () =>
+    ({
+      checking: "检测中…",
+      "not-installed": "未安装",
+      installed: "已安装",
+      incomplete: "安装不完整",
+      unknown: "状态不可用"
+    })[directSkillStatus.value]
+)
+const directSkillInstallLabel = computed(() => {
+  if (directSkillStatus.value === "installed") return "重新安装"
+  if (directSkillStatus.value === "incomplete") return "修复安装"
+  return "安装到我管理的技能"
+})
 const threads = ref([])
 const query = ref("")
 const hostname = ref("")
@@ -381,6 +436,8 @@ let messagePage = 0
 let messageRevision = 0
 let timer
 let checking = false
+let skillStatusRevision = 0
+let unsubscribeSkillStatus
 
 watch(
   [status, loaded, working, refreshing],
@@ -434,6 +491,39 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? "" : dateFormat.format(date)
 }
 
+async function refreshDirectSkillStatus() {
+  const revision = ++skillStatusRevision
+  try {
+    const result = await request("browser-guide:direct-skill-status")
+    if (revision === skillStatusRevision)
+      directSkillStatus.value = result?.status || "unknown"
+  } catch {
+    if (revision === skillStatusRevision) directSkillStatus.value = "unknown"
+  }
+}
+
+async function manageDirectSkill(action) {
+  if (skillAction.value) return
+  skillAction.value = action
+  try {
+    const result = await request(`browser-guide:${action}-direct-skill`)
+    if (action === "install") {
+      createMessage.success(
+        result.status === "updated"
+          ? "simo-browser-control 已覆盖更新。"
+          : "simo-browser-control 已添加到「我管理的技能」。"
+      )
+    } else if (!result.canceled) {
+      createMessage.success(`SIMO Skill 导出成功，已保存到 ${result.filePath}`)
+    }
+  } catch (error) {
+    createMessage.error(error.message || String(error))
+  } finally {
+    if (action === "install") await refreshDirectSkillStatus()
+    skillAction.value = ""
+  }
+}
+
 function profileName(id) {
   return profiles.value.find((profile) => profile.id === id)?.name || id
 }
@@ -473,7 +563,7 @@ async function refreshAll() {
   if (refreshing.value || working.value) return
   refreshing.value = true
   try {
-    await Promise.all([refresh(), loadHistory()])
+    await Promise.all([refresh(), loadHistory(), refreshDirectSkillStatus()])
   } finally {
     refreshing.value = false
   }
@@ -583,10 +673,19 @@ async function loadMessages(older = false) {
   }
 }
 
+function refreshOnFocus() {
+  void refresh()
+  void refreshDirectSkillStatus()
+}
+
 onMounted(() => {
+  unsubscribeSkillStatus = subscribe("state:changed", (state) => {
+    if (Array.isArray(state?.skills)) void refreshDirectSkillStatus()
+  })
   void refresh()
   void loadHistory()
-  window.addEventListener("focus", refresh)
+  void refreshDirectSkillStatus()
+  window.addEventListener("focus", refreshOnFocus)
   timer = setInterval(() => {
     void refresh()
     if (historyPage === 0 && !currentThreadId.value) void loadHistory()
@@ -594,7 +693,9 @@ onMounted(() => {
 })
 onUnmounted(() => {
   clearInterval(timer)
-  window.removeEventListener("focus", refresh)
+  window.removeEventListener("focus", refreshOnFocus)
+  unsubscribeSkillStatus?.()
+  skillStatusRevision++
 })
 
 defineExpose({ refreshAll, toggleService })
@@ -689,6 +790,31 @@ defineExpose({ refreshAll, toggleService })
       margin: 0;
       font-size: 14px;
       white-space: nowrap;
+    }
+
+    .direct-skill {
+      display: flex;
+      flex: none;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+      padding: 12px 17px;
+
+      p {
+        margin: 4px 0 0;
+        color: var(--color-text-muted);
+        font-size: 12px;
+      }
+      .direct-skill-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+
+        .el-button {
+          margin: 0;
+        }
+      }
     }
 
     .chrome-profiles {

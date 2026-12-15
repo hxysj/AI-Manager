@@ -18,6 +18,7 @@
     "build": "tauri build",
     "prebuild:renderer": "node scripts/sync-version.mjs && node scripts/build-translation-agent.mjs && node scripts/build-assistant.mjs && npm run build:browser-extension",
     "build:browser-extension": "node scripts/build-browser-extension.mjs",
+    "build:simo-direct": "node scripts/build-browser-extension.mjs && node scripts/build-simo-direct.mjs",
     "build:renderer": "vite build",
     "predist:win": "npm run sync:version",
     "dist:win": "tauri build --bundles nsis --ci",
@@ -53,6 +54,7 @@
     "@vitejs/plugin-vue": "^5.2.4",
     "esbuild": "^0.25.12",
     "less": "^4.4.1",
-    "vite": "^6.3.5"
+    "vite": "^6.3.5",
+    "ws": "8.23.0"
   }
 }

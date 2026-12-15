@@ -149,6 +149,16 @@ fn browser_skills() -> Vec<Value> {
 impl BrowserGuide {
     pub async fn dispatch(&self, app: &AppHandle, action: &str, payload: Option<&Value>) -> Result<Value, ManagerError> {
         match action {
+            "direct-skill-status" if self.target == Target::Simo => {
+                app.state::<AppState>().simo_bundled_skill_status().await
+            }
+            "install-direct-skill" if self.target == Target::Simo => {
+                app.state::<AppState>().install_simo_bundled_skill(app).await
+            }
+            "export-direct-skill" if self.target == Target::Simo => {
+                let bundle = app.state::<AppState>().simo_skill_bundle().await;
+                crate::api::skills::export_simo_bundled_skill(app, &bundle).await
+            }
             "web-profiles" if self.target == Target::Zhishu => {
                 let profiles = self.connected_profiles.lock().await;
                 let clients = self.web_clients.lock().await;
