@@ -410,7 +410,7 @@ async fn handle_request(runtime: &Runtime, origin: &Url, request: &Parts, body: 
         return unavailable(StatusCode::SERVICE_UNAVAILABLE);
     }
     store.prune();
-    let previous = (store.binding.is_some() && path != "/oauth/authorize").then(|| store.clone());
+    let previous = store.binding.is_some().then(|| store.clone());
     let response = process(&mut store, origin, request, &body);
     if let Some(previous) = previous {
         if store.data != previous.data && store.persist().is_err() {
@@ -507,7 +507,7 @@ fn register(store: &mut Store, body: &[u8]) -> Reply {
         return oauth_error("invalid_redirect_uri");
     }
     input.redirect_uris.retain(|uri| seen.insert(uri.clone()));
-    let Some(scope) = normalize_scope(input.scope.as_deref()) else {
+    let Some(mut scope) = normalize_scope(input.scope.as_deref()) else {
         return invalid();
     };
     if input.response_types.is_some_and(|types| types != ["code"]) {
@@ -527,6 +527,12 @@ fn register(store: &mut Store, body: &[u8]) -> Reply {
     let refresh = grants.iter().any(|grant| grant == "refresh_token");
     if scope.split_ascii_whitespace().any(|item| item == OFFLINE_SCOPE) && !refresh {
         return invalid();
+    }
+    // 声明了 refresh_token 的客户端自动获得 offline_access：Gemini 等 MCP 客户端注册时
+    // 往往不传 scope 或漏掉 offline_access，但授权时会请求它。
+    if refresh && !scope.split_ascii_whitespace().any(|item| item == OFFLINE_SCOPE) {
+        scope.push(' ');
+        scope.push_str(OFFLINE_SCOPE);
     }
     let auth_method = input
         .token_endpoint_auth_method
@@ -627,10 +633,21 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
     }) else {
         return oauth_error("invalid_scope");
     };
-    if !scope_is_subset(&scope, &allowed_scopes)
-        || (scope.split_ascii_whitespace().any(|item| item == OFFLINE_SCOPE) && !refresh_allowed)
-    {
+    let wants_offline = scope.split_ascii_whitespace().any(|item| item == OFFLINE_SCOPE);
+    let requested = scope
+        .split_ascii_whitespace()
+        .filter(|item| *item != OFFLINE_SCOPE)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !scope_is_subset(&requested, &allowed_scopes) {
         return oauth_error("invalid_scope");
+    }
+    // 兼容既有客户端：注册时可能未声明 refresh_token 或未包含 offline_access，
+    // 但 Gemini 授权时会请求 offline_access。这里补授权刷新能力并在授权时持久化。
+    if wants_offline && !refresh_allowed {
+        if let Some(client) = store.data.clients.get_mut(id) {
+            client.refresh = true;
+        }
     }
     if store.pending.len() >= 64 {
         return empty(StatusCode::TOO_MANY_REQUESTS);
