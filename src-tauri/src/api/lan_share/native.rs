@@ -567,6 +567,10 @@ async fn schedule_peer_check(
             Ok(changed) => changed,
             Err(_) => return,
         };
+        #[cfg(windows)]
+        if registry.input_only {
+            input_share::auto_connect(&registry).await;
+        }
         let Some(app) = app else {
             return;
         };

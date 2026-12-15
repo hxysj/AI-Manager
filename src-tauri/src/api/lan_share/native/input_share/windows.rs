@@ -1,5 +1,6 @@
 use super::{error, ClipboardItem, Edge, Input, ManagerError, Routes, MAX_CLIPBOARD_IMAGE};
 use crate::api::screenshot::windows::{clipboard_bitmap, clipboard_dib};
+use futures_util::FutureExt;
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
@@ -12,7 +13,8 @@ use std::{
     },
     time::Instant,
 };
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, Notify};
+use tokio::time::{sleep_until, Instant as TokioInstant};
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::{
     Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -69,6 +71,16 @@ impl Desktop {
         }
     }
 
+    fn leaving(self, edge: Edge, current: POINT, next: POINT, dx: i32, dy: i32) -> bool {
+        // 让光标先到达底边，给任务栏（包括自动隐藏的任务栏）留出交互机会。
+        if edge == Edge::Bottom
+            && (current.y < self.top + self.height - 1 || dy <= dx.saturating_abs())
+        {
+            return false;
+        }
+        self.crossing(edge, next, dx, dy)
+    }
+
     fn offset(self, edge: Edge, point: POINT) -> u16 {
         let (position, length) = match edge {
             Edge::Left | Edge::Right => (point.y - self.top, self.height),
@@ -120,6 +132,7 @@ pub(super) struct Capture {
     routes: Mutex<Routes>,
     away: Mutex<Option<(Edge, u16, String)>>,
     events: Mutex<VecDeque<Input>>,
+    events_ready: Notify,
 }
 
 impl Capture {
@@ -197,6 +210,9 @@ impl Capture {
                 offset,
                 edge: Some(exit),
             });
+            drop(events);
+            drop(away);
+            self.events_ready.notify_waiters();
         } else {
             let (edge, position) = if next.is_some() {
                 (exit.opposite(), offset)
@@ -224,17 +240,60 @@ impl Capture {
         true
     }
 
-    pub(super) fn drain_for(&self, peer: &str, events: &mut Vec<Input>, limit: usize) {
+    pub(super) fn drain_for(
+        &self,
+        peer: &str,
+        events: &mut Vec<Input>,
+        limit: usize,
+        motion_at: TokioInstant,
+    ) {
         let away = self.away.lock().unwrap();
         if away.as_ref().is_some_and(|(_, _, target)| target == peer) {
-            self.drain(events, limit);
+            let mut pending = self.events.lock().unwrap();
+            if !Self::only_motion(&pending) || TokioInstant::now() >= motion_at {
+                let count = pending.len().min(limit);
+                events.extend(pending.drain(..count));
+            }
         }
     }
 
-    pub(super) fn drain(&self, events: &mut Vec<Input>, limit: usize) {
-        let mut pending = self.events.lock().unwrap();
-        let count = pending.len().min(limit);
-        events.extend(pending.drain(..count));
+    pub(super) async fn wait_for_events(&self, peer: &str, motion_at: TokioInstant) {
+        loop {
+            // 先创建通知，再检查队列，避免事件刚好在检查和等待之间入队。
+            let ready = self.events_ready.notified();
+            let motion_waiting = {
+                let away = self.away.lock().unwrap();
+                if away.as_ref().is_some_and(|(_, _, target)| target == peer) {
+                    let pending = self.events.lock().unwrap();
+                    let motion_waiting =
+                        Self::only_motion(&pending) && TokioInstant::now() < motion_at;
+                    if !pending.is_empty() && !motion_waiting {
+                        return;
+                    }
+                    motion_waiting
+                } else {
+                    false
+                }
+            };
+            if motion_waiting {
+                futures_util::select! {
+                    _ = ready.fuse() => {},
+                    _ = sleep_until(motion_at).fuse() => {},
+                }
+            } else {
+                ready.await;
+            }
+        }
+    }
+
+    fn only_motion(pending: &VecDeque<Input>) -> bool {
+        // 相邻的位移已经合并，因此队列里最多只有一个纯位移事件。
+        pending.len() == 1 && matches!(pending.front(), Some(Input::Move { .. }))
+    }
+
+    fn push_active(&self, input: Input) -> bool {
+        let away = self.away.lock().unwrap();
+        away.is_some() && self.push(input)
     }
 
     fn push(&self, input: Input) -> bool {
@@ -251,7 +310,12 @@ impl Capture {
             self.cancel.cancel();
             return false;
         }
+        let wake = events.is_empty() || !matches!(input, Input::Move { .. });
         events.push_back(input);
+        drop(events);
+        if wake {
+            self.events_ready.notify_waiters();
+        }
         true
     }
 }
@@ -277,15 +341,17 @@ impl Hooks {
             return false;
         }
         let down = input.flags & LLKHF_UP == 0;
-        let control =
-            self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x1d) || key_down(VK_CONTROL);
-        let alt = self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x38)
-            || input.flags & LLKHF_ALTDOWN != 0
-            || key_down(VK_MENU);
-        if down && input.vkCode == u32::from(VK_ESCAPE) && control && alt {
-            self.capture.user_stopped.store(true, Ordering::Relaxed);
-            self.capture.cancel.cancel();
-            return true;
+        if down && input.vkCode == u32::from(VK_ESCAPE) {
+            let control = self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x1d)
+                || key_down(VK_CONTROL);
+            let alt = self.intercepted_keys.iter().any(|(scan, _)| *scan == 0x38)
+                || input.flags & LLKHF_ALTDOWN != 0
+                || key_down(VK_MENU);
+            if control && alt {
+                self.capture.user_stopped.store(true, Ordering::Relaxed);
+                self.capture.cancel.cancel();
+                return true;
+            }
         }
         let scan_missing = input.scanCode == 0;
         let scan = if scan_missing {
@@ -309,15 +375,12 @@ impl Hooks {
                 ));
         let scan = (scan & 0xff) as u16;
         let held = (scan, extended);
-        if !self.capture.active() {
-            return !down && self.intercepted_keys.remove(&held);
-        }
-        if !self.capture.push(Input::Key {
+        if !self.capture.push_active(Input::Key {
             scan,
             extended,
             down,
         }) {
-            return false;
+            return !down && self.intercepted_keys.remove(&held);
         }
         if down {
             self.intercepted_keys.insert(held);
@@ -336,7 +399,7 @@ impl Hooks {
             let dy = input.pt.y - current.y;
             if self.capture.active() {
                 return (dx == 0 && dy == 0)
-                    || self.capture.push(Input::Move {
+                    || self.capture.push_active(Input::Move {
                         dx: dx.clamp(-32767, 32767),
                         dy: dy.clamp(-32767, 32767),
                     });
@@ -379,7 +442,6 @@ impl Hooks {
             return false;
         }
         let upper = (input.mouseData >> 16) as u16;
-        let active = self.capture.active();
         let event = match message {
             WM_LBUTTONDOWN | WM_LBUTTONUP => Some((1, message == WM_LBUTTONDOWN)),
             WM_RBUTTONDOWN | WM_RBUTTONUP => Some((2, message == WM_RBUTTONDOWN)),
@@ -388,18 +450,17 @@ impl Hooks {
                 Some((if upper == 1 { 4 } else { 5 }, message == WM_XBUTTONDOWN))
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                return active
-                    && self.capture.push(Input::Wheel {
-                        delta: upper as i16,
-                        horizontal: message == WM_MOUSEHWHEEL,
-                    });
+                return self.capture.push_active(Input::Wheel {
+                    delta: upper as i16,
+                    horizontal: message == WM_MOUSEHWHEEL,
+                });
             }
             _ => None,
         };
         let Some((button, down)) = event else {
             return false;
         };
-        if !active {
+        if !self.capture.push_active(Input::Button { button, down }) {
             return !down && self.intercepted_buttons.remove(&button);
         }
         if down {
@@ -407,7 +468,7 @@ impl Hooks {
         } else {
             self.intercepted_buttons.remove(&button);
         }
-        self.capture.push(Input::Button { button, down })
+        true
     }
 }
 
@@ -579,7 +640,7 @@ impl HeldInput {
                 if self.buttons.is_empty() && self.keys.is_empty() {
                     if let Some(&edge) = exits
                         .iter()
-                        .find(|&&edge| desktop.crossing(edge, next, dx, dy))
+                        .find(|&&edge| desktop.leaving(edge, current, next, dx, dy))
                     {
                         return Ok(Some((edge, desktop.offset(edge, next))));
                     }
@@ -968,6 +1029,7 @@ fn write_clipboard(update: &ClipboardUpdate) -> Result<(), ManagerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{future::Future, task::{Context, Wake, Waker}};
 
     #[test]
     fn input_share_sends_only_new_clipboard_events_in_order() {
@@ -1007,20 +1069,23 @@ mod tests {
             ),
             ("third".into(), vec![(Edge::Left, "second".into())]),
         ]));
+        let motion_at = TokioInstant::now();
         assert!(capture.enter(Edge::Right, 4_000, "second".into()));
         let mut events = Vec::new();
-        capture.drain_for("third", &mut events, 128);
+        capture.drain_for("third", &mut events, 128, motion_at);
         assert!(events.is_empty());
-        capture.drain_for("second", &mut events, 128);
+        capture.drain_for("second", &mut events, 128, motion_at);
         assert!(matches!(
             events.as_slice(),
             [Input::Enter { offset: 4_000, .. }]
         ));
         events.clear();
+        assert!(capture.wait_for_events("third", motion_at).now_or_never().is_none());
         capture.redirect("second", Edge::Right, 5_000);
-        capture.drain_for("second", &mut events, 128);
+        assert!(capture.wait_for_events("third", motion_at).now_or_never().is_some());
+        capture.drain_for("second", &mut events, 128, motion_at);
         assert!(events.is_empty());
-        capture.drain_for("third", &mut events, 128);
+        capture.drain_for("third", &mut events, 128, motion_at);
         assert!(matches!(
             events.as_slice(),
             [Input::Enter {
@@ -1030,7 +1095,7 @@ mod tests {
         ));
         events.clear();
         capture.redirect("third", Edge::Left, 6_000);
-        capture.drain_for("second", &mut events, 128);
+        capture.drain_for("second", &mut events, 128, motion_at);
         assert!(matches!(
             events.as_slice(),
             [Input::Enter {
@@ -1068,7 +1133,7 @@ mod tests {
         key.flags = 0;
         assert!(hooks.key(&key));
         let mut events = Vec::new();
-        capture.drain(&mut events, 128);
+        capture.drain_for("peer", &mut events, 128, TokioInstant::now());
         assert!(matches!(
             events.as_slice(),
             [
@@ -1082,10 +1147,7 @@ mod tests {
     #[test]
     fn input_share_keeps_click_order_and_merges_high_rate_mouse_motion() {
         let capture = Capture::default();
-        assert!(capture.push(Input::Enter {
-            offset: 5000,
-            edge: Some(Edge::Left)
-        }));
+        assert!(capture.enter(Edge::Left, 5000, "peer".into()));
         for _ in 0..1000 {
             assert!(capture.push(Input::Move { dx: 1, dy: -2 }));
         }
@@ -1099,7 +1161,7 @@ mod tests {
             down: false
         }));
         let mut events = Vec::new();
-        capture.drain(&mut events, 128);
+        capture.drain_for("peer", &mut events, 128, TokioInstant::now());
         assert!(matches!(
             events.as_slice(),
             [
@@ -1122,6 +1184,74 @@ mod tests {
                 }
             ]
         ));
+    }
+
+    #[test]
+    fn input_share_wakes_for_the_first_key_and_does_not_delay_clicks_behind_motion() {
+        #[derive(Default)]
+        struct EventWake(AtomicBool);
+        impl Wake for EventWake {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        tauri::async_runtime::block_on(async {
+            let capture = Capture::default();
+            let motion_at = TokioInstant::now() + std::time::Duration::from_secs(30);
+            let woke = Arc::new(EventWake::default());
+            let waker = Waker::from(woke.clone());
+            let mut context = Context::from_waker(&waker);
+            let mut ready = Box::pin(capture.wait_for_events("peer", motion_at));
+            assert!(ready.as_mut().poll(&mut context).is_pending());
+
+            assert!(capture.enter(Edge::Left, 5000, "peer".into()));
+            assert!(capture.push_active(Input::Key {
+                scan: 0x1e,
+                extended: false,
+                down: true,
+            }));
+            assert!(woke.0.swap(false, Ordering::Relaxed));
+            assert!(ready.as_mut().poll(&mut context).is_ready());
+            let mut events = Vec::new();
+            capture.drain_for("peer", &mut events, 128, motion_at);
+            assert!(matches!(
+                events.as_slice(),
+                [Input::Enter { .. }, Input::Key { scan: 0x1e, .. }]
+            ));
+
+            events.clear();
+            assert!(capture.push_active(Input::Move { dx: 1, dy: 2 }));
+            let mut ready = Box::pin(capture.wait_for_events("peer", motion_at));
+            assert!(ready.as_mut().poll(&mut context).is_pending());
+            capture.drain_for("peer", &mut events, 128, motion_at);
+            assert!(events.is_empty());
+
+            assert!(capture.push_active(Input::Button { button: 1, down: true }));
+            assert!(woke.0.load(Ordering::Relaxed));
+            assert!(ready.as_mut().poll(&mut context).is_ready());
+            capture.drain_for("peer", &mut events, 128, motion_at);
+            assert!(matches!(
+                events.as_slice(),
+                [Input::Move { dx: 1, dy: 2 }, Input::Button { button: 1, down: true }]
+            ));
+            assert!(capture.wait_for_events("other", motion_at).now_or_never().is_none());
+        });
+    }
+
+    #[test]
+    fn input_share_allows_the_cursor_to_reach_the_taskbar_before_leaving() {
+        let desktop = Desktop {
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let above = POINT { x: 400, y: 1060 };
+        let bottom = POINT { x: 400, y: 1079 };
+        assert!(!desktop.leaving(Edge::Bottom, above, bottom, 0, 30));
+        assert!(!desktop.leaving(Edge::Bottom, bottom, bottom, 6, 1));
+        assert!(desktop.leaving(Edge::Bottom, bottom, bottom, 0, 4));
     }
 
     #[test]

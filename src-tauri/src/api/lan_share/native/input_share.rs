@@ -21,6 +21,7 @@ use windows::{Capture, ClipboardSync, HeldInput};
 
 const LEASE: Duration = Duration::from_secs(2);
 const MAX_EVENTS: usize = 128;
+const MOTION_INTERVAL: Duration = Duration::from_millis(4);
 const MAX_CLIPBOARD: usize = 64 * 1024;
 const MAX_CLIPBOARD_IMAGE: usize = 3 * 1024 * 1024;
 const PORT: u16 = super::INPUT_PORT;
@@ -647,7 +648,7 @@ struct Frame {
     topology: Option<Topology>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Topology {
     host_id: String,
@@ -1522,10 +1523,13 @@ async fn run_source(
         let mut sent = Instant::now();
         let mut sequence = 0u64;
         let mut sent_generation = None;
+        let mut sent_topology = None;
+        let mut motion_at = tokio::time::Instant::now();
         let mut events = Vec::with_capacity(MAX_EVENTS);
         loop {
             futures_util::select! {
                 _ = capture.cancel.cancelled().fuse() => return Ok(()),
+                _ = capture.wait_for_events(&link.peer.id, motion_at).fuse() => {},
                 _ = timer.tick().fuse() => {}
             }
             let (topology, joined_through) = {
@@ -1583,7 +1587,7 @@ async fn run_source(
                 (topology, source.clipboard_generation)
             };
             events.clear();
-            capture.drain_for(&link.peer.id, &mut events, MAX_EVENTS);
+            capture.drain_for(&link.peer.id, &mut events, MAX_EVENTS, motion_at);
             if let Some(edge) = events.iter().find_map(|event| match event {
                 Input::Enter { edge, .. } => *edge,
                 _ => None,
@@ -1626,16 +1630,26 @@ async fn run_source(
                 None => (None, Vec::new()),
             };
             sequence += 1;
+            let topology_update = if topology != sent_topology {
+                topology.as_ref()
+            } else {
+                None
+            };
+            // 只给纯位移帧留出合并窗口，按键、点击、滚轮和跨屏立即发送。
+            if events.iter().any(|event| matches!(event, Input::Move { .. })) {
+                motion_at = tokio::time::Instant::now() + MOTION_INTERVAL;
+            }
             let response = futures_util::select! {
                 _ = capture.cancel.cancelled().fuse() => return Ok(()),
                 result = link.call_with_bytes("input-frame", json!({
                     "id":id,"sequence":sequence,"events":events,"clipboard":text,"clipboardImage":!image.is_empty(),
                     "edge":entry,"exitEdges":capture.exits(&link.peer.id),
-                    "topology":topology,"clipboardGeneration":joined_through
+                    "topology":topology_update,"clipboardGeneration":joined_through
                 }), image).fuse() => result?,
             };
             sent = Instant::now();
             sent_generation = Some(joined_through);
+            sent_topology = topology;
             if let Some(clipboard) = clipboard.as_mut() {
                 if let Some(item) = ClipboardItem::from_response(&response, clipboard_images) {
                     let item = Arc::new(item);
