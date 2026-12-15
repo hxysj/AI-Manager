@@ -17,7 +17,8 @@ use tokio::sync::{broadcast, oneshot, Notify};
 use tokio::time::{sleep_until, Instant as TokioInstant};
 use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
     System::{
         DataExchange::{
             AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
@@ -122,6 +123,35 @@ fn cursor() -> Option<POINT> {
 pub(super) fn place_cursor(edge: Edge, offset: u16) -> Option<()> {
     let point = Desktop::read().entry(edge, offset);
     (unsafe { SetCursorPos(point.x, point.y) } != 0).then_some(())
+}
+
+fn screen_center(bounds: RECT) -> POINT {
+    POINT {
+        x: bounds.left + (bounds.right - bounds.left) / 2,
+        y: bounds.top + (bounds.bottom - bounds.top) / 2,
+    }
+}
+
+fn center_cursor(current: POINT) {
+    unsafe {
+        let monitor = MonitorFromPoint(current, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let bounds = if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+            info.rcMonitor
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: GetSystemMetrics(SM_CXSCREEN).max(1),
+                bottom: GetSystemMetrics(SM_CYSCREEN).max(1),
+            }
+        };
+        let center = screen_center(bounds);
+        SetCursorPos(center.x, center.y);
+    }
 }
 
 #[derive(Default)]
@@ -435,8 +465,7 @@ impl Hooks {
                 if !self.capture.enter(edge, offset, target) {
                     return false;
                 }
-                // 光标停在本机内部，避免边缘钳位使外向的移动量被截断。
-                place_cursor(edge, offset);
+                center_cursor(current);
                 return true;
             }
             return false;
@@ -642,7 +671,9 @@ impl HeldInput {
                         .iter()
                         .find(|&&edge| desktop.leaving(edge, current, next, dx, dy))
                     {
-                        return Ok(Some((edge, desktop.offset(edge, next))));
+                        let offset = desktop.offset(edge, next);
+                        center_cursor(current);
+                        return Ok(Some((edge, offset)));
                     }
                 }
                 if unsafe { SetCursorPos(next.x, next.y) } == 0 {
@@ -1237,6 +1268,17 @@ mod tests {
             ));
             assert!(capture.wait_for_events("other", motion_at).now_or_never().is_none());
         });
+    }
+
+    #[test]
+    fn input_share_center_uses_the_display_bounds_in_desktop_coordinates() {
+        let center = screen_center(RECT {
+            left: -2560,
+            top: -1440,
+            right: 0,
+            bottom: 0,
+        });
+        assert_eq!((center.x, center.y), (-1280, -720));
     }
 
     #[test]

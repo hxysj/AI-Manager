@@ -228,17 +228,22 @@ fn agent_version<'a>(targets: &'a Value, agent: &str) -> &'a str {
         .map(|target| store::text(target, "version")).unwrap_or("")
 }
 
-fn should_fetch_models_before_start(kind: &str, has_models: bool) -> bool {
+fn should_fetch_models_before_start(kind: &str, has_models: bool, skip_refresh: bool) -> bool {
+    if skip_refresh {
+        return matches!(kind, "api" | "codex_account") && !has_models;
+    }
     kind == "api" || (kind == "codex_account" && !has_models)
 }
 
 #[cfg(test)]
 #[test]
 fn official_codex_catalog_is_fetched_before_agent_start_when_empty() {
-    assert!(should_fetch_models_before_start("api", true));
-    assert!(should_fetch_models_before_start("codex_account", false));
-    assert!(!should_fetch_models_before_start("codex_account", true));
-    assert!(!should_fetch_models_before_start("google_account", false));
+    assert!(should_fetch_models_before_start("api", true, false));
+    assert!(!should_fetch_models_before_start("api", true, true));
+    assert!(should_fetch_models_before_start("api", false, true));
+    assert!(should_fetch_models_before_start("codex_account", false, false));
+    assert!(!should_fetch_models_before_start("codex_account", true, false));
+    assert!(!should_fetch_models_before_start("google_account", false, false));
 }
 
 pub(crate) async fn start_provider(
@@ -249,6 +254,7 @@ pub(crate) async fn start_provider(
     }
     let provider = store::text(&value, "providerId");
     let agent = store::text(&value, "agentType");
+    let skip_refresh = value["skipModelRefresh"].as_bool().unwrap_or(false);
     if !provider.is_empty() {
         let c = database::open(paths)?;
         let config = store::config(&c, provider)?;
@@ -256,7 +262,7 @@ pub(crate) async fn start_provider(
             &c, provider, store::text(&config, "kind"),
         )?;
         drop(c);
-        if should_fetch_models_before_start(store::text(&config, "kind"), has_models) {
+        if should_fetch_models_before_start(store::text(&config, "kind"), has_models, skip_refresh) {
             let catalog = multi_protocol_gateway::service::fetch_models_before_start(paths, &json!({
                 "providerId":provider,"revision":value["revision"].as_i64().or(config["revision"].as_i64()),
                 "agentVersion":agent_version(targets, agent)
@@ -271,6 +277,19 @@ pub(crate) async fn start_provider(
         "quick-switch" => quick_switch(paths, targets, &value),
         "configure-agent" => configure_agent(paths, targets, &value),
         _ => Err(store::fail("无效的启动操作")),
+    }
+}
+
+fn default_agent_binding_options(agent: &str) -> Value {
+    match agent {
+        "codex" => json!({
+            "syncModelList": true,
+            "serviceTierFast": false,
+            "modelContextWindowEnabled": false,
+            "modelAutoCompactTokenLimit": 900000
+        }),
+        "claude-desktop" => json!({ "modelMappings": {} }),
+        _ => json!({}),
     }
 }
 
@@ -289,19 +308,70 @@ pub(crate) fn quick_switch(
     }
     let provider = store::text(value, "providerId");
     let c = database::open(paths)?;
-    if !value["revision"].is_null() && store::config(&c, provider)?["revision"] != value["revision"] {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_gateway_requests r
+        JOIN service_agent_instances i ON i.id=r.instance_id WHERE i.agent_type=?1
+        AND i.config_path NOT LIKE 'internal:%' AND i.config_path NOT LIKE 'test:%'
+        AND r.finished_at IS NULL)",
+        [agent],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(store::fail("此 Agent 仍有请求进行中，请结束请求后重试"));
+    }
+    if provider.is_empty() {
+        for instance in store::query(
+            &c,
+            "SELECT id FROM service_agent_instances WHERE agent_type=?1 AND (status<>'detached' OR provider_id IS NOT NULL)
+            AND config_path NOT LIKE 'internal:%' AND config_path NOT LIKE 'test:%'",
+            &[&agent],
+        )? {
+            detach(paths, store::text(&instance, "id"))?;
+        }
+        return store::state(paths);
+    }
+    let config = store::config(&c, provider)?;
+    if config["enabled"] != 1 || !config["deletedAt"].is_null() {
+        return Err(store::fail("服务商已禁用或删除"));
+    }
+    if !value["revision"].is_null() && config["revision"] != value["revision"] {
         return Err(store::fail("服务商配置已变化，请重新启动"));
     }
-    let model = store::query(
+    let auto_bind = value["autoBind"].as_bool().unwrap_or(false);
+    let mut model = store::query(
         &c,
-        "SELECT m.id FROM service_provider_configs p JOIN service_provider_agent_bindings b
+        "SELECT m.id,m.upstream_model_id AS upstreamModelId FROM service_provider_configs p JOIN service_provider_agent_bindings b
         ON b.provider_id=p.id AND b.agent_type=?2 AND b.enabled=1 JOIN service_provider_model_catalog m
         ON m.provider_id=p.id AND m.enabled=1 WHERE p.id=?1 AND p.enabled=1 AND p.deleted_at IS NULL
         ORDER BY CASE WHEN m.id=b.default_model_id THEN 0 ELSE 1 END,m.created_at,m.id LIMIT 1",
         &[&provider, &agent],
     )?
-    .pop()
-    .ok_or_else(|| store::fail("服务商未授权此 Agent 或没有可用模型"))?;
+    .pop();
+    if model.is_none() && auto_bind {
+        let candidates = store::query(
+            &c,
+            "SELECT m.id,m.upstream_model_id AS upstreamModelId,m.catalog_json AS catalogJson
+            FROM service_provider_model_catalog m
+            WHERE m.provider_id=?1 AND m.enabled=1
+            ORDER BY m.created_at,m.id",
+            &[&provider],
+        )?;
+        let kind = store::text(&config, "kind");
+        let picked = candidates.into_iter().find(|item| {
+            kind != "codex_account" || item["catalog"]["visibility"] != "hide"
+        });
+        if let Some(picked_model) = picked {
+            store::validate_credential(&c, provider)?;
+            let options = default_agent_binding_options(agent);
+            c.execute(
+                "INSERT INTO service_provider_agent_bindings(provider_id,agent_type,enabled,default_model_id,options_json,updated_at)
+                VALUES(?1,?2,1,?3,?4,?5)
+                ON CONFLICT(provider_id,agent_type) DO UPDATE SET enabled=1,default_model_id=COALESCE(service_provider_agent_bindings.default_model_id,excluded.default_model_id),updated_at=excluded.updated_at",
+                params![provider, agent, store::text(&picked_model, "id"), options.to_string(), store::now()],
+            )?;
+            model = Some(picked_model);
+        }
+    }
+    let model = model.ok_or_else(|| store::fail("服务商未授权此 Agent 或没有可用模型"))?;
     store::validate_credential(&c, provider)?;
     let directory = targets
         .as_array()
@@ -326,12 +396,16 @@ pub(crate) fn quick_switch(
             detach(paths, store::text(&instance, "id"))?;
         }
     }
-    apply(
+    let mut applied = apply(
         paths,
         targets,
         &json!({"agentType":agent,"providerId":provider,"modelId":model["id"],"configPath":directory,"revision":value["revision"]}),
         current.as_ref(),
-    )
+    )?;
+    if let Some(obj) = applied.as_object_mut() {
+        obj.insert("modelName".to_string(), model["upstreamModelId"].clone());
+    }
+    Ok(applied)
 }
 
 pub(crate) fn configure_agent(
