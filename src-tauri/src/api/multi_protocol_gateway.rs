@@ -1284,19 +1284,23 @@ async fn send_to_target(
         body["model"] = json!(physical_model);
         body.as_object_mut().unwrap().remove("stream");
     }
-    let sent_reasoning_effort = apply_reasoning(
-        &mut body,
-        request,
-        format,
-        target,
-        physical_model,
-        &record["modelReasoning"],
-        requested_effort.as_deref(),
-    )
-    .map_err(|error| GatewayFailure {
-        status: StatusCode::BAD_REQUEST,
-        message: error.to_string(),
-    })?;
+    let sent_reasoning_effort = if record["officialModelPassthrough"] == true {
+        requested_reasoning(Protocol::Responses, &body)
+    } else {
+        apply_reasoning(
+            &mut body,
+            request,
+            format,
+            target,
+            physical_model,
+            &record["modelReasoning"],
+            requested_effort.as_deref(),
+        )
+        .map_err(|error| GatewayFailure {
+            status: StatusCode::BAD_REQUEST,
+            message: error.to_string(),
+        })?
+    };
     record["sentReasoningEffort"] = json!(sent_reasoning_effort);
     record["sentReasoningBudget"] = body
         .pointer("/thinking/budget_tokens")

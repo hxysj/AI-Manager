@@ -24,7 +24,7 @@ pub(crate) use config::{collect_backup, restore_backup, Backup};
 
 use crate::core::{error::ManagerError, paths::AppPaths};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -147,6 +147,13 @@ struct Runtime {
     pub(super) lsp: lsp_tools::LspManager,
 }
 
+#[derive(Clone, Copy, Serialize)]
+struct ProbeFailure {
+    stage: &'static str,
+    status: Option<u16>,
+    detail: &'static str,
+}
+
 #[derive(Default)]
 struct Observation {
     origin: Option<Url>,
@@ -158,6 +165,8 @@ struct Observation {
     last_tool_call: Option<String>,
     activity_error: bool,
     admitted: Option<Instant>,
+    probe_failure: Option<ProbeFailure>,
+    bridge_failure: Option<ProbeFailure>,
     diagnostics: std::collections::BTreeMap<&'static str, Value>,
 }
 
@@ -181,6 +190,39 @@ impl Observation {
     fn ready(&self) -> bool {
         self.verified
             .is_some_and(|at| at.elapsed() < Duration::from_secs(20))
+    }
+
+    fn connection_issue(&self) -> Option<ProbeFailure> {
+        match self.probe_failure {
+            Some(failure) if failure.detail == "bridge_offline" => {
+                self.bridge_failure.or(Some(failure))
+            }
+            Some(failure) => Some(failure),
+            None => self.bridge_failure.or_else(|| {
+                self.connected_once.then_some(ProbeFailure {
+                    stage: "ingress",
+                    status: None,
+                    detail: "verification_expired",
+                })
+            }),
+        }
+    }
+
+    fn finish_gemini_check(&mut self, result: Result<(), ProbeFailure>) {
+        match result {
+            Ok(()) => {
+                self.probe_failure = None;
+                let now = Instant::now();
+                self.verified = Some(now);
+                self.admitted = Some(now);
+                self.connected_once = true;
+            }
+            Err(failure) => {
+                self.probe_failure = Some(failure);
+                self.verified = None;
+                self.admitted = None;
+            }
+        }
     }
 }
 
@@ -267,6 +309,11 @@ impl Runtime {
             "activityError": state.activity_error,
             "manualClient": self.oauth.lock().unwrap().manual_client(),
             "diagnostics": state.diagnostics,
+            "connectionIssue": if !ready && !matches!(self.ingress, Ingress::Private { .. }) {
+                state.connection_issue()
+            } else {
+                None
+            },
             "error": state.error
         })
     }

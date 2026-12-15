@@ -3369,9 +3369,12 @@ async function showBackup(id) {
   .quick-switch-wrap,
   .quick-apply-wrap {
     position: relative;
+    display: inline-flex;
+    align-items: center;
   }
   .agent-switch-trigger {
-    display: inline-flex;
+    box-sizing: border-box;
+    display: flex;
     align-items: center;
     gap: 8px;
     min-width: 170px;
@@ -3384,6 +3387,7 @@ async function showBackup(id) {
     color: var(--color-text);
     font: inherit;
     font-size: var(--font-size-sm);
+    line-height: 1;
     cursor: pointer;
     transition:
       border-color 0.18s ease,
@@ -3401,24 +3405,37 @@ async function showBackup(id) {
       cursor: default;
     }
     .switch-trigger-icon {
+      display: block;
       flex: none;
       width: 16px;
       height: 16px;
+      margin-top: 1px;
+      object-fit: contain;
     }
     .switch-trigger-label {
+      display: block;
       flex: 1;
       min-width: 0;
+      height: 18px;
       overflow: hidden;
+      line-height: 18px;
+      padding-top: 1px;
       text-align: left;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .switch-trigger-arrow {
+      display: block;
       flex: none;
+      width: 15px;
+      height: 15px;
       color: var(--color-text-muted);
     }
     .switch-spinning {
+      display: block;
       flex: none;
+      width: 15px;
+      height: 15px;
       color: var(--color-primary);
       animation: quota-refresh-spin 0.9s linear infinite;
     }
@@ -3521,18 +3538,24 @@ async function showBackup(id) {
       }
     }
     .switch-option-icon {
+      display: block;
       flex: none;
       width: 16px;
       height: 16px;
+      object-fit: contain;
     }
     .switch-option-fallback {
+      display: block;
       flex: none;
       color: var(--color-text-muted);
     }
     .switch-option-name {
+      display: block;
       flex: 1;
       min-width: 0;
       overflow: hidden;
+      line-height: 1.25;
+      padding-top: 1px;
       text-overflow: ellipsis;
       white-space: nowrap;
     }

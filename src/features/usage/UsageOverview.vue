@@ -5,24 +5,30 @@
         <header class="card-heading">
           <h2 class="card-title" data-emphasis>用量调度全景</h2>
           <div class="card-controls">
-            <label class="period-control">
-              <span>周期</span>
-              <select
-                :value="period"
-                @change="$emit('period-change', $event.target.value)"
+            <div class="period-segmented" role="group" aria-label="统计周期">
+              <button
+                v-for="item in periodOptions"
+                :key="item.id"
+                class="period-segment"
+                type="button"
+                :aria-pressed="period === item.id"
+                @click="$emit('period-change', item.id)"
               >
-                <option v-if="period === 'custom'" value="custom" disabled>
-                  自定义
-                </option>
-                <option value="today">今天</option>
-                <option value="week">7 天</option>
-                <option value="30d">30 天</option>
-                <option value="all">全部</option>
-              </select>
-            </label>
+                {{ item.label }}
+              </button>
+              <span
+                v-if="period === 'custom'"
+                class="period-segment period-segment-custom"
+              >
+                自定义
+              </span>
+            </div>
             <button
               v-if="$slots.filters"
               class="overview-filter-button"
+              :class="{
+                'overview-filter-button-has-active': activeFilterCount
+              }"
               type="button"
               :aria-expanded="filtersOpen"
               aria-controls="usage-overview-filters"
@@ -30,10 +36,33 @@
             >
               <ListFilter :size="13" aria-hidden="true" />
               筛选
-              <span v-if="activeFilterCount">{{ activeFilterCount }}</span>
+              <span v-if="activeFilterCount" class="filter-count-badge">{{
+                activeFilterCount
+              }}</span>
             </button>
           </div>
         </header>
+        <div v-if="activeFilters.length" class="active-filter-bar">
+          <button
+            v-for="chip in activeFilters"
+            :key="chip.key"
+            class="active-filter-chip"
+            type="button"
+            :title="`移除 ${chip.label} 筛选`"
+            @click="$emit('clear-filter', chip.key)"
+          >
+            <span class="chip-label">{{ chip.label }}</span>
+            <span class="chip-value">{{ chip.valueLabel }}</span>
+            <X :size="12" aria-hidden="true" />
+          </button>
+          <button
+            class="active-filter-reset"
+            type="button"
+            @click="$emit('reset-filters')"
+          >
+            重置全部
+          </button>
+        </div>
         <div
           v-if="$slots.filters"
           v-show="filtersOpen"
@@ -124,10 +153,20 @@
           </button>
         </div>
         <div v-if="ranking.length" class="ranking-list">
-          <div
+          <button
             v-for="(entry, index) in ranking"
             :key="entry.key"
             class="ranking-row"
+            :class="{ 'ranking-row-active': isRankingSelected(entry) }"
+            type="button"
+            :title="
+              isRankingSelected(entry)
+                ? `点击取消 ${entry.name} 筛选`
+                : `点击按 ${entry.name} 筛选`
+            "
+            @click="
+              $emit('select-ranking', { mode: rankingMode, key: entry.key })
+            "
           >
             <div class="ranking-line">
               <span class="rank-index">{{ index + 1 }}</span>
@@ -141,7 +180,9 @@
             <div class="ranking-track" aria-hidden="true">
               <span
                 class="ranking-fill"
-                :style="{ width: `${entry.share * 100}%` }"
+                :style="{
+                  width: `${Math.max(entry.share ? 2 : 0, (entry.share || 0) * 100)}%`
+                }"
               />
             </div>
             <div class="ranking-meta">
@@ -151,11 +192,11 @@
               >
               <span>{{ formatCost(entry.cost) }}</span>
             </div>
-          </div>
+          </button>
         </div>
         <p v-else class="ranking-empty">暂无用量记录</p>
         <footer class="card-footline">
-          <span>{{ ranking.length }} 条排行</span>
+          <span>{{ ranking.length }} 条排行 · 点击可筛选</span>
           <span>{{ formatCount(summary.requestCount) }} 次请求</span>
         </footer>
       </article>
@@ -183,11 +224,20 @@
               <span
                 v-for="(day, index) in heatmap"
                 :key="day.date || index"
-                :class="['heatmap-cell', `heatmap-level-${day.level}`]"
+                :class="[
+                  'heatmap-cell',
+                  `heatmap-level-${day.level}`,
+                  {
+                    'heatmap-cell-clickable': Boolean(day.date && day.requests)
+                  }
+                ]"
                 @pointerenter="
-                  day.date && showActivityTooltip($event, day.date, day)
+                  day.date && showActivityTooltip($event, day.date, day, true)
                 "
                 @pointerleave="usageTooltip = null"
+                @click="
+                  day.date && day.requests && $emit('select-day', day.date)
+                "
               />
             </div>
             <div class="heatmap-legend" aria-hidden="true">
@@ -323,7 +373,8 @@ import {
   CalendarDays,
   Clock3,
   Flame,
-  ListFilter
+  ListFilter,
+  X
 } from "lucide-vue-next"
 import { formatTokenCount, formatTokenCountParts } from "@/utils/formatters"
 
@@ -334,20 +385,44 @@ const props = defineProps({
   models: { type: Array, required: true },
   period: { type: String, required: true },
   activeFilterCount: { type: Number, default: 0 },
+  activeFilters: { type: Array, default: () => [] },
+  selectedProviderId: { type: String, default: "all" },
+  selectedModel: { type: String, default: "all" },
+  selectedAppType: { type: String, default: "all" },
   formatAppName: { type: Function, required: true },
   formatCost: { type: Function, required: true },
   summaryCoverage: { type: Function, required: true }
 })
-defineEmits(["period-change", "open-pricing"])
+defineEmits([
+  "period-change",
+  "open-pricing",
+  "clear-filter",
+  "reset-filters",
+  "select-ranking",
+  "select-day"
+])
 
 // 折叠时保留筛选控件实例，让日期和选项继续共用页面状态。
 const filtersOpen = ref(false)
+const periodOptions = [
+  { id: "today", label: "今天" },
+  { id: "week", label: "7 天" },
+  { id: "30d", label: "30 天" },
+  { id: "all", label: "全部" }
+]
 const rankingTabs = [
   { id: "provider", label: "Provider" },
   { id: "model", label: "模型" },
   { id: "app", label: "应用" }
 ]
 const rankingMode = ref("provider")
+function isRankingSelected(entry) {
+  if (rankingMode.value === "provider")
+    return props.selectedProviderId === entry.key
+  if (rankingMode.value === "model") return props.selectedModel === entry.key
+  if (rankingMode.value === "app") return props.selectedAppType === entry.key
+  return false
+}
 const integerFormat = new Intl.NumberFormat("zh-CN")
 
 const compact = (tokens) => formatTokenCountParts(tokens).compact
@@ -427,14 +502,18 @@ const cacheRate = computed(() =>
 // 图表共用一个提示层，避免为每个格子和小时柱创建浮层。
 const usageTooltip = shallowRef(null)
 
-function showActivityTooltip(event, label, activity) {
+function showActivityTooltip(event, label, activity, clickable = false) {
+  const lines = [
+    `请求次数 ${formatCount(activity.requests)} 次`,
+    `总用量 ${formatTokenCount(activity.tokens)} Tokens`
+  ]
+  if (clickable && activity.requests) {
+    lines.push("点击查看当日明细")
+  }
   usageTooltip.value = {
     anchor: event.currentTarget,
     label,
-    lines: [
-      `请求次数 ${formatCount(activity.requests)} 次`,
-      `总用量 ${formatTokenCount(activity.tokens)} Tokens`
-    ]
+    lines
   }
 }
 
@@ -571,32 +650,88 @@ const lowHour = computed(() =>
         color: var(--color-text-muted);
         font-size: 12px;
 
-        .period-control,
+        .period-segmented {
+          display: inline-flex;
+          align-items: center;
+          padding: 2px;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel-soft);
+
+          .period-segment {
+            display: inline-flex;
+            min-height: 24px;
+            align-items: center;
+            padding: 0 8px;
+            border: 1px solid transparent;
+            border-radius: 5px;
+            background: transparent;
+            color: var(--color-text-muted);
+            font: inherit;
+            font-size: 12px;
+            cursor: pointer;
+            transition:
+              color 0.15s ease,
+              background-color 0.15s ease,
+              border-color 0.15s ease;
+
+            &:hover {
+              color: var(--color-primary);
+            }
+
+            &[aria-pressed="true"],
+            &.period-segment-custom {
+              border-color: var(--color-line);
+              background: var(--color-panel);
+              color: var(--color-text);
+              font-weight: 500;
+              box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+            }
+
+            &.period-segment-custom {
+              color: var(--color-primary);
+              cursor: default;
+            }
+          }
+        }
+
         .overview-filter-button {
           display: inline-flex;
           align-items: center;
           gap: 5px;
-        }
-
-        .period-control select,
-        .overview-filter-button {
-          min-height: 26px;
-          padding: 0 5px;
+          min-height: 28px;
+          padding: 0 9px;
           border: 1px solid var(--color-line);
-          border-radius: 6px;
+          border-radius: 7px;
           background: var(--color-panel-soft);
           color: var(--color-text);
           font: inherit;
-        }
-
-        .overview-filter-button {
-          padding: 0 8px;
           cursor: pointer;
+          transition:
+            border-color 0.15s ease,
+            color 0.15s ease,
+            background-color 0.15s ease;
 
           &[aria-expanded="true"],
+          &.overview-filter-button-has-active,
           &:hover {
             border-color: var(--color-primary);
+            background: var(--color-primary-soft);
             color: var(--color-primary);
+          }
+
+          .filter-count-badge {
+            display: inline-flex;
+            min-width: 16px;
+            height: 16px;
+            align-items: center;
+            justify-content: center;
+            padding: 0 4px;
+            border-radius: 999px;
+            background: var(--color-primary-solid);
+            color: #fff;
+            font-size: 10px;
+            line-height: 1;
           }
         }
       }
@@ -636,6 +771,64 @@ const lowHour = computed(() =>
       margin-top: auto;
       padding-top: 9px;
       border-top: 1px dashed var(--color-line);
+    }
+
+    .active-filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 0;
+      border-bottom: 1px dashed var(--color-line);
+
+      .active-filter-chip {
+        display: inline-flex;
+        max-width: 100%;
+        align-items: center;
+        gap: 5px;
+        height: 24px;
+        padding: 0 8px;
+        border: 1px solid var(--color-info-line, var(--color-line));
+        border-radius: 999px;
+        background: var(--color-primary-soft);
+        color: var(--color-primary);
+        font: inherit;
+        font-size: 11px;
+        cursor: pointer;
+        transition: opacity 0.15s ease;
+
+        &:hover {
+          opacity: 0.85;
+        }
+
+        .chip-label {
+          color: var(--color-text-muted);
+        }
+
+        .chip-value {
+          overflow: hidden;
+          max-width: 150px;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          font-weight: 500;
+        }
+      }
+
+      .active-filter-reset {
+        padding: 2px 6px;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--color-text-muted);
+        font: inherit;
+        font-size: 11px;
+        cursor: pointer;
+
+        &:hover {
+          background: var(--color-panel-soft);
+          color: var(--color-text);
+        }
+      }
     }
 
     .summary-layout {
@@ -821,9 +1014,30 @@ const lowHour = computed(() =>
 
       .ranking-row {
         display: flex;
+        width: 100%;
         flex: none;
         flex-direction: column;
         gap: 4px;
+        padding: 6px 7px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition:
+          background-color 0.15s ease,
+          border-color 0.15s ease;
+
+        &:hover {
+          background: var(--color-panel-soft);
+        }
+
+        &.ranking-row-active {
+          border-color: var(--color-primary);
+          background: var(--color-primary-soft);
+        }
 
         .ranking-line,
         .ranking-meta {
@@ -863,6 +1077,7 @@ const lowHour = computed(() =>
             height: 100%;
             border-radius: inherit;
             background: var(--color-primary-solid);
+            transition: width 0.25s ease;
           }
         }
 
@@ -918,6 +1133,19 @@ const lowHour = computed(() =>
           aspect-ratio: 1;
           border-radius: 2px;
           background: var(--color-panel-soft);
+
+          &.heatmap-cell-clickable {
+            cursor: pointer;
+            transition:
+              transform 0.12s ease,
+              outline-color 0.12s ease;
+
+            &:hover {
+              transform: scale(1.18);
+              outline: 1.5px solid var(--color-primary);
+              outline-offset: 1px;
+            }
+          }
 
           &.heatmap-level-1 {
             background: #bfdbfe;

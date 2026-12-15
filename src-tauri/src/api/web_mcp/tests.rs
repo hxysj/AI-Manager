@@ -100,6 +100,55 @@ impl Drop for WorkspaceFixture {
 }
 
 #[test]
+fn gemini_snapshot_reports_the_failed_check_until_recovery() {
+    let fixture = WorkspaceFixture::new();
+    let runtime = Runtime::new(Ingress::Public, &fixture.paths()).unwrap();
+    {
+        let mut state = runtime.state.lock().unwrap();
+        state.origin = Some(Url::parse("https://mcp.example.com").unwrap());
+        state.bridge_failure = Some(ProbeFailure {
+            stage: "bridge",
+            status: Some(401),
+            detail: "bridge_unauthorized",
+        });
+        state.finish_gemini_check(Err(ProbeFailure {
+            stage: "ingress",
+            status: Some(200),
+            detail: "bridge_offline",
+        }));
+    }
+    let snapshot = runtime.snapshot();
+    assert_eq!(snapshot["lifecycle"], "starting");
+    assert_eq!(snapshot["connectionIssue"], json!({
+        "stage": "bridge", "status": 401, "detail": "bridge_unauthorized"
+    }));
+
+    runtime.state.lock().unwrap().finish_gemini_check(Ok(()));
+    assert!(runtime.snapshot()["connectionIssue"].is_null());
+
+    let failure = tunnel::record_probe(
+        &runtime,
+        "serverMetadata",
+        Some(502),
+        tunnel::probe_detail(Some(502), 200, false),
+    );
+    runtime.state.lock().unwrap().finish_gemini_check(failure);
+    let snapshot = runtime.snapshot();
+    assert_eq!(snapshot["lifecycle"], "disconnected");
+    assert!(snapshot["mcpUrl"].is_null());
+    assert_eq!(snapshot["connectionIssue"], json!({
+        "stage": "serverMetadata", "status": 502, "detail": "http_error"
+    }));
+    assert_eq!(snapshot["diagnostics"]["serverMetadata"]["detail"], "http_error");
+
+    runtime.state.lock().unwrap().finish_gemini_check(Ok(()));
+    let snapshot = runtime.snapshot();
+    assert_eq!(snapshot["lifecycle"], "running");
+    assert_eq!(snapshot["mcpUrl"], "https://mcp.example.com/mcp");
+    assert!(snapshot["connectionIssue"].is_null());
+}
+
+#[test]
 fn project_grants_limit_discovery_and_reads_and_keep_audit_after_revocation() {
     let fixture = WorkspaceFixture::new();
     let paths = fixture.paths();

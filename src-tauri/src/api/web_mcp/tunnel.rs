@@ -1,5 +1,5 @@
 use super::{
-    config, error, http, oauth, AppPaths, Ingress, ManagerError, Runtime,
+    config, error, http, oauth, AppPaths, Ingress, ManagerError, ProbeFailure, Runtime,
 };
 use futures_util::{pin_mut, select, FutureExt};
 use hyper::{server::conn::http1, service::service_fn};
@@ -243,39 +243,39 @@ async fn run(
         else {
             return "无法初始化本机健康检查";
         };
-        let Ok(public) = Client::builder().redirect(Policy::none()).build() else {
+        let Ok(public) = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(4))
+            .build()
+        else {
             return "无法初始化公网健康检查";
         };
         let mut checks = time::interval(Duration::from_secs(5));
         checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             checks.tick().await;
-            let verified = match &runtime.ingress {
-                Ingress::Private { .. } => ready_chatgpt(&local, work).await,
+            match &runtime.ingress {
+                Ingress::Private { .. } => {
+                    if ready_chatgpt(&local, work).await {
+                        let mut state = runtime.state.lock().unwrap();
+                        state.verified = Some(Instant::now());
+                        state.connected_once = true;
+                    }
+                }
                 Ingress::Public | Ingress::Named(_) => {
                     let origin = runtime.state.lock().unwrap().origin.clone();
                     if let Some(origin) = origin {
-                        let verified = ready_gemini(&public, &origin, &runtime).await;
-                        if verified && !runtime.state.lock().unwrap().connected_once {
+                        let result = ready_gemini(&public, &origin, &runtime).await;
+                        if result.is_ok() && !runtime.state.lock().unwrap().connected_once {
                             let url = origin.join("/mcp").unwrap();
                             if config::remember_gemini_url(paths, url.as_str()).is_err() {
                                 return "无法保存 Gemini MCP 地址，请检查数据目录后重试";
                             }
                         }
-                        verified
-                    } else {
-                        false
+                        runtime.state.lock().unwrap().finish_gemini_check(result);
                     }
                 }
-                Ingress::Pages(_) => false,
-            };
-            let mut state = runtime.state.lock().unwrap();
-            if verified {
-                state.verified = Some(Instant::now());
-                state.connected_once = true;
-            } else if !matches!(&runtime.ingress, Ingress::Private { .. }) {
-                state.admitted = None;
-                state.verified = None;
+                Ingress::Pages(_) => unreachable!("Pages checks run in pages_bridge"),
             }
         }
     };
@@ -437,38 +437,61 @@ async fn ready_chatgpt(client: &Client, work: &Path) -> bool {
             .is_some_and(|health| health["status"] == "ok")
 }
 
-async fn ready_gemini(client: &Client, origin: &Url, runtime: &Runtime) -> bool {
-    let (status, probe) = inspect_json(client, origin.join(http::PROBE).unwrap()).await;
-    let valid = status == Some(200)
-        && probe
-            == Some(serde_json::json!({"generation":runtime.generation,"nonce":runtime.nonce}))
-        && runtime.oauth.lock().unwrap().owns_entry();
-    {
-        let mut state = runtime.state.lock().unwrap();
-        state.record("ingress", status, probe_detail(status, valid));
-        state.admitted = valid.then(Instant::now);
+async fn ready_gemini(client: &Client, origin: &Url, runtime: &Runtime) -> Result<(), ProbeFailure> {
+    check_route(
+        runtime,
+        client,
+        origin.join(http::PROBE).unwrap(),
+        "ingress",
+        None,
+    )
+    .await?;
+    runtime.state.lock().unwrap().admitted = Some(Instant::now());
+    verify_gemini_oauth(runtime, client, origin).await
+}
+
+pub(super) async fn check_route(
+    runtime: &Runtime,
+    client: &Client,
+    url: Url,
+    stage: &'static str,
+    host: Option<&str>,
+) -> Result<(), ProbeFailure> {
+    let (status, probe) = inspect_json(client, url, host).await;
+    let valid =
+        probe == Some(serde_json::json!({"generation":runtime.generation,"nonce":runtime.nonce}));
+    let detail = probe_detail(status, 200, valid).or_else(
+        || match runtime.oauth.lock().unwrap().entry_ownership() {
+            Ok(true) => None,
+            Ok(false) => Some("entry_changed"),
+            Err(_) => Some("entry_read_failed"),
+        },
+    );
+    record_probe(runtime, stage, status, detail)
+}
+
+pub(super) async fn verify_gemini_oauth(
+    runtime: &Runtime,
+    client: &Client,
+    origin: &Url,
+) -> Result<(), ProbeFailure> {
+    for (stage, address, path) in [
+        (
+            "resourceMetadata",
+            oauth::resource_metadata_url(origin),
+            oauth::RESOURCE_METADATA,
+        ),
+        (
+            "serverMetadata",
+            oauth::server_metadata_url(origin),
+            oauth::SERVER_METADATA,
+        ),
+    ] {
+        let (status, document) = inspect_json(client, Url::parse(&address).unwrap(), None).await;
+        let valid = document == oauth::metadata(origin, path, runtime.dcr);
+        record_probe(runtime, stage, status, probe_detail(status, 200, valid))?;
     }
-    if !valid {
-        return false;
-    }
-    for path in [oauth::RESOURCE_METADATA, oauth::SERVER_METADATA] {
-        let (status, document) = inspect_json(client, origin.join(path).unwrap()).await;
-        let valid = status == Some(200) && document == oauth::metadata(origin, path, runtime.dcr);
-        let stage = if path == oauth::RESOURCE_METADATA {
-            "resourceMetadata"
-        } else {
-            "serverMetadata"
-        };
-        runtime
-            .state
-            .lock()
-            .unwrap()
-            .record(stage, status, probe_detail(status, valid));
-        if !valid {
-            return false;
-        }
-    }
-    let response = client.get(origin.join("/mcp").unwrap()).send().await.ok();
+    let response = client.get(oauth::mcp_url(origin)).send().await.ok();
     let status = response.as_ref().map(|response| response.status().as_u16());
     let expected = oauth::challenge(origin, false);
     let valid = response.is_some_and(|response| {
@@ -476,34 +499,51 @@ async fn ready_gemini(client: &Client, origin: &Url, runtime: &Runtime) -> bool 
             && response.headers().get(reqwest::header::WWW_AUTHENTICATE)
                 == expected.headers().get(reqwest::header::WWW_AUTHENTICATE)
     });
-    runtime
-        .state
-        .lock()
-        .unwrap()
-        .record("challenge", status, probe_detail(status, valid));
-    valid
+    record_probe(runtime, "challenge", status, probe_detail(status, 401, valid))
 }
 
-fn probe_detail(status: Option<u16>, valid: bool) -> Option<&'static str> {
-    match (status, valid) {
-        (_, true) => None,
-        (None, false) => Some("network_error"),
-        (Some(200 | 401), false) => Some("unexpected_response"),
-        _ => Some("http_error"),
+pub(super) fn record_probe(
+    runtime: &Runtime,
+    stage: &'static str,
+    status: Option<u16>,
+    detail: Option<&'static str>,
+) -> Result<(), ProbeFailure> {
+    runtime.state.lock().unwrap().record(stage, status, detail);
+    match detail {
+        Some(detail) => Err(ProbeFailure {
+            stage,
+            status,
+            detail,
+        }),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn probe_detail(status: Option<u16>, expected: u16, valid: bool) -> Option<&'static str> {
+    match status {
+        None => Some("network_error"),
+        Some(actual) if actual != expected => Some("http_error"),
+        Some(_) if !valid => Some("unexpected_response"),
+        Some(_) => None,
     }
 }
 
 async fn fetch_json(client: &Client, url: Url) -> Option<Value> {
-    inspect_json(client, url).await.1
+    inspect_json(client, url, None).await.1
 }
 
-async fn inspect_json(client: &Client, url: Url) -> (Option<u16>, Option<Value>) {
-    let Ok(mut response) = client
+pub(super) async fn inspect_json(
+    client: &Client,
+    url: Url,
+    host: Option<&str>,
+) -> (Option<u16>, Option<Value>) {
+    let mut request = client
         .get(url)
-        .header(reqwest::header::CACHE_CONTROL, "no-cache")
-        .send()
-        .await
-    else {
+        .header(reqwest::header::CACHE_CONTROL, "no-cache");
+    if let Some(host) = host {
+        request = request.header(reqwest::header::HOST, host);
+    }
+    let Ok(mut response) = request.send().await else {
         return (None, None);
     };
     let status = Some(response.status().as_u16());
@@ -515,7 +555,8 @@ async fn inspect_json(client: &Client, url: Url) -> (Option<u16>, Option<Value>)
         match response.chunk().await {
             Ok(Some(chunk)) if body.len() + chunk.len() <= 8192 => body.extend_from_slice(&chunk),
             Ok(None) => break,
-            _ => return (status, None),
+            Err(_) => return (None, None),
+            Ok(Some(_)) => return (status, None),
         }
     }
     (status, serde_json::from_slice(&body).ok())

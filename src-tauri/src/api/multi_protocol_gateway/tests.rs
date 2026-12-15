@@ -1919,6 +1919,97 @@ fn tool_gateway_reads_official_accounts_and_model_catalogs_from_service_tables()
 }
 
 #[test]
+fn service_codex_forwards_native_model_choices_outside_the_enabled_catalog() {
+    run(async {
+        use crate::core::{database, service_provider_store as store};
+        let fixture = Fixture::new();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        let (connections, mut observed) = mpsc::unbounded_channel();
+        let upstream = tokio::spawn(async move {
+            loop {
+                let (socket, _) = proxy.accept().await.unwrap();
+                let connections = connections.clone();
+                tokio::spawn(async move {
+                    let _ = http1::Builder::new()
+                        .serve_connection(
+                            TokioIo::new(socket),
+                            service_fn(move |request: Request<Incoming>| {
+                                connections.send((request.method().clone(), request.uri().to_string())).unwrap();
+                                async { Ok::<_, Infallible>(json_response(StatusCode::BAD_GATEWAY, Value::Null)) }
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+        let saved = store::save(&fixture.paths, &json!({
+            "name":"Official OAuth","kind":"codex_account","proxy":proxy_url,
+            "bindings":[{"agentType":"codex","enabled":true}]
+        })).unwrap();
+        let provider = store::text(&saved, "id");
+        let c = database::open(&fixture.paths).unwrap();
+        store::save_account(&c, provider, &json!({
+            "account_id":"test-account","access_token":"offline-test-token"
+        })).unwrap();
+        let default_id = store::save_model(&c, provider, &json!("default-model")).unwrap();
+        let disabled_id = store::save_model(&c, provider, &json!({
+            "upstreamModelId":"gpt-6.2-sol","enabled":false,
+            "catalog":{"supported_reasoning_levels":[{"effort":"low"}]}
+        })).unwrap();
+        c.execute(
+            "UPDATE service_provider_configs SET codex_catalog_models_json=?2 WHERE id=?1",
+            rusqlite::params![provider, json!(["default-model", "gpt-6.2-sol"]).to_string()],
+        ).unwrap();
+        crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
+        c.execute(
+            "INSERT INTO service_agent_instances(id,agent_type,name,config_path,client_protocol,
+             provider_id,model_id,status,sync_status,created_at,updated_at)
+             VALUES('native','codex','Native','test:native','responses',?1,?2,'active','synced',?3,?3)",
+            rusqlite::params![provider, default_id, store::now()],
+        ).unwrap();
+        let token = "test-native-codex-token";
+        c.execute(
+            "INSERT INTO service_gateway_tokens(id, token_hash, token_prefix, instance_id, created_at)
+             VALUES('native-token',?1,'test','native',?2)",
+            rusqlite::params![store::hash(token), store::now()],
+        ).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = spawn_listener(listener, GatewayContext {
+            paths: fixture.paths.clone(), cli_targets: json!([]),
+            store_lock: fixture.registry.store_lock.clone(), service_mode: true,
+            legacy_request: None, _service_request: None,
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        for name in ["gpt-6.2-sol", "new-client-model"] {
+            let response = client.post(format!("{base}/v1/responses")).bearer_auth(token)
+                .json(&json!({"model":name,"input":"test","reasoning":{"effort":"high"}}))
+                .send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{}", response.text().await.unwrap());
+            let (method, uri) = observed.try_recv().unwrap();
+            assert_eq!(method, Method::CONNECT);
+            assert_eq!(uri, "chatgpt.com:443");
+            while observed.try_recv().is_ok() {}
+            let attempt = store::query(&c,
+                "SELECT model_id AS modelId,upstream_model AS model,sent_reasoning_effort AS effort
+                 FROM service_gateway_attempts WHERE upstream_model=?1", &[&name]).unwrap().remove(0);
+            assert_eq!(attempt["model"], name);
+            assert_eq!(attempt["effort"], "high");
+            assert_ne!(attempt["modelId"], default_id);
+            if name == "gpt-6.2-sol" {
+                assert_eq!(attempt["modelId"], disabled_id);
+            }
+        }
+        let listing = service::official_models_response(&c, provider).unwrap();
+        assert_eq!(listing["data"].as_array().unwrap().len(), 1);
+        assert_eq!(listing["data"][0]["id"], "default-model");
+        server.abort();
+        upstream.abort();
+    });
+}
+
+#[test]
 fn official_codex_catalog_refresh_discovers_missing_models_but_preserves_disabled_models() {
     use crate::core::{database, service_provider_store as store};
     let fixture = Fixture::new();

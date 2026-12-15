@@ -158,12 +158,17 @@ impl Store {
     }
 
     pub(super) fn owns_entry(&self) -> bool {
-        self.binding.as_ref().is_none_or(|binding| {
-            Connection::open(&binding.file).and_then(|db| db.query_row(
+        self.entry_ownership().unwrap_or(false)
+    }
+
+    pub(super) fn entry_ownership(&self) -> rusqlite::Result<bool> {
+        let Some(binding) = &self.binding else {
+            return Ok(true);
+        };
+        Connection::open(&binding.file).and_then(|db| db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM gemini WHERE id=1 AND identity=?1 AND origin=?2 AND generation=?3)",
                 params![binding.identity, binding.origin, binding.generation], |row| row.get(0),
-            )).unwrap_or(false)
-        })
+        ))
     }
 
     fn persist(&self) -> Result<(), ManagerError> {

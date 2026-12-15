@@ -1,6 +1,8 @@
 // Pages Bridge：作为 Gemini 的一种入口模式内嵌在现有连接链路里。
 // 只发起出站 WSS 连接，把 Relay 的请求转发到本机 MCP 监听端口，不启动独立服务进程。
-use super::{config, error, http, oauth, AppPaths, Ingress, ManagerError, Runtime};
+use super::{
+    config, error, http, oauth, tunnel, AppPaths, Ingress, ManagerError, ProbeFailure, Runtime,
+};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{redirect::Policy, Client};
 use serde_json::{json, Value};
@@ -18,7 +20,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     client_async_tls_with_config, connect_async,
-    tungstenite::{client::IntoClientRequest, protocol::Message},
+    tungstenite::{client::IntoClientRequest, protocol::Message, Error as WebSocketError},
     MaybeTlsStream, WebSocketStream,
 };
 use url::Url;
@@ -29,6 +31,8 @@ const MAX_FRAME_BYTES: usize = MAX_BODY_BYTES + MAX_HEADER_BYTES + 4;
 const MAX_IN_FLIGHT: usize = 32;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 
 // 与 Pages Functions 的白名单保持一致；额外包含本项目的资源发现与提交授权路径。
@@ -59,7 +63,6 @@ const HOP_BY_HOP: &[&str] = &[
     "accept-encoding",
 ];
 
-#[derive(Clone)]
 struct Settings {
     origin: Url,
     relay: Url,
@@ -84,18 +87,15 @@ pub(super) async fn run(
     // Pages 地址在配置时固定，不依赖临时地址发现。
     runtime.state.lock().unwrap().origin = Some(settings.origin.clone());
 
-    let server = tokio::spawn(super::tunnel::serve(listener, runtime.clone()));
-    let monitor = tokio::spawn(monitor(paths, runtime.clone(), settings.clone()));
-
-    let mut shutdown = shutdown;
-    let bridge = bridge_loop(runtime.clone(), settings);
+    let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
     tokio::select! {
-        _ = &mut shutdown => {}
-        _ = bridge => {}
+        _ = shutdown => {}
+        _ = bridge_loop(runtime.clone(), &settings) => {}
+        _ = monitor(paths, runtime.clone(), &settings) => {}
     }
 
     server.abort();
-    monitor.abort();
+    let _ = server.await;
     {
         let mut state = runtime.state.lock().unwrap();
         state.verified = None;
@@ -143,12 +143,22 @@ fn settings(runtime: &Runtime) -> Result<Settings, ManagerError> {
 }
 
 // 就绪检查沿用现有 OAuth 发现与质询逻辑，只是把公网探测地址换成固定的 Pages 入口。
-async fn monitor(paths: AppPaths, runtime: Arc<Runtime>, settings: Settings) {
-    let local = match Client::builder().no_proxy().redirect(Policy::none()).build() {
+async fn monitor(paths: AppPaths, runtime: Arc<Runtime>, settings: &Settings) {
+    let local = match Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(PROBE_TIMEOUT)
+        .build()
+    {
         Ok(client) => client,
-        Err(_) => return,
+        Err(_) => {
+            runtime.state.lock().unwrap().error = Some("无法初始化本机健康检查".into());
+            return;
+        }
     };
-    let mut public_builder = Client::builder().redirect(Policy::none());
+    let mut public_builder = Client::builder()
+        .redirect(Policy::none())
+        .timeout(PROBE_TIMEOUT);
     if let Some(proxy) = &settings.proxy {
         if let Ok(proxy) = reqwest::Proxy::all(proxy.as_str()) {
             public_builder = public_builder.proxy(proxy);
@@ -156,39 +166,33 @@ async fn monitor(paths: AppPaths, runtime: Arc<Runtime>, settings: Settings) {
     }
     let public = match public_builder.build() {
         Ok(client) => client,
-        Err(_) => return,
+        Err(_) => {
+            runtime.state.lock().unwrap().error = Some("无法初始化公网健康检查".into());
+            return;
+        }
     };
     let mut checks = time::interval(CHECK_INTERVAL);
+    checks.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     loop {
         checks.tick().await;
         // 先确认本机服务与 Relay 在线，并开放 20 秒授权窗口，
         // 现有 MCP 服务才会对公网质询返回 401 而不是 503。
-        let probed = probe(&runtime, &settings, &local, &public).await;
-        {
-            let mut state = runtime.state.lock().unwrap();
-            state.admitted = probed.then(Instant::now);
-            if !probed {
-                state.verified = None;
+        let result = match probe(&runtime, settings, &local, &public).await {
+            Ok(()) => {
+                runtime.state.lock().unwrap().admitted = Some(Instant::now());
+                tunnel::verify_gemini_oauth(&runtime, &public, &settings.origin).await
             }
-        }
-        let verified = probed && verify_public(&runtime, &settings, &public).await;
+            Err(failure) => Err(failure),
+        };
         let mut state = runtime.state.lock().unwrap();
-        if verified {
-            if !state.connected_once {
-                let url = oauth::mcp_url(&settings.origin);
-                if config::remember_gemini_url(&paths, &url).is_err() {
-                    state.error = Some("无法保存 Gemini MCP 地址，请检查数据目录后重试".into());
-                    return;
-                }
+        if result.is_ok() && !state.connected_once {
+            let url = oauth::mcp_url(&settings.origin);
+            if config::remember_gemini_url(&paths, &url).is_err() {
+                state.error = Some("无法保存 Gemini MCP 地址，请检查数据目录后重试".into());
+                return;
             }
-            state.verified = Some(Instant::now());
-            state.admitted = Some(Instant::now());
-            state.connected_once = true;
-            state.record("ingress", Some(200), None);
-        } else {
-            state.verified = None;
-            state.admitted = None;
         }
+        state.finish_gemini_check(result);
     }
 }
 
@@ -197,7 +201,7 @@ async fn probe(
     settings: &Settings,
     local: &Client,
     public: &Client,
-) -> bool {
+) -> Result<(), ProbeFailure> {
     let local_url = Url::parse(&format!(
         "http://{}:{}{}",
         Ipv4Addr::LOCALHOST,
@@ -205,21 +209,20 @@ async fn probe(
         http::PROBE
     ))
     .unwrap();
-    let probe = inspect_json(
+    tunnel::check_route(
+        runtime,
         local,
         local_url,
+        "local",
         settings.origin.host_str(),
     )
-    .await;
-    if probe.0 != Some(200)
-        || probe.1 != Some(json!({"generation":runtime.generation,"nonce":runtime.nonce}))
-        || !runtime.oauth.lock().unwrap().owns_entry()
-    {
-        return false;
-    }
-    let health = inspect_json(public, public_url(&settings.origin, "/healthz"), None).await;
-    health.0 == Some(200)
-        && health.1.as_ref().and_then(|value| value["connected"].as_bool()) == Some(true)
+    .await?;
+    let (status, health) =
+        tunnel::inspect_json(public, public_url(&settings.origin, "/healthz"), None).await;
+    let connected = health.as_ref().and_then(|value| value["connected"].as_bool());
+    let detail = tunnel::probe_detail(status, 200, connected.is_some())
+        .or_else(|| (connected == Some(false)).then_some("bridge_offline"));
+    tunnel::record_probe(runtime, "ingress", status, detail)
 }
 
 // 单域名多设备时 origin 带 /d/<device> 前缀，公开探测 URL 直接拼接在该前缀之后。
@@ -231,164 +234,114 @@ fn public_url(origin: &Url, suffix: &str) -> Url {
     .unwrap()
 }
 
-async fn verify_public(runtime: &Runtime, settings: &Settings, public: &Client) -> bool {
-    let probes = [
-        (
-            oauth::resource_metadata_url(&settings.origin),
-            oauth::RESOURCE_METADATA,
-        ),
-        (
-            oauth::server_metadata_url(&settings.origin),
-            oauth::SERVER_METADATA,
-        ),
-    ];
-    for (address, path) in probes {
-        let Ok(url) = Url::parse(&address) else {
-            return false;
-        };
-        let (status, document) = inspect_json(public, url, None).await;
-        if status != Some(200) || document != oauth::metadata(&settings.origin, path, runtime.dcr) {
-            return false;
-        }
-    }
-    let expected = oauth::challenge(&settings.origin, false);
-    let Ok(response) = public
-        .get(public_url(&settings.origin, "/mcp"))
-        .send()
-        .await
-    else {
-        return false;
-    };
-    response.status() == expected.status()
-        && response.headers().get(reqwest::header::WWW_AUTHENTICATE)
-            == expected.headers().get(reqwest::header::WWW_AUTHENTICATE)
-}
-
-async fn inspect_json(
-    client: &Client,
-    url: Url,
-    host: Option<&str>,
-) -> (Option<u16>, Option<Value>) {
-    let mut request = client
-        .get(url)
-        .header(reqwest::header::CACHE_CONTROL, "no-cache");
-    if let Some(host) = host {
-        request = request.header(reqwest::header::HOST, host);
-    }
-    let Ok(mut response) = request.send().await else {
-        return (None, None);
-    };
-    let status = Some(response.status().as_u16());
-    if !response.status().is_success() {
-        return (status, None);
-    }
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) if body.len() + chunk.len() <= 8192 => body.extend_from_slice(&chunk),
-            Ok(None) => break,
-            _ => return (status, None),
-        }
-    }
-    (status, serde_json::from_slice(&body).ok())
-}
-
-async fn bridge_loop(runtime: Arc<Runtime>, settings: Settings) {
+async fn bridge_loop(runtime: Arc<Runtime>, settings: &Settings) {
     let mut delay = Duration::from_secs(1);
     loop {
-        match connect(&settings).await {
-            Ok(stream) => {
+        let failure = match time::timeout(CONNECT_TIMEOUT, connect(settings)).await {
+            Ok(Ok(stream)) => {
                 delay = Duration::from_secs(1);
-                runtime
-                    .state
-                    .lock()
-                    .unwrap()
-                    .record("bridge", None, Some("bridge_connected"));
-                serve_socket(stream, &settings).await;
-                runtime
-                    .state
-                    .lock()
-                    .unwrap()
-                    .record("bridge", None, Some("bridge_disconnected"));
+                {
+                    let mut state = runtime.state.lock().unwrap();
+                    state.bridge_failure = None;
+                    state.record("bridge", None, Some("bridge_connected"));
+                }
+                serve_socket(stream, settings).await;
+                bridge_failure(None, "bridge_disconnected")
             }
-            Err(cause) => {
-                runtime
-                    .state
-                    .lock()
-                    .unwrap()
-                    .record("bridge", None, Some(detail(&cause)));
-            }
+            Ok(Err(failure)) => failure,
+            Err(_) => bridge_failure(None, "bridge_timeout"),
+        };
+        {
+            let mut state = runtime.state.lock().unwrap();
+            state.bridge_failure = Some(failure);
+            state.record(failure.stage, failure.status, Some(failure.detail));
         }
         time::sleep(delay).await;
         delay = std::cmp::min(delay * 2, Duration::from_secs(30));
     }
 }
 
-fn detail(message: &str) -> &'static str {
-    if message.contains("401") || message.contains("Unauthorized") {
-        "bridge_unauthorized"
-    } else {
-        "bridge_connect_failed"
+fn bridge_failure(status: Option<u16>, detail: &'static str) -> ProbeFailure {
+    ProbeFailure {
+        stage: "bridge",
+        status,
+        detail,
     }
 }
 
-async fn connect(settings: &Settings) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, String> {
+fn handshake_failure(cause: WebSocketError) -> ProbeFailure {
+    let status = match cause {
+        WebSocketError::Http(response) => Some(response.status().as_u16()),
+        _ => None,
+    };
+    let detail = match status {
+        Some(401 | 403) => "bridge_unauthorized",
+        Some(404) => "bridge_not_found",
+        Some(_) => "bridge_http_error",
+        None => "bridge_connect_failed",
+    };
+    bridge_failure(status, detail)
+}
+
+async fn connect(
+    settings: &Settings,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, ProbeFailure> {
     let mut request = settings
         .relay
         .as_str()
         .into_client_request()
-        .map_err(|cause| cause.to_string())?;
+        .map_err(handshake_failure)?;
     request.headers_mut().insert(
         ::http::header::AUTHORIZATION,
         ::http::HeaderValue::from_str(&format!("Bearer {}", settings.token))
-            .map_err(|cause| cause.to_string())?,
+            .map_err(|_| bridge_failure(None, "bridge_token_invalid"))?,
     );
     let stream = match &settings.proxy {
         Some(proxy) => {
-            let socket = tunnel(proxy, &settings.relay).await?;
+            let socket = proxy_tunnel(proxy, &settings.relay).await?;
             client_async_tls_with_config(request, socket, None, None)
                 .await
-                .map_err(|cause| cause.to_string())?
+                .map_err(handshake_failure)?
                 .0
         }
         None => connect_async(request)
             .await
-            .map_err(|cause| cause.to_string())?
+            .map_err(handshake_failure)?
             .0,
     };
     Ok(stream)
 }
 
 // 通过 HTTP CONNECT 代理建立隧道，之后由 tungstenite 在隧道上完成 TLS 与 WS 握手。
-async fn tunnel(proxy: &Url, relay: &Url) -> Result<TcpStream, String> {
-    let host = relay.host_str().ok_or("Relay 地址无效")?;
+async fn proxy_tunnel(proxy: &Url, relay: &Url) -> Result<TcpStream, ProbeFailure> {
+    let failed = || bridge_failure(None, "bridge_proxy_failed");
+    let host = relay.host_str().ok_or_else(failed)?;
     let port = relay.port_or_known_default().unwrap_or(443);
-    let proxy_host = proxy.host_str().ok_or("代理地址无效")?;
+    let proxy_host = proxy.host_str().ok_or_else(failed)?;
     let proxy_port = proxy.port_or_known_default().unwrap_or(80);
     let mut socket = TcpStream::connect((proxy_host, proxy_port))
         .await
-        .map_err(|cause| cause.to_string())?;
+        .map_err(|_| failed())?;
     let request = format!(
         "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\nProxy-Connection: Keep-Alive\r\n\r\n"
     );
     socket
         .write_all(request.as_bytes())
         .await
-        .map_err(|cause| cause.to_string())?;
+        .map_err(|_| failed())?;
     let mut response = Vec::new();
     let mut byte = [0u8; 1];
     while !response.ends_with(b"\r\n\r\n") {
         if response.len() > 8192 || socket.read_exact(&mut byte).await.is_err() {
-            return Err("代理 CONNECT 响应无效".into());
+            return Err(failed());
         }
         response.push(byte[0]);
     }
     let status = std::str::from_utf8(&response)
         .ok()
-        .and_then(|value| value.lines().next())
-        .unwrap_or("");
-    if !status.contains(" 200 ") {
-        return Err(format!("代理 CONNECT 失败：{status}"));
+        .and_then(|value| value.lines().next()?.split_whitespace().nth(1)?.parse().ok());
+    if status != Some(200) {
+        return Err(bridge_failure(status, "bridge_proxy_failed"));
     }
     Ok(socket)
 }

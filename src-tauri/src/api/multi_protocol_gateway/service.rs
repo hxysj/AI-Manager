@@ -86,7 +86,7 @@ pub(crate) fn authorize(c: &Connection, secret: &str) -> Result<Value, ManagerEr
     }
     store::query(c, "SELECT t.id AS tokenId,i.id AS instanceId,i.agent_type AS agentType,i.provider_id AS providerId,
         i.model_id AS modelId,i.client_protocol AS clientProtocol,i.agent_version AS agentVersion,i.config_path AS configPath,p.revision AS providerRevision,
-        t.reasoning_effort_limit AS reasoningEffortLimit
+        t.reasoning_effort_limit AS reasoningEffortLimit,p.kind AS providerKind
         FROM service_gateway_tokens t JOIN service_agent_instances i ON i.id=t.instance_id
         JOIN service_provider_configs p ON p.id=i.provider_id
         JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type=i.agent_type
@@ -219,10 +219,54 @@ async fn resolve_with_catalog_refresh(
     paths: &AppPaths,
     identity: &Value,
     requested: &str,
+    protocol: Protocol,
     record: &mut Value,
 ) -> Result<(GatewayTarget, Value), ManagerError> {
     match resolve(paths, identity, requested) {
         Ok(resolved) => Ok(resolved),
+        Err(original)
+            if protocol == Protocol::Responses
+                && identity["agentType"] == "codex"
+                && identity["providerKind"] == "codex_account"
+                && !requested.is_empty()
+                && requested.len() <= 256
+                && requested.trim() == requested
+                && !requested.chars().any(char::is_control) =>
+        {
+            let provider = store::text(identity, "providerId");
+            let c = database::open(paths)?;
+            let mapped: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_agent_model_routes WHERE provider_id=?1
+                 AND agent_type='codex' AND client_model_name=?2 AND enabled=1)",
+                params![provider, requested],
+                |row| row.get(0),
+            )?;
+            if mapped {
+                return Err(original);
+            }
+            let (mut target, _) = configured_target(paths, provider)?;
+            if target.kind != TargetKind::CodexAccount {
+                return Err(original);
+            }
+            target.cli = "codex".into();
+            // 原生 Codex 的模型选择以客户端请求为准，目录只影响管理界面的可选项。
+            let model = store::query(
+                &c,
+                "SELECT id,upstream_model_id AS upstreamModelId,catalog_json AS catalogJson
+                 FROM service_provider_models WHERE provider_id=?1 AND upstream_model_id=?2",
+                &[&provider, &requested],
+            )?
+            .pop()
+            .unwrap_or_else(|| json!({"upstreamModelId":requested}));
+            record["officialModelPassthrough"] = json!(true);
+            push_log_stage(
+                record,
+                "official_model_passthrough",
+                "按 Codex 客户端选择转发官方模型",
+                json!({"providerId":provider,"requestedModel":requested}),
+            );
+            Ok((target, model))
+        }
         Err(original) => {
             let should_refresh =
                 should_refresh_official_model_on_miss(paths, identity, requested).unwrap_or(false);
@@ -633,6 +677,7 @@ pub(super) async fn handle_request(
                         &context.paths,
                         &identity,
                         &name,
+                        route.protocol,
                         &mut record,
                     )
                     .await
@@ -645,6 +690,7 @@ pub(super) async fn handle_request(
                 &context.paths,
                 &identity,
                 &requested,
+                route.protocol,
                 &mut record,
             )
             .await
@@ -814,9 +860,27 @@ pub(super) fn start_attempt(
     if current.first().and_then(|v| v["revision"].as_i64()) != record["providerRevision"].as_i64() {
         return Err(store::fail("服务商配置或授权已变化，请重试请求"));
     }
-    let model=store::query(&tx,"SELECT upstream_model_id AS upstreamModelId,input_price_micros AS inputPriceMicros,cached_input_price_micros AS cachedInputPriceMicros,
-        output_price_micros AS outputPriceMicros,currency FROM service_provider_model_catalog WHERE provider_id=?1 AND id=?2 AND enabled=1",
-        &[&target.id,&store::text(record,"modelId")])?.pop().ok_or_else(||store::fail("模型已禁用"))?;
+    let passthrough = target.kind == TargetKind::CodexAccount
+        && record["officialModelPassthrough"] == true;
+    let model = if passthrough {
+        // 每个真实模型用独立的用量记录。首次见到的模型先登记，避免记到默认模型名下。
+        let physical = store::text(record, "physicalModel");
+        let model_id = store::save_model(&tx, &target.id, &json!(physical))?;
+        record["modelId"] = json!(model_id);
+        store::query(&tx,
+            "SELECT upstream_model_id AS upstreamModelId,input_price_micros AS inputPriceMicros,
+             cached_input_price_micros AS cachedInputPriceMicros,output_price_micros AS outputPriceMicros,currency
+             FROM service_provider_models WHERE provider_id=?1 AND id=?2",
+            &[&target.id, &model_id])?
+    } else {
+        store::query(&tx,
+            "SELECT upstream_model_id AS upstreamModelId,input_price_micros AS inputPriceMicros,
+             cached_input_price_micros AS cachedInputPriceMicros,output_price_micros AS outputPriceMicros,currency
+             FROM service_provider_model_catalog WHERE provider_id=?1 AND id=?2 AND enabled=1",
+            &[&target.id, &store::text(record, "modelId")])?
+    }
+    .pop()
+    .ok_or_else(|| store::fail("模型已禁用"))?;
     let model = store::model_pricing(&model, &usage_store::read_pricing_connection(&tx)?);
     let (credential, name, fingerprint) = if target.kind == TargetKind::CodexAccount {
         if store::account(&tx, &target.id)?["accessToken"] != auth.token {

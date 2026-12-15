@@ -61,6 +61,20 @@
             </div>
           </header>
 
+          <div v-if="item.id === 'gemini'" role="status">
+            <p
+              v-if="geminiStatusMessage"
+              class="mcp-connection-note"
+              :class="[
+                state.gemini.lifecycle,
+                { 'has-issue': state.gemini.connectionIssue }
+              ]"
+            >
+              <Activity :size="16" aria-hidden="true" />
+              <span>{{ geminiStatusMessage }}</span>
+            </p>
+          </div>
+
           <form
             v-if="item.id === 'chatgpt'"
             class="mcp-provider-row mcp-credentials"
@@ -385,7 +399,7 @@
             >
             <code v-if="geminiUrl" class="mcp-output">{{ geminiUrl }}</code>
             <span v-else class="mcp-output mcp-output-placeholder">{{
-              state.gemini.lifecycle === "error"
+              ["error", "disconnected"].includes(state.gemini.lifecycle)
                 ? "公网地址未就绪"
                 : active("gemini")
                   ? "等待公网地址就绪"
@@ -692,6 +706,7 @@ const clientSecret = ref("")
 // 弹窗复用状态轮询获取的诊断记录。
 const diagnosticsOpen = ref(false)
 const diagnosticLabels = {
+  local: "本机 MCP",
   ingress: "公网转发",
   bridge: "Pages Bridge 连接",
   resourceMetadata: "资源发现",
@@ -709,13 +724,22 @@ const diagnosticLabels = {
 const diagnosticDetails = {
   callback_page_sent: "已发送返回 Gemini 的页面，等待 Gemini 换取令牌",
   access_denied: "已拒绝授权",
-  network_error: "公网探测失败",
+  network_error: "请求失败或超时",
+  entry_changed: "入口配置已变更，或已被另一个应用实例接管",
+  entry_read_failed: "无法读取本机入口配置",
+  verification_expired: "最近一次就绪检查已过期，正在重新检查",
+  bridge_offline: "公网入口报告 Relay 尚未连接",
   bridge_connected: "已连接",
-  bridge_disconnected: "断开，正在重连",
-  bridge_unauthorized: "Bridge Token 无效",
-  bridge_connect_failed: "无法连接 Relay",
-  unexpected_response: "返回内容与当前入口不匹配",
-  http_error: "检查 Cloudflare 转发或边缘策略",
+  bridge_disconnected: "与 Relay 的连接已断开，正在重连",
+  bridge_unauthorized: "Relay 拒绝授权，请核对 Bridge Token",
+  bridge_token_invalid: "Bridge Token 格式无效",
+  bridge_connect_failed: "无法建立 Relay WebSocket 连接",
+  bridge_proxy_failed: "代理未能建立到 Relay 的连接",
+  bridge_not_found: "Relay 未找到连接路径，请核对 Relay 地址",
+  bridge_http_error: "Relay 拒绝 WebSocket 连接",
+  bridge_timeout: "连接 Relay 超时，正在重试",
+  unexpected_response: "响应内容与预期不符",
+  http_error: "接口返回异常状态",
   invalid_consent_form: "浏览器提交的授权表单无效",
   invalid_consent_session: "授权会话已失效或已提交，请从 Gemini 重新发起连接",
   invalid_pairing_code: "一次性授权码无效或已过期",
@@ -724,6 +748,24 @@ const diagnosticDetails = {
   denied: "工具权限不足",
   invalid: "工具参数无效"
 }
+const geminiStatusMessage = computed(() => {
+  const geminiConnection = state.value?.gemini
+  if (!geminiConnection) return ""
+  const { lifecycle, connectionIssue, error } = geminiConnection
+  if (!["starting", "disconnected", "error"].includes(lifecycle)) return ""
+  const label = connectionIssue && diagnosticLabels[connectionIssue.stage]
+  const detail = connectionIssue && diagnosticDetails[connectionIssue.detail]
+  const status = connectionIssue?.status
+    ? `（HTTP ${connectionIssue.status}）`
+    : ""
+  const issue = label && detail ? `${label} · ${detail}${status}` : ""
+  if (error) return issue ? `${error}。最近一次检查：${issue}` : error
+  if (issue) return issue
+  if (lifecycle === "disconnected") return "连接未通过就绪检查，正在重试"
+  return state.value.geminiConfig.mode === "pages"
+    ? "等待 Relay 建立连接并完成公网检查"
+    : "等待隧道建立并完成公网检查"
+})
 const diagnostics = computed(() =>
   Object.entries(diagnosticLabels).flatMap(([key, label]) => {
     const entry = state.value?.gemini.diagnostics?.[key]
@@ -1394,6 +1436,36 @@ onBeforeUnmount(() => {
       .mcp-provider-row {
         padding: var(--mcp-provider-row-padding) 0;
         border-top: 1px solid var(--color-line);
+      }
+
+      .mcp-connection-note {
+        --mcp-note-accent: var(--color-primary);
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin: 0 0 12px;
+        padding: 8px 10px;
+        border-inline-start: 2px solid var(--mcp-note-accent);
+        background: color-mix(in srgb, var(--mcp-note-accent) 8%, transparent);
+        color: var(--color-text);
+        font-size: var(--font-size-sm);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+
+        &.disconnected,
+        &.starting.has-issue {
+          --mcp-note-accent: var(--color-warning);
+        }
+
+        &.error {
+          --mcp-note-accent: var(--color-danger);
+        }
+
+        svg {
+          flex: none;
+          margin-block-start: 2px;
+          color: var(--mcp-note-accent);
+        }
       }
 
       .mcp-credentials,

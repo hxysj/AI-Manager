@@ -7,7 +7,7 @@
           :size="20"
           aria-hidden="true"
         />
-        <span>正在加载用量数据…</span>
+        <span>{{ syncing ? "正在同步用量数据…" : "正在加载用量数据…" }}</span>
       </div>
     </div>
 
@@ -19,8 +19,7 @@
       :inert="pageLoading"
     >
       <header class="usage-view__toolbar">
-        <div>
-          <p class="usage-view__eyebrow">Token Usage</p>
+        <div class="usage-view__title-group">
           <h1>模型用量统计</h1>
           <p
             v-if="appType === 'claude-desktop' && !serviceMode"
@@ -31,15 +30,30 @@
           </p>
         </div>
         <div class="usage-view__actions">
-          <label class="usage-view__currency">
-            <span>费用单位</span>
-            <select v-model="displayCurrency">
-              <option value="USD">$ 美元</option>
-              <option value="CNY">￥ 人民币</option>
-            </select>
-          </label>
+          <div
+            class="usage-view__currency-switch"
+            role="group"
+            aria-label="费用单位"
+          >
+            <button
+              type="button"
+              class="usage-currency-option"
+              :aria-pressed="displayCurrency === 'USD'"
+              @click="displayCurrency = 'USD'"
+            >
+              $ 美元
+            </button>
+            <button
+              type="button"
+              class="usage-currency-option"
+              :aria-pressed="displayCurrency === 'CNY'"
+              @click="displayCurrency = 'CNY'"
+            >
+              ￥ 人民币
+            </button>
+          </div>
           <button type="button" @click="openPricingDialog">
-            <Settings :size="16" />
+            <Settings :size="15" />
             模型费用
           </button>
           <button
@@ -48,20 +62,17 @@
             :disabled="pending || reportExporting"
             @click="exportUsageReport"
           >
-            <Download :size="16" />
+            <Download :size="15" />
             {{ reportExporting ? "导出中..." : "导出长图" }}
           </button>
-          <button type="button" :disabled="pending" @click="syncUsage">
-            <RefreshCw :size="16" />
-            {{
-              syncing
-                ? serviceMode
-                  ? "刷新中..."
-                  : "同步中..."
-                : serviceMode
-                  ? "刷新用量"
-                  : "同步会话日志"
-            }}
+          <button
+            class="usage-view__primary-button"
+            type="button"
+            :disabled="pending"
+            @click="syncUsage"
+          >
+            <RefreshCw :size="15" />
+            {{ serviceMode ? "刷新用量" : "同步日志" }}
           </button>
         </div>
       </header>
@@ -74,11 +85,19 @@
         :models="modelStats"
         :period="overviewPeriod"
         :active-filter-count="activeOverviewFilterCount"
+        :active-filters="activeOverviewFilters"
+        :selected-provider-id="providerId"
+        :selected-model="model"
+        :selected-app-type="appType"
         :format-app-name="formatAppName"
         :format-cost="formatCost"
         :summary-coverage="summaryCoverage"
-        @period-change="dateTimeRange = createPresetDateTimeRange($event)"
+        @period-change="handleOverviewPeriodChange"
         @open-pricing="openPricingDialog"
+        @clear-filter="clearOverviewFilter"
+        @reset-filters="resetAllFilters"
+        @select-ranking="handleRankingSelect"
+        @select-day="handleSelectHeatmapDay"
       >
         <template #filters>
           <section class="usage-view__filters" aria-label="用量筛选">
@@ -158,17 +177,40 @@
               </div>
               <span class="usage-chart-detail">{{ tokenTrendLabel }}</span>
             </div>
-            <div class="usage-chart-switch" role="group" aria-label="趋势维度">
-              <button
-                v-for="item in tokenTrendTabs"
-                :key="item.id"
-                class="usage-chart-option"
-                type="button"
-                :aria-pressed="tokenTrendMode === item.id"
-                @click="tokenTrendMode = item.id"
+            <div class="usage-chart-controls">
+              <div
+                class="usage-chart-switch"
+                role="group"
+                aria-label="时间粒度"
               >
-                {{ item.label }}
-              </button>
+                <button
+                  v-for="item in trendGranularityTabs"
+                  :key="item.id"
+                  class="usage-chart-option"
+                  type="button"
+                  :aria-pressed="trendGranularitySelection === item.id"
+                  :disabled="pending"
+                  @click="setTrendGranularity(item.id)"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
+              <div
+                class="usage-chart-switch"
+                role="group"
+                aria-label="趋势维度"
+              >
+                <button
+                  v-for="item in tokenTrendTabs"
+                  :key="item.id"
+                  class="usage-chart-option"
+                  type="button"
+                  :aria-pressed="tokenTrendMode === item.id"
+                  @click="tokenTrendMode = item.id"
+                >
+                  {{ item.label }}
+                </button>
+              </div>
             </div>
           </header>
           <div class="usage-chart-body">
@@ -225,9 +267,33 @@
         <div class="usage-view__section-header">
           <div>
             <h2>请求日志</h2>
-            <span>{{ logTotalCount }} 条记录</span>
+            <span>
+              {{
+                logSearch
+                  ? `当前页匹配 ${filteredPaginatedLogs.length} / ${logs.length} 条（共 ${logTotalCount} 条）`
+                  : `${logTotalCount} 条记录`
+              }}
+            </span>
           </div>
           <div class="usage-view__section-actions">
+            <label class="usage-log-search">
+              <Search :size="14" aria-hidden="true" />
+              <input
+                v-model.trim="logSearch"
+                type="text"
+                placeholder="搜索模型 / Provider / 接口…"
+                aria-label="搜索当前页请求日志"
+              />
+              <button
+                v-if="logSearch"
+                class="usage-log-search-clear"
+                type="button"
+                aria-label="清除搜索"
+                @click="logSearch = ''"
+              >
+                <X :size="13" />
+              </button>
+            </label>
             <button
               type="button"
               :disabled="pending || !logTotalCount"
@@ -236,7 +302,6 @@
               <Download :size="15" />
               导出 CSV
             </button>
-            <Database :size="18" />
           </div>
         </div>
         <div v-if="logs.length" class="usage-view__log-area">
@@ -250,23 +315,43 @@
               <span>来源</span>
               <span>Session</span>
               <span>模型</span>
-              <span>输入</span>
-              <span>输出</span>
-              <span>缓存</span>
-              <span>总量</span>
-              <span>费用</span>
+              <span class="usage-cell-num">输入</span>
+              <span class="usage-cell-num">输出</span>
+              <span class="usage-cell-num">缓存</span>
+              <span class="usage-cell-num">总量</span>
+              <span class="usage-cell-num">费用</span>
             </div>
             <div
-              v-for="item in paginatedLogs"
+              v-for="item in filteredPaginatedLogs"
               :key="item.requestId"
               class="usage-view__table-row"
             >
-              <span>{{ formatDateTime(item.createdAt) }}</span>
-              <span>{{ formatAppName(item.appType) }}</span>
+              <span class="usage-cell-mono">{{
+                formatDateTime(item.createdAt)
+              }}</span>
+              <button
+                type="button"
+                class="usage-cell-link"
+                :class="{ 'usage-cell-link-active': appType === item.appType }"
+                :title="`按应用 ${formatAppName(item.appType)} 筛选`"
+                @click="toggleLogFilter('appType', item.appType)"
+              >
+                {{ formatAppName(item.appType) }}
+              </button>
               <span :title="item.requestPath">{{
                 item.requestPath || "—"
               }}</span>
-              <span :title="item.providerName">{{ item.providerName }}</span>
+              <button
+                type="button"
+                class="usage-cell-link"
+                :class="{
+                  'usage-cell-link-active': providerId === item.providerId
+                }"
+                :title="`按 ${item.providerName} 筛选`"
+                @click="toggleLogFilter('providerId', item.providerId)"
+              >
+                {{ item.providerName }}
+              </button>
               <span :title="formatRequestSource(item)">
                 {{ formatRequestSource(item) }}
               </span>
@@ -274,15 +359,21 @@
               <span :title="item.sessionId || item.sessionTitle">
                 {{ formatSessionLabel(item) }}
               </span>
-              <span
+              <button
+                type="button"
+                class="usage-cell-link"
+                :class="{ 'usage-cell-link-active': model === item.model }"
                 :title="
                   item.requestModel && item.requestModel !== item.model
-                    ? `请求模型：${item.requestModel} → 上游模型：${item.model}`
-                    : item.model
+                    ? `请求模型：${item.requestModel} → 上游模型：${item.model}（点击筛选）`
+                    : `${item.model || '未识别模型'}（点击筛选）`
                 "
-                >{{ item.model || "未识别模型" }}</span
+                @click="item.model && toggleLogFilter('model', item.model)"
               >
+                {{ item.model || "未识别模型" }}
+              </button>
               <span
+                class="usage-cell-num"
                 :title="
                   normalizeInput(item) === null
                     ? usageMissingReason(item)
@@ -292,6 +383,7 @@
                 <TokenCount :value="normalizeInput(item)" />
               </span>
               <span
+                class="usage-cell-num"
                 :title="
                   item.outputTokens === null
                     ? usageMissingReason(item)
@@ -301,6 +393,7 @@
                 <TokenCount :value="item.outputTokens" />
               </span>
               <span
+                class="usage-cell-num"
                 :title="
                   item.cacheReadTokens === null
                     ? usageMissingReason(item)
@@ -310,6 +403,7 @@
                 <TokenCount :value="item.cacheReadTokens" />
               </span>
               <span
+                class="usage-cell-num"
                 :title="
                   actualTokens(item) === null
                     ? usageMissingReason(item)
@@ -318,13 +412,22 @@
               >
                 <TokenCount :value="actualTokens(item)" />
               </span>
-              <span :title="costMissingLabel(item) || undefined">
+              <span
+                class="usage-cell-num"
+                :title="costMissingLabel(item) || undefined"
+              >
                 {{
                   item.totalCostUsd === null
                     ? costMissingLabel(item) || "未知"
                     : formatCost(item.totalCostUsd)
                 }}
               </span>
+            </div>
+            <div
+              v-if="logSearch && !filteredPaginatedLogs.length"
+              class="usage-view__empty"
+            >
+              当前页没有匹配 “{{ logSearch }}” 的日志。
             </div>
           </div>
           <div class="usage-view__pager">
@@ -382,6 +485,14 @@
                 min="0"
                 step="0.0001"
                 type="number"
+              />
+            </label>
+            <label class="usage-view__field">
+              <span>搜索模型</span>
+              <input
+                v-model.trim="pricingSearch"
+                type="text"
+                placeholder="输入模型名或类别…"
               />
             </label>
             <label class="usage-view__field">
@@ -694,12 +805,12 @@ import {
   ChartPie,
   ChevronLeft,
   ChevronRight,
-  Database,
   Download,
   Pencil,
   Plus,
   RefreshCw,
   Save,
+  Search,
   Settings,
   Trash2,
   Upload,
@@ -743,7 +854,7 @@ const reportExporting = ref(false)
 const pricingSaving = ref(false)
 const pageLoading = computed(() => pending.value && !isReportExportWindow)
 const stats = ref(props.usage || {})
-const rangeType = ref(usageSearchParams.get("rangeType") || "week")
+const rangeType = ref(usageSearchParams.get("rangeType") || "today")
 const dateTimeRangePickerRef = ref(null)
 const dateTimeRange = ref(createInitialDateTimeRange())
 const appType = ref(usageSearchParams.get("appType") || "all")
@@ -753,11 +864,13 @@ const model = ref(usageSearchParams.get("model") || "all")
 const displayCurrency = ref(usageSearchParams.get("displayCurrency") || "USD")
 const logPage = ref(1)
 const logPageSize = ref(20)
+const logSearch = ref("")
 const pricingDialogOpen = ref(false)
 const pricingError = ref("")
 const pricingDraft = ref(createEmptyPricingConfig())
 const pricingEditingId = ref("")
 const pricingCategoryFilter = ref("all")
+const pricingSearch = ref("")
 const pricingImportOpen = ref(false)
 const pricingImportText = ref("")
 const pricingImportMessage = ref("")
@@ -860,6 +973,47 @@ const activeOverviewFilterCount = computed(
     [appType.value, providerId.value, requestSource.value, model.value].filter(
       (value) => value !== "all"
     ).length
+)
+const activeOverviewFilters = computed(() => {
+  const chips = []
+  if (appType.value !== "all") {
+    chips.push({
+      key: "appType",
+      label: "应用",
+      valueLabel: formatAppName(appType.value)
+    })
+  }
+  if (providerId.value !== "all") {
+    chips.push({
+      key: "providerId",
+      label: "Provider",
+      valueLabel: selectedProviderLabel.value
+    })
+  }
+  if (requestSource.value !== "all") {
+    chips.push({
+      key: "requestSource",
+      label: "请求来源",
+      valueLabel: formatRequestSourceOption(requestSource.value)
+    })
+  }
+  if (model.value !== "all") {
+    chips.push({
+      key: "model",
+      label: "模型",
+      valueLabel: model.value
+    })
+  }
+  return chips
+})
+const trendGranularityTabs = [
+  { id: "auto", label: "自动" },
+  { id: "day", label: "按天" },
+  { id: "hour", label: "按时" },
+  { id: "minute", label: "按分" }
+]
+const trendGranularitySelection = computed(
+  () => trendModeOverride.value || "auto"
 )
 // 周期下拉和日期筛选共用一个范围，自定义日期在下拉中单独显示。
 const overviewPeriod = computed(() => {
@@ -973,6 +1127,25 @@ const logEndIndex = computed(() =>
   Math.min(logStartIndex.value + logs.value.length, logTotalCount.value)
 )
 const paginatedLogs = computed(() => logs.value)
+const filteredPaginatedLogs = computed(() => {
+  const keyword = logSearch.value.trim().toLowerCase()
+  if (!keyword) return paginatedLogs.value
+  return paginatedLogs.value.filter((item) => {
+    const haystack = [
+      item.model || "",
+      item.requestModel || "",
+      item.providerName || "",
+      item.requestPath || "",
+      formatAppName(item.appType),
+      formatRequestSource(item),
+      item.sessionId || "",
+      item.sessionTitle || ""
+    ]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(keyword)
+  })
+})
 const appOptions = computed(() => stats.value.filters?.appTypes || [])
 const providerOptions = computed(() => stats.value.filters?.providers || [])
 const requestSourceOptions = computed(
@@ -1024,17 +1197,22 @@ const pricingCategoryOptions = computed(() => {
     label: category
   }))
 })
-const filteredPricingItems = computed(() =>
-  pricingDraft.value.items.filter((item) => {
+const filteredPricingItems = computed(() => {
+  const keyword = pricingSearch.value.trim().toLowerCase()
+  return pricingDraft.value.items.filter((item) => {
+    if (item.id === pricingEditingId.value) return true
     const category = normalizeModelCategory(item.modelCategory)
-
-    return (
+    const matchCategory =
       pricingCategoryFilter.value === "all" ||
-      category === pricingCategoryFilter.value ||
-      item.id === pricingEditingId.value
+      category === pricingCategoryFilter.value
+    if (!matchCategory) return false
+    if (!keyword) return true
+    return (
+      (item.modelId || "").toLowerCase().includes(keyword) ||
+      category.toLowerCase().includes(keyword)
     )
   })
-)
+})
 const pricingPageCount = computed(() =>
   Math.max(
     1,
@@ -1065,6 +1243,10 @@ const pagedPricingItems = computed(() => {
   )
 })
 
+watch(dateTimeRange, () => {
+  trendModeOverride.value = ""
+})
+
 watch([dateTimeRange, appType, providerId, requestSource, model], () => {
   logPage.value = 1
   loadStats()
@@ -1093,7 +1275,7 @@ watch(pricingPageSize, () => {
   pricingPage.value = 1
 })
 
-watch(pricingCategoryFilter, () => {
+watch([pricingCategoryFilter, pricingSearch], () => {
   pricingPage.value = 1
 })
 
@@ -1275,6 +1457,79 @@ function resetScopedFilters() {
   model.value = "all"
 }
 
+function handleOverviewPeriodChange(period) {
+  trendModeOverride.value = ""
+  dateTimeRange.value = createPresetDateTimeRange(period)
+}
+
+function handleSelectHeatmapDay(dateStr) {
+  const parts = String(dateStr || "")
+    .split("-")
+    .map(Number)
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return
+  const [year, month, day] = parts
+  const start = new Date(year, month - 1, day, 0, 0, 0, 0)
+  const end = new Date(year, month - 1, day, 23, 59, 59, 999)
+  trendModeOverride.value = ""
+  dateTimeRange.value = [start, end]
+}
+
+function clearOverviewFilter(key) {
+  if (key === "appType") {
+    appType.value = "all"
+    resetScopedFilters()
+  } else if (key === "providerId") {
+    providerId.value = "all"
+  } else if (key === "requestSource") {
+    requestSource.value = "all"
+  } else if (key === "model") {
+    model.value = "all"
+  }
+}
+
+function resetAllFilters() {
+  appType.value = "all"
+  providerId.value = "all"
+  requestSource.value = "all"
+  model.value = "all"
+}
+
+function handleRankingSelect({ mode, key }) {
+  if (!key) return
+  if (mode === "provider") {
+    providerId.value = providerId.value === key ? "all" : key
+  } else if (mode === "model") {
+    model.value = model.value === key ? "all" : key
+  } else if (mode === "app") {
+    if (appType.value === key) {
+      appType.value = "all"
+      resetScopedFilters()
+    } else {
+      appType.value = key
+      resetScopedFilters()
+    }
+  }
+}
+
+function toggleLogFilter(field, value) {
+  if (!value) return
+  if (field === "appType") {
+    appType.value = appType.value === value ? "all" : value
+    resetScopedFilters()
+  } else if (field === "providerId") {
+    providerId.value = providerId.value === value ? "all" : value
+  } else if (field === "model") {
+    model.value = model.value === value ? "all" : value
+  }
+}
+
+function setTrendGranularity(mode) {
+  const next = mode === "auto" ? "" : mode
+  if (trendModeOverride.value === next) return
+  trendModeOverride.value = next
+  loadStats()
+}
+
 function normalizeModelCategory(value) {
   return String(value || "").trim()
 }
@@ -1322,6 +1577,7 @@ function openPricingDialog() {
   pricingDraft.value = clonePricingConfig(pricingConfig.value)
   pricingEditingId.value = ""
   pricingCategoryFilter.value = "all"
+  pricingSearch.value = ""
   pricingImportOpen.value = false
   pricingImportText.value = ""
   pricingImportMessage.value = ""
@@ -3049,6 +3305,31 @@ function formatSessionLabel(item) {
     text-transform: uppercase;
   }
 
+  &__title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+
+  &__sync-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--color-line);
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+  }
+
+  .usage-icon-spinning {
+    animation: usage-loading-spin 0.85s linear infinite;
+  }
+
   &__toolbar h1 {
     margin: 0;
     font-size: var(--font-size-xl);
@@ -3062,7 +3343,43 @@ function formatSessionLabel(item) {
     gap: 8px;
   }
 
-  &__actions button,
+  &__currency-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-panel-soft);
+
+    .usage-currency-option {
+      height: 30px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+      cursor: pointer;
+      transition:
+        color 0.15s ease,
+        background-color 0.15s ease,
+        border-color 0.15s ease;
+
+      &:hover {
+        color: var(--color-primary);
+      }
+
+      &[aria-pressed="true"] {
+        border-color: var(--color-line);
+        background: var(--color-panel);
+        color: var(--color-text);
+        font-weight: 500;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      }
+    }
+  }
+
+  &__actions > button,
   &__currency select,
   &__field input,
   &__field select,
@@ -3074,16 +3391,36 @@ function formatSessionLabel(item) {
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel-soft);
-    color: var(--color-primary);
+    color: var(--color-text);
     cursor: pointer;
-    font-size: var(--font-size-base);
+    font-size: var(--font-size-sm);
   }
 
-  &__actions button {
+  &__actions > button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 0 12px;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--color-info-line, var(--color-primary));
+      color: var(--color-primary);
+    }
+
+    &.usage-view__primary-button {
+      border-color: var(--color-primary-solid);
+      background: var(--color-primary-solid);
+      color: #fff;
+
+      &:hover:not(:disabled) {
+        opacity: 0.92;
+        color: #fff;
+      }
+    }
   }
 
   &__currency {
@@ -3228,6 +3565,13 @@ function formatSessionLabel(item) {
           }
         }
 
+        .usage-chart-controls {
+          display: inline-flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 6px;
+        }
+
         .usage-chart-switch {
           display: inline-flex;
           padding: 3px;
@@ -3301,6 +3645,51 @@ function formatSessionLabel(item) {
     display: flex;
     align-items: center;
     gap: 8px;
+
+    .usage-log-search {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      width: 230px;
+      padding: 0 8px 0 10px;
+      border: 1px solid var(--color-line);
+      border-radius: 8px;
+      background: var(--color-panel-soft);
+      color: var(--color-text-muted);
+
+      &:focus-within {
+        border-color: var(--color-primary);
+        background: var(--color-panel);
+      }
+
+      input {
+        flex: 1;
+        min-width: 0;
+        border: 0;
+        background: transparent;
+        color: var(--color-text);
+        font: inherit;
+        font-size: var(--font-size-xs);
+        outline: none;
+      }
+
+      .usage-log-search-clear {
+        display: inline-flex;
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--color-text-muted);
+
+        &:hover {
+          background: var(--color-line);
+          color: var(--color-text);
+        }
+      }
+    }
   }
 
   &__section-actions button {
@@ -3378,10 +3767,48 @@ function formatSessionLabel(item) {
 
   &__table-row {
     background: var(--color-panel);
+    transition: background-color 0.12s ease;
+
+    &:hover {
+      background: var(--color-panel-soft);
+    }
   }
 
   &__table-row:last-child {
     border-bottom: 0;
+  }
+
+  &__table-head .usage-cell-num,
+  &__table-row .usage-cell-num {
+    justify-self: end;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__table-row .usage-cell-mono {
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-muted);
+  }
+
+  &__table-row .usage-cell-link {
+    overflow: hidden;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover,
+    &.usage-cell-link-active {
+      color: var(--color-primary);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   }
 
   &__table-row span:not([data-emphasis]) {
