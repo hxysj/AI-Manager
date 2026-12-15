@@ -1300,3 +1300,143 @@ fn oauth_authorize_accepts_offline_access_for_clients_registered_without_it() {
         server.abort();
     });
 }
+
+#[test]
+#[cfg(windows)]
+fn pages_device_origin_and_relay_path_are_validated_together() {
+    let fixture = WorkspaceFixture::new();
+    let paths = fixture.paths();
+    let token = "0123456789abcdef0123456789abcdef0123456789abc";
+    let save = |revision, origin: &str, relay: &str| {
+        config::save_gemini(
+            &paths,
+            serde_json::from_value(json!({
+                "expectedRevision": revision, "mode": "pages", "dcr": true,
+                "origin": origin, "port": 8789, "token": token, "relayUrl": relay
+            }))
+            .unwrap(),
+        )
+    };
+    // 公网域名中的设备前缀必须与 Relay 路径一致，且 mcp 为保留设备名。
+    assert!(save(0, "https://cloudflare-mcp.pages.dev/d/alice",
+        "wss://cloudflare-mcp-relay.example.workers.dev/bridge/connect").is_err());
+    assert!(save(0, "https://cloudflare-mcp.pages.dev/d/alice",
+        "wss://cloudflare-mcp-relay.example.workers.dev/d/bob/bridge/connect").is_err());
+    assert!(save(0, "https://cloudflare-mcp.pages.dev/d/mcp",
+        "wss://cloudflare-mcp-relay.example.workers.dev/d/mcp/bridge/connect").is_err());
+    assert!(save(0, "https://cloudflare-mcp.pages.dev/alice/mcp",
+        "wss://cloudflare-mcp-relay.example.workers.dev/d/alice/bridge/connect").is_err());
+
+    save(0, "https://cloudflare-mcp.pages.dev/d/alice/",
+        "wss://cloudflare-mcp-relay.example.workers.dev/d/alice/bridge/connect").unwrap();
+    let profile = config::read_gemini(&paths).unwrap();
+    let pages = profile.pages.as_ref().unwrap();
+    assert_eq!(pages.origin.as_str(), "https://cloudflare-mcp.pages.dev/d/alice");
+    assert_eq!(pages.relay.path(), "/d/alice/bridge/connect");
+    assert_eq!(oauth::mcp_url(&pages.origin), "https://cloudflare-mcp.pages.dev/d/alice/mcp");
+    assert_eq!(oauth::resource_metadata_url(&pages.origin),
+        "https://cloudflare-mcp.pages.dev/.well-known/oauth-protected-resource/d/alice/mcp");
+    assert_eq!(oauth::server_metadata_url(&pages.origin),
+        "https://cloudflare-mcp.pages.dev/.well-known/oauth-authorization-server/d/alice");
+
+    config::remember_gemini_url(&paths, "https://cloudflare-mcp.pages.dev/d/alice/mcp").unwrap();
+    assert_eq!(config::saved_gemini_url(&paths).unwrap().as_deref(),
+        Some("https://cloudflare-mcp.pages.dev/d/alice/mcp"));
+    assert!(config::remember_gemini_url(&paths, "https://cloudflare-mcp.pages.dev/d/alice/other").is_err());
+
+    // 根路径旧配置仍兼容默认实例。
+    config::save_gemini(&paths, serde_json::from_value(json!({
+        "expectedRevision": 1, "mode": "pages", "dcr": true,
+        "origin": "https://cloudflare-mcp.pages.dev", "port": 8789, "token": token,
+        "relayUrl": "wss://cloudflare-mcp-relay.example.workers.dev/bridge/connect"
+    })).unwrap()).unwrap();
+    let root = config::read_gemini(&paths).unwrap();
+    assert_eq!(root.pages.as_ref().unwrap().origin.as_str(), "https://cloudflare-mcp.pages.dev/");
+}
+
+#[test]
+fn oauth_metadata_and_challenge_use_device_prefix() {
+    let origin = Url::parse("https://cloudflare-mcp.pages.dev/d/alice").unwrap();
+    let resource = oauth::metadata(&origin, oauth::RESOURCE_METADATA, true).unwrap();
+    assert_eq!(resource["resource"], "https://cloudflare-mcp.pages.dev/d/alice/mcp");
+    assert_eq!(
+        resource["authorization_servers"][0],
+        "https://cloudflare-mcp.pages.dev/d/alice"
+    );
+    let server = oauth::metadata(&origin, oauth::SERVER_METADATA, true).unwrap();
+    assert_eq!(server["issuer"], "https://cloudflare-mcp.pages.dev/d/alice");
+    assert_eq!(
+        server["authorization_endpoint"],
+        "https://cloudflare-mcp.pages.dev/d/alice/oauth/authorize"
+    );
+    assert_eq!(
+        server["registration_endpoint"],
+        "https://cloudflare-mcp.pages.dev/d/alice/oauth/register"
+    );
+    let challenge = oauth::challenge(&origin, false);
+    let header = challenge
+        .headers()
+        .get(reqwest::header::WWW_AUTHENTICATE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(header.contains(
+        "resource_metadata=\"https://cloudflare-mcp.pages.dev/.well-known/oauth-protected-resource/d/alice/mcp\""
+    ));
+}
+
+#[test]
+fn device_prefix_authorize_renders_prefixed_consent_form_and_accepts_site_origin() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let host = "fixture.trycloudflare.com";
+        let origin = format!("https://{host}/d/alice");
+        let fixture = WorkspaceFixture::new();
+        let runtime = Arc::new(Runtime::new(Ingress::Public, &fixture.paths()).unwrap());
+        {
+            let mut state = runtime.state.lock().unwrap();
+            state.origin = Some(Url::parse(&origin).unwrap());
+            state.verified = Some(Instant::now());
+            state.admitted = Some(Instant::now());
+        }
+        let server = tokio::spawn(tunnel::serve(listener, runtime.clone()));
+        let client = fixture_client();
+        let post = |path: &str| client.post(format!("{base}{path}")).header(header::HOST, host);
+        let redirect = "https://oauth-redirect.googleusercontent.com/r/device-test";
+        let response = post("/oauth/register")
+            .json(&json!({"redirect_uris":[redirect],"token_endpoint_auth_method":"none",
+                "grant_types":["authorization_code","refresh_token"]}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let registration: Value = response.json().await.unwrap();
+        let id = registration["client_id"].as_str().unwrap();
+        let verifier = random().unwrap();
+        let challenge = URL_SAFE_NO_PAD.encode(hash(&verifier));
+        let scope = "runtime:read project:read offline_access";
+        let page = client.get(format!("{base}/oauth/authorize"))
+            .header(header::HOST, host)
+            .query(&[
+                ("client_id", id), ("redirect_uri", redirect), ("response_type", "code"),
+                ("state", "state-1"), ("scope", scope), ("resource", "https://fixture.trycloudflare.com/d/alice/mcp"),
+                ("code_challenge_method", "S256"), ("code_challenge", &challenge),
+            ])
+            .send().await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let page = page.text().await.unwrap();
+        assert!(page.contains(r#"action="/d/alice/oauth/consent""#));
+        let session = page.split(r#"name="session" value=""#).nth(1).unwrap().split('"').next().unwrap();
+        let pairing = runtime.oauth.lock().unwrap().issue_pairing_code().unwrap();
+        let form = [("session", session), ("pairing_code", pairing.as_str()), ("decision", "allow")];
+        // 浏览器 Origin 头永远只有站点源（不带 /d/alice），校验必须放行。
+        let allowed = post("/oauth/consent")
+            .header(header::ORIGIN, format!("https://{host}"))
+            .form(&form)
+            .send().await.unwrap();
+        let callback = callback_url(allowed).await;
+        let values: std::collections::HashMap<_, _> = callback.query_pairs().collect();
+        assert_eq!(values["iss"], "https://fixture.trycloudflare.com/d/alice");
+        assert!(values.contains_key("code"));
+        server.abort();
+    });
+}

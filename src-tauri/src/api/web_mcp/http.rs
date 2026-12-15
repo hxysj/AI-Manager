@@ -100,9 +100,10 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
             let Some(origin) = &state.origin else {
                 return empty(StatusCode::SERVICE_UNAVAILABLE);
             };
+            let web_origin = origin.origin().ascii_serialization();
             if single(headers, "host") != origin.host_str()
                 || (headers.contains_key("origin")
-                    && single(headers, "origin") != Some(origin.as_str().trim_end_matches('/')))
+                    && single(headers, "origin") != Some(web_origin.as_str()))
             {
                 return empty(StatusCode::FORBIDDEN);
             }

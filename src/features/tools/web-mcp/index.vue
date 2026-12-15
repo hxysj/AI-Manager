@@ -207,7 +207,7 @@
                     v-model.trim="gemini.origin"
                     class="mcp-input"
                     type="url"
-                    placeholder="https://cloudflare-mcp.pages.dev"
+                    placeholder="https://cloudflare-mcp.pages.dev/d/<设备>"
                     :disabled="busy || active('gemini')"
                     required
                   />
@@ -261,7 +261,11 @@
                 </label>
                 <p class="mcp-hint">
                   固定 Pages 地址，不申请临时隧道；Bridge 内嵌在本连接中随
-                  Gemini 一起启停。
+                  Gemini 一起启停。Token 请在网关管理界面
+                  <code>https://cloudflare-mcp.pages.dev/admin</code>
+                  创建：系统会自动生成设备 ID，并给出该设备对应的 Pages
+                  公网域名（<code>https://…/d/&lt;设备&gt;</code>）、Relay 地址（<code>wss://…/d/&lt;设备&gt;/bridge/connect</code>）和
+                  Bridge Token。
                 </p>
               </template>
               <button

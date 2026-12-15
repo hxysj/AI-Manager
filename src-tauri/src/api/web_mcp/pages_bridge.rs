@@ -176,7 +176,7 @@ async fn monitor(paths: AppPaths, runtime: Arc<Runtime>, settings: Settings) {
         let mut state = runtime.state.lock().unwrap();
         if verified {
             if !state.connected_once {
-                let url = format!("{}mcp", settings.origin.as_str());
+                let url = oauth::mcp_url(&settings.origin);
                 if config::remember_gemini_url(&paths, &url).is_err() {
                     state.error = Some("无法保存 Gemini MCP 地址，请检查数据目录后重试".into());
                     return;
@@ -218,21 +218,46 @@ async fn probe(
     {
         return false;
     }
-    let health = inspect_json(public, settings.origin.join("/healthz").unwrap(), None).await;
+    let health = inspect_json(public, public_url(&settings.origin, "/healthz"), None).await;
     health.0 == Some(200)
         && health.1.as_ref().and_then(|value| value["connected"].as_bool()) == Some(true)
 }
 
+// 单域名多设备时 origin 带 /d/<device> 前缀，公开探测 URL 直接拼接在该前缀之后。
+fn public_url(origin: &Url, suffix: &str) -> Url {
+    Url::parse(&format!(
+        "{}{suffix}",
+        origin.as_str().trim_end_matches('/')
+    ))
+    .unwrap()
+}
+
 async fn verify_public(runtime: &Runtime, settings: &Settings, public: &Client) -> bool {
-    for path in ["/.well-known/oauth-protected-resource", oauth::SERVER_METADATA] {
-        let (status, document) =
-            inspect_json(public, settings.origin.join(path).unwrap(), None).await;
+    let probes = [
+        (
+            oauth::resource_metadata_url(&settings.origin),
+            oauth::RESOURCE_METADATA,
+        ),
+        (
+            oauth::server_metadata_url(&settings.origin),
+            oauth::SERVER_METADATA,
+        ),
+    ];
+    for (address, path) in probes {
+        let Ok(url) = Url::parse(&address) else {
+            return false;
+        };
+        let (status, document) = inspect_json(public, url, None).await;
         if status != Some(200) || document != oauth::metadata(&settings.origin, path, runtime.dcr) {
             return false;
         }
     }
     let expected = oauth::challenge(&settings.origin, false);
-    let Ok(response) = public.get(settings.origin.join("/mcp").unwrap()).send().await else {
+    let Ok(response) = public
+        .get(public_url(&settings.origin, "/mcp"))
+        .send()
+        .await
+    else {
         return false;
     };
     response.status() == expected.status()

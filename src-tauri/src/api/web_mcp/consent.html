@@ -220,7 +220,7 @@
           </ul>
           <p class="help">可在 AI Manager 桌面端查看或撤销项目权限。</p>
         </section>
-        <form method="post" action="/oauth/consent" id="authorize-form">
+        <form method="post" action="{consent_action}" id="authorize-form">
           <input type="hidden" name="session" value="{session}" />
           <input type="hidden" name="decision" value="allow" />
           <div class="field-heading">
@@ -245,7 +245,7 @@
         </form>
       </div>
       <footer class="consent-actions">
-        <form method="post" action="/oauth/consent">
+        <form method="post" action="{consent_action}">
           <input type="hidden" name="session" value="{session}" />
           <input type="hidden" name="decision" value="deny" />
           <button class="action-button" type="submit">拒绝</button>

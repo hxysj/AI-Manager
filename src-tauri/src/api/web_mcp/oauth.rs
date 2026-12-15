@@ -285,6 +285,36 @@ impl Store {
     }
 }
 
+// 单域名多设备时 origin 带 /d/<device> 路径：issuer/端点/resource 使用完整 base，
+// 但浏览器 Origin 头与 RFC 9728/8414 的 .well-known 路径必须按站点根拼接。
+pub(super) fn web_origin(origin: &Url) -> String {
+    origin.origin().ascii_serialization()
+}
+
+fn base_path(origin: &Url) -> String {
+    origin.path().trim_end_matches('/').to_owned()
+}
+
+pub(super) fn mcp_url(origin: &Url) -> String {
+    format!("{}/mcp", origin.as_str().trim_end_matches('/'))
+}
+
+pub(super) fn resource_metadata_url(origin: &Url) -> String {
+    format!(
+        "{}/.well-known/oauth-protected-resource{}/mcp",
+        web_origin(origin),
+        base_path(origin)
+    )
+}
+
+pub(super) fn server_metadata_url(origin: &Url) -> String {
+    format!(
+        "{}/.well-known/oauth-authorization-server{}",
+        web_origin(origin),
+        base_path(origin)
+    )
+}
+
 pub(super) fn metadata(origin: &Url, path: &str, dcr: bool) -> Option<Value> {
     let base = origin.as_str().trim_end_matches('/');
     match path {
@@ -312,7 +342,7 @@ pub(super) fn metadata(origin: &Url, path: &str, dcr: bool) -> Option<Value> {
 }
 
 pub(super) fn challenge(origin: &Url, invalid: bool) -> Reply {
-    let resource = origin.join(RESOURCE_METADATA).unwrap();
+    let resource = resource_metadata_url(origin);
     let invalid = if invalid {
         ", error=\"invalid_token\""
     } else {
@@ -453,9 +483,9 @@ fn process(store: &mut Store, origin: &Url, request: &Parts, body: &[u8]) -> Rep
         return oauth_error("invalid_target");
     }
     match path {
-        "/oauth/authorize" => authorize(store, &fields),
+        "/oauth/authorize" => authorize(store, &fields, origin),
         "/oauth/consent" => {
-            if single(&request.headers, "origin") != Some(base) {
+            if single(&request.headers, "origin") != Some(web_origin(origin).as_str()) {
                 return empty(StatusCode::FORBIDDEN);
             }
             consent(store, &fields, base)
@@ -599,7 +629,7 @@ fn allowed_redirect(value: &str) -> bool {
             .any(|(key, _)| matches!(key.as_ref(), "code" | "state" | "iss" | "error"))
 }
 
-fn authorize(store: &mut Store, fields: &Fields) -> Reply {
+fn authorize(store: &mut Store, fields: &Fields, origin: &Url) -> Reply {
     let (Some(id), Some(redirect), Some(challenge)) = (
         fields.get("client_id"),
         fields.get("redirect_uri"),
@@ -666,9 +696,11 @@ fn authorize(store: &mut Store, fields: &Fields) -> Reply {
             expires: now() + 300,
         },
     );
+    let consent_action = format!("{}/oauth/consent", base_path(origin));
     let page = include_str!("consent.html")
         .replace("{session}", &session)
-        .replace("{scopes}", &escape_html(&scope));
+        .replace("{scopes}", &escape_html(&scope))
+        .replace("{consent_action}", &consent_action);
     let mut response = reply(
         StatusCode::OK,
         "text/html; charset=utf-8",

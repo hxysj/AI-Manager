@@ -158,20 +158,27 @@ fn query_gemini(db: &Connection) -> Result<GeminiProfile, ManagerError> {
     let Some((revision, dcr, identity, origin, port, token, mode, relay, proxy)) = row else {
         return Ok(GeminiProfile::default());
     };
+    let is_pages = mode.as_deref() == Some("pages");
     let entry = match (identity, origin, token) {
         (Some(id), Some(origin), Some(encrypted_token)) => {
-            Some((id, public_origin(&origin)?, encrypted_token))
+            let origin = if is_pages {
+                pages_origin(&origin)?
+            } else {
+                public_origin(&origin)?
+            };
+            Some((id, origin, encrypted_token))
         }
         (None, None, None) => None,
         _ => return Err(error("Gemini 命名隧道配置不完整")),
     };
-    if mode.as_deref() == Some("pages") {
+    if is_pages {
         let (id, origin, encrypted_token) =
             entry.ok_or_else(|| error("Pages Bridge 配置不完整"))?;
         let relay = relay_socket(
             relay
                 .as_deref()
                 .ok_or_else(|| error("Pages Bridge 缺少 Relay 地址"))?,
+            device_id(origin.path()),
         )?;
         return Ok(GeminiProfile {
             revision,
@@ -200,12 +207,50 @@ fn query_gemini(db: &Connection) -> Result<GeminiProfile, ManagerError> {
     })
 }
 
+// 单域名多设备使用路径前缀 /d/<device>，与网关 parseDeviceRoute 保持一致；mcp 为保留词。
+pub(super) fn device_id(path: &str) -> Option<&str> {
+    let id = path.strip_prefix("/d/")?;
+    if id.is_empty() || id.len() > 32 || id == "mcp" {
+        return None;
+    }
+    let mut bytes = id.bytes();
+    let first = bytes.next()?;
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return None;
+    }
+    if !bytes.all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+    }) {
+        return None;
+    }
+    Some(id)
+}
+
 fn public_origin(value: &str) -> Result<Url, ManagerError> {
-    let invalid = || error("请输入 HTTPS 公网域名，不含端口和路径");
-    let origin = Url::parse(value.trim()).map_err(|_| invalid())?;
+    host_origin(value, false)
+}
+
+fn pages_origin(value: &str) -> Result<Url, ManagerError> {
+    host_origin(value, true)
+}
+
+fn host_origin(value: &str, allow_device_path: bool) -> Result<Url, ManagerError> {
+    let invalid = || {
+        error(if allow_device_path {
+            "请输入 HTTPS 公网域名，可带 /d/<设备> 路径，不含端口和查询参数"
+        } else {
+            "请输入 HTTPS 公网域名，不含端口和路径"
+        })
+    };
+    let mut origin = Url::parse(value.trim()).map_err(|_| invalid())?;
+    let device = if origin.path() == "/" {
+        None
+    } else {
+        Some(device_id(origin.path().trim_end_matches('/')).ok_or_else(|| invalid())?)
+    };
     if origin.scheme() != "https"
         || origin.port().is_some()
-        || origin.path() != "/"
+        || (!allow_device_path && device.is_some())
         || origin.query().is_some()
         || origin.fragment().is_some()
         || !origin.username().is_empty()
@@ -215,16 +260,30 @@ fn public_origin(value: &str) -> Result<Url, ManagerError> {
     {
         return Err(invalid());
     }
+    if let Some(id) = device {
+        // 规范化去掉多余的尾部斜杠，保持 identity/relay 比较稳定。
+        origin.set_path(&format!("/d/{id}"));
+    }
     Ok(origin)
 }
 
-fn relay_socket(value: &str) -> Result<Url, ManagerError> {
-    let invalid = || error("请输入 wss:// 开头的 Relay 地址，路径为 /bridge/connect");
+fn relay_socket(value: &str, device: Option<&str>) -> Result<Url, ManagerError> {
+    let invalid = || {
+        error(if device.is_some() {
+            "请输入 wss:// 开头的 Relay 地址，路径为 /d/<设备>/bridge/connect"
+        } else {
+            "请输入 wss:// 开头的 Relay 地址，路径为 /bridge/connect"
+        })
+    };
     let relay = Url::parse(value.trim()).map_err(|_| invalid())?;
     let loopback = matches!(relay.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback());
+    let expected = match device {
+        Some(id) => format!("/d/{id}/bridge/connect"),
+        None => "/bridge/connect".to_owned(),
+    };
     if !matches!(relay.scheme(), "wss" | "ws")
         || (relay.scheme() == "ws" && !loopback)
-        || relay.path() != "/bridge/connect"
+        || relay.path() != expected
         || relay.query().is_some()
         || relay.fragment().is_some()
         || !relay.username().is_empty()
@@ -287,11 +346,16 @@ pub(super) fn save_gemini(
             None,
         ),
         "named" | "pages" => {
-            let origin = public_origin(&input.origin)?;
+            let pages = input.mode == "pages";
+            let origin = if pages {
+                pages_origin(&input.origin)?
+            } else {
+                public_origin(&input.origin)?
+            };
             if input.port == 0 {
                 return Err(error("请输入 1–65535 之间的本机转发端口"));
             }
-            let pages = input.mode == "pages";
+            let device = if pages { device_id(origin.path()) } else { None };
             let previous = if pages {
                 saved.pages.as_ref().map(|item| &item.encrypted_token)
             } else {
@@ -314,7 +378,7 @@ pub(super) fn save_gemini(
                 saved.named.as_ref().map(|item| item.id.as_str())
             };
             let relay = if pages {
-                Some(relay_socket(&input.relay_url)?)
+                Some(relay_socket(&input.relay_url, device)?)
             } else {
                 None
             };
@@ -481,12 +545,30 @@ pub(super) fn remember_gemini_url(paths: &AppPaths, url: &str) -> Result<(), Man
 }
 
 fn write_gemini_url(db: &Connection, url: &str) -> Result<(), ManagerError> {
-    let parsed = Url::parse(url).map_err(|_| error("Gemini MCP 地址格式无效"))?;
-    let mut origin = parsed.clone();
-    origin.set_path("/");
-    if parsed.path() != "/mcp" || parsed.as_str() != url || public_origin(origin.as_str()).is_err()
+    let invalid = || error("Gemini MCP 地址格式无效");
+    let parsed = Url::parse(url).map_err(|_| invalid())?;
+    let Some(base) = parsed.path().strip_suffix("/mcp") else {
+        return Err(invalid());
+    };
+    let candidate = format!(
+        "{}{}{}",
+        parsed.origin().ascii_serialization(),
+        base,
+        if base.is_empty() { "/" } else { "" }
+    );
+    let valid_origin = if base.is_empty() {
+        public_origin(&candidate).is_ok()
+    } else {
+        pages_origin(&candidate).is_ok()
+    };
+    if !valid_origin
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || format!("{}/mcp", candidate.trim_end_matches('/')) != url
     {
-        return Err(error("Gemini MCP 地址格式无效"));
+        return Err(invalid());
     }
     db.execute(
         "INSERT INTO gemini_endpoint (id, mcp_url) VALUES (1, ?1)

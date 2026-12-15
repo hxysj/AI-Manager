@@ -261,7 +261,7 @@ impl Runtime {
             "startRequested": true,
             "lifecycle": lifecycle,
             "generation": self.generation.to_string(),
-            "mcpUrl": state.origin.as_ref().filter(|_| ready).and_then(|origin| origin.join("/mcp").ok()),
+            "mcpUrl": state.origin.as_ref().filter(|_| ready).map(oauth::mcp_url),
             "lastAuthorizedAt": state.last_authorized,
             "lastToolCallAt": state.last_tool_call,
             "activityError": state.activity_error,
@@ -424,7 +424,7 @@ impl WebMcp {
                     .filter(|_| state.ready() || action == "revoke-client")
                     .ok_or_else(|| error("Gemini 公网地址尚未通过验证"))?;
                 if action == "copy-url" {
-                    return Ok(json!(format!("{}mcp", origin.as_str())));
+                    return Ok(json!(oauth::mcp_url(origin)));
                 }
                 let mut store = current.runtime.oauth.lock().unwrap();
                 if action == "pairing-code" {
