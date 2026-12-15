@@ -9,6 +9,7 @@ mod git_tools;
 mod http;
 mod lsp_tools;
 mod oauth;
+mod pages_bridge;
 mod project_ops;
 pub(super) mod project_files;
 mod shell_tools;
@@ -130,6 +131,7 @@ enum Ingress {
     },
     Public,
     Named(config::NamedTunnel),
+    Pages(config::PagesBridge),
 }
 
 struct Runtime {
@@ -196,16 +198,27 @@ impl Runtime {
     ) -> Result<Self, ManagerError> {
         let generation = Uuid::new_v4();
         let nonce = random()?;
-        let (state, oauth) = if let Ingress::Named(named) = &ingress {
-            (
+        let (state, oauth) = match &ingress {
+            Ingress::Named(named) => (
                 Observation {
                     origin: Some(named.origin.clone()),
                     ..Default::default()
                 },
                 oauth::Store::restore(config::gemini_file(paths), named, revision, generation)?,
-            )
-        } else {
-            (Observation::default(), oauth::Store::default())
+            ),
+            Ingress::Pages(pages) => (
+                Observation {
+                    origin: Some(pages.origin.clone()),
+                    ..Default::default()
+                },
+                oauth::Store::restore(
+                    config::gemini_file(paths),
+                    &pages.oauth_binding(),
+                    revision,
+                    generation,
+                )?,
+            ),
+            _ => (Observation::default(), oauth::Store::default()),
         };
         Ok(Self {
             generation,
@@ -226,6 +239,7 @@ impl Runtime {
             Ingress::Private { tunnel_id, .. } => (Provider::Chatgpt, tunnel_id),
             Ingress::Public => (Provider::Gemini, ""),
             Ingress::Named(named) => (Provider::Gemini, &named.id),
+            Ingress::Pages(pages) => (Provider::Gemini, &pages.id),
         }
     }
 
@@ -284,10 +298,18 @@ impl WebMcp {
                     "geminiConfig": {
                         "revision": gemini.revision,
                         "dcr": gemini.dcr,
-                        "mode": if gemini.named.is_some() { "named" } else { "quick" },
-                        "identity": gemini.named.as_ref().map(|named| &named.id),
-                        "origin": gemini.named.as_ref().map(|named| named.origin.as_str().trim_end_matches('/')),
-                        "port": gemini.named.as_ref().map_or(8788, |named| named.port),
+                        "mode": if gemini.pages.is_some() { "pages" }
+                                else if gemini.named.is_some() { "named" } else { "quick" },
+                        "identity": gemini.pages.as_ref().map(|pages| &pages.id)
+                            .or_else(|| gemini.named.as_ref().map(|named| &named.id)),
+                        "origin": gemini.pages.as_ref().map(|pages| pages.origin.as_str().trim_end_matches('/'))
+                            .or_else(|| gemini.named.as_ref().map(|named| named.origin.as_str().trim_end_matches('/'))),
+                        "port": gemini.pages.as_ref().map_or_else(
+                            || gemini.named.as_ref().map_or(8788, |named| named.port),
+                            |pages| pages.port),
+                        "relayUrl": gemini.pages.as_ref().map(|pages| pages.relay.as_str()),
+                        "proxy": gemini.pages.as_ref().and_then(|pages| pages.proxy.as_deref()),
+                        "tokenConfigured": gemini.pages.is_some() || gemini.named.is_some(),
                         "lastMcpUrl": config::saved_gemini_url(paths)?
                     }
                 }));
@@ -326,7 +348,12 @@ impl WebMcp {
                 };
                 let storage = config::directory(paths).join("workspace.sqlite");
                 let named = if uses_grants {
-                    config::read_gemini(paths)?.named.map(|named| named.id)
+                    let profile = config::read_gemini(paths)?;
+                    profile
+                        .pages
+                        .as_ref()
+                        .map(|pages| pages.id.clone())
+                        .or_else(|| profile.named.map(|named| named.id))
                 } else {
                     None
                 };
@@ -429,7 +456,10 @@ impl WebMcp {
         } else {
             config::GeminiProfile::default()
         };
-        let port = gemini.named.as_ref().map_or(0, |named| named.port);
+        let port = gemini
+            .pages
+            .as_ref()
+            .map_or_else(|| gemini.named.as_ref().map_or(0, |named| named.port), |pages| pages.port);
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
             .await
             .map_err(|cause| error(format!("无法监听本机 MCP 端口 {port}（{cause}）")))?;
@@ -449,7 +479,14 @@ impl WebMcp {
                     Some(profile),
                 )
             }
-            Provider::Gemini => (gemini.named.map_or(Ingress::Public, Ingress::Named), None),
+            Provider::Gemini => (
+                if let Some(pages) = gemini.pages {
+                    Ingress::Pages(pages)
+                } else {
+                    gemini.named.map_or(Ingress::Public, Ingress::Named)
+                },
+                None,
+            ),
         };
         let runtime = Arc::new(Runtime::configured(
             ingress,

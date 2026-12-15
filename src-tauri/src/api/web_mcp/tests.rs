@@ -1173,3 +1173,68 @@ fn chatgpt_configuration_keeps_credentials_private_and_rejects_stale_writes() {
         std::fs::remove_dir(path).unwrap();
     }
 }
+
+#[test]
+#[cfg(windows)]
+fn pages_bridge_config_is_independent_and_keeps_oauth_identity() {
+    let fixture = WorkspaceFixture::new();
+    let paths = fixture.paths();
+    let save = |revision, token| {
+        config::save_gemini(
+            &paths,
+            serde_json::from_value(json!({
+                "expectedRevision": revision,
+                "mode": "pages",
+                "dcr": true,
+                "origin": "https://cloudflare-mcp.pages.dev",
+                "port": 8789,
+                "token": token,
+                "relayUrl": "wss://cloudflare-mcp-relay.example.workers.dev/bridge/connect",
+                "proxy": "http://127.0.0.1:7897"
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let token = "0123456789abcdef0123456789abcdef0123456789abc";
+    save(0, token);
+    let first = config::read_gemini(&paths).unwrap();
+    assert!(first.named.is_none());
+    let pages = first.pages.as_ref().unwrap();
+    assert_eq!(pages.origin.as_str(), "https://cloudflare-mcp.pages.dev/");
+    assert_eq!(pages.port, 8789);
+    assert_eq!(pages.proxy.as_deref(), Some("http://127.0.0.1:7897"));
+    assert_eq!(
+        pages.relay.path(),
+        "/bridge/connect"
+    );
+    let identity = pages.id.clone();
+    let runtime = Runtime::configured(
+        Ingress::Named(pages.oauth_binding()),
+        &paths,
+        first.dcr,
+        first.revision,
+    )
+    .unwrap();
+    assert!(runtime.oauth.lock().unwrap().owns_entry());
+
+    // 留空沿用已保存的 token 与入口，identity 不变，授权记录不会被重置。
+    save(1, "");
+    let second = config::read_gemini(&paths).unwrap();
+    assert_eq!(second.pages.as_ref().unwrap().id, identity);
+    assert_eq!(second.pages.as_ref().unwrap().port, 8789);
+    assert_eq!(second.revision, 2);
+
+    // 切换到 Quick Tunnel 后 Pages 配置消失，两种模式互不污染。
+    config::save_gemini(
+        &paths,
+        serde_json::from_value(json!({
+            "expectedRevision": 2, "mode": "quick", "dcr": true,
+            "origin": "", "port": 8788, "token": ""
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let quick = config::read_gemini(&paths).unwrap();
+    assert!(quick.named.is_none() && quick.pages.is_none());
+}

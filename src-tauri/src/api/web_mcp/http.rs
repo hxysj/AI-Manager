@@ -95,7 +95,7 @@ pub(super) async fn handle(request: Request<Incoming>, runtime: Arc<Runtime>) ->
             }
             None
         }
-        Ingress::Public | Ingress::Named(_) => {
+        Ingress::Public | Ingress::Named(_) | Ingress::Pages(_) => {
             let state = runtime.state.lock().unwrap();
             let Some(origin) = &state.origin else {
                 return empty(StatusCode::SERVICE_UNAVAILABLE);

@@ -200,6 +200,70 @@
                   >。
                 </p>
               </template>
+              <template v-if="gemini.mode === 'pages'">
+                <label class="mcp-field">
+                  <span class="mcp-field-label">Pages 公网域名</span>
+                  <input
+                    v-model.trim="gemini.origin"
+                    class="mcp-input"
+                    type="url"
+                    placeholder="https://cloudflare-mcp.pages.dev"
+                    :disabled="busy || active('gemini')"
+                    required
+                  />
+                </label>
+                <label class="mcp-field">
+                  <span class="mcp-field-label">Relay 地址</span>
+                  <input
+                    v-model.trim="gemini.relayUrl"
+                    class="mcp-input"
+                    type="url"
+                    placeholder="wss://...workers.dev/bridge/connect"
+                    :disabled="busy || active('gemini')"
+                    required
+                  />
+                </label>
+                <label class="mcp-field">
+                  <span class="mcp-field-label">本机端口</span>
+                  <input
+                    v-model.number="gemini.port"
+                    class="mcp-input"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    :disabled="busy || active('gemini')"
+                    required
+                  />
+                </label>
+                <label class="mcp-field mcp-key-field">
+                  <span class="mcp-field-label">Bridge Token</span>
+                  <input
+                    v-model.trim="gemini.token"
+                    class="mcp-input"
+                    type="password"
+                    autocomplete="off"
+                    :placeholder="
+                      state.geminiConfig.tokenConfigured
+                        ? '已保存，可留空'
+                        : 'Bridge Token'
+                    "
+                    :disabled="busy || active('gemini')"
+                  />
+                </label>
+                <label class="mcp-field">
+                  <span class="mcp-field-label">出站代理（可选）</span>
+                  <input
+                    v-model.trim="gemini.proxy"
+                    class="mcp-input"
+                    placeholder="http://127.0.0.1:7897"
+                    :disabled="busy || active('gemini')"
+                  />
+                </label>
+                <p class="mcp-hint">
+                  固定 Pages 地址，不申请临时隧道；Bridge 内嵌在本连接中随
+                  Gemini 一起启停。
+                </p>
+              </template>
               <button
                 class="mcp-button"
                 type="submit"
@@ -538,23 +602,35 @@ const anyActive = computed(
 const tunnelId = ref("")
 const apiKey = ref("")
 const pairingCode = ref("")
-const geminiModes = { quick: "Quick Tunnel", named: "Named Tunnel" }
+const geminiModes = {
+  quick: "Quick Tunnel",
+  named: "Named Tunnel",
+  pages: "Pages Bridge"
+}
 const gemini = ref({
   mode: "quick",
   dcr: true,
   origin: "",
   port: 8788,
-  token: ""
+  token: "",
+  relayUrl: "",
+  proxy: ""
 })
 const geminiDirty = computed(() => {
   const saved = state.value?.geminiConfig
   if (!saved) return false
-  const { mode, dcr, origin, port, token } = gemini.value
+  const { mode, dcr, origin, port, token, relayUrl, proxy } = gemini.value
   return (
     mode !== saved.mode ||
     dcr !== saved.dcr ||
     (mode === "named" &&
-      (origin !== (saved.origin || "") || port !== saved.port || !!token))
+      (origin !== (saved.origin || "") || port !== saved.port || !!token)) ||
+    (mode === "pages" &&
+      (origin !== (saved.origin || "") ||
+        port !== saved.port ||
+        relayUrl !== (saved.relayUrl || "") ||
+        proxy !== (saved.proxy || "") ||
+        !!token))
   )
 })
 const manualClient = computed(() => state.value?.gemini.manualClient)
@@ -564,6 +640,7 @@ const clientSecret = ref("")
 const diagnosticsOpen = ref(false)
 const diagnosticLabels = {
   ingress: "公网转发",
+  bridge: "Pages Bridge 连接",
   resourceMetadata: "资源发现",
   serverMetadata: "OAuth 发现",
   challenge: "MCP 认证质询",
@@ -580,6 +657,10 @@ const diagnosticDetails = {
   callback_page_sent: "已发送返回 Gemini 的页面，等待 Gemini 换取令牌",
   access_denied: "已拒绝授权",
   network_error: "公网探测失败",
+  bridge_connected: "已连接",
+  bridge_disconnected: "断开，正在重连",
+  bridge_unauthorized: "Bridge Token 无效",
+  bridge_connect_failed: "无法连接 Relay",
   unexpected_response: "返回内容与当前入口不匹配",
   http_error: "检查 Cloudflare 转发或边缘策略",
   invalid_consent_form: "浏览器提交的授权表单无效",
@@ -657,8 +738,16 @@ function applyState(next, action) {
     apiKey.value = next.chatgptConfig.apiKey || ""
   }
   if (!state.value || action === "save-gemini") {
-    const { mode, dcr, origin, port } = next.geminiConfig
-    gemini.value = { mode, dcr, origin: origin || "", port, token: "" }
+    const { mode, dcr, origin, port, relayUrl, proxy } = next.geminiConfig
+    gemini.value = {
+      mode,
+      dcr,
+      origin: origin || "",
+      port,
+      token: "",
+      relayUrl: relayUrl || "",
+      proxy: proxy || ""
+    }
   }
   if (
     state.value?.gemini.generation !== next.gemini.generation ||

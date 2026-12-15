@@ -167,6 +167,7 @@ pub(super) fn start(
                 .env("TUNNEL_TOKEN", token)
                 .stderr(Stdio::null());
         }
+        Ingress::Pages(_) => return Err(error("Pages Bridge 不使用连接器进程")),
     }
     let child = command
         .spawn()
@@ -181,12 +182,17 @@ pub(super) async fn run_connection(
     profile: Option<config::Profile>,
     mut shutdown: oneshot::Receiver<()>,
 ) {
+    // Pages Bridge 不需要 cloudflared 子进程，直接复用本机 MCP 监听与现有服务逻辑。
+    if matches!(runtime.ingress, Ingress::Pages(_)) {
+        super::pages_bridge::run(paths, listener, runtime, shutdown).await;
+        return;
+    }
     #[cfg(windows)]
     let binary = super::connector_files::prepare(&paths, &runtime, &mut shutdown).await;
     #[cfg(not(windows))]
     let binary = find_on_path(match &runtime.ingress {
         Ingress::Private { .. } => "tunnel-client",
-        Ingress::Public | Ingress::Named(_) => "cloudflared",
+        Ingress::Public | Ingress::Named(_) | Ingress::Pages(_) => "cloudflared",
     })
     .map(Some);
     let connector = (|| {
@@ -261,6 +267,7 @@ async fn run(
                         false
                     }
                 }
+                Ingress::Pages(_) => false,
             };
             let mut state = runtime.state.lock().unwrap();
             if verified {
