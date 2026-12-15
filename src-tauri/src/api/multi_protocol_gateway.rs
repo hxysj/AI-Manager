@@ -1284,9 +1284,9 @@ async fn send_to_target(
         body["model"] = json!(physical_model);
         body.as_object_mut().unwrap().remove("stream");
     }
-    apply_reasoning(
+    let sent_reasoning_effort = apply_reasoning(
         &mut body,
-        request.protocol,
+        request,
         format,
         target,
         physical_model,
@@ -1297,17 +1297,17 @@ async fn send_to_target(
         status: StatusCode::BAD_REQUEST,
         message: error.to_string(),
     })?;
-    record["sentReasoningEffort"] = json!(match format {
-        UpstreamFormat::OpenAiResponses => requested_reasoning(Protocol::Responses, &body),
-        UpstreamFormat::OpenAiChat => requested_reasoning(Protocol::Chat, &body),
-        UpstreamFormat::Anthropic => requested_reasoning(Protocol::Claude, &body),
-        UpstreamFormat::Gemini => requested_reasoning(Protocol::Gemini, &body),
-    });
+    record["sentReasoningEffort"] = json!(sent_reasoning_effort);
     record["sentReasoningBudget"] = body
         .pointer("/thinking/budget_tokens")
         .or_else(|| body.pointer("/generationConfig/thinkingConfig/thinkingBudget"))
+        .or_else(|| body.get("thinking_budget"))
         .cloned()
         .unwrap_or(Value::Null);
+    let dashscope_thinking = request.protocol == Protocol::Claude
+        && format == UpstreamFormat::OpenAiChat
+        && body["enable_thinking"] == true
+        && dashscope_qwen_flash(target, physical_model);
     if let Some(limit) = record["reasoningEffortLimit"].as_str() {
         check_reasoning_limit(limit, record["sentReasoningEffort"].as_str())?;
     }
@@ -1565,6 +1565,7 @@ async fn send_to_target(
         let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, Infallible>>(16);
         tokio::spawn(async move {
             let mut parser = stream::Parser::new(format);
+            parser.allow_chat_reasoning = dashscope_thinking;
             let mut encoder = stream::Encoder::new(request.protocol, &model);
             if context.service_mode && request.protocol == Protocol::Claude {
                 encoder.set_message_id(service::client_message_id(&record));
@@ -1647,6 +1648,7 @@ async fn send_to_target(
             .unwrap());
     }
     let mut parser = stream::Parser::new(format);
+    parser.allow_chat_reasoning = dashscope_thinking;
     let result = stream::consume(
         upstream,
         declared_sse,
@@ -2093,17 +2095,35 @@ fn requested_reasoning(protocol: Protocol, body: &Value) -> Option<String> {
     budget.and_then(budget_effort).map(str::to_owned)
 }
 
+fn dashscope_qwen_flash(target: &GatewayTarget, model: &str) -> bool {
+    matches!(model, "qwen3.6-flash" | "qwen3.6-flash-2026-04-16")
+        && target.kind == TargetKind::Provider
+        && url::Url::parse(&target.base_url).is_ok_and(|url| {
+            matches!(
+                url.host_str(),
+                Some("dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com")
+            )
+        })
+}
+
 fn apply_reasoning(
     body: &mut Value,
-    source: Protocol,
+    request: &CanonicalRequest,
     format: UpstreamFormat,
     target: &GatewayTarget,
     model: &str,
     capability: &Value,
     requested: Option<&str>,
-) -> Result<(), ManagerError> {
+) -> Result<Option<String>, ManagerError> {
+    let source = request.protocol;
+    let upstream_protocol = match format {
+        UpstreamFormat::OpenAiResponses => Protocol::Responses,
+        UpstreamFormat::OpenAiChat => Protocol::Chat,
+        UpstreamFormat::Anthropic => Protocol::Claude,
+        UpstreamFormat::Gemini => Protocol::Gemini,
+    };
     let Some(requested) = requested else {
-        return Ok(());
+        return Ok(requested_reasoning(upstream_protocol, body));
     };
     let unsupported = || ManagerError::System(format!("模型 {model} 不支持 {requested} 思考档位"));
     if codex_models::effort(&json!(requested)).is_none() {
@@ -2175,7 +2195,7 @@ fn apply_reasoning(
             return Err(unsupported());
         }
         if !native {
-            return Ok(());
+            return Ok(requested_reasoning(upstream_protocol, body));
         }
     }
     if levels
@@ -2186,7 +2206,7 @@ fn apply_reasoning(
         return Err(unsupported());
     }
     if native && !deepseek && effective == requested {
-        return Ok(());
+        return Ok(requested_reasoning(upstream_protocol, body));
     }
     match format {
         UpstreamFormat::OpenAiResponses => {
@@ -2199,7 +2219,42 @@ fn apply_reasoning(
                 .insert("effort".into(), json!(effective));
         }
         UpstreamFormat::OpenAiChat => {
-            if deepseek && effective == "none" {
+            if source == Protocol::Claude && dashscope_qwen_flash(target, model) {
+                const MAX_BUDGET: u64 = 131072;
+                let budget = match effective {
+                    "none" => 0,
+                    "minimal" => 512,
+                    "low" => 1024,
+                    "medium" => 8192,
+                    "high" => 24576,
+                    "xhigh" => 32768,
+                    "max" => 128000,
+                    "ultra" | "auto" => MAX_BUDGET,
+                    _ => return Err(unsupported()),
+                };
+                // 显式档位优先，否则保留 Claude 原始预算。
+                let budget = request.original["thinking"]["budget_tokens"]
+                    .as_u64()
+                    .filter(|_| {
+                        effective != "none"
+                            && request.original["output_config"]["effort"].as_str().is_none()
+                    })
+                    .unwrap_or(budget)
+                    .min(MAX_BUDGET);
+                let fields = body.as_object_mut().unwrap();
+                fields.remove("reasoning_effort");
+                // 此模型的 max_tokens 只限制正文，和原 Responses 请求一致。
+                if let Some(max_tokens) = fields.remove("max_completion_tokens") {
+                    fields.insert("max_tokens".into(), max_tokens);
+                }
+                body["enable_thinking"] = json!(budget > 0);
+                if budget > 0 {
+                    body["thinking_budget"] = json!(budget);
+                    body["stream"] = json!(true);
+                    body["stream_options"]["include_usage"] = json!(true);
+                }
+                return Ok(Some(effective.to_owned()));
+            } else if deepseek && effective == "none" {
                 body["thinking"] = json!({"type":"disabled"});
                 body.as_object_mut().unwrap().remove("reasoning_effort");
             } else {
@@ -2219,7 +2274,7 @@ fn apply_reasoning(
                     body["output_config"]["effort"] = json!(effective);
                 }
             } else if matches!(body["tool_choice"]["type"].as_str(), Some("any" | "tool")) {
-                return Ok(());
+                return Ok(requested_reasoning(upstream_protocol, body));
             } else {
                 let min = capability["thinking"]["min_budget_tokens"]
                     .as_u64()
@@ -2260,7 +2315,7 @@ fn apply_reasoning(
             body["generationConfig"]["thinkingConfig"] = value;
         }
     }
-    Ok(())
+    Ok(requested_reasoning(upstream_protocol, body))
 }
 
 fn build_upstream_request(
@@ -2272,6 +2327,16 @@ fn build_upstream_request(
     client_session_id: Option<&str>,
 ) -> Result<(String, Value, HeaderMap, UpstreamFormat, Option<KeyRequest>), ManagerError> {
     let format = upstream_format(target);
+    // 百炼的 Responses 对该模型不提供预算参数，Chat Completions 支持 thinking_budget。
+    let dashscope_chat = request.protocol == Protocol::Claude
+        && matches!(format, UpstreamFormat::OpenAiResponses | UpstreamFormat::OpenAiChat)
+        && dashscope_qwen_flash(target, model)
+        && requested_reasoning(request.protocol, &request.original).is_some();
+    let format = if dashscope_chat {
+        UpstreamFormat::OpenAiChat
+    } else {
+        format
+    };
     let mut body = upstream_body(model, request, format)?;
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -2363,6 +2428,13 @@ fn build_upstream_request(
             google_port(context, target)?
         ),
         TargetKind::Provider => match format {
+            UpstreamFormat::OpenAiChat if dashscope_chat => {
+                let base_url = target.base_url.trim_end_matches('/');
+                append_path(
+                    base_url.strip_suffix("/responses").unwrap_or(base_url),
+                    "/chat/completions",
+                )
+            }
             UpstreamFormat::OpenAiChat => append_path(&target.base_url, "/chat/completions"),
             UpstreamFormat::OpenAiResponses => append_path(&target.base_url, "/responses"),
             UpstreamFormat::Anthropic => append_path(&target.base_url, "/messages"),

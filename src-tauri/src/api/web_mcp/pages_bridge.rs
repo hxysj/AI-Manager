@@ -111,8 +111,7 @@ fn settings(runtime: &Runtime) -> Result<Settings, ManagerError> {
         Ingress::Pages(pages) => pages,
         _ => return Err(error("Pages Bridge 入口配置无效")),
     };
-    let token = String::from_utf8(config::protect(&pages.encrypted_token, false)?)
-        .map_err(|_| error("Bridge Token 无法读取，请重新保存"))?;
+    let token = pages.token()?;
     let proxy = pages
         .proxy
         .as_deref()

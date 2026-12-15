@@ -1176,6 +1176,49 @@ fn chatgpt_configuration_keeps_credentials_private_and_rejects_stale_writes() {
 
 #[test]
 #[cfg(windows)]
+fn saved_bridge_token_is_read_only_for_the_current_pages_revision() {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        let fixture = WorkspaceFixture::new();
+        let paths = fixture.paths();
+        let service = WebMcp::default();
+        let token = "fixture-bridge-token-0123456789abcdef";
+        service
+            .dispatch(
+                &paths,
+                "save-gemini",
+                json!({
+                    "expectedRevision": 0,
+                    "mode": "pages",
+                    "dcr": true,
+                    "origin": "https://fixture.pages.dev",
+                    "port": 8788,
+                    "token": token,
+                    "relayUrl": "wss://fixture.workers.dev/bridge/connect"
+                }),
+            )
+            .await
+            .unwrap();
+
+        let state = service.dispatch(&paths, "state", Value::Null).await.unwrap();
+        assert_eq!(state["geminiConfig"]["tokenConfigured"], true);
+        assert!(!state.to_string().contains(token));
+        assert!(service
+            .dispatch(&paths, "read-gemini-bridge-token", json!({"expectedRevision": 0}))
+            .await
+            .is_err());
+        assert_eq!(
+            service
+                .dispatch(&paths, "read-gemini-bridge-token", json!({"expectedRevision": 1}))
+                .await
+                .unwrap(),
+            json!(token)
+        );
+    });
+}
+
+#[test]
+#[cfg(windows)]
 fn pages_bridge_config_is_independent_and_keeps_oauth_identity() {
     let fixture = WorkspaceFixture::new();
     let paths = fixture.paths();
