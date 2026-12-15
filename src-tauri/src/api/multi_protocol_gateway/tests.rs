@@ -221,6 +221,84 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
     assert!(tracking.is_none());
 }
 
+#[test]
+fn claude_to_dashscope_qwen_flash_sends_the_requested_thinking_budget() {
+    let fixture = Fixture::new();
+    let context = GatewayContext {
+        paths: fixture.paths.clone(),
+        cli_targets: json!([]),
+        store_lock: fixture.registry.store_lock.clone(),
+        service_mode: true,
+        legacy_request: None,
+        _service_request: None,
+    };
+    let target = GatewayTarget {
+        id: "test".into(),
+        name: "DashScope".into(),
+        provider_type: "service-responses".into(),
+        base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1/responses".into(),
+        proxy: String::new(),
+        auth_field: String::new(),
+        headers: json!({}),
+        cli: "claude".into(),
+        kind: TargetKind::Provider,
+        service_source: true,
+    };
+    let auth = TargetAuth {
+        token: "test-api-key".into(),
+        key_id: String::new(),
+        account_id: String::new(),
+    };
+    let model = "qwen3.6-flash";
+    for (reasoning, expected_budget) in [
+        (json!({"output_config": {"effort": "low"}}), Some(1024)),
+        (json!({"output_config": {"effort": "medium"}}), Some(8192)),
+        (json!({"output_config": {"effort": "high"}}), Some(24576)),
+        (json!({"output_config": {"effort": "none"}}), None),
+        (json!({"thinking": {"type": "enabled", "budget_tokens": 6500}}), Some(6500)),
+        (json!({"thinking": {"type": "enabled", "budget_tokens": 262144}}), Some(131072)),
+    ] {
+        let mut payload = json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 32000,
+            "stream": false
+        });
+        payload.as_object_mut().unwrap().extend(reasoning.as_object().unwrap().clone());
+        let request = canonical_claude(&payload).unwrap();
+        let (url, mut body, _, format, _) =
+            build_upstream_request(&context, &target, &auth, model, &request, None).unwrap();
+        assert_eq!(url, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
+        assert_eq!(format, UpstreamFormat::OpenAiChat);
+        let requested = requested_reasoning(request.protocol, &request.original);
+        let sent = apply_reasoning(
+            &mut body,
+            &request,
+            format,
+            &target,
+            model,
+            &Value::Null,
+            requested.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(body["enable_thinking"], expected_budget.is_some());
+        assert_eq!(body["thinking_budget"], json!(expected_budget));
+        assert_eq!(body["max_tokens"], 32000);
+        assert_eq!(body["stream"], expected_budget.is_some());
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(sent, requested);
+    }
+    let request = canonical_responses(
+        &json!({"model": model, "input": "hello", "reasoning": {"effort": "high"}}),
+    )
+    .unwrap();
+    let (url, body, _, format, _) =
+        build_upstream_request(&context, &target, &auth, model, &request, None).unwrap();
+    assert!(url.ends_with("/responses"));
+    assert_eq!(format, UpstreamFormat::OpenAiResponses);
+    assert_eq!(body["reasoning"]["effort"], "high");
+}
+
 fn reply(format: UpstreamFormat) -> Value {
     match format {
         UpstreamFormat::OpenAiChat => {

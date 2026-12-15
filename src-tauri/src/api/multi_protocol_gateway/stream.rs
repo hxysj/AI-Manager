@@ -11,6 +11,7 @@ enum Delta {
 
 pub(super) struct Parser {
     format: UpstreamFormat,
+    pub allow_chat_reasoning: bool,
     pub response: ModelResponse,
     done: bool,
     calls: BTreeMap<usize, usize>,
@@ -22,6 +23,7 @@ impl Parser {
     pub fn new(format: UpstreamFormat) -> Self {
         Self {
             format,
+            allow_chat_reasoning: false,
             response: ModelResponse::default(),
             done: false,
             calls: BTreeMap::new(),
@@ -108,11 +110,7 @@ impl Parser {
         if !native {
             let unsupported = match self.format {
                 UpstreamFormat::OpenAiChat => {
-                    ["refusal", "audio", "reasoning_content"].iter().any(|key| {
-                        value["choices"][0]["message"]
-                            .get(key)
-                            .is_some_and(|v| !v.is_null() && v != "")
-                    })
+                    self.unsupported_chat_content(&value["choices"][0]["message"])
                 }
                 UpstreamFormat::OpenAiResponses => value["output"]
                     .as_array()
@@ -239,12 +237,11 @@ impl Parser {
                         return Err("只支持单候选上游响应".into());
                     }
                     let delta = &choice["delta"];
-                    if !native
-                        && ["refusal", "audio", "reasoning_content"]
-                            .iter()
-                            .any(|key| delta.get(key).is_some_and(|v| !v.is_null() && v != ""))
-                    {
+                    if !native && self.unsupported_chat_content(delta) {
                         return Err("此上游内容需要使用同协议客户端".into());
+                    }
+                    if self.allow_chat_reasoning {
+                        self.reasoning(string(delta.get("reasoning_content")), &mut deltas);
                     }
                     self.text(string(delta.get("content")), &mut deltas);
                     for call in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -452,6 +449,17 @@ impl Parser {
             }
         }
         Ok(deltas)
+    }
+
+    fn unsupported_chat_content(&self, content: &Value) -> bool {
+        ["refusal", "audio"]
+            .iter()
+            .any(|key| content.get(key).is_some_and(|value| !value.is_null() && value != ""))
+            || match &content["reasoning_content"] {
+                Value::Null => false,
+                Value::String(text) => !text.is_empty() && !self.allow_chat_reasoning,
+                _ => true,
+            }
     }
 }
 
@@ -882,6 +890,26 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashscope_chat_reasoning_is_encoded_as_a_claude_thinking_block() {
+        let mut parser = Parser::new(UpstreamFormat::OpenAiChat);
+        parser.allow_chat_reasoning = true;
+        let mut encoder = Encoder::new(Protocol::Claude, "qwen3.6-flash");
+        let mut encoded = encoder.begin();
+        for event in [
+            json!({"choices":[{"delta":{"reasoning_content":"推理过程"}}]}),
+            json!({"choices":[{"delta":{"content":"答复"},"finish_reason":"stop"}]}),
+        ] {
+            for delta in parser.event(&event, false).unwrap() {
+                encoded.push_str(&encoder.delta(delta));
+            }
+        }
+        encoded.push_str(&encoder.finish(&parser.response));
+        assert!(encoded.contains(r#""thinking":"推理过程""#));
+        assert!(encoded.contains(r#""text":"答复""#));
+        assert!(encoded.contains("event: message_stop"));
+    }
 
     #[test]
     fn empty_reasoning_is_accepted_and_inconsistent_final_output_is_rejected() {
