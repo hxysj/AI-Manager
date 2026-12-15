@@ -287,13 +287,28 @@ fn sse_reply(format: UpstreamFormat) -> String {
     result
 }
 
-// 只监听随机本机端口；以 7 字节切片模拟网络拆开 UTF-8 和 CRLF。
 async fn mock(
     format: UpstreamFormat,
     status: StatusCode,
     force_sse: bool,
     truncate: bool,
     gate: Option<Arc<tokio::sync::Notify>>,
+) -> (
+    String,
+    mpsc::Receiver<(String, HeaderMap, Value)>,
+    tokio::task::JoinHandle<()>,
+) {
+    mock_with_sse_header(format, status, force_sse, truncate, gate, true).await
+}
+
+// 只监听随机本机端口；用小分块模拟网络拆开 SSE 字段名、UTF-8 和 CRLF。
+async fn mock_with_sse_header(
+    format: UpstreamFormat,
+    status: StatusCode,
+    force_sse: bool,
+    truncate: bool,
+    gate: Option<Arc<tokio::sync::Notify>>,
+    declare_sse: bool,
 ) -> (
     String,
     mpsc::Receiver<(String, HeaderMap, Value)>,
@@ -340,14 +355,15 @@ async fn mock(
                             text
                         };
                         let (first, rest) = text.split_once("\r\n\r\n").unwrap();
+                        let chunk_size = if declare_sse { 7 } else { 3 };
                         let chunks: Vec<_> = format!("{first}\r\n\r\n")
                             .as_bytes()
-                            .chunks(7)
+                            .chunks(chunk_size)
                             .map(Bytes::copy_from_slice)
                             .collect();
                         let rest: Vec<_> = rest
                             .as_bytes()
-                            .chunks(7)
+                            .chunks(chunk_size)
                             .map(Bytes::copy_from_slice)
                             .collect();
                         let stream = futures_util::stream::iter(chunks)
@@ -361,8 +377,11 @@ async fn mock(
                                 .flat_map(futures_util::stream::iter),
                             )
                             .map(|bytes| Ok::<_, Infallible>(Frame::data(bytes)));
-                        Ok(Response::builder()
-                            .header("content-type", "text/event-stream")
+                        let mut response = Response::builder();
+                        if declare_sse {
+                            response = response.header("content-type", "text/event-stream");
+                        }
+                        Ok(response
                             .body(StreamBody::new(stream).boxed_unsync())
                             .unwrap())
                     }
@@ -2663,6 +2682,50 @@ fn auth_routing_http_errors_and_port_conflict_are_honest() {
 }
 
 #[test]
+fn service_gateway_relays_responses_sse_without_content_type() {
+    run(async {
+        let fixture = Fixture::new();
+        let format = UpstreamFormat::OpenAiResponses;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (url, _captures, upstream) =
+            mock_with_sse_header(format, StatusCode::OK, true, false, Some(gate.clone()), false)
+                .await;
+        let (base, token, _, server) = service_setup(&fixture, &url, format).await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (path, body) = input(Protocol::Responses, true);
+        let response = client
+            .post(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        let mut chunks = response.bytes_stream();
+        let first_frame = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                bytes.extend_from_slice(&chunks.next().await.unwrap().unwrap());
+            }
+            bytes
+        })
+        .await
+        .unwrap();
+        assert!(first_frame.starts_with(b"event: response.created\r\n"));
+
+        gate.notify_one();
+        let mut body = first_frame;
+        while let Some(chunk) = chunks.next().await {
+            body.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(body, sse_reply(format).into_bytes());
+        server.abort();
+        upstream.abort();
+    });
+}
+
+#[test]
 fn sse_is_incremental_and_official_style_sse_can_be_collected_as_json() {
     run(async {
         let fixture = Fixture::new();
@@ -2704,12 +2767,13 @@ fn sse_is_incremental_and_official_style_sse_can_be_collected_as_json() {
         task.abort();
 
         let fixture = Fixture::new();
-        let (url, _captures, task) = mock(
+        let (url, _captures, task) = mock_with_sse_header(
             UpstreamFormat::OpenAiResponses,
             StatusCode::OK,
             true,
             false,
             None,
+            false,
         )
         .await;
         let (base, token) = setup(&fixture, &url, UpstreamFormat::OpenAiResponses).await;

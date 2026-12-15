@@ -1446,11 +1446,7 @@ async fn send_to_target(
             eprintln!("AI 请求上游响应头日志保存失败：{error}");
         }
     }
-    let is_sse = upstream
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("text/event-stream"));
+    let declared_sse = stream::declares_sse(upstream.headers());
     if let Some(encoding) = upstream
         .headers()
         .get("content-encoding")
@@ -1477,10 +1473,10 @@ async fn send_to_target(
         });
     }
     if context.service_mode {
-        service::response_started(&context.paths, record, is_sse)?;
+        service::response_started(&context.paths, record, declared_sse)?;
     }
     if let Some(tracking) = &mut tracking {
-        tracking.response(status.as_u16(), is_sse);
+        tracking.response(status.as_u16(), declared_sse);
     }
     if !status.is_success() {
         if let Some(tracking) = &mut tracking {
@@ -1575,7 +1571,7 @@ async fn send_to_target(
             }
             let result = stream::consume(
                 upstream,
-                is_sse,
+                declared_sse,
                 &mut parser,
                 Some((&sender, &mut encoder)),
                 native_protocol(request.protocol, format),
@@ -1653,7 +1649,7 @@ async fn send_to_target(
     let mut parser = stream::Parser::new(format);
     let result = stream::consume(
         upstream,
-        is_sse,
+        declared_sse,
         &mut parser,
         None,
         native_protocol(request.protocol, format),

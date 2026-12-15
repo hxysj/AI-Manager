@@ -459,6 +459,28 @@ fn string(value: Option<&Value>) -> &str {
     value.and_then(Value::as_str).unwrap_or("")
 }
 
+pub(super) fn declares_sse(headers: &HeaderMap) -> bool {
+    headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+// 有些上游省略了 Content-Type，SSE 字段名也可能跨网络分块。
+fn sniff_sse(bytes: &[u8]) -> Option<bool> {
+    const LIMIT: usize = 1024;
+    const FIELDS: &[&[u8]] = &[b"event:", b"data:", b"id:", b"retry:", b":"];
+    let prefix = bytes[..bytes.len().min(LIMIT)].trim_ascii_start();
+    if FIELDS.iter().any(|field| prefix.starts_with(field)) {
+        Some(true)
+    } else if bytes.len() < LIMIT && FIELDS.iter().any(|field| field.starts_with(prefix)) {
+        None
+    } else {
+        Some(false)
+    }
+}
+
 // 字节级缓存直到完整帧，避免网络分块拆开中文或 CRLF。
 fn boundary(bytes: &[u8]) -> Option<(usize, usize)> {
     bytes
@@ -489,7 +511,7 @@ fn frame_data(frame: &[u8]) -> Result<String, String> {
 
 pub(super) async fn consume(
     upstream: reqwest::Response,
-    is_sse: bool,
+    declared_sse: bool,
     parser: &mut Parser,
     mut output: Option<(
         &mpsc::Sender<Result<Frame<Bytes>, Infallible>>,
@@ -498,6 +520,8 @@ pub(super) async fn consume(
     native: bool,
     tracking: &mut Option<KeyRequest>,
 ) -> Result<(), String> {
+    let status = upstream.status().as_u16();
+    let mut is_sse = declared_sse.then_some(true);
     let mut pending = Vec::new();
     let mut stream = upstream.bytes_stream();
     let mut total = 0;
@@ -515,15 +539,27 @@ pub(super) async fn consume(
         };
         let chunk = chunk.map_err(|_| "上游连接中断")?;
         parser.upstream_body.push(&chunk);
-        if let Some(tracking) = tracking {
-            tracking.observe(&chunk);
-        }
         total += chunk.len();
         if total > MAX_BODY_SIZE {
             return Err("上游响应超过 32 MiB".into());
         }
         pending.extend_from_slice(&chunk);
-        if !is_sse {
+        let observed = if is_sse.is_some() {
+            &chunk[..]
+        } else {
+            let Some(detected) = sniff_sse(&pending) else {
+                continue;
+            };
+            is_sse = Some(detected);
+            if let Some(tracking) = tracking {
+                tracking.response(status, detected);
+            }
+            &pending[..]
+        };
+        if let Some(tracking) = tracking {
+            tracking.observe(observed);
+        }
+        if is_sse != Some(true) {
             continue;
         }
         while let Some((index, size)) = boundary(&pending) {
@@ -534,6 +570,7 @@ pub(super) async fn consume(
             return Err("上游单个 SSE 帧过大".into());
         }
     }
+    let is_sse = is_sse == Some(true);
     if is_sse {
         if !pending.is_empty() {
             relay_frame(&pending, parser, &mut output, native).await?;
