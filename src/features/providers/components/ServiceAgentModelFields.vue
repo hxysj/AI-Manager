@@ -52,435 +52,392 @@
     </section>
 
     <template v-if="modelValue?.agentType === 'codex'">
-      <ProviderModelListEditor
-        v-if="providerKind === 'api'"
-        class="agent-catalog"
-        :model-value="modelNames"
-        :selected-model="modelValue.defaultModelName"
-        title="服务商模型列表"
-        empty-hint="请在服务商模型目录中配置可用模型。"
-        readonly
-        selectable
-        show-readonly-summary
-        :show-sync-control="false"
-        :show-reset="false"
-        :disabled="disabled"
-        max-height="190px"
-        @update:selected-model="updateDefault"
-      >
-        <template #title-icon>
-          <Layers3 :size="18" />
-        </template>
-      </ProviderModelListEditor>
-      <section
+      <details
         v-if="providerKind !== 'codex_account'"
-        class="agent-config-section"
+        class="agent-config-section agent-collapsible"
         aria-label="模型思考档位"
       >
-        <header class="agent-section-heading">
+        <summary class="agent-section-heading agent-collapsible-summary">
           <SlidersHorizontal :size="18" />
           <h3 class="agent-section-title">模型思考档位</h3>
-        </header>
-        <div class="agent-basic-grid">
-          <label class="model-field">
-            配置模型
-            <span class="agent-select">
-              <select v-model="reasoningModelName" class="input">
-                <option value="">当前默认模型</option>
-                <option
-                  v-for="model in models"
-                  :key="model.upstreamModelId"
-                  :value="model.upstreamModelId"
-                >
-                  {{ model.displayName || model.upstreamModelId }}
-                </option>
-              </select>
-              <ChevronDown
-                class="agent-select-arrow"
-                :size="16"
-                aria-hidden="true"
-              />
-            </span>
-          </label>
-          <label
-            v-if="reasoningModel?.reasoning?.state === 'known'"
-            class="model-field"
-          >
-            目录默认档位
-            <span class="agent-select">
-              <select
-                class="input"
-                :value="reasoningOverride.defaultEffort || ''"
-                @change="
-                  updateReasoningOverride({
-                    ...reasoningOverride,
-                    defaultEffort: $event.target.value || null
-                  })
-                "
-              >
-                <option value="">
-                  跟随目录（{{
-                    reasoningEffortLabels[effectiveCatalogDefault] ||
-                    effectiveCatalogDefault
-                  }}）
-                </option>
-                <option
-                  v-for="level in effectiveLevels"
-                  :key="level"
-                  :value="level"
-                >
-                  {{ reasoningEffortLabels[level] || level }}
-                </option>
-              </select>
-              <ChevronDown
-                class="agent-select-arrow"
-                :size="16"
-                aria-hidden="true"
-              />
-            </span>
-          </label>
-        </div>
-        <template v-if="reasoningModel?.reasoning?.state === 'known'">
-          <div class="agent-effort-settings">
-            <div class="agent-effort-heading">
-              <span>可选档位</span>
-              <button
-                v-if="hasReasoningOverride"
-                class="agent-effort-reset"
-                type="button"
-                @click="updateReasoningOverride(null)"
-              >
-                <RotateCcw :size="13" aria-hidden="true" />
-                <span>恢复跟随</span>
-              </button>
-            </div>
-            <div
-              class="agent-effort-options"
-              role="group"
-              aria-label="可选档位"
-            >
-              <button
-                v-for="level in reasoningModel.reasoning.levels"
-                :key="level"
-                class="agent-effort-toggle"
-                type="button"
-                :aria-pressed="effectiveLevels.includes(level)"
-                :disabled="
-                  effectiveLevels.length === 1 && effectiveLevels[0] === level
-                "
-                @click="
-                  toggleReasoningLevel(level, !effectiveLevels.includes(level))
-                "
-              >
-                <Check
-                  class="agent-effort-check"
-                  :size="13"
+          <ChevronDown
+            class="agent-collapse-arrow"
+            :size="16"
+            aria-hidden="true"
+          />
+        </summary>
+        <div class="agent-collapsible-body">
+          <div class="agent-basic-grid">
+            <label class="model-field">
+              配置模型
+              <span class="agent-select">
+                <select v-model="reasoningModelName" class="input">
+                  <option value="">当前默认模型</option>
+                  <option
+                    v-for="model in models"
+                    :key="model.upstreamModelId"
+                    :value="model.upstreamModelId"
+                  >
+                    {{ model.displayName || model.upstreamModelId }}
+                  </option>
+                </select>
+                <ChevronDown
+                  class="agent-select-arrow"
+                  :size="16"
                   aria-hidden="true"
                 />
-                <span>{{ reasoningEffortLabels[level] || level }}</span>
-              </button>
-            </div>
-            <p class="model-hint">
-              {{
-                reasoningModel.reasoning.source === "embedded"
-                  ? "来源：内置能力目录"
-                  : "来源：服务商模型目录"
-              }}
-              <template
-                v-if="
-                  providerKind === 'api' &&
-                  modelValue.options.syncModelList === false
-                "
-              >
-                · 开启同步模型列表后，Codex 才会读取这些选项。
-              </template>
-            </p>
-          </div>
-        </template>
-        <p v-else class="model-hint">
-          {{
-            reasoningModel?.reasoning?.state === "unsupported"
-              ? "该模型声明不支持选择思考档位。"
-              : "暂无该模型的档位资料，可通过服务商模型目录更新。"
-          }}
-        </p>
-      </section>
-      <section class="agent-config-section" aria-label="子 Agent 默认值">
-        <header class="agent-section-heading">
-          <Workflow :size="18" />
-          <h3 class="agent-section-title">子 Agent 默认值</h3>
-        </header>
-        <div class="agent-basic-grid">
-          <label class="model-field">
-            默认模型
-            <span class="agent-select">
-              <select
-                class="input"
-                :value="modelValue.options.defaultSubagentModel || ''"
-                @change="updateSubagentModel($event.target.value)"
-              >
-                <option value="">由 Codex 决定</option>
-                <option
-                  v-for="model in models"
-                  :key="model.upstreamModelId"
-                  :value="model.upstreamModelId"
-                >
-                  {{ model.displayName || model.upstreamModelId }}
-                </option>
-              </select>
-              <ChevronDown
-                class="agent-select-arrow"
-                :size="16"
-                aria-hidden="true"
-              />
-            </span>
-          </label>
-          <label class="model-field">
-            默认思考强度
-            <span class="agent-select">
-              <select
-                class="input"
-                :value="modelValue.options.defaultSubagentReasoningEffort || ''"
-                @change="
-                  updateOption(
-                    'defaultSubagentReasoningEffort',
-                    $event.target.value || null
-                  )
-                "
-              >
-                <option value="">由 Codex 决定</option>
-                <option
-                  v-for="level in subagentLevels"
-                  :key="level"
-                  :value="level"
-                >
-                  {{ reasoningEffortLabels[level] || level }}
-                </option>
-              </select>
-              <ChevronDown
-                class="agent-select-arrow"
-                :size="16"
-                aria-hidden="true"
-              />
-            </span>
-          </label>
-        </div>
-      </section>
-      <section
-        v-if="providerKind === 'api' || schema.optionFields?.length"
-        class="agent-config-section"
-        aria-label="高级选项"
-      >
-        <header class="agent-section-heading">
-          <Settings2 :size="18" />
-          <h3 class="agent-section-title">高级选项</h3>
-        </header>
-        <div class="agent-options-grid">
-          <div
-            v-for="(fields, column) in codexOptionColumns"
-            :key="column"
-            class="agent-option-column"
-          >
-            <div
-              v-if="column === 0 && providerKind === 'api'"
-              class="agent-option-row"
+              </span>
+            </label>
+            <label
+              v-if="reasoningModel?.reasoning?.state === 'known'"
+              class="model-field"
             >
-              <div class="agent-switch-line">
-                <span>同步模型列表</span>
-                <el-switch
-                  :model-value="Boolean(modelValue.options.syncModelList)"
-                  :disabled="disabled"
-                  aria-label="同步模型列表"
-                  @update:model-value="updateOption('syncModelList', $event)"
-                />
-              </div>
-              <p class="model-hint">
-                保存并应用时，将服务商模型目录同步到 Codex。
-              </p>
-            </div>
-            <div
-              v-for="field in fields"
-              :key="field.key"
-              class="agent-option-row"
-            >
-              <template v-if="field.type === 'boolean'">
-                <div class="agent-switch-line">
-                  <span>{{ field.label }}</span>
-                  <el-switch
-                    :model-value="Boolean(modelValue.options[field.key])"
-                    :disabled="disabled"
-                    :aria-label="field.label"
-                    @update:model-value="updateOption(field.key, $event)"
-                  />
-                </div>
-                <p v-if="optionHints[field.key]" class="model-hint">
-                  {{ optionHints[field.key] }}
-                </p>
-              </template>
-              <label v-else-if="field.type === 'select'" class="model-field">
-                {{ field.label }}
-                <span class="agent-select">
-                  <select
-                    class="input"
-                    :value="modelValue.options[field.key] || ''"
-                    @change="
-                      updateOption(field.key, $event.target.value || null)
-                    "
+              目录默认档位
+              <span class="agent-select">
+                <select
+                  class="input"
+                  :value="reasoningOverride.defaultEffort || ''"
+                  @change="
+                    updateReasoningOverride({
+                      ...reasoningOverride,
+                      defaultEffort: $event.target.value || null
+                    })
+                  "
+                >
+                  <option value="">
+                    跟随目录（{{
+                      reasoningEffortLabels[effectiveCatalogDefault] ||
+                      effectiveCatalogDefault
+                    }}）
+                  </option>
+                  <option
+                    v-for="level in effectiveLevels"
+                    :key="level"
+                    :value="level"
                   >
-                    <option value="">沿用本地配置</option>
-                    <option
-                      v-for="option in optionValues(field)"
-                      :key="option"
-                      :value="option"
-                    >
-                      {{
-                        field.key === "modelReasoningEffort"
-                          ? reasoningEffortLabels[option] || option
-                          : option
-                      }}
-                    </option>
-                  </select>
-                  <ChevronDown
-                    class="agent-select-arrow"
-                    :size="16"
+                    {{ reasoningEffortLabels[level] || level }}
+                  </option>
+                </select>
+                <ChevronDown
+                  class="agent-select-arrow"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </span>
+            </label>
+          </div>
+          <template v-if="reasoningModel?.reasoning?.state === 'known'">
+            <div class="agent-effort-settings">
+              <div class="agent-effort-heading">
+                <span>可选档位</span>
+                <button
+                  v-if="hasReasoningOverride"
+                  class="agent-effort-reset"
+                  type="button"
+                  @click="updateReasoningOverride(null)"
+                >
+                  <RotateCcw :size="13" aria-hidden="true" />
+                  <span>恢复跟随</span>
+                </button>
+              </div>
+              <div
+                class="agent-effort-options"
+                role="group"
+                aria-label="可选档位"
+              >
+                <button
+                  v-for="level in reasoningModel.reasoning.levels"
+                  :key="level"
+                  class="agent-effort-toggle"
+                  type="button"
+                  :aria-pressed="effectiveLevels.includes(level)"
+                  :disabled="
+                    effectiveLevels.length === 1 && effectiveLevels[0] === level
+                  "
+                  @click="
+                    toggleReasoningLevel(
+                      level,
+                      !effectiveLevels.includes(level)
+                    )
+                  "
+                >
+                  <Check
+                    class="agent-effort-check"
+                    :size="13"
                     aria-hidden="true"
                   />
-                </span>
-              </label>
-              <template v-else-if="field.type === 'number'">
-                <label class="model-field">
-                  {{ field.label }}
-                  <span class="agent-number-control">
-                    <input
-                      class="input"
-                      type="number"
-                      min="1"
-                      step="1"
-                      :value="modelValue.options[field.key]"
-                      :disabled="
-                        disabled ||
-                        Boolean(
-                          field.dependsOn &&
-                          !modelValue.options[field.dependsOn]
-                        )
-                      "
-                      @input="
-                        updateOption(
-                          field.key,
-                          $event.target.value
-                            ? Number($event.target.value)
-                            : null
-                        )
-                      "
+                  <span>{{ reasoningEffortLabels[level] || level }}</span>
+                </button>
+              </div>
+              <p class="model-hint">
+                {{
+                  reasoningModel.reasoning.source === "embedded"
+                    ? "来源：内置能力目录"
+                    : "来源：服务商模型目录"
+                }}
+                <template
+                  v-if="
+                    providerKind === 'api' &&
+                    modelValue.options.syncModelList === false
+                  "
+                >
+                  · 开启同步模型列表后，Codex 才会读取这些选项。
+                </template>
+              </p>
+            </div>
+          </template>
+          <p v-else class="model-hint">
+            {{
+              reasoningModel?.reasoning?.state === "unsupported"
+                ? "该模型声明不支持选择思考档位。"
+                : "暂无该模型的档位资料，可通过服务商模型目录更新。"
+            }}
+          </p>
+        </div>
+      </details>
+      <details
+        class="agent-config-section agent-collapsible"
+        aria-label="子 Agent 默认值"
+      >
+        <summary class="agent-section-heading agent-collapsible-summary">
+          <Workflow :size="18" />
+          <h3 class="agent-section-title">子 Agent 默认值</h3>
+          <ChevronDown
+            class="agent-collapse-arrow"
+            :size="16"
+            aria-hidden="true"
+          />
+        </summary>
+        <div class="agent-collapsible-body">
+          <div class="agent-basic-grid">
+            <label class="model-field">
+              默认模型
+              <span class="agent-select">
+                <select
+                  class="input"
+                  :value="modelValue.options.defaultSubagentModel || ''"
+                  @change="updateSubagentModel($event.target.value)"
+                >
+                  <option value="">由 Codex 决定</option>
+                  <option
+                    v-for="model in models"
+                    :key="model.upstreamModelId"
+                    :value="model.upstreamModelId"
+                  >
+                    {{ model.displayName || model.upstreamModelId }}
+                  </option>
+                </select>
+                <ChevronDown
+                  class="agent-select-arrow"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </span>
+            </label>
+            <label class="model-field">
+              默认思考强度
+              <span class="agent-select">
+                <select
+                  class="input"
+                  :value="
+                    modelValue.options.defaultSubagentReasoningEffort || ''
+                  "
+                  @change="
+                    updateOption(
+                      'defaultSubagentReasoningEffort',
+                      $event.target.value || null
+                    )
+                  "
+                >
+                  <option value="">由 Codex 决定</option>
+                  <option
+                    v-for="level in subagentLevels"
+                    :key="level"
+                    :value="level"
+                  >
+                    {{ reasoningEffortLabels[level] || level }}
+                  </option>
+                </select>
+                <ChevronDown
+                  class="agent-select-arrow"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </span>
+            </label>
+          </div>
+        </div>
+      </details>
+      <details
+        v-if="providerKind === 'api' || schema.optionFields?.length"
+        class="agent-config-section agent-collapsible"
+        aria-label="高级选项"
+      >
+        <summary class="agent-section-heading agent-collapsible-summary">
+          <Settings2 :size="18" />
+          <h3 class="agent-section-title">高级选项</h3>
+          <ChevronDown
+            class="agent-collapse-arrow"
+            :size="16"
+            aria-hidden="true"
+          />
+        </summary>
+        <div class="agent-collapsible-body">
+          <div class="agent-options-grid">
+            <div
+              v-for="(fields, column) in codexOptionColumns"
+              :key="column"
+              class="agent-option-column"
+            >
+              <div
+                v-if="column === 0 && providerKind === 'api'"
+                class="agent-option-row"
+              >
+                <div class="agent-switch-line">
+                  <span>同步模型列表</span>
+                  <el-switch
+                    :model-value="Boolean(modelValue.options.syncModelList)"
+                    :disabled="disabled"
+                    aria-label="同步模型列表"
+                    @update:model-value="updateOption('syncModelList', $event)"
+                  />
+                </div>
+                <p class="model-hint">
+                  保存并应用时，将服务商模型目录同步到 Codex。
+                </p>
+              </div>
+              <div
+                v-for="field in fields"
+                :key="field.key"
+                class="agent-option-row"
+              >
+                <template v-if="field.type === 'boolean'">
+                  <div class="agent-switch-line">
+                    <span>{{ field.label }}</span>
+                    <el-switch
+                      :model-value="Boolean(modelValue.options[field.key])"
+                      :disabled="disabled"
+                      :aria-label="field.label"
+                      @update:model-value="updateOption(field.key, $event)"
                     />
-                    <span
-                      v-if="field.key === 'modelAutoCompactTokenLimit'"
-                      class="agent-number-unit"
-                      >tokens</span
+                  </div>
+                  <p v-if="optionHints[field.key]" class="model-hint">
+                    {{ optionHints[field.key] }}
+                  </p>
+                </template>
+                <label v-else-if="field.type === 'select'" class="model-field">
+                  {{ field.label }}
+                  <span class="agent-select">
+                    <select
+                      class="input"
+                      :value="modelValue.options[field.key] || ''"
+                      @change="
+                        updateOption(field.key, $event.target.value || null)
+                      "
                     >
+                      <option value="">沿用本地配置</option>
+                      <option
+                        v-for="option in optionValues(field)"
+                        :key="option"
+                        :value="option"
+                      >
+                        {{
+                          field.key === "modelReasoningEffort"
+                            ? reasoningEffortLabels[option] || option
+                            : option
+                        }}
+                      </option>
+                    </select>
+                    <ChevronDown
+                      class="agent-select-arrow"
+                      :size="16"
+                      aria-hidden="true"
+                    />
                   </span>
                 </label>
-                <p
-                  v-if="field.dependsOn && !modelValue.options[field.dependsOn]"
-                  class="model-hint"
-                >
-                  开启「{{
-                    schema.optionFields.find(
-                      (option) => option.key === field.dependsOn
-                    )?.label
-                  }}」后可设置。
-                </p>
-              </template>
+                <template v-else-if="field.type === 'number'">
+                  <label class="model-field">
+                    {{ field.label }}
+                    <span class="agent-number-control">
+                      <input
+                        class="input"
+                        type="number"
+                        min="1"
+                        step="1"
+                        :value="modelValue.options[field.key]"
+                        :disabled="
+                          disabled ||
+                          Boolean(
+                            field.dependsOn &&
+                            !modelValue.options[field.dependsOn]
+                          )
+                        "
+                        @input="
+                          updateOption(
+                            field.key,
+                            $event.target.value
+                              ? Number($event.target.value)
+                              : null
+                          )
+                        "
+                      />
+                      <span
+                        v-if="field.key === 'modelAutoCompactTokenLimit'"
+                        class="agent-number-unit"
+                        >tokens</span
+                      >
+                    </span>
+                  </label>
+                  <p
+                    v-if="
+                      field.dependsOn && !modelValue.options[field.dependsOn]
+                    "
+                    class="model-hint"
+                  >
+                    开启「{{
+                      schema.optionFields.find(
+                        (option) => option.key === field.dependsOn
+                      )?.label
+                    }}」后可设置。
+                  </p>
+                </template>
+              </div>
             </div>
           </div>
         </div>
-      </section>
+      </details>
     </template>
 
-    <section
+    <details
       v-else-if="modelValue?.agentType === 'claude'"
-      class="agent-config-section"
+      class="agent-config-section agent-collapsible"
       aria-label="模型档位"
     >
-      <header class="agent-section-heading">
+      <summary class="agent-section-heading agent-collapsible-summary">
         <Workflow :size="18" />
         <h3 class="agent-section-title">模型档位</h3>
-      </header>
-      <p class="model-hint">按任务指定模型，未单独设置的档位跟随主模型。</p>
-      <div class="agent-model-grid">
-        <label
-          v-for="field in claudeFields"
-          :key="field.key"
-          class="model-field"
-        >
-          {{ field.label }}
-          <span class="agent-select">
-            <select
-              class="input"
-              :value="modelValue.options[field.key] || ''"
-              @change="updateOption(field.key, $event.target.value)"
-            >
-              <option value="">跟随主模型</option>
-              <option
-                v-for="model in models"
-                :key="model.upstreamModelId"
-                :value="model.upstreamModelId"
-              >
-                {{ model.displayName || model.upstreamModelId }}
-              </option>
-            </select>
-            <ChevronDown
-              class="agent-select-arrow"
-              :size="16"
-              aria-hidden="true"
-            />
-          </span>
-        </label>
-      </div>
-    </section>
-
-    <section
-      v-else-if="modelValue?.agentType === 'claude-desktop'"
-      class="agent-config-section"
-      aria-label="模型映射"
-    >
-      <header class="agent-section-heading">
-        <Workflow :size="18" />
-        <h3 class="agent-section-title">模型映射</h3>
-      </header>
-      <p class="model-hint">
-        空档位继承首个已配置模型；全部留空时使用默认模型。1M
-        能力随模型继承，也可单独设置。
-      </p>
-      <div class="agent-desktop-grid">
-        <div
-          v-for="route in desktopRoutes"
-          :key="route.id"
-          class="desktop-model"
-        >
-          <div class="desktop-model-heading">
-            <span class="desktop-model-title">{{ route.label }} 模型</span>
-            <el-switch
-              :model-value="desktopSupports1m(route.id)"
-              :disabled="disabled"
-              :aria-label="`${route.label} 支持 1M`"
-              inline-prompt
-              active-text="1M"
-              inactive-text="1M"
-              @update:model-value="
-                updateDesktop(route.id, 'supports1m', $event)
-              "
-            />
-          </div>
-          <label class="model-field">
-            使用模型
+        <ChevronDown
+          class="agent-collapse-arrow"
+          :size="16"
+          aria-hidden="true"
+        />
+      </summary>
+      <div class="agent-collapsible-body">
+        <p class="model-hint">按任务指定模型，未单独设置的档位跟随主模型。</p>
+        <div class="agent-model-grid">
+          <label
+            v-for="field in claudeFields"
+            :key="field.key"
+            class="model-field"
+          >
+            {{ field.label }}
             <span class="agent-select">
               <select
                 class="input"
-                :value="desktopMapping(route.id).model || ''"
-                @change="updateDesktop(route.id, 'model', $event.target.value)"
+                :value="modelValue.options[field.key] || ''"
+                @change="updateOption(field.key, $event.target.value)"
               >
-                <option value="">继承首个模型 / 默认模型</option>
+                <option value="">跟随主模型</option>
                 <option
                   v-for="model in models"
                   :key="model.upstreamModelId"
@@ -496,20 +453,90 @@
               />
             </span>
           </label>
-          <label class="model-field">
-            显示名称（可选）
-            <input
-              class="input"
-              :value="desktopMapping(route.id).labelOverride || ''"
-              placeholder="使用默认名称"
-              @input="
-                updateDesktop(route.id, 'labelOverride', $event.target.value)
-              "
-            />
-          </label>
         </div>
       </div>
-    </section>
+    </details>
+
+    <details
+      v-else-if="modelValue?.agentType === 'claude-desktop'"
+      class="agent-config-section agent-collapsible"
+      aria-label="模型映射"
+    >
+      <summary class="agent-section-heading agent-collapsible-summary">
+        <Workflow :size="18" />
+        <h3 class="agent-section-title">模型映射</h3>
+        <ChevronDown
+          class="agent-collapse-arrow"
+          :size="16"
+          aria-hidden="true"
+        />
+      </summary>
+      <div class="agent-collapsible-body">
+        <p class="model-hint">
+          空档位继承首个已配置模型；全部留空时使用默认模型。1M
+          能力随模型继承，也可单独设置。
+        </p>
+        <div class="agent-desktop-grid">
+          <div
+            v-for="route in desktopRoutes"
+            :key="route.id"
+            class="desktop-model"
+          >
+            <div class="desktop-model-heading">
+              <span class="desktop-model-title">{{ route.label }} 模型</span>
+              <el-switch
+                :model-value="desktopSupports1m(route.id)"
+                :disabled="disabled"
+                :aria-label="`${route.label} 支持 1M`"
+                inline-prompt
+                active-text="1M"
+                inactive-text="1M"
+                @update:model-value="
+                  updateDesktop(route.id, 'supports1m', $event)
+                "
+              />
+            </div>
+            <label class="model-field">
+              使用模型
+              <span class="agent-select">
+                <select
+                  class="input"
+                  :value="desktopMapping(route.id).model || ''"
+                  @change="
+                    updateDesktop(route.id, 'model', $event.target.value)
+                  "
+                >
+                  <option value="">继承首个模型 / 默认模型</option>
+                  <option
+                    v-for="model in models"
+                    :key="model.upstreamModelId"
+                    :value="model.upstreamModelId"
+                  >
+                    {{ model.displayName || model.upstreamModelId }}
+                  </option>
+                </select>
+                <ChevronDown
+                  class="agent-select-arrow"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </span>
+            </label>
+            <label class="model-field">
+              显示名称（可选）
+              <input
+                class="input"
+                :value="desktopMapping(route.id).labelOverride || ''"
+                placeholder="使用默认名称"
+                @input="
+                  updateDesktop(route.id, 'labelOverride', $event.target.value)
+                "
+              />
+            </label>
+          </div>
+        </div>
+      </div>
+    </details>
     <p v-else-if="modelValue" class="agent-tool-hint">
       <Info :size="17" />
       多协议工具可指定服务商目录中的模型，未指定模型时使用此默认模型。
@@ -525,7 +552,6 @@ import {
   Check,
   ChevronDown,
   Info,
-  Layers3,
   RotateCcw,
   Settings2,
   ShieldCheck,
@@ -533,7 +559,6 @@ import {
   Workflow
 } from "lucide-vue-next"
 import { reasoningEffortLabels } from "@/constants/reasoning-efforts"
-import ProviderModelListEditor from "./ProviderModelListEditor.vue"
 
 const props = defineProps({
   modelValue: { type: Object, default: null },
@@ -544,10 +569,6 @@ const props = defineProps({
   disabled: { type: Boolean, default: false }
 })
 const emit = defineEmits(["update:modelValue"])
-// Codex 与其他 Agent 共用服务商目录，只单独保存同步开关和模型规则。
-const modelNames = computed(() =>
-  props.models.map((model) => model.upstreamModelId).join("\n")
-)
 // 常用开关和请求参数分列，沿用各字段的依赖规则。
 const codexOptionColumns = computed(() => {
   const primaryKeys = ["modelContextWindowEnabled", "modelReasoningEffort"]
@@ -778,6 +799,35 @@ function updateDesktop(id, key, value) {
       margin: 0;
       color: var(--color-text);
       font-size: var(--font-size-base);
+    }
+  }
+
+  .agent-collapsible {
+    .agent-collapsible-summary {
+      margin-bottom: 0;
+      list-style: none;
+      cursor: pointer;
+      user-select: none;
+
+      &::-webkit-details-marker {
+        display: none;
+      }
+
+      .agent-collapse-arrow {
+        margin-left: auto;
+        color: var(--color-text-muted);
+        transition: transform 0.18s ease;
+      }
+    }
+
+    &[open] {
+      .agent-collapsible-summary {
+        margin-bottom: 16px;
+      }
+
+      .agent-collapse-arrow {
+        transform: rotate(180deg);
+      }
     }
   }
 

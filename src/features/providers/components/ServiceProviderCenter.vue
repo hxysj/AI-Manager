@@ -87,12 +87,16 @@
           </div>
           <span class="agent-source">
             <span
-              v-if="currentAgentInstance(agent.id)"
+              v-if="
+                agent.nativeLogin
+                  ? antigravityLastAccount(agent.id)
+                  : currentAgentInstance(agent.id)
+              "
               class="agent-source-dot"
             ></span>
             {{
               agent.nativeLogin
-                ? "仅支持 Google 官方账号"
+                ? antigravityCurrentSource(agent)
                 : currentAgentSource(agent.id)
             }}
           </span>
@@ -104,19 +108,166 @@
             {{ agent.configPath }}
           </span>
         </div>
+        <div v-if="!agent.nativeLogin" class="agent-actions">
+          <div class="quick-switch-wrap" @click.stop>
+            <button
+              class="agent-switch-trigger"
+              :class="{
+                'agent-switch-trigger-active': Boolean(
+                  currentAgentProvider(agent.id)
+                ),
+                'agent-switch-trigger-open': openQuickSwitchAgentId === agent.id
+              }"
+              type="button"
+              :aria-expanded="openQuickSwitchAgentId === agent.id"
+              :aria-label="`切换 ${agent.label || agentLabel(agent.id)} 使用来源`"
+              :disabled="busy || !agent.installed || isAgentSwitching(agent.id)"
+              @click="toggleQuickSwitch(agent.id)"
+            >
+              <RefreshCw
+                v-if="isAgentSwitching(agent.id)"
+                class="switch-spinning"
+                :size="15"
+              />
+              <AiIcon
+                v-else-if="currentAgentProvider(agent.id)?.icon"
+                class="switch-trigger-icon"
+                :name="currentAgentProvider(agent.id).icon"
+                :alt="providerDisplayName(currentAgentProvider(agent.id))"
+              />
+              <ShieldCheck
+                v-else-if="
+                  currentAgentProvider(agent.id)?.kind === 'codex_account'
+                "
+                :size="15"
+              />
+              <span class="switch-trigger-label">{{
+                isAgentSwitching(agent.id)
+                  ? "切换中…"
+                  : currentAgentProvider(agent.id)
+                    ? providerDisplayName(currentAgentProvider(agent.id))
+                    : "选择服务商"
+              }}</span>
+              <ChevronDown class="switch-trigger-arrow" :size="15" />
+            </button>
+            <div
+              v-if="openQuickSwitchAgentId === agent.id"
+              class="switch-popover"
+              role="menu"
+              :aria-label="`${agent.label || agentLabel(agent.id)} 可用来源`"
+            >
+              <div v-if="totalSourceCount >= 5" class="switch-search">
+                <Search :size="14" class="switch-search-icon" />
+                <input
+                  v-model.trim="quickSwitchSearch"
+                  class="switch-search-input"
+                  type="text"
+                  placeholder="搜索服务商或账号…"
+                  @click.stop
+                />
+              </div>
+              <div class="switch-popover-list">
+                <div
+                  v-for="group in filteredSourceGroups"
+                  :key="group.kind"
+                  class="switch-group"
+                >
+                  <span class="switch-group-label">{{ group.label }}</span>
+                  <button
+                    v-for="provider in group.providers"
+                    :key="provider.id"
+                    class="switch-option"
+                    :class="{
+                      'switch-option-active':
+                        currentAgentInstance(agent.id)?.providerId ===
+                        provider.id
+                    }"
+                    type="button"
+                    role="menuitem"
+                    :disabled="!provider.hasCredential"
+                    @click="quickSwitchAgent(agent, provider)"
+                  >
+                    <AiIcon
+                      v-if="provider.icon"
+                      class="switch-option-icon"
+                      :name="provider.icon"
+                      :alt="providerDisplayName(provider)"
+                    />
+                    <ShieldCheck
+                      v-else-if="provider.kind === 'codex_account'"
+                      :size="15"
+                      class="switch-option-fallback"
+                    />
+                    <Server v-else :size="15" class="switch-option-fallback" />
+                    <span class="switch-option-name">{{
+                      providerDisplayName(provider)
+                    }}</span>
+                    <span
+                      v-if="!provider.hasCredential"
+                      class="switch-option-badge switch-option-badge-muted"
+                      >待配置</span
+                    >
+                    <span
+                      v-else-if="providerQuotaBadge(provider)"
+                      class="switch-option-badge"
+                      :class="`switch-option-badge-${providerQuotaBadge(provider).tone}`"
+                      >{{ providerQuotaBadge(provider).label }}</span
+                    >
+                    <Check
+                      v-if="
+                        currentAgentInstance(agent.id)?.providerId ===
+                        provider.id
+                      "
+                      class="switch-option-check"
+                      :size="15"
+                    />
+                  </button>
+                </div>
+                <p v-if="!filteredSourceGroups.length" class="switch-empty">
+                  {{
+                    quickSwitchSearch
+                      ? "未找到匹配来源"
+                      : "暂无可用服务商或账号"
+                  }}
+                </p>
+              </div>
+              <div
+                v-if="currentAgentInstance(agent.id)"
+                class="switch-popover-footer"
+              >
+                <button
+                  class="switch-option switch-option-danger"
+                  type="button"
+                  role="menuitem"
+                  @click="quickSwitchAgent(agent, null)"
+                >
+                  <Power :size="14" />
+                  <span>停止使用，恢复原有配置</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <button
+            class="agent-settings-button"
+            type="button"
+            title="详细配置与模型设置"
+            :aria-label="`配置 ${agent.label || agentLabel(agent.id)} 模型与高级选项`"
+            :disabled="busy || !agent.installed || isAgentSwitching(agent.id)"
+            @click="openAgentConfig(agent)"
+          >
+            <Settings2 :size="16" />
+          </button>
+        </div>
         <button
+          v-else
           class="agent-config-button"
           type="button"
           :aria-label="`配置 ${agent.label || agentLabel(agent.id)}`"
           :disabled="busy || !agent.installed"
-          @click="
-            agent.nativeLogin
-              ? openAntigravityConfig(agent)
-              : openAgentConfig(agent)
-          "
+          @click="openAntigravityConfig(agent)"
         >
           <Settings2 :size="16" />
-          配置
+          切换账号
           <ChevronRight :size="15" />
         </button>
       </article>
@@ -324,6 +475,66 @@
           >
             <LogIn :size="15" />重新授权
           </button>
+          <div
+            v-if="
+              provider.enabled &&
+              provider.hasCredential &&
+              !officialAccountIssues[provider.id]?.requiresReauth &&
+              detectedAgents.length
+            "
+            class="quick-apply-wrap"
+            @click.stop
+          >
+            <button
+              class="btn provider-apply-button"
+              type="button"
+              :aria-expanded="openApplyProviderId === provider.id"
+              :disabled="busy"
+              @click="toggleApplyMenu(provider.id)"
+            >
+              <Bot :size="15" />
+              应用到
+              <ChevronDown :size="14" />
+            </button>
+            <div
+              v-if="openApplyProviderId === provider.id"
+              class="apply-popover"
+              role="menu"
+              :aria-label="`将 ${providerDisplayName(provider)} 应用到 Agent`"
+            >
+              <button
+                v-for="agent in detectedAgents"
+                :key="agent.id"
+                class="switch-option"
+                :class="{
+                  'switch-option-active':
+                    currentAgentInstance(agent.id)?.providerId === provider.id
+                }"
+                type="button"
+                role="menuitem"
+                :disabled="isAgentSwitching(agent.id)"
+                @click="quickSwitchAgent(agent, provider)"
+              >
+                <AiIcon
+                  v-if="agent.icon"
+                  class="switch-option-icon"
+                  :name="agent.icon"
+                  :alt="agent.label || agentLabel(agent.id)"
+                />
+                <Bot v-else :size="15" class="switch-option-fallback" />
+                <span class="switch-option-name">{{
+                  agent.label || agentLabel(agent.id)
+                }}</span>
+                <span
+                  v-if="
+                    currentAgentInstance(agent.id)?.providerId === provider.id
+                  "
+                  class="switch-option-badge switch-option-badge-success"
+                  >使用中</span
+                >
+              </button>
+            </div>
+          </div>
           <div class="icon-actions">
             <button
               v-if="provider.kind !== 'api'"
@@ -651,78 +862,110 @@
               </div>
             </div>
             <button
-              v-if="detailInstances.length"
-              class="btn btn-primary"
+              class="btn"
               type="button"
               :disabled="busy"
               @click="openGatewayManager(detailProvider)"
             >
-              <Settings2 :size="14" />管理 Agent
+              <Server :size="14" />接管记录
             </button>
           </header>
           <div
             class="detail-panel-body"
-            :class="{ 'detail-panel-body-empty': !detailInstances.length }"
+            :class="{ 'detail-panel-body-empty': !detectedAgents.length }"
           >
             <article
-              v-for="instance in detailInstances"
-              :key="instance.id"
+              v-for="agent in detectedAgents"
+              :key="agent.id"
               class="detail-agent-card"
             >
               <div class="detail-agent-heading">
                 <div class="detail-agent-identity">
                   <span class="detail-agent-avatar">
                     <AiIcon
-                      v-if="agentIcons[instance.agentType]"
+                      v-if="agentIcons[agent.id]"
                       class="detail-agent-icon"
-                      :name="agentIcons[instance.agentType]"
-                      :alt="agentLabel(instance.agentType)"
+                      :name="agentIcons[agent.id]"
+                      :alt="agent.label || agentLabel(agent.id)"
                     />
                     <Bot v-else :size="22" />
                   </span>
                   <div class="detail-agent-copy">
                     <h3 class="detail-agent-name">
-                      {{ instance.name || agentLabel(instance.agentType) }}
+                      {{ agent.label || agentLabel(agent.id) }}
                     </h3>
-                    <span class="detail-agent-type"
-                      >{{ agentLabel(instance.agentType)
-                      }}{{
-                        instance.agentVersion
-                          ? ` · ${instance.agentVersion}`
-                          : ""
-                      }}</span
-                    >
+                    <span class="detail-agent-type">
+                      {{
+                        detailAgentInstance(agent.id)
+                          ? `${agent.version || "已检测"} · 正在使用此服务商`
+                          : `当前：${currentAgentSource(agent.id)}`
+                      }}
+                    </span>
                   </div>
                 </div>
                 <span
+                  v-if="detailAgentInstance(agent.id)"
                   class="detail-status"
                   :class="{
-                    'detail-status-success': instance.syncStatus === 'synced',
-                    'detail-status-warning': instance.syncStatus !== 'synced'
+                    'detail-status-success':
+                      detailAgentInstance(agent.id).syncStatus === 'synced',
+                    'detail-status-warning':
+                      detailAgentInstance(agent.id).syncStatus !== 'synced'
                   }"
                 >
                   <span class="detail-status-dot"></span
                   >{{
-                    syncStatusLabels[instance.syncStatus] ||
-                    instance.syncStatus ||
+                    syncStatusLabels[
+                      detailAgentInstance(agent.id).syncStatus
+                    ] ||
+                    detailAgentInstance(agent.id).syncStatus ||
                     "未知"
                   }}
                 </span>
-                <button
-                  class="btn"
-                  type="button"
-                  :disabled="busy"
-                  @click="openGatewayManager(detailProvider)"
-                >
-                  <Settings2 :size="14" />管理接管
-                </button>
+                <div class="detail-agent-actions">
+                  <template v-if="detailAgentInstance(agent.id)">
+                    <button
+                      class="btn"
+                      type="button"
+                      :disabled="busy || isAgentSwitching(agent.id)"
+                      @click="openAgentConfigFromDetail(agent)"
+                    >
+                      <Settings2 :size="14" />详细配置
+                    </button>
+                    <button
+                      class="btn"
+                      type="button"
+                      :disabled="busy || isAgentSwitching(agent.id)"
+                      @click="quickSwitchAgent(agent, null)"
+                    >
+                      <Power :size="14" />停止使用
+                    </button>
+                  </template>
+                  <button
+                    v-else
+                    class="btn btn-primary"
+                    type="button"
+                    :disabled="
+                      busy ||
+                      isAgentSwitching(agent.id) ||
+                      !detailProvider.enabled ||
+                      !detailProvider.hasCredential
+                    "
+                    @click="quickSwitchAgent(agent, detailProvider)"
+                  >
+                    {{ isAgentSwitching(agent.id) ? "应用中…" : "立即应用" }}
+                  </button>
+                </div>
               </div>
-              <dl class="detail-agent-fields">
+              <dl
+                v-if="detailAgentInstance(agent.id)"
+                class="detail-agent-fields"
+              >
                 <div class="detail-agent-field detail-agent-path">
                   <dt class="detail-agent-label">配置路径</dt>
                   <dd class="detail-agent-value">
                     <code class="detail-agent-config">{{
-                      instance.configPath
+                      detailAgentInstance(agent.id).configPath
                     }}</code>
                   </dd>
                 </div>
@@ -730,8 +973,10 @@
                   <dt class="detail-agent-label">客户端协议</dt>
                   <dd class="detail-agent-value">
                     {{
-                      clientProtocolLabels[instance.clientProtocol] ||
-                      instance.clientProtocol ||
+                      clientProtocolLabels[
+                        detailAgentInstance(agent.id).clientProtocol
+                      ] ||
+                      detailAgentInstance(agent.id).clientProtocol ||
                       "未记录"
                     }}
                   </dd>
@@ -739,36 +984,35 @@
                 <div class="detail-agent-field">
                   <dt class="detail-agent-label">最近同步</dt>
                   <dd class="detail-agent-value">
-                    {{ formatDateTime(instance.lastSyncedAt) }}
+                    {{
+                      formatDateTime(detailAgentInstance(agent.id).lastSyncedAt)
+                    }}
                   </dd>
                 </div>
               </dl>
-              <p v-if="instance.lastError" class="detail-agent-error">
-                <Info :size="15" />{{ instance.lastError }}
+              <p
+                v-if="detailAgentInstance(agent.id)?.lastError"
+                class="detail-agent-error"
+              >
+                <Info :size="15" />{{ detailAgentInstance(agent.id).lastError }}
               </p>
             </article>
             <div
-              v-if="!detailInstances.length"
+              v-if="!detectedAgents.length"
               class="detail-empty"
               role="status"
             >
               <span class="detail-empty-icon"><Bot :size="30" /></span>
-              <h3 class="detail-empty-title">尚未关联 Agent</h3>
+              <h3 class="detail-empty-title">未检测到已安装的 Agent</h3>
               <p class="detail-empty-description">
-                此服务商尚未应用到 Agent，可前往管理 Agent 配置使用来源。
+                安装 Codex、Claude Code 或 Claude Desktop
+                后刷新即可在此一键应用。
               </p>
-              <button
-                class="btn btn-primary"
-                type="button"
-                :disabled="busy"
-                @click="openGatewayManager(detailProvider)"
-              >
-                <Settings2 :size="14" />管理 Agent
-              </button>
             </div>
           </div>
           <p class="detail-panel-hint">
-            <Info :size="14" />每个 Agent 同时使用一个来源，切换来源后同步配置。
+            <Info :size="14" />每个 Agent
+            同时使用一个来源，点击立即应用可直接切换生效。
           </p>
         </section>
       </div>
@@ -1140,11 +1384,9 @@
           <p class="agent-config-hint">
             <Info :size="16" />
             {{
-              form?.kind === "api"
-                ? `保存时会先使用 ${form.keyName} 获取最新模型，再应用到当前 Agent。`
-                : agentProviderId
-                  ? "保存后，配置将应用到当前 Agent。"
-                  : "保存后，将停止接管并恢复原有配置。"
+              agentProviderId
+                ? "保存后，配置将直接应用到当前 Agent。"
+                : "保存后，将停止接管并恢复原有配置。"
             }}
           </p>
           <div class="agent-config-actions">
@@ -1314,13 +1556,28 @@
     <BaseModal
       v-if="deleteProvider"
       title="删除服务商"
-      :description="`将软删除 ${deleteProvider.name}。使用中的实例需要先解除接管，统计和旧表记录会保留。`"
+      :description="`删除后将无法继续使用 ${deleteProvider.name}，历史用量统计会保留。若仍有 Agent 正在使用，请先停止接管。`"
       @close="deleteProvider = null"
     >
       <div class="provider-form">
-        <button class="btn" :disabled="busy" @click="removeProvider">
-          确认删除
-        </button>
+        <div class="form-footer">
+          <button
+            class="btn"
+            type="button"
+            :disabled="busy"
+            @click="deleteProvider = null"
+          >
+            取消
+          </button>
+          <button
+            class="btn btn-danger"
+            type="button"
+            :disabled="busy"
+            @click="removeProvider"
+          >
+            确认删除
+          </button>
+        </div>
       </div>
     </BaseModal>
     <BaseModal
@@ -1367,7 +1624,9 @@ import {
   KeyRound,
   LogIn,
   Plus,
+  Power,
   RefreshCw,
+  Search,
   Server,
   Settings2,
   ShieldCheck,
@@ -1409,6 +1668,30 @@ const data = ref({
 })
 const busy = ref(false)
 const providerTab = ref("agents")
+const openQuickSwitchAgentId = ref("")
+const quickSwitchSearch = ref("")
+const openApplyProviderId = ref("")
+const switchingAgents = ref({})
+const ANTIGRAVITY_STORAGE_KEY = "ai-manager:antigravity-last-accounts"
+function loadAntigravityLastAccounts() {
+  try {
+    return (
+      JSON.parse(localStorage.getItem(ANTIGRAVITY_STORAGE_KEY) || "{}") || {}
+    )
+  } catch {
+    return {}
+  }
+}
+const antigravityLastAccounts = ref(loadAntigravityLastAccounts())
+function saveAntigravityLastAccount(clientId, providerId) {
+  const next = { ...antigravityLastAccounts.value, [clientId]: providerId }
+  antigravityLastAccounts.value = next
+  try {
+    localStorage.setItem(ANTIGRAVITY_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // 忽略本地存储不可用异常
+  }
+}
 const showCreateOptions = ref(false)
 const officialLogin = ref(null)
 const officialLoginState = ref(null)
@@ -1533,6 +1816,28 @@ const sourceGroups = computed(() =>
     }))
     .filter((group) => group.providers.length)
 )
+const totalSourceCount = computed(() =>
+  sourceGroups.value.reduce((sum, group) => sum + group.providers.length, 0)
+)
+const filteredSourceGroups = computed(() => {
+  const keyword = quickSwitchSearch.value.trim().toLowerCase()
+  if (!keyword) return sourceGroups.value
+  return sourceGroups.value
+    .map((group) => ({
+      ...group,
+      providers: group.providers.filter((provider) => {
+        const haystack = [
+          providerDisplayName(provider),
+          provider.note || "",
+          provider.baseUrl || ""
+        ]
+          .join(" ")
+          .toLowerCase()
+        return haystack.includes(keyword)
+      })
+    }))
+    .filter((group) => group.providers.length)
+})
 const detectedAgents = computed(() =>
   props.cliTargets.filter(
     (item) =>
@@ -1652,11 +1957,19 @@ watch(
 watch(providerTab, (tab) => {
   if (tab === "codex_account") refreshOfficialQuotas()
 })
+function handleDocumentClick() {
+  closePopovers()
+}
+function handleDocumentKeydown(event) {
+  if (event.key === "Escape") closePopovers()
+}
 onMounted(() => {
   // 倒计时只更新本地展示，不随每次计时请求官方额度。
   countdownTimer = setInterval(() => {
     countdownNow.value = Date.now()
   }, 1000)
+  document.addEventListener("click", handleDocumentClick)
+  document.addEventListener("keydown", handleDocumentKeydown)
 })
 watch(
   () => props.loginState,
@@ -1778,13 +2091,125 @@ const currentAgentInstance = (agent) =>
         (provider) => provider.id === item.providerId && provider.enabled
       )
   )
+const currentAgentProvider = (agent) => {
+  const instance = currentAgentInstance(agent)
+  if (!instance) return null
+  return (
+    data.value.providers.find((item) => item.id === instance.providerId) || null
+  )
+}
+const detailAgentInstance = (agentId) =>
+  detailInstances.value.find((item) => item.agentType === agentId) || null
+const isAgentSwitching = (agentId) => Boolean(switchingAgents.value[agentId])
+const antigravityLastAccount = (clientId) => {
+  const providerId = antigravityLastAccounts.value[clientId]
+  if (!providerId) return null
+  return (
+    antigravityAccounts.value.find((item) => item.id === providerId) || null
+  )
+}
+const antigravityCurrentSource = (agent) => {
+  const account = antigravityLastAccount(agent.id)
+  if (account) return `最近应用：${providerDisplayName(account)}`
+  return "仅支持 Google 官方账号"
+}
 const currentAgentSource = (agent) => {
   const instance = currentAgentInstance(agent)
   if (!instance) return "尚未选择使用来源"
   const provider = data.value.providers.find(
     (item) => item.id === instance.providerId
   )
-  return `${providerDisplayName(provider)}${instance.syncStatus === "synced" ? "" : " · 待同步"}`
+  const binding = data.value.bindings.find(
+    (item) =>
+      item.providerId === instance.providerId && item.agentType === agent
+  )
+  const model = data.value.models.find(
+    (item) => item.id === binding?.defaultModelId
+  )
+  const modelText = model
+    ? ` · ${model.displayName || model.upstreamModelId}`
+    : ""
+  return `${providerDisplayName(provider)}${modelText}${instance.syncStatus === "synced" ? "" : " · 待同步"}`
+}
+function providerQuotaBadge(provider) {
+  if (provider.kind === "api") return null
+  const groups = officialQuotaGroups.value[provider.id] || []
+  const windows = groups
+    .flatMap((group) => group.windows || [])
+    .filter((item) => item.remaining != null)
+  if (!windows.length) return null
+  const lowest = windows.reduce((min, item) =>
+    item.remaining < min.remaining ? item : min
+  )
+  const tone =
+    lowest.remaining < 10
+      ? "danger"
+      : lowest.remaining < 30
+        ? "warning"
+        : "success"
+  return { label: `余 ${lowest.remaining}%`, tone }
+}
+function closePopovers() {
+  openQuickSwitchAgentId.value = ""
+  openApplyProviderId.value = ""
+  quickSwitchSearch.value = ""
+}
+function toggleQuickSwitch(agentId) {
+  openApplyProviderId.value = ""
+  if (openQuickSwitchAgentId.value === agentId) {
+    openQuickSwitchAgentId.value = ""
+    quickSwitchSearch.value = ""
+  } else {
+    openQuickSwitchAgentId.value = agentId
+    quickSwitchSearch.value = ""
+  }
+}
+function toggleApplyMenu(providerId) {
+  openQuickSwitchAgentId.value = ""
+  openApplyProviderId.value =
+    openApplyProviderId.value === providerId ? "" : providerId
+}
+async function quickSwitchAgent(agent, provider) {
+  if (busy.value || isAgentSwitching(agent.id)) return
+  closePopovers()
+  const currentId = currentAgentInstance(agent.id)?.providerId || ""
+  const targetId = provider?.id || ""
+  if (targetId && currentId === targetId) return
+  switchingAgents.value = { ...switchingAgents.value, [agent.id]: true }
+  try {
+    const result = await serviceProviderApi.invoke("quick-switch", {
+      agentType: agent.id,
+      providerId: targetId,
+      skipModelRefresh: true,
+      autoBind: true
+    })
+    data.value = await serviceProviderApi.invoke("state")
+    if (!targetId) {
+      createMessage.success(`${agentLabel(agent.id)} 已停止接管并恢复原有配置`)
+    } else {
+      const modelSuffix = result?.modelName ? `（${result.modelName}）` : ""
+      createMessage.success(
+        `${agentLabel(agent.id)} 已切换至 ${providerDisplayName(provider)}${modelSuffix}`
+      )
+    }
+  } catch (error) {
+    const message = error?.message || String(error)
+    createMessage.error(message)
+    const latest = await serviceProviderApi.invoke("state").catch(() => null)
+    if (latest) data.value = latest
+    if (provider && /没有可用模型|未授权此 Agent/.test(message)) {
+      void openAgentConfig(agent, provider.id)
+    }
+  } finally {
+    const next = { ...switchingAgents.value }
+    delete next[agent.id]
+    switchingAgents.value = next
+  }
+}
+function openAgentConfigFromDetail(agent) {
+  const providerId = detailProviderId.value
+  detailProviderId.value = ""
+  void openAgentConfig(agent, providerId)
 }
 const providerRunningAgents = (id) => [
   ...new Set(
@@ -2112,6 +2537,8 @@ async function importOfficialAccount(payload) {
 onUnmounted(() => {
   disposed = true
   clearInterval(countdownTimer)
+  document.removeEventListener("click", handleDocumentClick)
+  document.removeEventListener("keydown", handleDocumentKeydown)
   officialLoginRequest += 1
   if (officialLoginState.value?.status === "pending")
     serviceProviderApi.invoke("cancel-login").catch(() => {})
@@ -2249,17 +2676,26 @@ function addProviderKey() {
   })
 }
 
-async function openAgentConfig(agent) {
+async function openAgentConfig(agent, preselectProviderId = undefined) {
   if (busy.value || !agent.installed) return
+  closePopovers()
   agentConfig.value = agent
-  agentProviderId.value = currentAgentInstance(agent.id)?.providerId || ""
+  agentProviderId.value =
+    preselectProviderId !== undefined
+      ? preselectProviderId
+      : currentAgentInstance(agent.id)?.providerId || ""
   await selectAgentProvider()
 }
 
 function openAntigravityConfig(agent) {
   if (busy.value || !agent.installed) return
   antigravityClientId.value = agent.id
-  antigravityProviderId.value = ""
+  const lastAccount = antigravityLastAccount(agent.id)
+  antigravityProviderId.value =
+    lastAccount?.id ||
+    (antigravityAccounts.value.length === 1
+      ? antigravityAccounts.value[0].id
+      : "")
 }
 
 // 凭据写入与启动结果由原生客户端操作直接返回。
@@ -2275,6 +2711,12 @@ async function runAntigravity(apply) {
         providerId: antigravityProviderId.value
       }
     )
+    if (apply && antigravityProviderId.value) {
+      saveAntigravityLastAccount(
+        antigravityClientId.value,
+        antigravityProviderId.value
+      )
+    }
     antigravityClientId.value = ""
     createMessage.success(result.message)
   } catch (error) {
@@ -2342,15 +2784,28 @@ async function saveAgentConfig() {
   const binding = form.value?.bindings[agentBindingIndex.value]
   if (agentProviderId.value && (!binding || !binding.defaultModelName))
     return createMessage.error("请先选择可用模型")
+  const targetAgentId = agentConfig.value.id
+  const targetProvider = data.value.providers.find(
+    (item) => item.id === agentProviderId.value
+  )
   if (
-    await perform("configure-agent", {
-      agentType: agentConfig.value.id,
-      providerId: agentProviderId.value,
-      revision: form.value?.revision,
-      defaultModelName: binding?.defaultModelName,
-      options: binding ? JSON.parse(JSON.stringify(binding.options)) : {}
-    })
+    await perform(
+      "configure-agent",
+      {
+        agentType: targetAgentId,
+        providerId: agentProviderId.value,
+        revision: form.value?.revision,
+        defaultModelName: binding?.defaultModelName,
+        options: binding ? JSON.parse(JSON.stringify(binding.options)) : {},
+        skipModelRefresh: true
+      },
+      false
+    )
   ) {
+    const msg = targetProvider
+      ? `${agentLabel(targetAgentId)} 已应用 ${providerDisplayName(targetProvider)}（${binding?.defaultModelName}）`
+      : `${agentLabel(targetAgentId)} 已停止接管并恢复原有配置`
+    createMessage.success(msg)
     closeAgentConfig()
   } else if (
     form.value?.revision !==
@@ -2659,6 +3114,11 @@ async function showBackup(id) {
       color: white;
       border-color: var(--color-primary-solid);
     }
+    &.btn-danger {
+      background: var(--color-danger);
+      color: white;
+      border-color: var(--color-danger);
+    }
   }
   .input {
     width: 100%;
@@ -2871,7 +3331,254 @@ async function showBackup(id) {
           cursor: default;
         }
       }
+      .agent-actions {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 8px;
+        .agent-settings-button {
+          display: inline-flex;
+          flex: none;
+          align-items: center;
+          justify-content: center;
+          width: 36px;
+          height: 36px;
+          padding: 0;
+          border: 1px solid var(--color-line);
+          border-radius: 9px;
+          background: var(--color-panel-soft);
+          color: var(--color-text-muted);
+          cursor: pointer;
+          transition:
+            border-color 0.18s ease,
+            background 0.18s ease,
+            color 0.18s ease;
+          &:hover:not(:disabled) {
+            border-color: var(--color-info-line);
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+          &:disabled {
+            opacity: 0.5;
+            cursor: default;
+          }
+        }
+      }
     }
+  }
+  .quick-switch-wrap,
+  .quick-apply-wrap {
+    position: relative;
+  }
+  .agent-switch-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 170px;
+    max-width: 240px;
+    height: 36px;
+    padding: 0 10px 0 12px;
+    border: 1px solid var(--color-line);
+    border-radius: 9px;
+    background: var(--color-panel-soft);
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+    transition:
+      border-color 0.18s ease,
+      background 0.18s ease;
+    &:hover:not(:disabled),
+    &.agent-switch-trigger-open {
+      border-color: var(--color-info-line);
+      background: var(--color-panel);
+    }
+    &.agent-switch-trigger-active {
+      background: var(--color-panel);
+    }
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .switch-trigger-icon {
+      flex: none;
+      width: 16px;
+      height: 16px;
+    }
+    .switch-trigger-label {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-align: left;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .switch-trigger-arrow {
+      flex: none;
+      color: var(--color-text-muted);
+    }
+    .switch-spinning {
+      flex: none;
+      color: var(--color-primary);
+      animation: quota-refresh-spin 0.9s linear infinite;
+    }
+  }
+  .provider-apply-button {
+    gap: 5px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: var(--font-size-xs);
+  }
+  .switch-popover,
+  .apply-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 40;
+    min-width: 260px;
+    max-width: 320px;
+    border: 1px solid var(--color-line);
+    border-radius: 12px;
+    background: var(--color-panel);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+    overflow: hidden;
+  }
+  .apply-popover {
+    min-width: 190px;
+    padding: 6px;
+  }
+  .switch-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--color-line);
+    .switch-search-icon {
+      flex: none;
+      color: var(--color-text-soft);
+    }
+    .switch-search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--color-text);
+      font: inherit;
+      font-size: var(--font-size-sm);
+      outline: none;
+    }
+  }
+  .switch-popover-list {
+    max-height: 280px;
+    padding: 6px;
+    overflow-y: auto;
+  }
+  .switch-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    & + .switch-group {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--color-line);
+    }
+    .switch-group-label {
+      padding: 4px 8px;
+      color: var(--color-text-soft);
+      font-size: var(--font-size-xs);
+    }
+  }
+  .switch-option {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    text-align: left;
+    cursor: pointer;
+    &:hover:not(:disabled) {
+      background: var(--color-panel-soft);
+    }
+    &:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    &.switch-option-active {
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+    &.switch-option-danger {
+      color: var(--color-danger);
+      &:hover:not(:disabled) {
+        background: var(--color-danger-soft);
+      }
+    }
+    .switch-option-icon {
+      flex: none;
+      width: 16px;
+      height: 16px;
+    }
+    .switch-option-fallback {
+      flex: none;
+      color: var(--color-text-muted);
+    }
+    .switch-option-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .switch-option-badge {
+      flex: none;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      &.switch-option-badge-success {
+        background: var(--color-success-soft);
+        color: var(--color-success);
+      }
+      &.switch-option-badge-warning {
+        background: var(--color-warning-soft);
+        color: var(--color-warning);
+      }
+      &.switch-option-badge-danger {
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+      }
+      &.switch-option-badge-muted {
+        background: var(--color-panel-soft);
+        color: var(--color-text-muted);
+      }
+    }
+    .switch-option-check {
+      flex: none;
+      color: var(--color-primary);
+    }
+  }
+  .switch-empty {
+    margin: 0;
+    padding: 14px 8px;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    text-align: center;
+  }
+  .switch-popover-footer {
+    padding: 6px;
+    border-top: 1px solid var(--color-line);
+  }
+  .detail-agent-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
   }
   .create-options {
     display: flex;
