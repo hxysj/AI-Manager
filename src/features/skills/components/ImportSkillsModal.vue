@@ -70,24 +70,34 @@
                 :value="option.id"
                 :disabled="loading"
               />
-              <span class="import-skills-modal__content import-skill-conflict-content">
+              <span
+                class="import-skills-modal__content import-skill-conflict-content"
+              >
                 <span class="import-skill-conflict-heading" data-emphasis>
-                  {{ option.alreadyManaged ? "保留原有版本" : "使用本次导入版本" }}
+                  {{
+                    option.alreadyManaged ? "保留原有版本" : "使用本次导入版本"
+                  }}
                   <small
                     class="import-skill-conflict-badge"
-                    :class="{ 'import-skill-conflict-badge-current': option.alreadyManaged }"
+                    :class="{
+                      'import-skill-conflict-badge-current':
+                        option.alreadyManaged
+                    }"
                   >
                     {{ option.alreadyManaged ? "当前已管理" : "本次导入" }}
                   </small>
                 </span>
-                <span class="import-skill-conflict-description">{{ option.description || "未提供描述" }}</span>
+                <span class="import-skill-conflict-description">{{
+                  option.description || "未提供描述"
+                }}</span>
                 <small>来源：{{ option.cliNames.join("、") }}</small>
                 <code
                   v-for="sourcePath in option.sourcePaths"
                   :key="sourcePath"
                   class="import-skill-conflict-path"
                   :title="sourcePath"
-                >{{ sourcePath }}</code>
+                  >{{ sourcePath }}</code
+                >
               </span>
             </label>
           </article>

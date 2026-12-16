@@ -33,6 +33,15 @@
         </div>
         <div class="skill-drawer__header-actions">
           <button
+            class="skill-drawer__folder-button"
+            type="button"
+            title="打开源目录"
+            @click="$emit('open-path', skill.sourcePath)"
+          >
+            <FolderOpen :size="15" />
+            打开目录
+          </button>
+          <button
             :class="[
               'skill-drawer__enable-button',
               { 'skill-drawer__enable-button--disabled': skill.disabled }
@@ -72,11 +81,43 @@
           @click="activeTab = item.id"
         >
           {{ item.label }}
+          <span v-if="item.badge" class="skill-drawer__tab-badge">{{
+            item.badge
+          }}</span>
         </button>
       </div>
 
       <div class="skill-drawer__content">
         <section v-if="activeTab === 'overview'" class="skill-drawer__section">
+          <div v-if="cliTargets.length" class="skill-drawer__block">
+            <span>CLI 挂载状态（点击快捷切换）</span>
+            <div class="skill-drawer__quick-pills">
+              <button
+                v-for="cli in cliTargets"
+                :key="cli.id"
+                :class="[
+                  'skill-drawer__quick-pill',
+                  `skill-drawer__quick-pill--${skill.installStates?.[cli.id]?.state || 'not-installed'}`
+                ]"
+                type="button"
+                :disabled="skill.disabled || !cli.installed"
+                :title="`${cli.name}：${formatStatusLabel(skill.installStates?.[cli.id]?.state)}`"
+                @click="toggleQuickTarget(cli)"
+              >
+                <AiIcon
+                  v-if="cli.icon"
+                  class="skill-drawer__quick-icon"
+                  :name="cli.icon"
+                  :alt="cli.name"
+                />
+                <span>{{ cli.name }}</span>
+                <AlertCircle
+                  v-if="skill.installStates?.[cli.id]?.state === 'broken-link'"
+                  :size="12"
+                />
+              </button>
+            </div>
+          </div>
           <div class="skill-drawer__block">
             <span>描述</span>
             <p>{{ skill.description || "未提供描述。" }}</p>
@@ -281,11 +322,25 @@
             <div class="skill-drawer__file-preview">
               <div class="skill-drawer__file-preview-head">
                 <span>{{ selectedSkillFile?.path || "未选择文件" }}</span>
-                <span data-emphasis>{{
-                  selectedSkillFile
-                    ? formatSkillFileType(selectedSkillFile)
-                    : "内容预览"
-                }}</span>
+                <div class="skill-drawer__file-preview-meta">
+                  <button
+                    v-if="
+                      selectedSkillFile?.type === 'file' &&
+                      selectedSkillFile.previewable
+                    "
+                    class="skill-drawer__copy-button"
+                    type="button"
+                    @click="copySelectedFile"
+                  >
+                    <Copy :size="13" />
+                    复制
+                  </button>
+                  <span data-emphasis>{{
+                    selectedSkillFile
+                      ? formatSkillFileType(selectedSkillFile)
+                      : "内容预览"
+                  }}</span>
+                </div>
               </div>
 
               <pre
@@ -326,15 +381,27 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue"
-import { FileText, Folder, Link2, Power, PowerOff, X } from "lucide-vue-next"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import {
+  AlertCircle,
+  Copy,
+  FileText,
+  Folder,
+  FolderOpen,
+  Link2,
+  Power,
+  PowerOff,
+  X
+} from "lucide-vue-next"
 import { skillApi } from "@/api"
+import AiIcon from "@/components/AiIcon.vue"
 import {
   formatDateTime,
   formatStatusLabel,
   hashColor,
   iconLetters
 } from "@/utils/formatters"
+import { createMessage } from "@/utils/message"
 
 const props = defineProps({
   cliTargets: {
@@ -347,7 +414,7 @@ const props = defineProps({
   }
 })
 
-defineEmits([
+const emit = defineEmits([
   "close",
   "install",
   "uninstall",
@@ -356,11 +423,22 @@ defineEmits([
   "set-enabled"
 ])
 
-const tabs = [
-  { id: "overview", label: "Overview" },
-  { id: "targets", label: "Targets" },
-  { id: "files", label: "Files" }
-]
+const installedTargetCount = computed(() => {
+  if (!props.skill) return 0
+  return props.cliTargets.filter(
+    (cli) => props.skill.installStates?.[cli.id]?.state === "installed"
+  ).length
+})
+
+const tabs = computed(() => [
+  { id: "overview", label: "概览" },
+  {
+    id: "targets",
+    label: "安装目标",
+    badge: `${installedTargetCount.value}/${props.cliTargets.length}`
+  },
+  { id: "files", label: "目录文件" }
+])
 
 const activeTab = ref("overview")
 const skillContent = ref("")
@@ -419,6 +497,46 @@ watch(activeTab, (value) => {
     loadSkillFiles()
   }
 })
+
+function handleKeydown(event) {
+  if (event.key === "Escape" && props.skill) {
+    emit("close")
+  }
+}
+
+onMounted(() => {
+  document.addEventListener("keydown", handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", handleKeydown)
+})
+
+function toggleQuickTarget(cli) {
+  if (!props.skill || props.skill.disabled || !cli.installed) return
+  const state = props.skill.installStates?.[cli.id]?.state
+  const payload = {
+    skillName: props.skill.name,
+    targetId: cli.id
+  }
+  if (state === "installed") {
+    emit("uninstall", payload)
+  } else if (state === "broken-link") {
+    emit("repair", payload)
+  } else {
+    emit("install", payload)
+  }
+}
+
+async function copySelectedFile() {
+  if (!selectedSkillFile.value?.content) return
+  try {
+    await navigator.clipboard.writeText(selectedSkillFile.value.content)
+    createMessage.success("文件内容已复制。")
+  } catch {
+    createMessage.error("复制文件内容失败。")
+  }
+}
 
 function toFileUrl(value) {
   return encodeURI(`file:///${String(value).replace(/\\/g, "/")}`)
@@ -627,6 +745,27 @@ function formatSkillFileType(file) {
     cursor: pointer;
   }
 
+  &__folder-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 11px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    white-space: nowrap;
+
+    &:hover {
+      border-color: var(--color-info-line);
+      color: var(--color-primary);
+    }
+  }
+
   &__enable-button {
     display: inline-flex;
     align-items: center;
@@ -669,6 +808,9 @@ function formatSkillFileType(file) {
   }
 
   &__tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     position: relative;
     padding: 9px 10px;
     border: 0;
@@ -676,6 +818,16 @@ function formatSkillFileType(file) {
     color: var(--color-text-muted);
     cursor: pointer;
     font-size: var(--font-size-base);
+  }
+
+  &__tab-badge {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text-muted);
+    font-size: 11px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
   }
 
   &__tab--active {
@@ -721,6 +873,76 @@ function formatSkillFileType(file) {
   &__block span:not([data-emphasis]) {
     color: var(--color-text-muted);
     font-size: var(--font-size-xs);
+  }
+
+  &__quick-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  &__quick-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 11px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.48;
+    }
+
+    &--installed {
+      border-color: color-mix(in srgb, var(--color-success) 55%, transparent);
+      background: color-mix(
+        in srgb,
+        var(--color-success) 14%,
+        var(--color-panel)
+      );
+      color: var(--color-success);
+    }
+
+    &--broken-link {
+      border-color: color-mix(in srgb, var(--color-danger) 55%, transparent);
+      background: color-mix(
+        in srgb,
+        var(--color-danger) 14%,
+        var(--color-panel)
+      );
+      color: var(--color-danger);
+    }
+
+    &--not-installed {
+      .skill-drawer__quick-icon {
+        filter: grayscale(0.8);
+        opacity: 0.65;
+      }
+    }
+  }
+
+  &__quick-icon {
+    width: 14px;
+    height: 14px;
+    object-fit: contain;
   }
 
   &__block p {
@@ -906,6 +1128,33 @@ function formatSkillFileType(file) {
     flex: none;
     color: var(--color-text-soft);
     font-size: var(--font-size-xs);
+  }
+
+  &__file-preview-meta {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+  }
+
+  &__copy-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--color-info-line);
+      color: var(--color-primary);
+    }
   }
 
   &__file-list {

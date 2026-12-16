@@ -2407,6 +2407,20 @@ impl ManagerState {
                   "zipImport": result
                 }))
             }
+            "skill:import-from-directory" => {
+                let result = skills::import_skills_from_directory(
+                    &self.paths,
+                    &mut self.state,
+                    payload.unwrap_or_else(|| json!({})),
+                )
+                .await?;
+                app.emit("state:changed", self.state.clone())
+                    .map_err(|error| ManagerError::Path(error.to_string()))?;
+                Ok(json!({
+                  "state": self.state,
+                  "directoryImport": result
+                }))
+            }
             "skill:install" => {
                 skills::install_skill(&self.state, payload.unwrap_or_else(|| json!({}))).await?;
                 skills::refresh_skills_state(&self.paths, &mut self.state).await?;

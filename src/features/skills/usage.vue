@@ -84,7 +84,9 @@
           </article>
           <article class="skill-usage-view__metric">
             <span>Token 消耗</span>
-            <span data-emphasis><TokenCount :value="summary.actualTokens" /></span>
+            <span data-emphasis
+              ><TokenCount :value="summary.actualTokens"
+            /></span>
             <small>按 Session 用量区间归因</small>
           </article>
           <article class="skill-usage-view__metric">
@@ -165,7 +167,9 @@
             <span>{{ formatCliList(item.cliTypes) }}</span>
             <span>{{ formatNumber(item.usageCount) }}</span>
             <span>
-              <span data-emphasis><TokenCount :value="item.actualTokens" /></span>
+              <span data-emphasis
+                ><TokenCount :value="item.actualTokens"
+              /></span>
               <small>{{ formatCost(item.totalCostUsd) }}</small>
             </span>
             <span
@@ -489,7 +493,7 @@ function renderTrendChart() {
   trendChart.setOption(
     {
       textStyle: { fontSize: getFontSize() },
-      color: ["#2f5f91", "#4f8f7b", "#9f6b3d", "#7b6ea8", "#b05c5c"],
+      color: ["#2563eb", "#4f8f7b", "#9f6b3d", "#7b6ea8", "#b05c5c"],
       tooltip: {
         trigger: "axis",
         appendToBody: true,
@@ -546,7 +550,7 @@ function renderSkillPie() {
   skillPie.setOption(
     {
       textStyle: { fontSize: getFontSize() },
-      color: ["#2f5f91", "#4f8f7b", "#9f6b3d", "#7b6ea8", "#b05c5c"],
+      color: ["#2563eb", "#4f8f7b", "#9f6b3d", "#7b6ea8", "#b05c5c"],
       tooltip: {
         trigger: "item",
         appendToBody: true,
@@ -655,7 +659,9 @@ function formatCliList(items) {
 
 function formatProviderTitle(items) {
   return (items || [])
-    .map((item) => `${item.providerName}：${formatTokenCount(item.actualTokens)}`)
+    .map(
+      (item) => `${item.providerName}：${formatTokenCount(item.actualTokens)}`
+    )
     .join("\n")
 }
 

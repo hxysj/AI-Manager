@@ -5,6 +5,8 @@ export const skillApi = {
   previewSkillsFromCli: (payload) =>
     request("skill:preview-import-from-cli", payload),
   importSkillsFromCli: (payload) => request("skill:import-from-cli", payload),
+  importSkillsFromDirectory: (payload) =>
+    request("skill:import-from-directory", payload),
   importSkillFromZip: (payload) => request("skill:import-from-zip", payload),
   installSkill: (payload) => request("skill:install", payload),
   uninstallSkill: (payload) => request("skill:uninstall", payload),

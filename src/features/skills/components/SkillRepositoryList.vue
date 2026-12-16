@@ -49,6 +49,15 @@
             type="text"
             placeholder="搜索名称、描述或路径"
           />
+          <button
+            v-if="searchQuery"
+            class="skill-repository-list-search-clear"
+            type="button"
+            aria-label="清除搜索"
+            @click="searchQuery = ''"
+          >
+            <X :size="13" />
+          </button>
         </div>
       </label>
       <label class="skill-repository-list-field select">
@@ -67,17 +76,25 @@
           </option>
         </select>
       </label>
-      <label class="skill-repository-list-field select">
+      <div class="skill-repository-list-field status-group">
         <span class="skill-repository-list-field-label">安装状态</span>
-        <select
-          v-model="installFilter"
-          class="skill-repository-list-field-control"
+        <div
+          class="skill-repository-list-segmented"
+          role="group"
+          aria-label="安装状态筛选"
         >
-          <option value="all">全部状态</option>
-          <option value="not-installed">未安装</option>
-          <option value="installed">已安装</option>
-        </select>
-      </label>
+          <button
+            v-for="item in installFilterOptions"
+            :key="item.id"
+            class="skill-repository-list-segment"
+            type="button"
+            :aria-pressed="installFilter === item.id"
+            @click="installFilter = item.id"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
     </section>
 
     <div class="skill-repository-list-result-head">
@@ -299,7 +316,8 @@ import {
   Eye,
   Library,
   RefreshCw,
-  Search
+  Search,
+  X
 } from "lucide-vue-next"
 
 const props = defineProps({
@@ -318,6 +336,11 @@ defineEmits(["back", "install-skill", "open-manager", "refresh"])
 const searchQuery = ref("")
 const repositoryFilter = ref("all")
 const installFilter = ref("all")
+const installFilterOptions = [
+  { id: "all", label: "全部" },
+  { id: "not-installed", label: "未安装" },
+  { id: "installed", label: "已安装" }
+]
 const repositoryDetailSkill = ref(null)
 const detailContent = ref("")
 const detailContentLoading = ref(false)
@@ -632,6 +655,10 @@ function formatRepositorySkillAction(skill) {
     flex: none;
   }
 
+  .skill-repository-list-field.status-group {
+    flex: none;
+  }
+
   .skill-repository-list-field-label {
     color: var(--color-text-muted);
     font-size: var(--font-size-sm);
@@ -652,7 +679,7 @@ function formatRepositorySkillAction(skill) {
 
   .skill-repository-list-field-control:focus {
     border-color: var(--color-info-line);
-    box-shadow: 0 0 0 3px rgba(47, 95, 145, 0.1);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
 
   .skill-repository-list-search-control {
@@ -670,7 +697,7 @@ function formatRepositorySkillAction(skill) {
 
   .skill-repository-list-search-control:focus-within {
     border-color: var(--color-info-line);
-    box-shadow: 0 0 0 3px rgba(47, 95, 145, 0.1);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
 
   .skill-repository-list-search-input {
@@ -683,6 +710,59 @@ function formatRepositorySkillAction(skill) {
     font: inherit;
     font-size: var(--font-size-base);
     outline: none;
+  }
+
+  .skill-repository-list-search-clear {
+    display: inline-grid;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--color-line);
+      color: var(--color-text);
+    }
+  }
+
+  .skill-repository-list-segmented {
+    display: inline-flex;
+    height: 36px;
+    align-items: center;
+    padding: 3px;
+    border: 1px solid var(--color-line);
+    border-radius: 7px;
+    background: var(--color-panel-soft);
+  }
+
+  .skill-repository-list-segment {
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+      color: var(--color-primary);
+    }
+
+    &[aria-pressed="true"] {
+      border-color: var(--color-line);
+      background: var(--color-panel);
+      color: var(--color-text);
+      font-weight: 500;
+    }
   }
 
   .skill-repository-list-result-head {

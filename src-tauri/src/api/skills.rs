@@ -15,6 +15,11 @@ use url::Url;
 
 #[path = "claude_desktop_skill_link.rs"]
 mod desktop_skill_link;
+mod local_import;
+
+pub(crate) use local_import::{
+    import_from_directory as import_skills_from_directory, import_from_zip as import_skill_from_zip,
+};
 
 const IGNORE_DIRS: [&str; 6] = [".git", "node_modules", "dist", "build", ".cache", "temp"];
 const SKILL_PREVIEW_MAX_SIZE: u64 = 512 * 1024;
@@ -906,143 +911,6 @@ pub(crate) async fn import_simo_bundled_skill(
     refresh_skills_state(paths, state).await?;
     let status = if replacing { "updated" } else { "installed" };
     Ok(json!({"name": SIMO_SKILL_NAME, "status": status}))
-}
-
-pub async fn import_skill_from_zip(
-    paths: &AppPaths,
-    state: &mut Value,
-    payload: Value,
-) -> Result<Value, ManagerError> {
-    let source_zip_path = string_value(payload.get("zipPath").or(Some(&payload)));
-
-    if source_zip_path.is_empty() {
-        return Err(ManagerError::System("请选择 Skill zip 压缩包".to_string()));
-    }
-
-    if Path::new(&source_zip_path)
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| value.eq_ignore_ascii_case("zip"))
-        != Some(true)
-    {
-        return Err(ManagerError::System("只能导入 zip 压缩包".to_string()));
-    }
-
-    if !Path::new(&source_zip_path).exists() {
-        return Err(ManagerError::System("zip 压缩包不存在".to_string()));
-    }
-
-    let temp_root = create_temp_dir(&paths.temp_dir, "monkey-thief-skill").await?;
-
-    let result = async {
-        extract_zip(&source_zip_path, &temp_root).await?;
-        let scanned_items = scan_root_collect(&temp_root, Value::Null)?;
-
-        if scanned_items.is_empty() {
-            return Err(ManagerError::System(
-                "zip 压缩包中未找到 SKILL.md".to_string(),
-            ));
-        }
-
-        let mut parsed_skills = Vec::new();
-        let mut seen_names = HashSet::new();
-
-        for scanned_item in scanned_items {
-            let mut parsed = parse_skill(&scanned_item.skill_root, Value::Null)?;
-            let skill_name = string_value(parsed.get("name"));
-
-            if seen_names.contains(&skill_name) {
-                return Err(ManagerError::System(format!(
-                    "zip 压缩包中存在重复 Skill 名称：{}",
-                    skill_name
-                )));
-            }
-
-            seen_names.insert(skill_name);
-            parsed["sourcePath"] = json!(scanned_item.skill_root);
-            parsed_skills.push(parsed);
-        }
-
-        let mut import_items = Vec::new();
-        let mut skipped_items = Vec::new();
-
-        for parsed in parsed_skills {
-            let skill_name = string_value(parsed.get("name"));
-            let source_path = string_value(parsed.get("sourcePath"));
-            let directory_name = non_empty_slug(
-                &skill_name,
-                &Path::new(&source_path)
-                    .file_name()
-                    .map(|value| value.to_string_lossy().to_string())
-                    .unwrap_or_else(|| format!("skill-{}", now_millis())),
-            );
-            let managed_path = Path::new(&paths.skills_dir).join(directory_name);
-            let existing_skill = state
-                .get("skills")
-                .and_then(Value::as_array)
-                .and_then(|skills| {
-                    skills.iter().find(|item| {
-                        item.get("name").and_then(Value::as_str) == Some(skill_name.as_str())
-                    })
-                });
-
-            if let Some(existing_skill) = existing_skill {
-                let incoming_signature = create_skill_signature(&parsed)?;
-                let existing_signature = create_skill_signature(existing_skill)?;
-
-                if incoming_signature == existing_signature {
-                    skipped_items.push(json!({
-                      "name": skill_name,
-                      "reason": "same-signature"
-                    }));
-                    continue;
-                }
-
-                return Err(ManagerError::System(format!(
-                    "Skill 名称已存在，请先处理同名 Skill：{}",
-                    skill_name
-                )));
-            }
-
-            if managed_path.exists() {
-                return Err(ManagerError::System(format!(
-                    "集中目录已存在同名目录：{}",
-                    path_text(&managed_path)
-                )));
-            }
-
-            import_items.push((skill_name, PathBuf::from(source_path), managed_path));
-        }
-
-        if import_items.is_empty() {
-            refresh_skills_state(paths, state).await?;
-
-            return Ok(json!({
-              "imported": [],
-              "skipped": skipped_items
-            }));
-        }
-
-        let mut imported_items = Vec::new();
-
-        for (skill_name, source_path, managed_path) in import_items {
-            copy_dir_all(&source_path, &managed_path).await?;
-            imported_items.push(json!({
-              "name": skill_name,
-              "sourcePath": path_text(&managed_path)
-            }));
-        }
-
-        refresh_skills_state(paths, state).await?;
-        Ok(json!({
-          "imported": imported_items,
-          "skipped": skipped_items
-        }))
-    }
-    .await;
-
-    let _ = tokio::fs::remove_dir_all(&temp_root).await;
-    result
 }
 
 pub async fn preview_skills_from_cli(
@@ -2015,7 +1883,7 @@ async fn download_repository_archive(
             .await
         {
             Ok(source) => {
-                let extract_result = extract_repository_archive(&zip_path, &extract_dir);
+                let extract_result = extract_zip_archive(&zip_path, &extract_dir);
                 let extract_result = if extract_result.is_err()
                     && source == RepositoryArchiveZipSource::Cache
                 {
@@ -2025,7 +1893,7 @@ async fn download_repository_archive(
                     tokio::fs::create_dir_all(&extract_dir).await?;
                     load_repository_archive_zip(repository, &branch, &zip_path, &cache_path, false)
                         .await
-                        .and_then(|_| extract_repository_archive(&zip_path, &extract_dir))
+                        .and_then(|_| extract_zip_archive(&zip_path, &extract_dir))
                 } else {
                     extract_result
                 };
@@ -2177,7 +2045,7 @@ fn github_download_client() -> Result<reqwest::Client, ManagerError> {
         .map_err(|error| ManagerError::System(error.to_string()))
 }
 
-fn extract_repository_archive(zip_path: &Path, target_path: &Path) -> Result<(), ManagerError> {
+fn extract_zip_archive(zip_path: &Path, target_path: &Path) -> Result<(), ManagerError> {
     std::fs::create_dir_all(target_path)?;
 
     let file = File::open(zip_path)?;
@@ -2190,7 +2058,7 @@ fn extract_repository_archive(zip_path: &Path, target_path: &Path) -> Result<(),
             .map_err(|error| ManagerError::System(error.to_string()))?;
         let Some(enclosed_name) = entry.enclosed_name() else {
             return Err(ManagerError::System(
-                "GitHub 仓库压缩包包含不安全路径".to_string(),
+                "ZIP 压缩包包含不安全路径".to_string(),
             ));
         };
         let target = target_path.join(enclosed_name);
@@ -2915,48 +2783,10 @@ async fn remove_dir_all_if_exists(target_path: impl AsRef<Path>) -> Result<(), M
     }
 }
 
-async fn extract_zip(zip_path: &str, target_path: &Path) -> Result<(), ManagerError> {
-    let mut command = Command::new("powershell.exe");
-
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
-
-    let output = command
-        .args(extract_zip_command_args(zip_path, target_path))
-        .output()
-        .await?;
-
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
-
-        return Err(ManagerError::System(if message.is_empty() {
-            "Skill zip 解压失败".to_string()
-        } else {
-            message
-        }));
-    }
-
-    Ok(())
-}
-
-fn extract_zip_command_args(zip_path: &str, target_path: &Path) -> Vec<String> {
-    vec![
-        "-NoProfile".to_string(),
-        "-NonInteractive".to_string(),
-        "-Command".to_string(),
-        "Expand-Archive".to_string(),
-        "-LiteralPath".to_string(),
-        zip_path.to_string(),
-        "-DestinationPath".to_string(),
-        path_text(target_path),
-        "-Force".to_string(),
-    ]
-}
-
 async fn create_temp_dir(root_path: &str, prefix: &str) -> Result<PathBuf, ManagerError> {
-    let temp_root = Path::new(root_path).join(format!("{}-{}", prefix, now_millis()));
-
-    tokio::fs::create_dir_all(&temp_root).await?;
+    tokio::fs::create_dir_all(root_path).await?;
+    let temp_root = Path::new(root_path).join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir(&temp_root).await?;
     Ok(temp_root)
 }
 
@@ -3719,7 +3549,7 @@ mod tests {
     use super::{
         batch_skill_action, cleanup_expired_skill_trash, create_github_blob_url,
         create_repository_archive_url, delete_skills, ensure_skill_enabled,
-        extract_zip_command_args, load_skill_groups, proxy_points_to_local_app_proxy,
+        load_skill_groups, proxy_points_to_local_app_proxy,
         read_skill_trash, remove_skill_group_items, repository_archive_cache_path,
         repository_archive_zip_is_valid, repository_branch_candidates, resolve_archive_content_dir,
         resolve_archive_skill_source_dir, resolve_skill_status, save_skill_group,
@@ -4072,17 +3902,6 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("Skill 已禁用"));
-    }
-
-    #[test]
-    fn extract_zip_command_passes_paths_as_literal_parameters() {
-        let args = extract_zip_command_args("D:\\demo skill.zip", Path::new("D:\\target dir"));
-
-        assert!(args.contains(&"-LiteralPath".to_string()));
-        assert!(args.contains(&"D:\\demo skill.zip".to_string()));
-        assert!(args.contains(&"-DestinationPath".to_string()));
-        assert!(args.contains(&"D:\\target dir".to_string()));
-        assert!(!args.iter().any(|item| item.contains("$args")));
     }
 
     #[test]

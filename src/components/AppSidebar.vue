@@ -209,9 +209,10 @@ defineEmits([
   }
 
   &__title {
-    color: var(--color-primary);
+    color: var(--color-text);
     cursor: pointer;
     font-size: var(--font-size-lg);
+    font-weight: 600;
   }
 
   &__theme-toggle {

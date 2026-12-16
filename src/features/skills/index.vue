@@ -3,100 +3,165 @@
     <section v-if="viewMode === 'local'" class="skills-view-local-page">
       <header class="skills-view-head">
         <div class="skills-view-title">
-          <p class="skills-view-mark">Skill Registry</p>
           <h1 class="skills-view-title-text">Skills 管理</h1>
+          <span
+            class="skills-view-title-summary"
+            :title="`共 ${skills.length} 个 Skill，已安装 ${totalInstalledCount} 个`"
+          >
+            {{ totalInstalledCount }}/{{ skills.length }} 已装
+          </span>
         </div>
         <div class="skills-view-actions">
           <button
-            class="skills-view-button primary"
+            class="skills-view-button"
             type="button"
+            title="Skill 仓库"
             @click="viewMode = 'repository-skills'"
           >
-            <Library :size="16" />
-            Skill 仓库
+            <Library :size="15" />
+            仓库
+            <span v-if="skillRepositories.length" class="skills-view-badge">{{
+              skillRepositories.length
+            }}</span>
           </button>
           <button
             class="skills-view-button"
             type="button"
+            title="回收站"
             @click="openTrashView"
           >
-            <Trash2 :size="16" />
+            <Trash2 :size="15" />
             回收站
+            <span v-if="skillTrashItems.length" class="skills-view-badge">{{
+              skillTrashItems.length
+            }}</span>
+          </button>
+          <div class="skills-view-import-wrap" @click.stop>
+            <button
+              class="skills-view-button"
+              type="button"
+              :aria-expanded="showImportMenu"
+              @click="showImportMenu = !showImportMenu"
+            >
+              <Download :size="15" />
+              导入
+              <ChevronDown :size="13" />
+            </button>
+            <div
+              v-if="showImportMenu"
+              class="skills-view-import-menu"
+              role="menu"
+              aria-label="导入 Skill 方式"
+            >
+              <button
+                class="skills-view-import-option"
+                type="button"
+                role="menuitem"
+                @click="triggerImportFromCli"
+              >
+                <Download :size="15" />
+                <span class="skills-view-import-copy">
+                  <span class="skills-view-import-label">从 CLI 目录导入</span>
+                  <span class="skills-view-import-hint"
+                    >扫描本地已有 Skill 并集中管理</span
+                  >
+                </span>
+              </button>
+              <button
+                class="skills-view-import-option"
+                type="button"
+                role="menuitem"
+                @click="triggerImportFromDirectory"
+              >
+                <FolderInput :size="15" />
+                <span class="skills-view-import-copy">
+                  <span class="skills-view-import-label">导入 Skill 目录</span>
+                  <span class="skills-view-import-hint"
+                    >选择包含 SKILL.md 的目录或多个 Skill 的父目录</span
+                  >
+                </span>
+              </button>
+              <button
+                class="skills-view-import-option"
+                type="button"
+                role="menuitem"
+                @click="triggerImportFromZip"
+              >
+                <Archive :size="15" />
+                <span class="skills-view-import-copy">
+                  <span class="skills-view-import-label">导入 ZIP 压缩包</span>
+                  <span class="skills-view-import-hint"
+                    >支持一次选择多个 ZIP</span
+                  >
+                </span>
+              </button>
+            </div>
+          </div>
+          <button
+            class="skills-view-button"
+            type="button"
+            title="使用统计"
+            @click="$emit('open-usage')"
+          >
+            <BarChart3 :size="15" />
+            统计
+          </button>
+          <button
+            class="skills-view-icon-button"
+            type="button"
+            title="打开 Skills 目录"
+            aria-label="打开 Skills 目录"
+            @click="$emit('open-path', paths.skillsDir)"
+          >
+            <FolderOpen :size="15" />
+          </button>
+          <button
+            class="skills-view-icon-button"
+            type="button"
+            title="刷新扫描"
+            aria-label="刷新扫描"
+            @click="$emit('refresh')"
+          >
+            <RefreshCw :size="15" />
           </button>
           <button
             class="skills-view-button primary"
             type="button"
+            title="新建 Skill"
             @click="$emit('create-skill')"
           >
-            <Plus :size="16" />
-            新建 Skill
-          </button>
-          <button
-            class="skills-view-button"
-            type="button"
-            @click="$emit('import-skills')"
-          >
-            <Download :size="16" />
-            导入Skill
-          </button>
-          <button
-            class="skills-view-button"
-            type="button"
-            @click="$emit('import-zip-skill')"
-          >
-            <Archive :size="16" />
-            导入 zip
-          </button>
-          <button
-            class="skills-view-button"
-            type="button"
-            @click="$emit('open-usage')"
-          >
-            <BarChart3 :size="16" />
-            使用统计
-          </button>
-          <button
-            class="skills-view-button"
-            type="button"
-            @click="$emit('open-path', paths.skillsDir)"
-          >
-            <FolderOpen :size="16" />
-            打开 Skills 目录
-          </button>
-          <button
-            class="skills-view-button"
-            type="button"
-            @click="$emit('refresh')"
-          >
-            <RefreshCw :size="16" />
-            刷新扫描
+            <Plus :size="15" />
+            新建
           </button>
         </div>
       </header>
 
       <section class="skills-view-filter-card">
-        <label class="skills-view-field search">
-          <span class="skills-view-field-label">搜索</span>
-          <input
-            v-model.trim="searchQuery"
-            class="skills-view-field-control"
-            type="text"
-            placeholder="name / tags / description / repo"
-          />
-        </label>
-        <label class="skills-view-field status">
-          <span class="skills-view-field-label">状态</span>
-          <select v-model="statusFilter" class="skills-view-field-control">
-            <option value="all">全部</option>
-            <option value="installed">已安装</option>
-            <option value="not-installed">未安装</option>
-            <option value="broken-link">链接损坏</option>
-            <option value="disabled">不可用</option>
-          </select>
-        </label>
-        <label class="skills-view-field group">
-          <span class="skills-view-field-label">分组</span>
-          <span class="skills-view-field-row">
+        <div class="skills-view-filter-top">
+          <label class="skills-view-search-box">
+            <Search
+              :size="15"
+              class="skills-view-search-icon"
+              aria-hidden="true"
+            />
+            <input
+              v-model.trim="searchQuery"
+              class="skills-view-search-input"
+              type="text"
+              placeholder="搜索 Skill 名称、描述、标签或来源…"
+              aria-label="搜索 Skill"
+            />
+            <button
+              v-if="searchQuery"
+              class="skills-view-search-clear"
+              type="button"
+              aria-label="清除搜索"
+              @click="searchQuery = ''"
+            >
+              <X :size="13" />
+            </button>
+          </label>
+          <div class="skills-view-group-filter">
             <select v-model="groupFilter" class="skills-view-field-control">
               <option value="all">全部分组</option>
               <option value="ungrouped">未分组</option>
@@ -115,22 +180,51 @@
             >
               管理
             </button>
-          </span>
-        </label>
+          </div>
+          <button
+            v-if="hasActiveFilters"
+            class="skills-view-reset-btn"
+            type="button"
+            @click="resetFilters"
+          >
+            重置筛选
+          </button>
+        </div>
+        <div class="skills-view-status-tabs" role="group" aria-label="状态筛选">
+          <button
+            v-for="tab in statusTabs"
+            :key="tab.id"
+            class="skills-view-status-tab"
+            :class="{
+              'skills-view-status-tab--danger':
+                tab.id === 'broken-link' && tab.count > 0
+            }"
+            type="button"
+            :aria-pressed="statusFilter === tab.id"
+            @click="statusFilter = tab.id"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="skills-view-status-count">{{ tab.count }}</span>
+          </button>
+        </div>
       </section>
 
-      <section class="skills-view-batch-card">
-        <label class="skills-view-check-all">
-          <input
-            v-model="allFilteredSelected"
-            class="skills-view-check-input"
-            type="checkbox"
-          />
-          <span
-            >已选 {{ selectedSkillIds.length }} /
-            {{ filteredSkills.length }}</span
+      <section
+        v-if="hasSelectedSkills"
+        class="skills-view-batch-card skills-view-batch-card--active"
+      >
+        <div class="skills-view-batch-info">
+          <span class="skills-view-batch-count" data-emphasis>
+            已选 {{ selectedSkillIds.length }} 项
+          </span>
+          <button
+            class="skills-view-batch-clear"
+            type="button"
+            @click="clearSkillSelection"
           >
-        </label>
+            取消选择
+          </button>
+        </div>
         <div class="skills-view-batch-actions">
           <button
             v-if="canBatchInstall"
@@ -138,7 +232,7 @@
             type="button"
             @click="openInstallDialog(batchInstallSkillIds)"
           >
-            <Power :size="16" />
+            <Power :size="15" />
             一键安装
           </button>
           <button
@@ -147,7 +241,7 @@
             type="button"
             @click="emitBatchAction('uninstall-all', batchUninstallSkillIds)"
           >
-            <PowerOff :size="16" />
+            <PowerOff :size="15" />
             一键卸载
           </button>
           <button
@@ -156,7 +250,7 @@
             type="button"
             @click="emitBatchAction('disable', batchDisableSkillIds)"
           >
-            <Ban :size="16" />
+            <Ban :size="15" />
             一键禁用
           </button>
           <button
@@ -165,11 +259,11 @@
             type="button"
             @click="emitBatchAction('enable', batchEnableSkillIds)"
           >
-            <RotateCcw :size="16" />
+            <RotateCcw :size="15" />
             一键恢复
           </button>
           <button
-            v-if="hasSelectedSkills && skillGroupsView.length"
+            v-if="skillGroupsView.length"
             class="skills-view-button"
             type="button"
             @click="openMoveGroupDialog"
@@ -184,45 +278,87 @@
           >
             移出分组
           </button>
+          <div
+            v-if="confirmingBatchDelete"
+            class="skills-view-delete-confirm"
+            role="group"
+            aria-label="确认删除选中 Skill"
+          >
+            <span>移入回收站？</span>
+            <button
+              class="skills-view-button"
+              type="button"
+              @click="confirmingBatchDelete = false"
+            >
+              取消
+            </button>
+            <button
+              class="skills-view-button danger-solid"
+              type="button"
+              @click="deleteSelectedSkills"
+            >
+              确认删除
+            </button>
+          </div>
           <button
-            v-if="hasSelectedSkills"
+            v-else
             class="skills-view-button danger"
             type="button"
-            @click="deleteSelectedSkills"
+            @click="confirmingBatchDelete = true"
           >
-            <Trash2 :size="16" />
+            <Trash2 :size="15" />
             删除
           </button>
         </div>
       </section>
 
-      <div class="skills-view-result-head">
-        <span>{{ filteredSkills.length }} / {{ skills.length }} 个 Skill</span>
-        <span>Centralized Skill Source + Junction Mount</span>
-      </div>
-
-      <div v-if="filteredSkills.length" class="skills-view-list">
-        <SkillCard
-          v-for="skill in filteredSkills"
-          :key="skill.id"
-          :cli-targets="cliTargets"
-          :group-name="skillGroupLabel(skill.id)"
-          :selected="selectedSkillIds.includes(skill.id)"
-          :skill="skill"
-          @toggle-select="toggleSkillSelection(skill.id)"
-          @select="$emit('select-skill', skill)"
-          @open-source="$emit('open-path', skill.sourcePath)"
-          @install="$emit('install-skill', $event)"
-          @set-enabled="$emit('set-skill-enabled', $event)"
-          @uninstall="$emit('uninstall-skill', $event)"
-        />
+      <div v-if="filteredSkills.length" class="skills-view-list-shell">
+        <div class="skills-view-list-toolbar">
+          <label class="skills-view-check-all">
+            <input
+              v-model="allFilteredSelected"
+              class="skills-view-check-input"
+              type="checkbox"
+            />
+            <span>全选当前列表</span>
+          </label>
+          <span class="skills-view-result-count">
+            显示 {{ filteredSkills.length }} / {{ skills.length }} 个 Skill
+          </span>
+        </div>
+        <div class="skills-view-list">
+          <SkillCard
+            v-for="skill in filteredSkills"
+            :key="skill.id"
+            :cli-targets="cliTargets"
+            :group-name="skillGroupLabel(skill.id)"
+            :selected="selectedSkillIds.includes(skill.id)"
+            :skill="skill"
+            @toggle-select="toggleSkillSelection(skill.id)"
+            @select="$emit('select-skill', skill)"
+            @open-source="$emit('open-path', skill.sourcePath)"
+            @install="$emit('install-skill', $event)"
+            @set-enabled="$emit('set-skill-enabled', $event)"
+            @uninstall="$emit('uninstall-skill', $event)"
+          />
+        </div>
       </div>
 
       <div v-else class="skills-view-empty">
-        <span data-emphasis class="skills-view-empty-title">没有匹配的 Skill</span>
+        <span data-emphasis class="skills-view-empty-title"
+          >没有匹配的 Skill</span
+        >
         <span class="skills-view-empty-desc">
           可以先在本地 skills 目录创建 Skill，或者调整搜索条件。
         </span>
+        <button
+          v-if="hasActiveFilters"
+          class="skills-view-button"
+          type="button"
+          @click="resetFilters"
+        >
+          重置筛选条件
+        </button>
       </div>
     </section>
 
@@ -237,7 +373,6 @@
           返回
         </button>
         <div class="skills-view-title skills-view-title-wide">
-          <p class="skills-view-mark">Trash</p>
           <h1 class="skills-view-title-text">Skill 回收站</h1>
         </div>
         <div class="skills-view-actions">
@@ -301,7 +436,9 @@
             />
           </label>
           <div class="skills-view-trash-main">
-            <span data-emphasis class="skills-view-trash-name">{{ item.name }}</span>
+            <span data-emphasis class="skills-view-trash-name">{{
+              item.name
+            }}</span>
             <span class="skills-view-trash-path" :title="item.sourcePath">
               {{ item.sourcePath }}
             </span>
@@ -346,10 +483,7 @@
       title="移动到分组"
       @close="closeMoveGroupDialog"
     >
-      <form
-        class="skills-view-move-form"
-        @submit.prevent="moveSelectedToGroup"
-      >
+      <form class="skills-view-move-form" @submit.prevent="moveSelectedToGroup">
         <div class="skills-view-move-selection">
           <span class="skills-view-move-selection-icon">
             <FolderInput :size="18" />
@@ -393,7 +527,8 @@
                 <Check v-if="moveGroupId === group.id" :size="13" />
               </span>
               <span class="skills-view-move-target-main">
-                <span data-emphasis
+                <span
+                  data-emphasis
                   class="skills-view-move-target-name"
                   :title="group.name"
                 >
@@ -444,158 +579,357 @@
       v-if="showGroupManageDialog"
       class="skills-view-group-modal"
       title="分组管理"
-      :description="`${skillGroupsView.length} 个分组`"
+      :description="`共 ${skillGroupsView.length} 个分组 · 可直接创建分组并批量调整分组成员`"
       @close="closeGroupManageDialog"
     >
       <section class="skills-view-group-manage">
-        <form
-          class="skills-view-group-create"
-          @submit.prevent="createManagedGroup"
-        >
-          <span data-emphasis class="skills-view-group-section-title">新建分组</span>
-          <label class="skills-view-group-create-field">
-            <span class="skills-view-sr-only">分组名称</span>
-            <input
-              v-model.trim="groupName"
-              class="skills-view-dialog-control"
-              type="text"
-              placeholder="输入分组名称"
-            />
-          </label>
-          <button
-            class="skills-view-dialog-button primary skills-view-group-create-button"
-            type="submit"
-            :disabled="!groupName.trim()"
+        <aside class="skills-view-group-sidebar">
+          <form
+            class="skills-view-group-create"
+            @submit.prevent="createManagedGroup"
           >
-            <Plus :size="15" />
-            创建
-          </button>
-        </form>
-        <div class="skills-view-group-list-head" aria-hidden="true">
-          <span>已有分组</span>
-          <span>操作</span>
-        </div>
-        <div class="skills-view-group-list">
-          <article
-            v-for="group in skillGroupsView"
-            :key="group.id"
-            class="skills-view-group-manage-item"
-            :class="{
-              editing: editingGroupId === group.id,
-              deleting: deletingGroupId === group.id
-            }"
-          >
-            <form
-              v-if="editingGroupId === group.id"
-              class="skills-view-group-edit"
-              @submit.prevent="renameGroup(group)"
+            <div class="skills-view-group-create-row">
+              <label class="skills-view-group-create-field">
+                <span class="skills-view-sr-only">新建分组名称</span>
+                <input
+                  v-model.trim="groupName"
+                  class="skills-view-dialog-control"
+                  type="text"
+                  placeholder="输入新分组名称，回车创建…"
+                />
+              </label>
+              <button
+                class="skills-view-dialog-button primary skills-view-group-create-button"
+                type="submit"
+                :disabled="!groupName.trim() || isDuplicateGroupName"
+                :title="isDuplicateGroupName ? '分组名称已存在' : '创建分组'"
+              >
+                <Plus :size="15" />
+                创建
+              </button>
+            </div>
+            <p
+              v-if="isDuplicateGroupName"
+              class="skills-view-group-create-error"
             >
-              <input
-                :ref="setGroupRenameInput"
-                v-model="groupRenameDraft"
-                class="skills-view-dialog-control"
-                type="text"
-                aria-label="分组名称"
-                @keydown.esc.prevent="cancelRenameGroup"
-              />
-              <div class="skills-view-group-manage-actions">
-                <button
-                  class="skills-view-group-icon-button"
-                  type="button"
-                  title="取消重命名"
-                  aria-label="取消重命名"
-                  @click="cancelRenameGroup"
-                >
-                  <X :size="16" />
-                </button>
-                <button
-                  class="skills-view-group-icon-button primary"
-                  type="submit"
-                  title="保存名称"
-                  aria-label="保存名称"
-                  :disabled="!canRenameGroup(group)"
-                >
-                  <Check :size="16" />
-                </button>
-              </div>
-            </form>
-            <template v-else>
-              <div class="skills-view-group-manage-main">
-                <div class="skills-view-group-name-row">
-                  <Folder :size="16" />
-                  <span data-emphasis :title="group.name">{{ group.name }}</span>
-                </div>
-                <div class="skills-view-group-manage-meta">
-                  <span>{{ group.skills.length }} 个 Skill</span>
-                  <span
-                    v-if="group.missingCount"
-                    class="skills-view-group-missing"
-                  >
-                    {{ group.missingCount }} 项未找到
-                  </span>
+              分组“{{ groupName.trim() }}”已存在
+            </p>
+          </form>
+
+          <div class="skills-view-group-list">
+            <article
+              v-for="group in skillGroupsView"
+              :key="group.id"
+              class="skills-view-group-manage-item"
+              :class="{
+                active: activeManageGroupId === group.id,
+                editing: editingGroupId === group.id,
+                deleting: deletingGroupId === group.id
+              }"
+              @click="selectManageGroup(group.id)"
+            >
+              <form
+                v-if="editingGroupId === group.id"
+                class="skills-view-group-edit"
+                @submit.prevent="renameGroup(group)"
+                @click.stop
+              >
+                <input
+                  :ref="setGroupRenameInput"
+                  v-model="groupRenameDraft"
+                  class="skills-view-dialog-control"
+                  type="text"
+                  aria-label="分组名称"
+                  @keydown.esc.prevent="cancelRenameGroup"
+                />
+                <div class="skills-view-group-manage-actions">
                   <button
-                    class="skills-view-group-id-button"
+                    class="skills-view-group-icon-button"
                     type="button"
-                    :title="`复制分组 ID：${group.id}`"
-                    @click="copyGroupId(group)"
+                    title="取消重命名"
+                    aria-label="取消重命名"
+                    @click="cancelRenameGroup"
                   >
-                    <Copy :size="12" />
-                    复制 ID
+                    <X :size="15" />
+                  </button>
+                  <button
+                    class="skills-view-group-icon-button primary"
+                    type="submit"
+                    title="保存名称"
+                    aria-label="保存名称"
+                    :disabled="!canRenameGroup(group)"
+                  >
+                    <Check :size="15" />
                   </button>
                 </div>
-              </div>
+              </form>
               <div
-                v-if="deletingGroupId === group.id"
+                v-else-if="deletingGroupId === group.id"
                 class="skills-view-group-delete-confirm"
                 role="group"
                 :aria-label="`确认删除分组 ${group.name}`"
+                @click.stop
               >
-                <span>确认删除？</span>
-                <button
-                  class="skills-view-group-confirm-button"
-                  type="button"
-                  @click="cancelRemoveGroup"
-                >
-                  取消
-                </button>
-                <button
-                  class="skills-view-group-confirm-button danger"
-                  type="button"
-                  @click="confirmRemoveGroup(group)"
-                >
-                  删除
-                </button>
+                <span class="skills-view-group-delete-text" :title="group.name">
+                  删除“{{ group.name }}”？
+                </span>
+                <div class="skills-view-group-delete-buttons">
+                  <button
+                    class="skills-view-group-confirm-button"
+                    type="button"
+                    @click="cancelRemoveGroup"
+                  >
+                    取消
+                  </button>
+                  <button
+                    class="skills-view-group-confirm-button danger"
+                    type="button"
+                    @click="confirmRemoveGroup(group)"
+                  >
+                    确认
+                  </button>
+                </div>
               </div>
-              <div v-else class="skills-view-group-manage-actions">
-                <button
-                  class="skills-view-group-icon-button"
-                  type="button"
-                  title="重命名"
-                  aria-label="重命名"
-                  @click="startRenameGroup(group)"
-                >
-                  <Pencil :size="15" />
-                </button>
-                <button
-                  class="skills-view-group-icon-button danger"
-                  type="button"
-                  title="删除分组"
-                  aria-label="删除分组"
-                  @click="requestRemoveGroup(group)"
-                >
-                  <Trash2 :size="15" />
-                </button>
-              </div>
-            </template>
-          </article>
-          <div
-            v-if="!skillGroupsView.length"
-            class="skills-view-dialog-empty skills-view-group-empty"
-          >
-            <Folder :size="20" />
-            <span>暂无分组</span>
+              <template v-else>
+                <div class="skills-view-group-manage-main">
+                  <div class="skills-view-group-name-row">
+                    <Folder :size="15" />
+                    <span data-emphasis :title="group.name">{{
+                      group.name
+                    }}</span>
+                  </div>
+                  <div class="skills-view-group-manage-meta">
+                    <span>{{ group.skills.length }} 个 Skill</span>
+                    <span
+                      v-if="group.missingCount"
+                      class="skills-view-group-missing"
+                    >
+                      {{ group.missingCount }} 项失效
+                    </span>
+                  </div>
+                </div>
+                <div class="skills-view-group-manage-actions" @click.stop>
+                  <button
+                    class="skills-view-group-icon-button"
+                    type="button"
+                    title="重命名"
+                    aria-label="重命名"
+                    @click="startRenameGroup(group)"
+                  >
+                    <Pencil :size="14" />
+                  </button>
+                  <button
+                    class="skills-view-group-icon-button danger"
+                    type="button"
+                    title="删除分组"
+                    aria-label="删除分组"
+                    @click="requestRemoveGroup(group)"
+                  >
+                    <Trash2 :size="14" />
+                  </button>
+                </div>
+              </template>
+            </article>
+
+            <div
+              v-if="!skillGroupsView.length"
+              class="skills-view-dialog-empty skills-view-group-empty"
+            >
+              <Folder :size="22" />
+              <span>暂无分组</span>
+              <small>在上方输入名称即可创建第一个分组</small>
+            </div>
           </div>
-        </div>
+        </aside>
+
+        <section class="skills-view-group-detail">
+          <template v-if="activeManageGroup">
+            <header class="skills-view-group-detail-head">
+              <div class="skills-view-group-detail-title">
+                <h3 :title="activeManageGroup.name">
+                  {{ activeManageGroup.name }}
+                </h3>
+                <span class="skills-view-group-detail-count">
+                  已选 {{ manageGroupDraftIds.length }} / {{ skills.length }} 个
+                </span>
+              </div>
+              <div class="skills-view-group-detail-tools">
+                <button
+                  class="skills-view-group-tool-btn"
+                  type="button"
+                  :title="`复制分组 ID：${activeManageGroup.id}`"
+                  @click="copyGroupId(activeManageGroup)"
+                >
+                  <Copy :size="13" />
+                  复制 ID
+                </button>
+                <button
+                  class="skills-view-group-tool-btn"
+                  type="button"
+                  title="关闭弹窗并在主列表筛选该分组"
+                  @click="filterByManagedGroup(activeManageGroup.id)"
+                >
+                  <ListFilter :size="13" />
+                  列表筛选
+                </button>
+              </div>
+            </header>
+
+            <div class="skills-view-group-member-bar">
+              <label
+                class="skills-view-search-box skills-view-group-member-search"
+              >
+                <Search :size="14" aria-hidden="true" />
+                <input
+                  v-model.trim="manageMemberSearch"
+                  class="skills-view-search-input"
+                  type="text"
+                  placeholder="搜索 Skill 名称或描述…"
+                  aria-label="搜索待分配 Skill"
+                />
+                <button
+                  v-if="manageMemberSearch"
+                  class="skills-view-search-clear"
+                  type="button"
+                  aria-label="清除搜索"
+                  @click="manageMemberSearch = ''"
+                >
+                  <X :size="13" />
+                </button>
+              </label>
+              <div
+                class="skills-view-group-member-tabs"
+                role="group"
+                aria-label="成员范围筛选"
+              >
+                <button
+                  v-for="tab in manageMemberTabs"
+                  :key="tab.id"
+                  class="skills-view-group-member-tab"
+                  type="button"
+                  :aria-pressed="manageMemberScope === tab.id"
+                  @click="manageMemberScope = tab.id"
+                >
+                  {{ tab.label }}
+                  <span>{{ tab.count }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="skills-view-group-member-list">
+              <label
+                v-for="skill in filteredManageMembers"
+                :key="skill.id"
+                class="skills-view-group-member-row"
+                :class="{
+                  selected: manageGroupDraftIdSet.has(skill.id)
+                }"
+              >
+                <input
+                  class="skills-view-check-input"
+                  type="checkbox"
+                  :checked="manageGroupDraftIdSet.has(skill.id)"
+                  @change="toggleManageMember(skill.id)"
+                />
+                <div class="skills-view-group-member-main">
+                  <div class="skills-view-group-member-top">
+                    <span class="skills-view-group-member-name" data-emphasis>
+                      {{ skill.name }}
+                    </span>
+                    <span
+                      v-if="otherGroupNameForSkill(skill.id)"
+                      class="skills-view-group-member-other"
+                      :title="`当前归属于「${otherGroupNameForSkill(skill.id)}」，勾选并保存后将移入本组`"
+                    >
+                      当前在：{{ otherGroupNameForSkill(skill.id) }}
+                    </span>
+                  </div>
+                  <span class="skills-view-group-member-desc">
+                    {{ skill.description || "未提供描述" }}
+                  </span>
+                </div>
+              </label>
+
+              <div
+                v-if="!filteredManageMembers.length"
+                class="skills-view-dialog-empty skills-view-group-empty"
+              >
+                <span>{{
+                  manageMemberSearch
+                    ? "没有匹配的 Skill"
+                    : manageMemberScope === "in-group"
+                      ? "该分组暂无 Skill，可切到「全部」或「未分组」勾选添加"
+                      : "暂无可分配的 Skill"
+                }}</span>
+              </div>
+            </div>
+
+            <footer class="skills-view-group-detail-footer">
+              <div class="skills-view-group-change-summary">
+                <template v-if="hasManageGroupChanges">
+                  <span
+                    v-if="manageGroupDiff.added.length"
+                    class="change-added"
+                  >
+                    +{{ manageGroupDiff.added.length }} 新增
+                  </span>
+                  <span
+                    v-if="manageGroupDiff.removed.length"
+                    class="change-removed"
+                  >
+                    -{{ manageGroupDiff.removed.length }} 移出
+                  </span>
+                  <span
+                    v-if="manageGroupDiff.transferredCount"
+                    class="change-transfer"
+                  >
+                    （含 {{ manageGroupDiff.transferredCount }} 项跨组迁入）
+                  </span>
+                  <span
+                    v-if="
+                      !manageGroupDiff.added.length &&
+                      !manageGroupDiff.removed.length &&
+                      activeManageGroup.missingCount
+                    "
+                    class="change-transfer"
+                  >
+                    可清理 {{ activeManageGroup.missingCount }} 项失效记录
+                  </span>
+                </template>
+                <span v-else class="change-idle">
+                  勾选右侧列表即可批量管理分组成员
+                </span>
+              </div>
+              <div class="skills-view-dialog-actions">
+                <button
+                  v-if="hasManageGroupChanges"
+                  class="skills-view-dialog-button"
+                  type="button"
+                  @click="resetManageGroupDraft"
+                >
+                  还原
+                </button>
+                <button
+                  class="skills-view-dialog-button primary"
+                  type="button"
+                  :disabled="!hasManageGroupChanges"
+                  @click="saveManageGroupMembers"
+                >
+                  <Check :size="15" />
+                  保存成员
+                </button>
+              </div>
+            </footer>
+          </template>
+          <div
+            v-else
+            class="skills-view-dialog-empty skills-view-group-detail-empty"
+          >
+            <Folder :size="28" />
+            <span data-emphasis>选择或创建一个分组</span>
+            <small>选中左侧分组后，可在此直接搜索并勾选分配 Skill 成员</small>
+          </div>
+        </section>
       </section>
     </BaseModal>
 
@@ -660,25 +994,28 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
   ArrowLeft,
   Archive,
   Ban,
   BarChart3,
   Check,
+  ChevronDown,
   Copy,
   Download,
   Folder,
   FolderInput,
   FolderOpen,
   Library,
+  ListFilter,
   Pencil,
   Plus,
   Power,
   PowerOff,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   X
 } from "lucide-vue-next"
@@ -721,6 +1058,7 @@ const emit = defineEmits([
   "batch-skill-action",
   "create-skill",
   "delete-skills",
+  "import-directory-skill",
   "import-skills",
   "import-zip-skill",
   "install-repository-skill",
@@ -746,10 +1084,17 @@ const searchQuery = ref("")
 const statusFilter = ref("all")
 const groupFilter = ref("all")
 const selectedSkillIds = ref([])
+const showImportMenu = ref(false)
+const confirmingBatchDelete = ref(false)
 const selectedTrashIds = ref([])
 const showMoveGroupDialog = ref(false)
 const showGroupManageDialog = ref(false)
 const groupName = ref("")
+const pendingCreatedGroupName = ref("")
+const activeManageGroupId = ref("")
+const manageGroupDraftIds = ref([])
+const manageMemberSearch = ref("")
+const manageMemberScope = ref("all")
 const moveGroupId = ref("")
 const editingGroupId = ref("")
 const deletingGroupId = ref("")
@@ -835,7 +1180,9 @@ const canBatchEnable = computed(() => {
 })
 
 const canBatchRemoveFromGroup = computed(() => {
-  return selectedSkills.value.some((skill) => skillGroupBySkillId.value.has(skill.id))
+  return selectedSkills.value.some((skill) =>
+    skillGroupBySkillId.value.has(skill.id)
+  )
 })
 
 const skillGroupBySkillId = computed(() => {
@@ -850,12 +1197,22 @@ const skillGroupBySkillId = computed(() => {
   return groupMap
 })
 
-const filteredSkills = computed(() => {
+const totalInstalledCount = computed(() => {
+  return props.skills.filter((skill) => skill.status === "installed").length
+})
+
+const hasActiveFilters = computed(() => {
+  return Boolean(
+    searchQuery.value ||
+    statusFilter.value !== "all" ||
+    groupFilter.value !== "all"
+  )
+})
+
+const baseFilteredSkills = computed(() => {
   const keyword = searchQuery.value.toLowerCase()
 
   return props.skills.filter((skill) => {
-    const matchStatus =
-      statusFilter.value === "all" || skill.status === statusFilter.value
     const group = skillGroupBySkillId.value.get(skill.id)
     const matchGroup =
       groupFilter.value === "all" ||
@@ -871,8 +1228,37 @@ const filteredSkills = computed(() => {
       .toLowerCase()
     const matchKeyword = !keyword || searchSource.includes(keyword)
 
-    return matchStatus && matchGroup && matchKeyword
+    return matchGroup && matchKeyword
   })
+})
+
+const statusTabs = computed(() => {
+  const counts = {
+    all: baseFilteredSkills.value.length,
+    installed: 0,
+    "not-installed": 0,
+    "broken-link": 0,
+    disabled: 0
+  }
+  for (const skill of baseFilteredSkills.value) {
+    if (skill.status in counts) {
+      counts[skill.status] += 1
+    }
+  }
+  return [
+    { id: "all", label: "全部", count: counts.all },
+    { id: "installed", label: "已安装", count: counts.installed },
+    { id: "not-installed", label: "未安装", count: counts["not-installed"] },
+    { id: "broken-link", label: "链接损坏", count: counts["broken-link"] },
+    { id: "disabled", label: "不可用", count: counts.disabled }
+  ]
+})
+
+const filteredSkills = computed(() => {
+  if (statusFilter.value === "all") return baseFilteredSkills.value
+  return baseFilteredSkills.value.filter(
+    (skill) => skill.status === statusFilter.value
+  )
 })
 
 const skillGroupsView = computed(() => {
@@ -893,6 +1279,94 @@ const skillGroupsView = computed(() => {
 // 底部始终同步当前选中的目标分组。
 const moveTargetGroup = computed(() => {
   return skillGroupsView.value.find((group) => group.id === moveGroupId.value)
+})
+
+const isDuplicateGroupName = computed(() => {
+  const nextName = groupName.value.trim()
+  if (!nextName) return false
+  return props.skillGroups.some((group) => group.name === nextName)
+})
+
+const activeManageGroup = computed(() => {
+  return (
+    skillGroupsView.value.find(
+      (group) => group.id === activeManageGroupId.value
+    ) || null
+  )
+})
+
+const manageGroupDraftIdSet = computed(() => {
+  return new Set(manageGroupDraftIds.value)
+})
+
+const manageGroupOriginalIds = computed(() => {
+  if (!activeManageGroup.value) return []
+  return activeManageGroup.value.skills.map((skill) => skill.id)
+})
+
+const manageGroupDiff = computed(() => {
+  const originalSet = new Set(manageGroupOriginalIds.value)
+  const draftSet = manageGroupDraftIdSet.value
+  const added = manageGroupDraftIds.value.filter((id) => !originalSet.has(id))
+  const removed = manageGroupOriginalIds.value.filter((id) => !draftSet.has(id))
+  const transferredCount = added.filter((id) => {
+    const owner = skillGroupBySkillId.value.get(id)
+    return Boolean(owner && owner.id !== activeManageGroupId.value)
+  }).length
+  return { added, removed, transferredCount }
+})
+
+const hasManageGroupChanges = computed(() => {
+  if (!activeManageGroup.value) return false
+  return Boolean(
+    manageGroupDiff.value.added.length ||
+    manageGroupDiff.value.removed.length ||
+    activeManageGroup.value.missingCount
+  )
+})
+
+const manageMemberTabs = computed(() => {
+  const inGroupCount = manageGroupDraftIds.value.length
+  const ungroupedCount = props.skills.filter((skill) => {
+    const owner = skillGroupBySkillId.value.get(skill.id)
+    return !owner && !manageGroupDraftIdSet.value.has(skill.id)
+  }).length
+  return [
+    { id: "all", label: "全部", count: props.skills.length },
+    { id: "in-group", label: "组内", count: inGroupCount },
+    { id: "ungrouped", label: "未分组", count: ungroupedCount }
+  ]
+})
+
+const filteredManageMembers = computed(() => {
+  const keyword = manageMemberSearch.value.trim().toLowerCase()
+  const draftSet = manageGroupDraftIdSet.value
+  return props.skills
+    .filter((skill) => {
+      if (manageMemberScope.value === "in-group" && !draftSet.has(skill.id)) {
+        return false
+      }
+      if (manageMemberScope.value === "ungrouped") {
+        const owner = skillGroupBySkillId.value.get(skill.id)
+        if (owner || draftSet.has(skill.id)) return false
+      }
+      if (!keyword) return true
+      const haystack = [
+        skill.name,
+        skill.description,
+        skill.repoName,
+        ...(skill.tags || [])
+      ]
+        .join(" ")
+        .toLowerCase()
+      return haystack.includes(keyword)
+    })
+    .sort((left, right) => {
+      const leftSelected = draftSet.has(left.id) ? 0 : 1
+      const rightSelected = draftSet.has(right.id) ? 0 : 1
+      if (leftSelected !== rightSelected) return leftSelected - rightSelected
+      return left.name.localeCompare(right.name, "zh-CN")
+    })
 })
 
 const allFilteredSelected = computed({
@@ -951,6 +1425,25 @@ watch(filteredSkills, (skills) => {
   )
 })
 
+watch(selectedSkillIds, () => {
+  confirmingBatchDelete.value = false
+})
+
+function handleDocumentClick() {
+  showImportMenu.value = false
+}
+function handleDocumentKeydown(event) {
+  if (event.key === "Escape") showImportMenu.value = false
+}
+onMounted(() => {
+  document.addEventListener("click", handleDocumentClick)
+  document.addEventListener("keydown", handleDocumentKeydown)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener("click", handleDocumentClick)
+  document.removeEventListener("keydown", handleDocumentKeydown)
+})
+
 watch(
   () => props.skillTrashItems,
   (items) => {
@@ -996,8 +1489,55 @@ watch(
     ) {
       cancelRemoveGroup()
     }
+
+    if (showGroupManageDialog.value) {
+      if (pendingCreatedGroupName.value) {
+        const created = groups.find(
+          (group) => group.name === pendingCreatedGroupName.value
+        )
+        if (created) {
+          pendingCreatedGroupName.value = ""
+          selectManageGroup(created.id)
+          return
+        }
+      }
+      if (
+        !activeManageGroupId.value ||
+        !groups.some((group) => group.id === activeManageGroupId.value)
+      ) {
+        selectManageGroup(groups[0]?.id || "")
+      } else {
+        resetManageGroupDraft()
+      }
+    }
   }
 )
+
+function resetFilters() {
+  searchQuery.value = ""
+  statusFilter.value = "all"
+  groupFilter.value = "all"
+}
+
+function clearSkillSelection() {
+  selectedSkillIds.value = []
+  confirmingBatchDelete.value = false
+}
+
+function triggerImportFromCli() {
+  showImportMenu.value = false
+  emit("import-skills")
+}
+
+function triggerImportFromDirectory() {
+  showImportMenu.value = false
+  emit("import-directory-skill")
+}
+
+function triggerImportFromZip() {
+  showImportMenu.value = false
+  emit("import-zip-skill")
+}
 
 function toggleSkillSelection(skillId) {
   if (selectedSkillIds.value.includes(skillId)) {
@@ -1100,12 +1640,14 @@ function closeInstallDialog() {
 }
 
 function createManagedGroup() {
-  if (!groupName.value.trim()) {
+  const nextName = groupName.value.trim()
+  if (!nextName || isDuplicateGroupName.value) {
     return
   }
 
+  pendingCreatedGroupName.value = nextName
   emit("save-skill-group", {
-    name: groupName.value.trim(),
+    name: nextName,
     skillIds: []
   })
   groupName.value = ""
@@ -1154,18 +1696,76 @@ function moveSelectedToGroup() {
 
 function openGroupManageDialog() {
   groupName.value = ""
+  pendingCreatedGroupName.value = ""
   editingGroupId.value = ""
   deletingGroupId.value = ""
   groupRenameDraft.value = ""
+  manageMemberSearch.value = ""
+  manageMemberScope.value = "all"
+  const initialGroupId =
+    !["all", "ungrouped"].includes(groupFilter.value) &&
+    props.skillGroups.some((group) => group.id === groupFilter.value)
+      ? groupFilter.value
+      : props.skillGroups[0]?.id || ""
   showGroupManageDialog.value = true
+  selectManageGroup(initialGroupId)
 }
 
 function closeGroupManageDialog() {
   showGroupManageDialog.value = false
   groupName.value = ""
+  pendingCreatedGroupName.value = ""
+  activeManageGroupId.value = ""
+  manageGroupDraftIds.value = []
+  manageMemberSearch.value = ""
+  manageMemberScope.value = "all"
   editingGroupId.value = ""
   deletingGroupId.value = ""
   groupRenameDraft.value = ""
+}
+
+function selectManageGroup(groupId) {
+  activeManageGroupId.value = groupId || ""
+  manageMemberSearch.value = ""
+  manageMemberScope.value = "all"
+  resetManageGroupDraft()
+}
+
+function resetManageGroupDraft() {
+  const group = skillGroupsView.value.find(
+    (item) => item.id === activeManageGroupId.value
+  )
+  manageGroupDraftIds.value = group ? group.skills.map((skill) => skill.id) : []
+}
+
+function toggleManageMember(skillId) {
+  if (manageGroupDraftIdSet.value.has(skillId)) {
+    manageGroupDraftIds.value = manageGroupDraftIds.value.filter(
+      (id) => id !== skillId
+    )
+  } else {
+    manageGroupDraftIds.value = [...manageGroupDraftIds.value, skillId]
+  }
+}
+
+function otherGroupNameForSkill(skillId) {
+  const owner = skillGroupBySkillId.value.get(skillId)
+  if (!owner || owner.id === activeManageGroupId.value) return ""
+  return owner.name
+}
+
+function saveManageGroupMembers() {
+  if (!activeManageGroup.value || !hasManageGroupChanges.value) return
+  emit("save-skill-group", {
+    groupId: activeManageGroup.value.id,
+    name: activeManageGroup.value.name,
+    skillIds: [...manageGroupDraftIds.value]
+  })
+}
+
+function filterByManagedGroup(groupId) {
+  groupFilter.value = groupId
+  closeGroupManageDialog()
 }
 
 // 每次仅允许一行处于编辑或删除确认状态。
@@ -1192,13 +1792,19 @@ function cancelRenameGroup() {
 function canRenameGroup(group) {
   const nextName = groupRenameDraft.value.trim()
 
-  return Boolean(nextName && nextName !== group.name)
+  return Boolean(
+    nextName &&
+    nextName !== group.name &&
+    !props.skillGroups.some(
+      (item) => item.id !== group.id && item.name === nextName
+    )
+  )
 }
 
 function renameGroup(group) {
   const nextName = groupRenameDraft.value.trim()
 
-  if (!nextName || nextName === group.name) {
+  if (!canRenameGroup(group)) {
     return
   }
 
@@ -1255,6 +1861,7 @@ function deleteSelectedSkills() {
     skillNames: [...selectedSkillNames.value]
   })
   selectedSkillIds.value = []
+  confirmingBatchDelete.value = false
 }
 
 function skillGroupLabel(skillId) {
@@ -1330,16 +1937,31 @@ function installRepositorySkill(skill) {
   .skills-view-head {
     display: flex;
     flex: none;
-    align-items: flex-start;
-    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--color-line-strong);
   }
 
   .skills-view-title {
     display: flex;
-    width: 96px;
     flex: none;
-    flex-direction: column;
-    gap: 3px;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .skills-view-title-summary {
+    padding: 2px 8px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .skills-view-title-wide {
@@ -1366,44 +1988,143 @@ function installRepositorySkill(skill) {
   .skills-view-actions {
     display: flex;
     min-width: 0;
-    flex: 1;
+    flex: none;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
-    row-gap: 8px;
-    flex-wrap: wrap;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .skills-view-badge {
+    padding: 0 5px;
+    border-radius: 999px;
+    background: color-mix(
+      in srgb,
+      var(--color-primary) 16%,
+      var(--color-panel)
+    );
+    color: var(--color-primary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 17px;
   }
 
   .skills-view-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    height: 34px;
-    padding: 0 12px;
-    border: 1px solid var(--color-line);
+    gap: 5px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--color-line-strong);
     border-radius: 7px;
     background: var(--color-panel);
-    color: var(--color-primary);
+    color: var(--color-text);
     cursor: pointer;
     font-size: var(--font-size-sm);
+    font-weight: 500;
     white-space: nowrap;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+  }
+
+  .skills-view-icon-button {
+    display: inline-grid;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    place-items: center;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 7px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+
+    &:hover {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+  }
+
+  .skills-view-import-wrap {
+    position: relative;
+  }
+
+  .skills-view-import-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 30;
+    display: flex;
+    min-width: 240px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+    background: var(--color-panel);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  }
+
+  .skills-view-import-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--color-primary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--color-panel-soft);
+    }
+
+    .skills-view-import-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .skills-view-import-label {
+      color: var(--color-text);
+      font-size: var(--font-size-sm);
+      font-weight: 500;
+    }
+
+    .skills-view-import-hint {
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+    }
   }
 
   .skills-view-button:hover {
-    border-color: var(--color-line-strong);
-    background: var(--color-panel-soft);
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
   }
 
   .skills-view-button.primary {
-    border-color: var(--color-primary);
+    border-color: var(--color-primary-solid);
     background: var(--color-primary-solid);
     color: #ffffff;
   }
 
   .skills-view-button.primary:hover {
-    border-color: var(--color-primary);
+    border-color: var(--color-primary-solid);
     background: var(--color-primary-solid);
+    color: #ffffff;
+    opacity: 0.92;
   }
 
   .skills-view-button.danger {
@@ -1414,6 +2135,16 @@ function installRepositorySkill(skill) {
   .skills-view-button.danger:hover {
     border-color: var(--color-danger);
     background: var(--color-danger-soft);
+  }
+
+  .skills-view-button.danger-solid {
+    border-color: var(--color-danger);
+    background: var(--color-danger);
+    color: #ffffff;
+
+    &:hover {
+      opacity: 0.92;
+    }
   }
 
   .skills-view-button:disabled {
@@ -1440,33 +2171,158 @@ function installRepositorySkill(skill) {
   .skills-view-filter-card {
     display: flex;
     flex: none;
+    flex-direction: column;
     gap: 10px;
-    padding: 12px;
-    border: 1px solid var(--color-line);
+    padding: 12px 14px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 10px;
+    background: var(--color-panel-soft);
+  }
+
+  .skills-view-filter-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .skills-view-search-box {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px;
+    border: 1px solid var(--color-line-strong);
     border-radius: 8px;
     background: var(--color-panel);
-    box-shadow: 0 10px 28px rgba(34, 56, 83, 0.05);
+    color: var(--color-text-muted);
+
+    &:focus-within {
+      border-color: var(--color-primary);
+      background: var(--color-panel);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
   }
 
-  .skills-view-field {
-    display: flex;
+  .skills-view-search-input {
+    flex: 1;
     min-width: 0;
-    flex-direction: column;
-    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    outline: none;
   }
 
-  .skills-view-field.search {
+  .skills-view-search-clear {
+    display: inline-grid;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--color-line);
+      color: var(--color-text);
+    }
+  }
+
+  .skills-view-group-filter {
+    display: flex;
+    flex: none;
+    width: 228px;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .skills-view-group-filter .skills-view-field-control {
     flex: 1;
   }
 
-  .skills-view-field.status {
-    width: 220px;
-    flex: none;
+  .skills-view-reset-btn {
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+      border-color: var(--color-line-strong);
+      background: var(--color-panel-soft);
+      color: var(--color-text);
+    }
   }
 
-  .skills-view-field.group {
-    width: 220px;
-    flex: none;
+  .skills-view-status-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .skills-view-status-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 999px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+
+    &:hover {
+      border-color: var(--color-primary);
+      color: var(--color-primary);
+    }
+
+    &[aria-pressed="true"] {
+      border-color: var(--color-primary-solid);
+      background: var(--color-primary-solid);
+      color: #ffffff;
+    }
+
+    &--danger {
+      border-color: color-mix(in srgb, var(--color-danger) 55%, transparent);
+      background: color-mix(
+        in srgb,
+        var(--color-danger) 12%,
+        var(--color-panel)
+      );
+      color: var(--color-danger);
+
+      &[aria-pressed="true"] {
+        border-color: var(--color-danger);
+        background: var(--color-danger);
+        color: #ffffff;
+      }
+    }
+  }
+
+  .skills-view-status-count {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
   }
 
   .skills-view-field-label {
@@ -1478,18 +2334,18 @@ function installRepositorySkill(skill) {
     height: 36px;
     min-width: 0;
     padding: 0 10px;
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line-strong);
     border-radius: 7px;
-    background: var(--color-panel-soft);
+    background: var(--color-panel);
     color: var(--color-text);
     font: inherit;
-    font-size: var(--font-size-base);
+    font-size: var(--font-size-sm);
     outline: none;
   }
 
   .skills-view-field-control:focus {
-    border-color: var(--color-info-line);
-    box-shadow: 0 0 0 3px rgba(47, 95, 145, 0.1);
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
 
   .skills-view-field-row {
@@ -1509,13 +2365,19 @@ function installRepositorySkill(skill) {
     align-items: center;
     justify-content: center;
     height: 36px;
-    padding: 0 10px;
-    border: 1px solid var(--color-line);
+    padding: 0 11px;
+    border: 1px solid var(--color-line-strong);
     border-radius: 7px;
     background: var(--color-panel);
-    color: var(--color-primary);
+    color: var(--color-text);
     cursor: pointer;
     font-size: var(--font-size-sm);
+    font-weight: 500;
+
+    &:hover {
+      border-color: var(--color-primary);
+      color: var(--color-primary);
+    }
   }
 
   .skills-view-batch-card {
@@ -1529,6 +2391,50 @@ function installRepositorySkill(skill) {
     border-radius: 8px;
     background: var(--color-panel);
     box-shadow: 0 10px 28px rgba(34, 56, 83, 0.05);
+
+    &--active {
+      border-color: var(--color-info-line);
+      background: color-mix(
+        in srgb,
+        var(--color-primary-soft) 72%,
+        var(--color-panel)
+      );
+    }
+  }
+
+  .skills-view-batch-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .skills-view-batch-count {
+    color: var(--color-primary);
+    font-size: var(--font-size-sm);
+  }
+
+  .skills-view-batch-clear {
+    padding: 3px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--color-panel);
+      color: var(--color-text);
+    }
+  }
+
+  .skills-view-delete-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
   }
 
   .skills-view-check-all {
@@ -1554,14 +2460,32 @@ function installRepositorySkill(skill) {
     flex-wrap: wrap;
   }
 
-  .skills-view-result-head {
+  .skills-view-list-shell {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 10px;
+    background: var(--color-panel);
+  }
+
+  .skills-view-list-toolbar {
     display: flex;
     flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--color-line-strong);
+    background: var(--color-panel-soft);
+  }
+
+  .skills-view-result-count {
+    color: var(--color-text);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
   }
 
   .skills-view-list {
@@ -1570,9 +2494,12 @@ function installRepositorySkill(skill) {
     flex: 1;
     flex-direction: column;
     overflow: auto;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
     background: var(--color-panel);
+  }
+
+  .skills-view-trash-page .skills-view-list {
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
     box-shadow: 0 10px 28px rgba(34, 56, 83, 0.05);
   }
 
@@ -1677,7 +2604,7 @@ function installRepositorySkill(skill) {
 
   .skills-view-dialog-control:focus {
     border-color: var(--color-info-line);
-    box-shadow: 0 0 0 3px rgba(47, 95, 145, 0.1);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
 
   .skills-view-install-list {
@@ -1732,7 +2659,15 @@ function installRepositorySkill(skill) {
 
   .skills-view-group-modal {
     :deep(.base-modal__panel) {
-      width: 760px;
+      width: 860px;
+      height: min(600px, calc(100vh - 64px));
+    }
+
+    :deep(.base-modal__content) {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+      overflow: hidden;
     }
   }
 
@@ -1935,98 +2870,126 @@ function installRepositorySkill(skill) {
   }
 
   .skills-view-group-manage {
+    display: grid;
+    grid-template-columns: 286px minmax(0, 1fr);
+    min-height: 0;
+    flex: 1;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .skills-view-group-sidebar {
     display: flex;
     min-height: 0;
     flex-direction: column;
+    border-right: 1px solid var(--color-line-strong);
+    background: var(--color-panel-soft);
     overflow: hidden;
   }
 
   .skills-view-group-create {
-    display: grid;
+    display: flex;
     flex: none;
-    grid-template-columns: 104px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 12px;
-    padding: 16px 20px;
-    border-bottom: 1px solid var(--color-line);
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px;
+    border-bottom: 1px solid var(--color-line-strong);
     background: var(--color-panel-soft);
   }
 
-  .skills-view-group-section-title {
-    color: var(--color-text);
-    font-size: var(--font-size-sm);
+  .skills-view-group-create-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .skills-view-group-create-error {
+    margin: 0;
+    color: var(--color-danger);
+    font-size: var(--font-size-xs);
   }
 
   .skills-view-group-create-field {
     display: block;
+    flex: 1;
     min-width: 0;
   }
 
   .skills-view-group-create-field .skills-view-dialog-control {
     width: 100%;
+    height: 34px;
+    border-color: var(--color-line-strong);
     background: var(--color-panel);
+    font-size: var(--font-size-sm);
   }
 
   .skills-view-group-create-button {
-    gap: 6px;
-    min-width: 76px;
-  }
-
-  .skills-view-group-list-head {
-    display: grid;
     flex: none;
-    grid-template-columns: minmax(0, 1fr) 76px;
-    gap: 16px;
-    padding: 10px 20px 8px;
-    border-bottom: 1px solid var(--color-line);
-    color: var(--color-text-soft);
-    font-size: var(--font-size-xs);
-  }
-
-  .skills-view-group-list-head span:not([data-emphasis]):last-child {
-    text-align: right;
+    gap: 4px;
+    height: 34px;
+    padding: 0 11px;
   }
 
   .skills-view-group-list {
-    min-height: 84px;
-    max-height: min(440px, calc(100vh - 272px));
-    overflow: auto;
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    overflow-y: auto;
   }
 
   .skills-view-group-manage-item {
     display: grid;
-    min-height: 64px;
+    min-height: 54px;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: 16px;
-    padding: 10px 20px;
-    border-bottom: 1px solid var(--color-line);
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background: var(--color-panel);
-    transition: background 0.15s ease;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      box-shadow 0.15s ease;
   }
 
-  .skills-view-group-manage-item:hover,
+  .skills-view-group-manage-item:hover {
+    border-color: var(--color-line-strong);
+  }
+
+  .skills-view-group-manage-item.active {
+    border-color: var(--color-primary);
+    background: color-mix(
+      in srgb,
+      var(--color-primary) 10%,
+      var(--color-panel)
+    );
+    box-shadow: inset 3px 0 0 var(--color-primary-solid);
+  }
+
   .skills-view-group-manage-item.editing,
   .skills-view-group-manage-item.deleting {
-    background: var(--color-panel-soft);
-  }
-
-  .skills-view-group-manage-item:last-child {
-    border-bottom: 0;
+    border-color: var(--color-line-strong);
+    background: var(--color-panel);
+    cursor: default;
   }
 
   .skills-view-group-manage-main {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
   }
 
   .skills-view-group-name-row {
     display: flex;
     min-width: 0;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     color: var(--color-text);
   }
 
@@ -2037,7 +3000,8 @@ function installRepositorySkill(skill) {
 
   .skills-view-group-name-row [data-emphasis] {
     overflow: hidden;
-    font-size: var(--font-size-base);
+    font-size: var(--font-size-sm);
+    font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -2047,46 +3011,15 @@ function installRepositorySkill(skill) {
     min-width: 0;
     align-items: center;
     gap: 8px;
-    padding-left: 24px;
+    padding-left: 22px;
     color: var(--color-text-muted);
     font-size: var(--font-size-xs);
-  }
-
-  .skills-view-group-manage-meta > * + * {
-    position: relative;
-    padding-left: 9px;
-  }
-
-  .skills-view-group-manage-meta > * + *::before {
-    position: absolute;
-    top: 50%;
-    left: 0;
-    width: 2px;
-    height: 2px;
-    border-radius: 50%;
-    background: var(--color-text-soft);
-    content: "";
-    transform: translateY(-50%);
+    font-variant-numeric: tabular-nums;
   }
 
   .skills-view-group-missing {
     color: var(--color-warning);
-  }
-
-  .skills-view-group-id-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--color-text-soft);
-    cursor: pointer;
-    font-size: inherit;
-  }
-
-  .skills-view-group-id-button:hover {
-    color: var(--color-primary);
+    font-weight: 500;
   }
 
   .skills-view-group-manage-actions {
@@ -2094,38 +3027,42 @@ function installRepositorySkill(skill) {
     flex: none;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
+    gap: 4px;
   }
 
   .skills-view-group-icon-button {
     display: grid;
-    width: 32px;
-    height: 32px;
+    width: 28px;
+    height: 28px;
     flex: none;
     place-items: center;
     padding: 0;
-    border: 1px solid transparent;
+    border: 1px solid var(--color-line);
     border-radius: 6px;
-    background: transparent;
+    background: var(--color-panel);
     color: var(--color-text-muted);
     cursor: pointer;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
   }
 
   .skills-view-group-icon-button:hover {
-    border-color: var(--color-line);
-    background: var(--color-panel);
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
     color: var(--color-primary);
   }
 
   .skills-view-group-icon-button.primary {
-    border-color: var(--color-primary);
+    border-color: var(--color-primary-solid);
     background: var(--color-primary-solid);
     color: #ffffff;
   }
 
   .skills-view-group-icon-button.danger:hover {
-    border-color: var(--color-danger-line);
-    background: var(--color-danger-soft);
+    border-color: var(--color-danger);
+    background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel));
     color: var(--color-danger);
   }
 
@@ -2139,43 +3076,326 @@ function installRepositorySkill(skill) {
     grid-column: 1 / -1;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
   }
 
   .skills-view-group-edit .skills-view-dialog-control {
     width: 100%;
+    height: 32px;
+    border-color: var(--color-primary);
     background: var(--color-panel);
+    font-size: var(--font-size-sm);
   }
 
   .skills-view-group-delete-confirm {
+    display: flex;
+    grid-column: 1 / -1;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .skills-view-group-delete-text {
+    overflow: hidden;
+    color: var(--color-danger);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .skills-view-group-delete-buttons {
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
   }
 
-  .skills-view-group-delete-confirm > span:not([data-emphasis]) {
-    margin-right: 2px;
-    color: var(--color-danger);
-    font-size: var(--font-size-sm);
-    white-space: nowrap;
-  }
-
   .skills-view-group-confirm-button {
-    height: 30px;
+    height: 26px;
     padding: 0 9px;
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line-strong);
     border-radius: 6px;
     background: var(--color-panel);
-    color: var(--color-text-muted);
+    color: var(--color-text);
     cursor: pointer;
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
   }
 
   .skills-view-group-confirm-button.danger {
     border-color: var(--color-danger);
     background: var(--color-danger);
     color: #ffffff;
+  }
+
+  .skills-view-group-detail {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+    background: var(--color-panel);
+    overflow: hidden;
+  }
+
+  .skills-view-group-detail-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--color-line-strong);
+    background: var(--color-panel);
+  }
+
+  .skills-view-group-detail-title {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+
+    h3 {
+      overflow: hidden;
+      margin: 0;
+      color: var(--color-text);
+      font-size: var(--font-size-base);
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .skills-view-group-detail-count {
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text);
+    font-size: var(--font-size-xs);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .skills-view-group-detail-tools {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .skills-view-group-tool-btn {
+    display: inline-flex;
+    height: 28px;
+    align-items: center;
+    gap: 5px;
+    padding: 0 9px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 6px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+
+    &:hover {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+  }
+
+  .skills-view-group-member-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--color-line);
+    background: var(--color-panel-soft);
+  }
+
+  .skills-view-group-member-search {
+    height: 32px;
+  }
+
+  .skills-view-group-member-tabs {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    padding: 2px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 7px;
+    background: var(--color-panel);
+  }
+
+  .skills-view-group-member-tab {
+    display: inline-flex;
+    height: 26px;
+    align-items: center;
+    gap: 4px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+
+    span {
+      font-variant-numeric: tabular-nums;
+      opacity: 0.85;
+    }
+
+    &:hover {
+      color: var(--color-primary);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--color-primary-solid);
+      color: #ffffff;
+    }
+  }
+
+  .skills-view-group-member-list {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 8px 12px;
+    gap: 4px;
+  }
+
+  .skills-view-group-member-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: var(--color-panel);
+    cursor: pointer;
+    transition:
+      background-color 0.14s ease,
+      border-color 0.14s ease;
+
+    .skills-view-check-input {
+      margin-top: 2px;
+      flex: none;
+    }
+
+    &:hover {
+      border-color: var(--color-line);
+      background: var(--color-panel-soft);
+    }
+
+    &.selected {
+      border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
+      background: color-mix(
+        in srgb,
+        var(--color-primary) 8%,
+        var(--color-panel)
+      );
+    }
+  }
+
+  .skills-view-group-member-main {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .skills-view-group-member-top {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .skills-view-group-member-name {
+    overflow: hidden;
+    color: var(--color-text);
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .skills-view-group-member-other {
+    flex: none;
+    padding: 1px 6px;
+    border: 1px solid var(--color-warning-line);
+    border-radius: 999px;
+    background: var(--color-warning-soft);
+    color: var(--color-warning);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .skills-view-group-member-desc {
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .skills-view-group-detail-footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 16px;
+    border-top: 1px solid var(--color-line-strong);
+    background: var(--color-panel-soft);
+  }
+
+  .skills-view-group-change-summary {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--font-size-xs);
+
+    .change-added {
+      color: var(--color-success);
+      font-weight: 600;
+    }
+
+    .change-removed {
+      color: var(--color-danger);
+      font-weight: 600;
+    }
+
+    .change-transfer {
+      color: var(--color-warning);
+    }
+
+    .change-idle {
+      color: var(--color-text-muted);
+    }
+  }
+
+  .skills-view-group-detail-empty {
+    flex: 1;
+    flex-direction: column;
+    gap: 8px;
+    padding: 24px;
+    color: var(--color-text-muted);
+
+    small {
+      color: var(--color-text-soft);
+      font-size: var(--font-size-xs);
+    }
   }
 
   .skills-view-dialog-empty {
@@ -2205,19 +3425,31 @@ function installRepositorySkill(skill) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 5px;
     height: 34px;
     padding: 0 14px;
-    border: 1px solid var(--color-line);
+    border: 1px solid var(--color-line-strong);
     border-radius: 7px;
     background: var(--color-panel);
-    color: var(--color-primary);
+    color: var(--color-text);
     cursor: pointer;
     font-size: var(--font-size-sm);
+    font-weight: 500;
+  }
+
+  .skills-view-dialog-button:hover:not(:disabled) {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
   }
 
   .skills-view-dialog-button.primary {
-    border-color: var(--color-primary);
+    border-color: var(--color-primary-solid);
     background: var(--color-primary-solid);
+    color: #ffffff;
+  }
+
+  .skills-view-dialog-button.primary:hover:not(:disabled) {
+    opacity: 0.92;
     color: #ffffff;
   }
 
@@ -2249,20 +3481,18 @@ function installRepositorySkill(skill) {
       }
     }
 
-    .skills-view-group-create {
-      grid-template-columns: minmax(0, 1fr) auto;
+    .skills-view-group-manage {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: 220px minmax(0, 1fr);
     }
 
-    .skills-view-group-section-title {
-      grid-column: 1 / -1;
+    .skills-view-group-sidebar {
+      border-right: 0;
+      border-bottom: 1px solid var(--color-line-strong);
     }
 
-    .skills-view-group-manage-item {
-      padding-inline: 14px;
-    }
-
-    .skills-view-group-list-head {
-      padding-inline: 14px;
+    .skills-view-group-member-bar {
+      flex-wrap: wrap;
     }
 
     .skills-view-move-selection,

@@ -88,7 +88,8 @@
           @create-skill="showCreateSkill = true"
           @delete-skills="deleteSkills"
           @import-skills="importSkillsFromCli"
-          @import-zip-skill="importSkillFromZip"
+          @import-directory-skill="importSkillsFromDirectory"
+          @import-zip-skill="importSkillsFromZip"
           @install-repository-skill="installSkillFromRepository"
           @install-skill="installSkill"
           @open-path="openPath"
@@ -1653,49 +1654,63 @@ async function importSkillsFromCli() {
   })
 }
 
-async function importSkillFromZip() {
+async function importSkillsFromDirectory() {
   try {
-    const zipPath = await systemApi.selectFile({
-      title: "选择 Skill zip 压缩包",
-      filters: [{ name: "Zip 压缩包", extensions: ["zip"] }]
+    const directoryPath = await systemApi.selectDirectory({
+      title: "选择 Skill 目录或包含多个 Skill 的父目录"
     })
 
-    if (!zipPath) {
-      return
-    }
-
-    let importResult = null
-    const success = await runAction(async () => {
-      const result = await skillApi.importSkillFromZip({ zipPath })
-
-      importResult = result.zipImport || null
-      return result.state || result
-    })
-
-    if (success) {
-      activeView.value = "skills"
-      showSuccessMessage(formatZipImportMessage(importResult))
+    if (directoryPath) {
+      await importLocalSkills(
+        () => skillApi.importSkillsFromDirectory({ directoryPath }),
+        "directoryImport"
+      )
     }
   } catch (error) {
     showErrorMessage(error)
   }
 }
 
-function formatZipImportMessage(result) {
-  const imported = result?.imported || []
-  const skipped = result?.skipped || []
+async function importSkillsFromZip() {
+  try {
+    const zipPaths = await systemApi.selectFiles({
+      title: "选择 Skill ZIP 压缩包（可多选）",
+      filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }]
+    })
 
-  if (imported.length) {
-    const names = imported.map((item) => item.name).join("、")
-
-    return `Skill zip 已导入 ${imported.length} 个：${names}`
+    if (zipPaths.length) {
+      await importLocalSkills(
+        () => skillApi.importSkillFromZip({ zipPaths }),
+        "zipImport"
+      )
+    }
+  } catch (error) {
+    showErrorMessage(error)
   }
+}
 
-  if (skipped.length) {
-    return "zip 中的 Skill 已存在，无需重复导入。"
-  }
+async function importLocalSkills(action, resultKey) {
+  await withGlobalLoading(async () => {
+    const result = await action()
+    updateState(result.state)
+    activeView.value = "skills"
 
-  return "Skill zip 已导入。"
+    const { imported, skipped, errors = [] } = result[resultKey]
+    const summary = `已导入 ${imported.length} 个 Skill，跳过 ${skipped.length} 个重复项。`
+
+    if (errors.length) {
+      const [firstError] = errors
+      const sourceName = firstError.sourcePath.split(/[\\/]/).pop()
+      const message = `${summary} ${errors.length} 个来源导入失败。${sourceName}：${firstError.message}`
+      if (imported.length || skipped.length) {
+        showWarningMessage(message)
+      } else {
+        showErrorMessage(message)
+      }
+    } else {
+      showSuccessMessage(summary)
+    }
+  })
 }
 
 async function confirmImportSkills(payload) {

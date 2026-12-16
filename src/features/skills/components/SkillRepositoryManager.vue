@@ -1,7 +1,11 @@
 <template>
   <section class="skill-repository-manager">
     <header class="skill-repository-manager-head">
-      <button class="skill-repository-manager-back" type="button" @click="$emit('back')">
+      <button
+        class="skill-repository-manager-back"
+        type="button"
+        @click="$emit('back')"
+      >
         <ArrowLeft :size="15" />
         返回
       </button>
@@ -22,7 +26,10 @@
           识别仓库里的 SKILL.md，并将父目录作为 Skill 来源。
         </span>
       </div>
-      <form class="skill-repository-manager-form" @submit.prevent="addRepository">
+      <form
+        class="skill-repository-manager-form"
+        @submit.prevent="addRepository"
+      >
         <label class="skill-repository-manager-field url">
           <span class="skill-repository-manager-field-label">仓库 URL</span>
           <input
@@ -50,7 +57,9 @@
 
     <section class="skill-repository-manager-list-card">
       <div class="skill-repository-manager-list-head">
-        <span data-emphasis class="skill-repository-manager-list-title">已添加仓库</span>
+        <span data-emphasis class="skill-repository-manager-list-title"
+          >已添加仓库</span
+        >
         <span class="skill-repository-manager-list-count">
           {{ repositorySkillCount }} 个 Skill
         </span>
@@ -69,7 +78,8 @@
         >
           <div class="skill-repository-manager-item-main">
             <div class="skill-repository-manager-item-title-row">
-              <span data-emphasis
+              <span
+                data-emphasis
                 class="skill-repository-manager-item-name"
                 :title="repository.name"
               >
@@ -86,7 +96,10 @@
                 {{ repository.status === "error" ? "访问异常" : "访问正常" }}
               </span>
             </div>
-            <span class="skill-repository-manager-source" :title="repository.source">
+            <span
+              class="skill-repository-manager-source"
+              :title="repository.source"
+            >
               {{ repository.source }}
             </span>
             <div class="skill-repository-manager-meta">
@@ -135,7 +148,9 @@
       </div>
 
       <div v-else class="skill-repository-manager-empty">
-        <span data-emphasis class="skill-repository-manager-empty-title">暂无技能仓库</span>
+        <span data-emphasis class="skill-repository-manager-empty-title"
+          >暂无技能仓库</span
+        >
         <span class="skill-repository-manager-empty-desc">
           添加 GitHub 仓库后会在这里显示扫描结果。
         </span>
@@ -356,7 +371,7 @@ async function openRepository(repository) {
 
   .skill-repository-manager-field-control:focus {
     border-color: var(--color-info-line);
-    box-shadow: 0 0 0 3px rgba(47, 95, 145, 0.1);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
 
   .skill-repository-manager-list-card {
