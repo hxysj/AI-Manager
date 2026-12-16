@@ -1,0 +1,1538 @@
+<template>
+  <section class="plugin-workspace">
+    <template v-if="activeDetail">
+      <header class="plugin-head">
+        <div class="plugin-head-left">
+          <button class="plugin-btn" type="button" @click="closeDetail">
+            <ArrowLeft :size="15" />
+            {{ mode === "catalog" ? "返回插件仓库" : "返回管理插件" }}
+          </button>
+          <span class="plugin-head-divider" aria-hidden="true" />
+          <h1 class="plugin-head-title">{{ activeDetail.name }}</h1>
+          <span class="plugin-chip">v{{ activeDetail.version }}</span>
+        </div>
+
+        <div class="plugin-head-actions">
+          <button
+            v-if="activeDetail.installed && activeDetail.enabled"
+            class="plugin-btn is-primary"
+            type="button"
+            @click="$emit('open-plugin', activeDetail.id)"
+          >
+            <ExternalLink :size="15" />
+            打开插件
+          </button>
+
+          <button
+            v-if="activeDetail.canInstallLocal"
+            class="plugin-btn"
+            :class="{ 'is-primary': !activeDetail.installed }"
+            type="button"
+            :disabled="
+              pluginLocked(activeDetail.id) || !activeDetail.localReady
+            "
+            :title="
+              activeDetail.localReady
+                ? '从本地构建产物或 ZIP 包安装'
+                : '请先在本地仓库构建或打包该插件'
+            "
+            @click="installLocal(activeDetail)"
+          >
+            <Download :size="15" />
+            {{ activeDetail.installed ? "重新安装" : "本地安装" }}
+          </button>
+
+          <button
+            v-if="activeDetail.installed"
+            class="plugin-btn"
+            type="button"
+            :disabled="pluginLocked(activeDetail.id)"
+            @click="toggleEnabled(activeDetail)"
+          >
+            {{ activeDetail.enabled ? "禁用" : "启用" }}
+          </button>
+
+          <template v-if="activeDetail.installed">
+            <div
+              v-if="confirmUninstallId === activeDetail.id"
+              class="plugin-confirm"
+            >
+              <button
+                class="plugin-btn"
+                type="button"
+                @click="confirmUninstallId = ''"
+              >
+                取消
+              </button>
+              <button
+                class="plugin-btn is-danger-solid"
+                type="button"
+                :disabled="pluginLocked(activeDetail.id)"
+                @click="uninstallPlugin(activeDetail.id)"
+              >
+                确认删除
+              </button>
+            </div>
+            <button
+              v-else
+              class="plugin-btn is-danger"
+              type="button"
+              :disabled="pluginLocked(activeDetail.id)"
+              @click="confirmUninstallId = activeDetail.id"
+            >
+              <Trash2 :size="15" />
+              删除
+            </button>
+          </template>
+        </div>
+      </header>
+
+      <div class="plugin-detail-body">
+        <PluginDownloadControls
+          :plugin-name="activeDetail.name"
+          :state="downloads.get(activeDetail.id)"
+          :installed="activeDetail.installed"
+          :can-start="
+            !activeDetail.canInstallLocal && Boolean(activeDetail.downloadUrl)
+          "
+          :pending="pendingPlugins.has(activeDetail.id)"
+          @start="installRemote(activeDetail)"
+          @pause="controlDownload(activeDetail.id, pluginApi.pauseDownload)"
+          @cancel="controlDownload(activeDetail.id, pluginApi.cancelDownload)"
+        />
+        <section class="plugin-detail-hero">
+          <div class="plugin-detail-icon">
+            <Blocks :size="24" />
+          </div>
+          <div class="plugin-detail-hero-main">
+            <div class="plugin-detail-title-row">
+              <h2 class="plugin-detail-name">{{ activeDetail.name }}</h2>
+              <span class="plugin-chip">{{ activeDetail.id }}</span>
+              <span
+                v-if="activeDetail.installed"
+                class="plugin-chip"
+                :class="activeDetail.enabled ? 'is-success' : 'is-muted'"
+              >
+                {{ activeDetail.enabled ? "已启用" : "已禁用" }}
+              </span>
+              <span v-else class="plugin-chip is-muted">未安装</span>
+              <span v-if="activeDetail.devUrl" class="plugin-chip is-primary">
+                开发模式
+              </span>
+            </div>
+            <p class="plugin-detail-desc">
+              {{ activeDetail.description || "暂无插件描述。" }}
+            </p>
+          </div>
+        </section>
+
+        <section class="plugin-detail-section">
+          <h3 class="plugin-detail-section-title">基本信息</h3>
+          <dl class="plugin-meta-grid">
+            <div class="plugin-meta-cell">
+              <dt>插件 ID</dt>
+              <dd class="plugin-mono">{{ activeDetail.id }}</dd>
+            </div>
+            <div class="plugin-meta-cell">
+              <dt>仓库版本</dt>
+              <dd>
+                v{{ activeDetail.catalogVersion || activeDetail.version }}
+              </dd>
+            </div>
+            <div class="plugin-meta-cell">
+              <dt>已安装版本</dt>
+              <dd>
+                {{
+                  activeDetail.installed
+                    ? `v${activeDetail.installedVersion}`
+                    : "未安装"
+                }}
+              </dd>
+            </div>
+            <div class="plugin-meta-cell">
+              <dt>安装来源</dt>
+              <dd>{{ formatSourceLabel(activeDetail.source) }}</dd>
+            </div>
+            <div class="plugin-meta-cell">
+              <dt>宿主 API 版本</dt>
+              <dd>v{{ activeDetail.apiVersion || 1 }}</dd>
+            </div>
+            <div class="plugin-meta-cell">
+              <dt>最低应用版本</dt>
+              <dd>{{ activeDetail.minAppVersion || "无要求" }}</dd>
+            </div>
+            <div v-if="activeDetail.releaseTag" class="plugin-meta-cell">
+              <dt>发布标签</dt>
+              <dd class="plugin-mono">{{ activeDetail.releaseTag }}</dd>
+            </div>
+            <div v-if="activeDetail.installedAt" class="plugin-meta-cell">
+              <dt>安装时间</dt>
+              <dd>{{ formatInstalledAt(activeDetail.installedAt) }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="plugin-detail-section">
+          <h3 class="plugin-detail-section-title">
+            权限声明
+            <span class="plugin-detail-section-count">
+              {{ activeDetail.permissions.length }}
+            </span>
+          </h3>
+          <div v-if="activeDetail.permissions.length" class="plugin-perm-list">
+            <div
+              v-for="perm in activeDetail.permissions"
+              :key="perm"
+              class="plugin-perm-item"
+            >
+              <ShieldCheck :size="16" class="plugin-perm-icon" />
+              <div class="plugin-perm-copy">
+                <span class="plugin-perm-code plugin-mono">{{ perm }}</span>
+                <span class="plugin-perm-desc">
+                  {{ describePermission(perm) }}
+                </span>
+              </div>
+            </div>
+          </div>
+          <p v-else class="plugin-detail-muted">
+            该插件不申请任何额外系统或模型权限，仅在沙箱视图中独立运行。
+          </p>
+        </section>
+
+        <section v-if="activeDetail.installed" class="plugin-detail-section">
+          <h3 class="plugin-detail-section-title">运行与开发调试</h3>
+          <div class="plugin-runtime-box">
+            <div class="plugin-runtime-row">
+              <span class="plugin-runtime-label">本地入口</span>
+              <span class="plugin-runtime-value plugin-mono">
+                {{ activeDetail.entryUrl || "—" }}
+              </span>
+            </div>
+            <div class="plugin-dev-editor">
+              <span class="plugin-runtime-label">开发地址</span>
+              <input
+                v-model.trim="devUrlDraft"
+                class="plugin-input"
+                type="text"
+                placeholder="输入本机 Vite 调试地址（留空则使用已安装包）"
+              />
+              <button
+                class="plugin-btn is-primary"
+                type="button"
+                :disabled="pluginLocked(activeDetail.id)"
+                @click="saveDevUrl(activeDetail.id)"
+              >
+                应用
+              </button>
+              <button
+                v-if="activeDetail.devUrl"
+                class="plugin-btn"
+                type="button"
+                :disabled="pluginLocked(activeDetail.id)"
+                @click="clearDevUrl(activeDetail.id)"
+              >
+                恢复安装包
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </template>
+
+    <template v-else-if="mode === 'catalog'">
+      <header class="plugin-head">
+        <div class="plugin-head-left">
+          <button class="plugin-btn" type="button" @click="$emit('back')">
+            <ArrowLeft :size="15" />
+            工具中心
+          </button>
+          <span class="plugin-head-divider" aria-hidden="true" />
+          <h1 class="plugin-head-title">插件仓库</h1>
+          <span v-if="catalogEntries.length" class="plugin-chip">
+            {{ catalogEntries.length }} 个插件
+          </span>
+        </div>
+
+        <div class="plugin-head-actions">
+          <div class="plugin-source-pills">
+            <button
+              class="plugin-source-pill"
+              :class="{ 'is-active': catalogSource === 'local' }"
+              type="button"
+              :disabled="!localCatalogDir"
+              @click="loadCatalog('local')"
+            >
+              本地仓库
+            </button>
+            <button
+              class="plugin-source-pill"
+              :class="{ 'is-active': catalogSource === 'remote' }"
+              type="button"
+              @click="loadCatalog('remote')"
+            >
+              GitHub 远程
+            </button>
+          </div>
+          <button
+            class="plugin-btn"
+            type="button"
+            :disabled="catalogLoading"
+            @click="loadCatalog(catalogSource)"
+          >
+            <RefreshCw :size="15" :class="{ 'is-spinning': catalogLoading }" />
+            刷新
+          </button>
+        </div>
+      </header>
+
+      <div class="plugin-config-row">
+        <span class="plugin-config-label">本地仓库目录</span>
+        <input
+          v-model.trim="localCatalogDir"
+          class="plugin-input"
+          type="text"
+          placeholder="例如：D:\MyselfObject\monkey-thief-plugin-catalog"
+        />
+        <button
+          class="plugin-btn"
+          type="button"
+          :disabled="configPending"
+          @click="pickLocalCatalogDir"
+        >
+          <FolderOpen :size="15" />
+          选择目录
+        </button>
+        <button
+          class="plugin-btn is-primary"
+          type="button"
+          :disabled="configPending"
+          @click="saveConfig"
+        >
+          保存
+        </button>
+      </div>
+
+      <p v-if="catalogError" class="plugin-error-banner">
+        {{ catalogError }}
+      </p>
+      <p v-else-if="catalogNotice" class="plugin-catalog-notice" role="status">
+        {{ catalogNotice }}
+      </p>
+
+      <div v-if="catalogLoading && !catalogEntries.length" class="plugin-empty">
+        <p class="plugin-empty-title">正在读取插件仓库……</p>
+      </div>
+      <div v-else-if="!catalogEntries.length" class="plugin-empty">
+        <p class="plugin-empty-title">插件仓库为空</p>
+        <p class="plugin-empty-desc">
+          {{
+            catalogSource === "remote"
+              ? "暂无包含 ZIP 安装包的已发布插件。"
+              : "可在上方配置本地插件仓库目录，或切换到「GitHub 远程」。"
+          }}
+        </p>
+      </div>
+      <div v-else class="plugin-list">
+        <article
+          v-for="item in catalogEntries"
+          :key="item.id"
+          class="plugin-card is-clickable"
+          role="button"
+          tabindex="0"
+          @click="openDetail(item.id)"
+          @keydown.enter.self.prevent="openDetail(item.id)"
+        >
+          <div class="plugin-card-main">
+            <div class="plugin-card-head">
+              <span class="plugin-card-name">{{ item.name }}</span>
+              <span class="plugin-chip">v{{ item.version }}</span>
+              <span class="plugin-chip">{{ item.id }}</span>
+              <span v-if="item.installed" class="plugin-chip is-success">
+                已安装 v{{ item.installedVersion }}
+              </span>
+            </div>
+            <p class="plugin-card-desc">
+              {{ item.description || "暂无描述" }}
+            </p>
+            <div v-if="item.permissions?.length" class="plugin-perm-row">
+              <span class="plugin-perm-label">所需权限：</span>
+              <span
+                v-for="perm in item.permissions"
+                :key="perm"
+                class="plugin-perm-tag"
+              >
+                {{ perm }}
+              </span>
+            </div>
+          </div>
+
+          <div class="plugin-card-actions" @click.stop>
+            <button
+              class="plugin-btn"
+              type="button"
+              @click="openDetail(item.id)"
+            >
+              详情
+            </button>
+            <button
+              v-if="catalogSource === 'local' && !item.downloadOnly"
+              class="plugin-btn is-primary"
+              type="button"
+              :disabled="pluginLocked(item.id) || !item.localReady"
+              :title="
+                item.localReady
+                  ? '从本地构建产物或 ZIP 包安装'
+                  : '请先在本地仓库构建或打包该插件'
+              "
+              @click="installLocal(item)"
+            >
+              <Download :size="15" />
+              {{ item.installed ? "重新安装" : "本地安装" }}
+            </button>
+            <PluginDownloadControls
+              :plugin-name="item.name"
+              :state="downloads.get(item.id)"
+              :installed="item.installed"
+              :can-start="
+                catalogSource === 'remote' && Boolean(item.downloadUrl)
+              "
+              :pending="pendingPlugins.has(item.id)"
+              @start="installRemote(item)"
+              @pause="controlDownload(item.id, pluginApi.pauseDownload)"
+              @cancel="controlDownload(item.id, pluginApi.cancelDownload)"
+            />
+          </div>
+        </article>
+      </div>
+    </template>
+
+    <template v-else>
+      <header class="plugin-head">
+        <div class="plugin-head-left">
+          <button class="plugin-btn" type="button" @click="$emit('back')">
+            <ArrowLeft :size="15" />
+            工具中心
+          </button>
+          <span class="plugin-head-divider" aria-hidden="true" />
+          <h1 class="plugin-head-title">管理插件</h1>
+          <span class="plugin-chip">{{ installed.length }} 个已安装</span>
+        </div>
+
+        <div class="plugin-head-actions">
+          <button
+            class="plugin-btn"
+            type="button"
+            @click="$emit('switch-mode', 'catalog')"
+          >
+            <Store :size="15" />
+            插件仓库
+          </button>
+          <button class="plugin-btn" type="button" @click="$emit('import-zip')">
+            <FolderArchive :size="15" />
+            导入插件
+          </button>
+        </div>
+      </header>
+
+      <div v-if="!installed.length" class="plugin-empty">
+        <p class="plugin-empty-title">暂未安装任何插件</p>
+        <p class="plugin-empty-desc">
+          可前往「插件仓库」安装，或点击右上角「导入插件」安装本地 ZIP 包。
+        </p>
+        <button
+          class="plugin-btn is-primary"
+          type="button"
+          @click="$emit('switch-mode', 'catalog')"
+        >
+          前往插件仓库
+        </button>
+      </div>
+
+      <div v-else class="plugin-list">
+        <article
+          v-for="item in installed"
+          :key="item.id"
+          class="plugin-card is-clickable"
+          role="button"
+          tabindex="0"
+          @click="openDetail(item.id)"
+          @keydown.enter.self.prevent="openDetail(item.id)"
+        >
+          <div class="plugin-card-main">
+            <div class="plugin-card-head">
+              <span class="plugin-card-name">{{ item.name }}</span>
+              <span class="plugin-chip">v{{ item.version }}</span>
+              <span class="plugin-chip">{{ item.id }}</span>
+              <span
+                class="plugin-chip"
+                :class="item.enabled ? 'is-success' : 'is-muted'"
+              >
+                {{ item.enabled ? "已启用" : "已禁用" }}
+              </span>
+              <span v-if="item.devUrl" class="plugin-chip is-primary">
+                开发模式
+              </span>
+            </div>
+            <p class="plugin-card-desc">
+              {{ item.description || "暂无描述" }}
+            </p>
+            <div v-if="item.permissions?.length" class="plugin-perm-row">
+              <span class="plugin-perm-label">权限：</span>
+              <span
+                v-for="perm in item.permissions"
+                :key="perm"
+                class="plugin-perm-tag"
+              >
+                {{ perm }}
+              </span>
+            </div>
+          </div>
+
+          <div class="plugin-card-actions" @click.stop>
+            <PluginDownloadControls
+              v-if="downloads.has(item.id)"
+              :plugin-name="item.name"
+              :state="downloads.get(item.id)"
+              :installed="true"
+              :pending="pendingPlugins.has(item.id)"
+              @start="installRemote(item)"
+              @pause="controlDownload(item.id, pluginApi.pauseDownload)"
+              @cancel="controlDownload(item.id, pluginApi.cancelDownload)"
+            />
+            <button
+              v-if="item.enabled"
+              class="plugin-btn is-primary"
+              type="button"
+              @click="$emit('open-plugin', item.id)"
+            >
+              打开
+            </button>
+            <button
+              class="plugin-btn"
+              type="button"
+              :disabled="pluginLocked(item.id)"
+              @click="toggleEnabled(item)"
+            >
+              {{ item.enabled ? "禁用" : "启用" }}
+            </button>
+            <div v-if="confirmUninstallId === item.id" class="plugin-confirm">
+              <button
+                class="plugin-btn"
+                type="button"
+                @click="confirmUninstallId = ''"
+              >
+                取消
+              </button>
+              <button
+                class="plugin-btn is-danger-solid"
+                type="button"
+                :disabled="pluginLocked(item.id)"
+                @click="uninstallPlugin(item.id)"
+              >
+                确认删除
+              </button>
+            </div>
+            <button
+              v-else
+              class="plugin-btn is-danger"
+              type="button"
+              :disabled="pluginLocked(item.id)"
+              @click="confirmUninstallId = item.id"
+            >
+              <Trash2 :size="15" />
+              删除
+            </button>
+          </div>
+        </article>
+      </div>
+    </template>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue"
+import {
+  ArrowLeft,
+  Blocks,
+  Download,
+  ExternalLink,
+  FolderArchive,
+  FolderOpen,
+  RefreshCw,
+  ShieldCheck,
+  Store,
+  Trash2
+} from "lucide-vue-next"
+import { pluginApi, systemApi } from "@/api"
+import { createMessage } from "@/utils/message"
+import PluginDownloadControls from "./PluginDownloadControls.vue"
+
+const props = defineProps({
+  mode: {
+    type: String,
+    default: "catalog"
+  },
+  installed: {
+    type: Array,
+    default: () => []
+  },
+  config: {
+    type: Object,
+    default: () => ({})
+  }
+})
+
+const emit = defineEmits([
+  "back",
+  "changed",
+  "open-plugin",
+  "switch-mode",
+  "import-zip"
+])
+
+const selectedPluginId = ref("")
+const localCatalogDir = ref(props.config?.localCatalogDir || "")
+const catalogSource = ref(props.config?.localCatalogDir ? "local" : "remote")
+const catalogPlugins = ref([])
+const catalogLoading = ref(false)
+const catalogError = ref("")
+const catalogNotice = ref("")
+const configPending = ref(false)
+const pendingPlugins = reactive(new Set())
+const downloads = reactive(new Map())
+const downloadRevisions = new Map()
+const devUrlDraft = ref("")
+const confirmUninstallId = ref("")
+let catalogRequest = 0
+let unsubscribeProgress
+let unmounted = false
+
+const installedById = computed(
+  () => new Map(props.installed.map((item) => [item.id, item]))
+)
+const catalogEntries = computed(() => {
+  const entries = new Map(catalogPlugins.value.map((item) => [item.id, item]))
+  for (const [id, download] of downloads) {
+    if (entries.has(id)) continue
+    const installed = installedById.value.get(id)
+    entries.set(id, {
+      id,
+      name: installed?.name || id,
+      version: download.version || installed?.version,
+      description: installed?.description,
+      downloadOnly: true
+    })
+  }
+  return Array.from(entries.values(), (entry) => {
+    const installed = installedById.value.get(entry.id)
+    return {
+      ...entry,
+      installed: Boolean(installed),
+      installedVersion: installed?.version
+    }
+  })
+})
+
+const permissionDescriptions = {
+  "system.openExternal": "允许调用系统默认浏览器打开外部链接",
+  "system.saveFile": "允许弹出文件保存对话框选择导出路径",
+  "images.export": "允许由宿主下载图片并打包导出为 PDF 或 ZIP 文件"
+}
+
+const activeDetail = computed(() => {
+  const id = selectedPluginId.value
+  if (!id) return null
+  const installedItem = installedById.value.get(id)
+  const catalogItem = catalogEntries.value.find((item) => item.id === id)
+  if (!installedItem && !catalogItem) return null
+
+  return {
+    id,
+    name: installedItem?.name || catalogItem?.name || id,
+    description: installedItem?.description || catalogItem?.description || "",
+    version: installedItem?.version || catalogItem?.version || "0.0.0",
+    catalogVersion: catalogItem?.version || "",
+    installedVersion: installedItem?.version || "",
+    apiVersion: installedItem?.apiVersion || catalogItem?.apiVersion || 1,
+    minAppVersion:
+      installedItem?.minAppVersion || catalogItem?.minAppVersion || "",
+    permissions: installedItem?.permissions || catalogItem?.permissions || [],
+    releaseTag: catalogItem?.releaseTag || "",
+    downloadUrl: catalogItem?.downloadUrl || "",
+    sha256: catalogItem?.sha256 || "",
+    size: catalogItem?.size,
+    localReady: Boolean(catalogItem?.localReady),
+    canInstallLocal: Boolean(
+      catalogItem &&
+      !catalogItem.downloadOnly &&
+      catalogSource.value === "local"
+    ),
+    installed: Boolean(installedItem),
+    enabled: Boolean(installedItem?.enabled),
+    source: installedItem?.source || (catalogItem ? catalogSource.value : ""),
+    devUrl: installedItem?.devUrl || "",
+    entryUrl: installedItem?.entryUrl || "",
+    installedAt: installedItem?.installedAt || 0
+  }
+})
+
+watch(
+  () => props.mode,
+  (next) => {
+    selectedPluginId.value = ""
+    confirmUninstallId.value = ""
+    if (next === "catalog" && !catalogPlugins.value.length) {
+      loadCatalog(localCatalogDir.value ? "local" : "remote")
+    }
+  }
+)
+
+watch(
+  () => props.config?.localCatalogDir,
+  (next) => {
+    if (typeof next === "string" && next !== localCatalogDir.value) {
+      localCatalogDir.value = next
+    }
+  }
+)
+
+function describePermission(code) {
+  return permissionDescriptions[code] || "宿主受控能力权限"
+}
+
+function formatSourceLabel(source) {
+  if (source === "local") return "本地插件仓库"
+  if (source === "remote") return "GitHub Release"
+  if (source === "zip") return "本地 ZIP 包"
+  return "未知来源"
+}
+
+function formatInstalledAt(timestamp) {
+  const date = new Date(Number(timestamp || 0))
+  if (Number.isNaN(date.getTime())) return "—"
+  return date.toLocaleString("zh-CN")
+}
+
+function openDetail(pluginId) {
+  selectedPluginId.value = pluginId
+  confirmUninstallId.value = ""
+  const installedItem = props.installed.find((item) => item.id === pluginId)
+  devUrlDraft.value = installedItem?.devUrl || ""
+}
+
+function closeDetail() {
+  selectedPluginId.value = ""
+  confirmUninstallId.value = ""
+}
+
+async function pickLocalCatalogDir() {
+  try {
+    const dir = await systemApi.selectDirectory({
+      title: "选择 monkey-thief-plugin-catalog 目录",
+      defaultPath: localCatalogDir.value || undefined
+    })
+    if (dir) {
+      localCatalogDir.value = dir
+      await saveConfig()
+    }
+  } catch (error) {
+    createMessage.error(error?.message || "选择目录失败")
+  }
+}
+
+async function saveConfig() {
+  if (configPending.value) return
+  configPending.value = true
+  try {
+    const res = await pluginApi.saveConfig({
+      localCatalogDir: localCatalogDir.value
+    })
+    emit("changed", res)
+    createMessage.success("插件仓库配置已保存")
+    if (localCatalogDir.value) {
+      await loadCatalog("local")
+    }
+  } catch (error) {
+    createMessage.error(error?.message || "保存配置失败")
+  } finally {
+    configPending.value = false
+  }
+}
+
+async function loadCatalog(source = "auto") {
+  const requestId = ++catalogRequest
+  catalogLoading.value = true
+  catalogError.value = ""
+  catalogNotice.value = ""
+  try {
+    const res = await pluginApi.catalog({
+      source,
+      localCatalogDir: localCatalogDir.value || undefined
+    })
+    if (requestId !== catalogRequest) return
+    catalogSource.value = res.source || source
+    catalogPlugins.value = res.plugins || []
+    catalogNotice.value = res.notice || ""
+  } catch (error) {
+    if (requestId !== catalogRequest) return
+    catalogPlugins.value = []
+    catalogError.value = errorMessage(error, "加载插件仓库失败")
+  } finally {
+    if (requestId === catalogRequest) catalogLoading.value = false
+  }
+}
+
+function errorMessage(error, fallback) {
+  return (typeof error === "string" ? error : error?.message) || fallback
+}
+
+function pluginLocked(id) {
+  return (
+    pendingPlugins.has(id) ||
+    [
+      "downloading",
+      "pausing",
+      "cancelling",
+      "verifying",
+      "installing"
+    ].includes(downloads.get(id)?.status)
+  )
+}
+
+function applyDownloadState(state) {
+  if (!state?.pluginId) return
+  if (state.status === "completed" || state.status === "cancelled") {
+    downloads.delete(state.pluginId)
+  } else {
+    downloads.set(state.pluginId, state)
+  }
+}
+
+function handleDownloadProgress(state) {
+  if (!state?.pluginId) return
+  const id = state.pluginId
+  const name =
+    installedById.value.get(id)?.name ||
+    catalogPlugins.value.find((item) => item.id === id)?.name ||
+    id
+  downloadRevisions.set(id, (downloadRevisions.get(id) || 0) + 1)
+  applyDownloadState(state)
+  if (state.status === "completed") {
+    createMessage.success(`已安装插件「${name}」`)
+  }
+}
+
+async function installLocal(item) {
+  if (pluginLocked(item.id)) return
+  pendingPlugins.add(item.id)
+  try {
+    const res = await pluginApi.installLocal({
+      pluginId: item.id,
+      localCatalogDir: localCatalogDir.value || undefined
+    })
+    emit("changed", res)
+    createMessage.success(`已安装插件「${item.name}」`)
+    await loadCatalog("local")
+  } catch (error) {
+    createMessage.error(error?.message || "本地安装失败")
+  } finally {
+    pendingPlugins.delete(item.id)
+  }
+}
+
+async function installRemote(item) {
+  if (pluginLocked(item.id)) return
+  const previous = downloads.get(item.id)
+  // 用断点记录中的地址和版本恢复，避免目录更新后续传到不同的包。
+  const downloadUrl = previous?.downloadUrl || item.downloadUrl
+  if (!downloadUrl) return
+  pendingPlugins.add(item.id)
+  const revision = downloadRevisions.get(item.id)
+  try {
+    const res = await pluginApi.installRemote({
+      pluginId: item.id,
+      version: previous
+        ? previous.version
+        : item.catalogVersion || item.version,
+      downloadUrl,
+      sha256: previous ? previous.sha256 : item.sha256,
+      totalBytes: previous ? previous.totalBytes : item.size
+    })
+    if (revision === downloadRevisions.get(item.id))
+      applyDownloadState(res?.download)
+  } catch (error) {
+    createMessage.error(errorMessage(error, "启动远程下载失败"))
+  } finally {
+    pendingPlugins.delete(item.id)
+  }
+}
+
+async function controlDownload(pluginId, action) {
+  if (pendingPlugins.has(pluginId)) return
+  pendingPlugins.add(pluginId)
+  const revision = downloadRevisions.get(pluginId)
+  try {
+    const res = await action({ pluginId })
+    if (revision === downloadRevisions.get(pluginId))
+      applyDownloadState(res?.download)
+  } catch (error) {
+    createMessage.error(errorMessage(error, "下载操作失败"))
+  } finally {
+    pendingPlugins.delete(pluginId)
+  }
+}
+
+async function toggleEnabled(item) {
+  if (pluginLocked(item.id)) return
+  pendingPlugins.add(item.id)
+  try {
+    const res = await pluginApi.setEnabled({
+      pluginId: item.id,
+      enabled: !item.enabled
+    })
+    emit("changed", res)
+    createMessage.success(item.enabled ? "插件已禁用" : "插件已启用")
+  } catch (error) {
+    createMessage.error(error?.message || "切换插件状态失败")
+  } finally {
+    pendingPlugins.delete(item.id)
+  }
+}
+
+async function saveDevUrl(pluginId) {
+  if (pluginLocked(pluginId)) return
+  pendingPlugins.add(pluginId)
+  try {
+    const res = await pluginApi.setDevUrl({
+      pluginId,
+      devUrl: devUrlDraft.value
+    })
+    emit("changed", res)
+    createMessage.success(
+      devUrlDraft.value ? "已启用本地开发地址" : "已恢复使用已安装包"
+    )
+  } catch (error) {
+    createMessage.error(error?.message || "保存开发地址失败")
+  } finally {
+    pendingPlugins.delete(pluginId)
+  }
+}
+
+async function clearDevUrl(pluginId) {
+  devUrlDraft.value = ""
+  await saveDevUrl(pluginId)
+}
+
+async function uninstallPlugin(pluginId) {
+  if (pluginLocked(pluginId)) return
+  pendingPlugins.add(pluginId)
+  try {
+    const res = await pluginApi.uninstall({ pluginId })
+    emit("changed", res)
+    confirmUninstallId.value = ""
+    createMessage.success("插件已删除")
+    if (catalogPlugins.value.length) {
+      await loadCatalog(catalogSource.value)
+    }
+    if (
+      selectedPluginId.value === pluginId &&
+      !catalogPlugins.value.some((item) => item.id === pluginId)
+    ) {
+      selectedPluginId.value = ""
+    }
+  } catch (error) {
+    createMessage.error(error?.message || "删除插件失败")
+  } finally {
+    pendingPlugins.delete(pluginId)
+  }
+}
+
+async function observeDownloads() {
+  try {
+    const stop = await pluginApi.onDownloadProgress(handleDownloadProgress)
+    if (unmounted) {
+      stop()
+      return
+    }
+    unsubscribeProgress = stop
+    const revisions = new Map(downloadRevisions)
+    const response = await pluginApi.downloadStates()
+    if (unmounted) return
+    for (const [id, state] of Object.entries(response.downloads || {})) {
+      if (revisions.get(id) === downloadRevisions.get(id))
+        applyDownloadState(state)
+    }
+  } catch (error) {
+    if (!unmounted && globalThis.__TAURI_INTERNALS__) {
+      createMessage.error(errorMessage(error, "读取插件下载状态失败"))
+    }
+  }
+}
+
+onMounted(() => {
+  observeDownloads()
+  if (props.mode === "catalog") {
+    loadCatalog(localCatalogDir.value ? "local" : "remote")
+  }
+})
+onUnmounted(() => {
+  unmounted = true
+  unsubscribeProgress?.()
+})
+</script>
+
+<style scoped lang="less">
+.plugin-workspace {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+  overflow: hidden;
+
+  .plugin-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--color-line-strong);
+
+    .plugin-head-left {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 10px;
+
+      .plugin-head-divider {
+        width: 1px;
+        height: 18px;
+        background: var(--color-line-strong);
+      }
+
+      .plugin-head-title {
+        margin: 0;
+        color: var(--color-text);
+        font-size: var(--font-size-xl);
+        line-height: 1.2;
+        white-space: nowrap;
+      }
+    }
+
+    .plugin-head-actions {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 8px;
+
+      .plugin-source-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 3px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel-soft);
+
+        .plugin-source-pill {
+          height: 30px;
+          padding: 0 12px;
+          border: 1px solid transparent;
+          border-radius: 6px;
+          background: transparent;
+          color: var(--color-text-muted);
+          cursor: pointer;
+          font-size: var(--font-size-sm);
+          white-space: nowrap;
+
+          &.is-active {
+            border-color: var(--color-line);
+            background: var(--color-panel);
+            color: var(--color-primary);
+          }
+
+          &:disabled {
+            cursor: not-allowed;
+            opacity: 0.45;
+          }
+        }
+      }
+    }
+  }
+
+  .plugin-config-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+    background: var(--color-panel);
+
+    .plugin-config-label {
+      flex: none;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+      white-space: nowrap;
+    }
+  }
+
+  .plugin-input {
+    min-width: 0;
+    flex: 1;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    outline: none;
+
+    &:focus {
+      border-color: var(--color-primary);
+    }
+  }
+
+  .plugin-btn,
+  :deep(.plugin-download-controls .plugin-btn) {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    white-space: nowrap;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
+    &.is-primary {
+      border-color: var(--color-primary-solid);
+      background: var(--color-primary-solid);
+      color: #ffffff;
+
+      &:hover:not(:disabled) {
+        opacity: 0.92;
+      }
+    }
+
+    &.is-danger {
+      color: var(--color-danger);
+
+      &:hover:not(:disabled) {
+        border-color: var(--color-danger);
+        background: var(--color-danger-soft);
+      }
+    }
+
+    &.is-danger-solid {
+      border-color: var(--color-danger);
+      background: var(--color-danger);
+      color: #ffffff;
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+
+    .is-spinning {
+      animation: plugin-spin 0.9s linear infinite;
+    }
+  }
+
+  .plugin-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .plugin-chip {
+    padding: 2px 9px;
+    border: 1px solid var(--color-line);
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    white-space: nowrap;
+
+    &.is-success {
+      border-color: var(--color-success-line);
+      background: var(--color-success-soft);
+      color: var(--color-success);
+    }
+
+    &.is-primary {
+      border-color: var(--color-info-line);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
+    &.is-muted {
+      color: var(--color-text-soft);
+    }
+  }
+
+  .plugin-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+  }
+
+  .plugin-catalog-notice {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
+  }
+
+  .plugin-error-banner {
+    margin: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--color-danger-line);
+    border-radius: 8px;
+    background: var(--color-danger-soft);
+    color: var(--color-danger);
+    font-size: var(--font-size-sm);
+  }
+
+  .plugin-list {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 10px;
+    overflow: auto;
+    padding-right: 4px;
+
+    .plugin-card {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 18px;
+      border: 1px solid var(--color-line);
+      border-radius: 10px;
+      background: var(--color-panel);
+      transition:
+        border-color 0.15s ease,
+        background-color 0.15s ease;
+
+      &.is-clickable {
+        cursor: pointer;
+
+        &:hover {
+          border-color: var(--color-line-strong);
+          background: var(--color-panel-soft);
+        }
+      }
+
+      .plugin-card-main {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        flex-direction: column;
+        gap: 6px;
+
+        .plugin-card-head {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+
+          .plugin-card-name {
+            color: var(--color-text);
+            font-size: var(--font-size-base);
+          }
+        }
+
+        .plugin-card-desc {
+          margin: 0;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-sm);
+          line-height: 1.5;
+        }
+
+        .plugin-perm-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 6px;
+
+          .plugin-perm-label {
+            color: var(--color-text-soft);
+            font-size: var(--font-size-xs);
+          }
+
+          .plugin-perm-tag {
+            padding: 1px 7px;
+            border: 1px solid var(--color-line);
+            border-radius: 5px;
+            background: var(--color-panel-soft);
+            color: var(--color-text-muted);
+            font-family:
+              ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: var(--font-size-xs);
+          }
+        }
+      }
+
+      .plugin-card-actions {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 8px;
+      }
+    }
+  }
+
+  .plugin-empty {
+    display: flex;
+    min-height: 240px;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    border: 1px dashed var(--color-line-strong);
+    border-radius: 10px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+    text-align: center;
+
+    .plugin-empty-title {
+      margin: 0;
+      color: var(--color-text);
+      font-size: var(--font-size-base);
+    }
+
+    .plugin-empty-desc {
+      margin: 0;
+      font-size: var(--font-size-sm);
+    }
+  }
+
+  .plugin-detail-body {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 16px;
+    overflow: auto;
+    padding-right: 4px;
+
+    .plugin-detail-hero {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      padding: 16px 18px;
+      border: 1px solid var(--color-line);
+      border-radius: 10px;
+      background: var(--color-panel-soft);
+
+      .plugin-detail-icon {
+        display: inline-grid;
+        width: 48px;
+        height: 48px;
+        flex: none;
+        place-items: center;
+        border: 1px solid var(--color-info-line);
+        border-radius: 12px;
+        background: var(--color-primary-soft);
+        color: var(--color-primary);
+      }
+
+      .plugin-detail-hero-main {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        flex-direction: column;
+        gap: 8px;
+
+        .plugin-detail-title-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 8px;
+
+          .plugin-detail-name {
+            margin: 0;
+            color: var(--color-text);
+            font-size: var(--font-size-lg);
+          }
+        }
+
+        .plugin-detail-desc {
+          margin: 0;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-sm);
+          line-height: 1.6;
+        }
+      }
+    }
+
+    .plugin-detail-section {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+
+      .plugin-detail-section-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        color: var(--color-text);
+        font-size: var(--font-size-base);
+
+        .plugin-detail-section-count {
+          padding: 0 7px;
+          border-radius: 999px;
+          background: var(--color-panel-soft);
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+      }
+
+      .plugin-meta-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px 14px;
+        margin: 0;
+        padding: 14px 16px;
+        border: 1px solid var(--color-line);
+        border-radius: 10px;
+        background: var(--color-panel);
+
+        .plugin-meta-cell {
+          display: flex;
+          min-width: 0;
+          flex-direction: column;
+          gap: 3px;
+
+          dt {
+            color: var(--color-text-soft);
+            font-size: var(--font-size-xs);
+          }
+
+          dd {
+            margin: 0;
+            color: var(--color-text);
+            font-size: var(--font-size-sm);
+            overflow-wrap: anywhere;
+          }
+        }
+      }
+
+      .plugin-perm-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+
+        .plugin-perm-item {
+          display: flex;
+          align-items: flex-start;
+          gap: 10px;
+          padding: 10px 14px;
+          border: 1px solid var(--color-line);
+          border-radius: 8px;
+          background: var(--color-panel);
+
+          .plugin-perm-icon {
+            flex: none;
+            margin-top: 2px;
+            color: var(--color-primary);
+          }
+
+          .plugin-perm-copy {
+            display: flex;
+            min-width: 0;
+            flex-direction: column;
+            gap: 2px;
+
+            .plugin-perm-code {
+              color: var(--color-text);
+              font-size: var(--font-size-sm);
+            }
+
+            .plugin-perm-desc {
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+            }
+          }
+        }
+      }
+
+      .plugin-detail-muted {
+        margin: 0;
+        padding: 12px 14px;
+        border: 1px dashed var(--color-line);
+        border-radius: 8px;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+      }
+
+      .plugin-runtime-box {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 14px 16px;
+        border: 1px solid var(--color-line);
+        border-radius: 10px;
+        background: var(--color-panel-soft);
+
+        .plugin-runtime-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+
+          .plugin-runtime-value {
+            min-width: 0;
+            flex: 1;
+            color: var(--color-text);
+            font-size: var(--font-size-sm);
+            overflow-wrap: anywhere;
+          }
+        }
+
+        .plugin-dev-editor {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+
+        .plugin-runtime-label {
+          flex: none;
+          width: 72px;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-sm);
+        }
+      }
+    }
+  }
+}
+
+@keyframes plugin-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

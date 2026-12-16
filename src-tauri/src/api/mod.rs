@@ -18,6 +18,7 @@ pub mod llm_proxy;
 pub mod local_models;
 pub mod multi_protocol_gateway;
 pub mod network_quality;
+pub mod plugins;
 pub mod proxy;
 pub mod quick_notes;
 pub mod repos;

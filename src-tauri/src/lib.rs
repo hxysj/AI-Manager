@@ -1,7 +1,7 @@
 mod api;
 mod core;
 
-use crate::api::{app, app_logs, assistant, screenshot, translation};
+use crate::api::{app, app_logs, assistant, plugins, screenshot, translation};
 use crate::core::error::ManagerError;
 use crate::core::state::{AppState, ManagerState};
 use serde_json::Value;
@@ -62,6 +62,11 @@ async fn dispatch_api(
     if let Some(action) = channel.strip_prefix("zhishu:") {
         return app.state::<assistant::browser::ZhishuBrowser>().0
             .dispatch(&app, action, payload.as_ref()).await.map_err(|error| error.to_string());
+    }
+    if let Some(action) = channel.strip_prefix("plugins:") {
+        return plugins::dispatch(&app, state.user_data_path(), action, payload)
+            .await
+            .map_err(|error| error.to_string());
     }
     // 日志读写自身不再生成调用日志，前端错误也由同一开关和保留策略管理。
     if channel == "app-log:record" {
@@ -193,6 +198,15 @@ async fn dispatch_command(
 
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("mt-plugin", |ctx, request| {
+            let Some(state) = ctx.app_handle().try_state::<AppState>() else {
+                return tauri::http::Response::builder()
+                    .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                    .body(b"app state not ready".to_vec())
+                    .unwrap_or_default();
+            };
+            plugins::handle_protocol(state.user_data_path(), request)
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())

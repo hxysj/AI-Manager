@@ -650,6 +650,7 @@
         v-else-if="activeTab === 'system'"
         :settings="appSettings.system"
         :cli-targets="cliTargets"
+        :plugins="plugins"
         :pending="pending"
         :save-settings="saveSettings"
         :service-providers="serviceProviders"
@@ -742,6 +743,10 @@ const props = defineProps({
   cliTargets: {
     type: Array,
     required: true
+  },
+  plugins: {
+    type: Array,
+    default: () => []
   },
   localBackups: {
     type: Array,

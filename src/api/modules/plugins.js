@@ -1,0 +1,19 @@
+import { request, subscribe, subscribeReady } from "../request"
+
+export const pluginApi = {
+  list: () => request("plugins:list"),
+  saveConfig: (payload) => request("plugins:save-config", payload),
+  catalog: (payload) => request("plugins:catalog", payload),
+  installLocal: (payload) => request("plugins:install-local", payload),
+  installZip: (payload) => request("plugins:install-zip", payload),
+  installRemote: (payload) => request("plugins:install-remote", payload),
+  downloadStates: () => request("plugins:download-states"),
+  pauseDownload: (payload) => request("plugins:pause-download", payload),
+  cancelDownload: (payload) => request("plugins:cancel-download", payload),
+  setEnabled: (payload) => request("plugins:set-enabled", payload),
+  setDevUrl: (payload) => request("plugins:set-dev-url", payload),
+  uninstall: (payload) => request("plugins:uninstall", payload),
+  onChanged: (callback) => subscribe("plugins:changed", callback),
+  onDownloadProgress: (callback) =>
+    subscribeReady("plugins:download-progress", callback)
+}

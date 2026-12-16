@@ -1,18 +1,16 @@
 import {
   Activity,
+  Blocks,
   Braces,
   Cable,
   Compass,
-  FileDiff,
   GitBranchIcon,
-  Image as ImageIcon,
   Images,
   Keyboard,
   MessagesSquare,
   Network,
   PawPrint,
   Plug,
-  ScanLine,
   ServerCog,
   Share2,
   StickyNote
@@ -20,7 +18,11 @@ import {
 import simoAvatarUrl from "../../../extensions/simo/simo-avatar.png?url"
 
 // 工具中心、悬浮窗和设置共用入口，保持名称、图标及可用条件一致。
-export function getToolItems({ cliTargets = [], repos = [] } = {}) {
+export function getToolItems({
+  cliTargets = [],
+  repos = [],
+  plugins = []
+} = {}) {
   const items = [
     {
       id: "zhishu",
@@ -53,30 +55,6 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       meta: "JSON / Agent",
       icon: Braces,
       theme: "purple"
-    },
-    {
-      id: "string-diff",
-      label: "差异对比",
-      summary: "对比两个字符串或 JSON 内容，定位路径、行和字符差异。",
-      meta: "文本 / JSON",
-      icon: FileDiff,
-      theme: "green"
-    },
-    {
-      id: "image-link-extractor",
-      label: "图片链接提取",
-      summary: "从文本、Markdown、HTML 或 JSON 中提取图片并批量导出。",
-      meta: "图片 / 导出",
-      icon: ImageIcon,
-      theme: "orange"
-    },
-    {
-      id: "coordinate-overlay",
-      label: "坐标框预览",
-      summary: "载入题目接口 JSON，在原图上查看题框与作答框并控制单框显隐。",
-      meta: "题框 / 作答框",
-      icon: ScanLine,
-      theme: "blue"
     },
     {
       // 端口监测直接使用桌面端系统权限，不依赖浏览器工具服务。
@@ -171,6 +149,23 @@ export function getToolItems({ cliTargets = [], repos = [] } = {}) {
       meta: "本机 Codex",
       icon: PawPrint,
       theme: "sky"
+    })
+  }
+
+  // 合并已安装且启用的插件，工具中心、悬浮窗和系统设置共用同一列表。
+  const existingIds = new Set(items.map((item) => item.id))
+  for (const plugin of plugins || []) {
+    if (!plugin || !plugin.enabled || !plugin.id) continue
+    if (existingIds.has(plugin.id)) continue
+    existingIds.add(plugin.id)
+    items.push({
+      id: plugin.id,
+      label: plugin.name || plugin.id,
+      summary: plugin.description || "已安装工具插件",
+      meta: plugin.devUrl ? "插件 · 开发中" : `插件 v${plugin.version}`,
+      icon: Blocks,
+      theme: "blue",
+      isPlugin: true
     })
   }
 

@@ -1,8 +1,53 @@
 <template>
   <section :class="['tools-view', `tools-view--${themeMode}`]">
-    <section v-if="!activeTool" class="tools-view-list-page">
+    <PluginWorkspace
+      v-if="!activeTool && pluginViewMode"
+      :mode="pluginViewMode"
+      :installed="pluginRegistry.installed"
+      :config="pluginRegistry.config"
+      @back="pluginViewMode = ''"
+      @switch-mode="pluginViewMode = $event"
+      @changed="applyPluginRegistry"
+      @open-plugin="openTool"
+      @import-zip="importPluginZip"
+    />
+
+    <section v-else-if="!activeTool" class="tools-view-list-page">
       <header class="tools-view-list-head">
         <h1 class="tools-view-title">工具中心</h1>
+        <div class="tools-view-plugin-actions">
+          <button
+            class="tools-view-plugin-btn"
+            type="button"
+            @click="pluginViewMode = 'catalog'"
+          >
+            <Store :size="15" aria-hidden="true" />
+            <span>插件仓库</span>
+          </button>
+          <button
+            class="tools-view-plugin-btn"
+            type="button"
+            @click="pluginViewMode = 'manage'"
+          >
+            <SlidersHorizontal :size="15" aria-hidden="true" />
+            <span>管理插件</span>
+            <span
+              v-if="pluginRegistry.installed.length"
+              class="tools-view-plugin-badge"
+            >
+              {{ pluginRegistry.installed.length }}
+            </span>
+          </button>
+          <button
+            class="tools-view-plugin-btn"
+            type="button"
+            :disabled="importingPlugin"
+            @click="importPluginZip"
+          >
+            <FolderArchive :size="15" aria-hidden="true" />
+            <span>导入插件</span>
+          </button>
+        </div>
       </header>
 
       <div class="tools-view-list">
@@ -257,6 +302,16 @@
           </button>
         </template>
         <button
+          v-if="activePlugin"
+          class="tools-view-icon-btn tools-view-icon-btn--square"
+          type="button"
+          title="重新加载插件"
+          aria-label="重新加载插件"
+          @click="pluginHostRef?.reload?.()"
+        >
+          <RefreshCw :size="16" />
+        </button>
+        <button
           v-if="activeTool === 'web-mcp'"
           class="tools-view-theme tools-view-mcp-manual"
           type="button"
@@ -300,8 +355,14 @@
         </button>
       </header>
 
+      <PluginHost
+        v-if="activePlugin"
+        ref="pluginHostRef"
+        :plugin="activePlugin"
+        :theme-mode="themeMode"
+      />
       <GitToolView
-        v-if="activeTool === 'git'"
+        v-else-if="activeTool === 'git'"
         :repos="repos"
         @add-repo="$emit('add-repo')"
         @status-change="gitToolStatus = $event"
@@ -342,9 +403,6 @@
         ref="portMonitorRef"
         v-model:auto-refresh="portAutoRefresh"
       />
-      <StringDiff v-else-if="activeTool === 'string-diff'" />
-      <ImageLinkExtractor v-else-if="activeTool === 'image-link-extractor'" />
-      <CoordinateOverlayTool v-else-if="activeTool === 'coordinate-overlay'" />
       <ImageWorkbench
         v-else-if="activeTool === 'image-workbench'"
         ref="imageWorkbenchRef"
@@ -374,7 +432,11 @@ import {
 import {
   Archive,
   ArrowLeft,
+  Blocks,
   BookOpen,
+  FolderArchive,
+  SlidersHorizontal,
+  Store,
   Database,
   GitBranchIcon,
   LoaderCircle,
@@ -388,15 +450,16 @@ import {
   Sun,
   Square
 } from "lucide-vue-next"
+import { pluginApi, systemApi } from "@/api"
+import { createMessage } from "@/utils/message"
 import { getToolItems } from "@/features/tools/constant"
+import PluginHost from "@/features/tools/components/PluginHost.vue"
+import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
 import CodexPetManager from "@/features/tools/codexPetManager/index.vue"
-import CoordinateOverlayTool from "@/features/tools/coordinateOverlay/index.vue"
-import ImageLinkExtractor from "@/features/tools/imageLinkExtractor/index.vue"
 import PortMonitor from "@/features/tools/portMonitor/index.vue"
-import StringDiff from "@/features/tools/stringDiff/index.vue"
 
 const Zhishu = defineAsyncComponent(
   () => import("@/features/tools/zhishu/index.vue")
@@ -531,14 +594,72 @@ const imageGenerationModes = [
   { value: "codex", label: "Codex（API额度）" }
 ]
 
-const toolItems = computed(() => getToolItems(props))
+const pluginHostRef = ref(null)
+const pluginViewMode = ref("")
+const importingPlugin = ref(false)
+const pluginRegistry = ref({
+  config: { catalogUrl: "", localCatalogDir: "" },
+  installed: []
+})
+
+const enabledPlugins = computed(() =>
+  (pluginRegistry.value.installed || []).filter((item) => item.enabled)
+)
+
+const activePlugin = computed(
+  () =>
+    enabledPlugins.value.find((item) => item.id === activeTool.value) || null
+)
+
+const toolItems = computed(() =>
+  getToolItems({
+    cliTargets: props.cliTargets,
+    repos: props.repos,
+    plugins: pluginRegistry.value.installed
+  })
+)
 
 const activeToolMeta = computed(
   () => toolItems.value.find((tool) => tool.id === activeTool.value) || null
 )
+
+function applyPluginRegistry(next) {
+  if (!next || typeof next !== "object") return
+  pluginRegistry.value = {
+    config: next.config || { catalogUrl: "", localCatalogDir: "" },
+    installed: Array.isArray(next.installed) ? next.installed : []
+  }
+}
+
+async function loadPlugins() {
+  try {
+    applyPluginRegistry(await pluginApi.list())
+  } catch {
+    // 浏览器预览环境无 Tauri 后端时保持空列表
+  }
+}
+
+async function importPluginZip() {
+  try {
+    const zipPath = await systemApi.selectFile({
+      title: "选择 Monkey Thief 插件 ZIP 包",
+      filters: [{ name: "ZIP 插件包", extensions: ["zip"] }]
+    })
+    if (!zipPath) return
+    importingPlugin.value = true
+    applyPluginRegistry(await pluginApi.installZip({ zipPath }))
+    createMessage.success("插件已导入并安装")
+  } catch (error) {
+    createMessage.error(error?.message || "导入插件失败")
+  } finally {
+    importingPlugin.value = false
+  }
+}
+
 const noteRequest = ref(null)
 
 function openTool(toolId) {
+  pluginViewMode.value = ""
   if (toolId === "image-workbench") imageGenerationMode.value = "web"
   activeTool.value = toolId
 }
@@ -569,9 +690,15 @@ watch(
   },
   { immediate: true }
 )
-onBeforeUnmount(() => emit("detail-change", false))
+let unsubscribePlugins = null
+onBeforeUnmount(() => {
+  unsubscribePlugins?.()
+  emit("detail-change", false)
+})
 // 独立窗口等工具视图挂载完成后再显示，避免初始化时闪出工具列表。
 onMounted(() => {
+  unsubscribePlugins = pluginApi.onChanged(applyPluginRegistry)
+  loadPlugins()
   if (props.standalone) emit("ready")
 })
 </script>
@@ -606,7 +733,50 @@ onMounted(() => {
 .tools-view-list-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 24px;
+}
+
+.tools-view-plugin-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.tools-view-plugin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-panel);
+  color: var(--color-text);
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+  }
+}
+
+.tools-view-plugin-badge {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: var(--font-size-xs);
+  line-height: 18px;
 }
 
 .tools-view-title {

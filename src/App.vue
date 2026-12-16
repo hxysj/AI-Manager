@@ -240,6 +240,7 @@
         <SettingsView
           v-else-if="activeView === 'settings'"
           :app-settings="state.appSettings"
+          :plugins="state.plugins"
           :antigravity-config-directories="
             state.paths?.antigravityConfigDirectories
           "
@@ -541,6 +542,7 @@ import {
   proxyApi,
   repoApi,
   ruleApi,
+  pluginApi,
   runtimeApi,
   sessionApi,
   settingsApi,
@@ -664,6 +666,7 @@ const placeholderMap = {
 
 const state = reactive({
   cliTargets: [],
+  plugins: [],
   skills: [],
   skillGroups: [],
   skillRepositories: [],
@@ -831,6 +834,7 @@ let unsubscribeUpdate = null
 let dismissedUpdateVersion = ""
 let unsubscribeTool = null
 let unsubscribeScreenshotError = null
+let unsubscribePlugins = null
 
 function toggleTheme() {
   themeMode.value = themeMode.value === "dark" ? "light" : "dark"
@@ -897,7 +901,23 @@ const selectedCloudBackupEntry = computed(() => {
   )
 })
 
+async function syncPluginsState() {
+  try {
+    const res = await pluginApi.list()
+    state.plugins = Array.isArray(res?.installed) ? res.installed : []
+  } catch {
+    // 忽略无后端时的插件列表读取异常
+  }
+}
+
 async function bootstrap() {
+  // 所有窗口统一订阅插件变更事件，保持工具中心、设置与悬浮窗同步。
+  unsubscribePlugins = pluginApi.onChanged((next) => {
+    if (next && Array.isArray(next.installed)) {
+      state.plugins = next.installed
+    }
+  })
+  syncPluginsState()
   // 预热浮窗复用内存状态，仅主页面执行完整初始化和备份加载。
   if (isQuickSwitchPanel || isToolWindow) {
     try {
@@ -2489,6 +2509,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("storage", handleStoredThemeChange)
   unsubscribeTool?.()
   unsubscribeScreenshotError?.()
+  unsubscribePlugins?.()
 
   if (typeof unsubscribe === "function") {
     unsubscribe()

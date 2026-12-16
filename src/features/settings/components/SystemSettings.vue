@@ -171,6 +171,7 @@ import { appApi } from "@/api"
 const props = defineProps({
   settings: { type: Object, default: () => ({}) },
   cliTargets: { type: Array, default: () => [] },
+  plugins: { type: Array, default: () => [] },
   pending: { type: Boolean, default: false },
   serviceProviders: { type: Object, default: () => ({}) },
   switchProviderBackend: { type: Function, required: true },
@@ -259,7 +260,7 @@ const settingItems = [
 ]
 
 const floatingToolItems = computed(() =>
-  getToolItems({ cliTargets: props.cliTargets })
+  getToolItems({ cliTargets: props.cliTargets, plugins: props.plugins })
 )
 // 临时值只覆盖正在保存的字段，其他设置始终读取最新配置。
 const overrides = reactive({ quickSwitchTools: {} })
