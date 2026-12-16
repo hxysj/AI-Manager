@@ -489,10 +489,10 @@ async function copyBlock(key, label, value) {
           display: inline-flex;
           flex: none;
           align-items: center;
-          height: 20px;
-          padding: 0 7px;
+          height: 24px;
+          padding: 0 8px;
           border-radius: 999px;
-          font-size: 11px;
+          font-size: var(--font-size-xs);
           line-height: 1;
           white-space: nowrap;
 
@@ -524,7 +524,7 @@ async function copyBlock(key, label, value) {
           color: var(--color-text);
           cursor: pointer;
           font: inherit;
-          font-size: var(--font-size-base);
+          font-size: var(--font-size-lg);
           text-align: left;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -541,7 +541,7 @@ async function copyBlock(key, label, value) {
         align-items: center;
         gap: 6px;
         color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
+        font-size: var(--font-size-sm);
         font-variant-numeric: tabular-nums;
 
         .ai-inline-filter {
@@ -571,14 +571,14 @@ async function copyBlock(key, label, value) {
       align-items: center;
       justify-content: center;
       gap: 5px;
-      height: 30px;
+      height: 34px;
       padding: 0 10px;
       border: 1px solid var(--color-line-strong);
       border-radius: 7px;
       background: var(--color-panel);
       color: var(--color-text);
       cursor: pointer;
-      font-size: var(--font-size-xs);
+      font-size: var(--font-size-sm);
       white-space: nowrap;
       transition:
         border-color 0.15s ease,
@@ -615,7 +615,7 @@ async function copyBlock(key, label, value) {
       border: 1px solid var(--color-line);
       border-radius: 6px;
       background: var(--color-panel);
-      font-size: var(--font-size-xs);
+      font-size: var(--font-size-sm);
       font-variant-numeric: tabular-nums;
 
       .ai-metric-label {
@@ -635,7 +635,7 @@ async function copyBlock(key, label, value) {
     justify-content: center;
     padding: 32px 20px;
     color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-base);
     text-align: center;
 
     &.is-error {
@@ -661,14 +661,14 @@ async function copyBlock(key, label, value) {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        height: 28px;
+        height: 32px;
         padding: 0 10px;
         border: 1px solid transparent;
         border-radius: 6px;
         background: transparent;
         color: var(--color-text-muted);
         cursor: pointer;
-        font-size: var(--font-size-xs);
+        font-size: var(--font-size-sm);
         transition:
           background-color 0.15s ease,
           color 0.15s ease,
@@ -695,7 +695,7 @@ async function copyBlock(key, label, value) {
           border-radius: 999px;
           background: var(--color-panel-soft);
           color: var(--color-text-muted);
-          font-size: 11px;
+          font-size: var(--font-size-xs);
           font-variant-numeric: tabular-nums;
         }
       }
@@ -706,14 +706,14 @@ async function copyBlock(key, label, value) {
       flex: none;
       align-items: center;
       gap: 4px;
-      height: 26px;
+      height: 30px;
       padding: 0 8px;
       border: 1px solid var(--color-line);
       border-radius: 6px;
       background: var(--color-panel);
       color: var(--color-text-muted);
       cursor: pointer;
-      font-size: 11px;
+      font-size: var(--font-size-xs);
       white-space: nowrap;
 
       &:hover {
@@ -749,7 +749,7 @@ async function copyBlock(key, label, value) {
 
       .ai-error-banner-text {
         margin: 0;
-        font-size: var(--font-size-sm);
+        font-size: var(--font-size-base);
         line-height: 1.5;
         overflow-wrap: anywhere;
       }
@@ -763,7 +763,7 @@ async function copyBlock(key, label, value) {
       border: 1px solid var(--color-line);
       border-radius: 7px;
       background: var(--color-panel-soft);
-      font-size: var(--font-size-xs);
+      font-size: var(--font-size-sm);
 
       .ai-method-tag {
         flex: none;
@@ -772,7 +772,7 @@ async function copyBlock(key, label, value) {
         background: var(--color-primary-soft);
         color: var(--color-primary);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 11px;
+        font-size: var(--font-size-xs);
       }
 
       .ai-endpoint-url {
@@ -788,7 +788,7 @@ async function copyBlock(key, label, value) {
       align-items: center;
       gap: 4px;
       color: var(--color-text-soft);
-      font-size: 11px;
+      font-size: var(--font-size-xs);
 
       .ai-trace-btn {
         padding: 0 4px;
@@ -826,7 +826,7 @@ async function copyBlock(key, label, value) {
           padding: 6px 10px;
           color: var(--color-text);
           cursor: pointer;
-          font-size: var(--font-size-xs);
+          font-size: var(--font-size-sm);
           user-select: none;
 
           &:hover {
@@ -843,7 +843,7 @@ async function copyBlock(key, label, value) {
             border-radius: 50%;
             background: var(--color-primary-soft);
             color: var(--color-primary);
-            font-size: 11px;
+            font-size: var(--font-size-xs);
           }
 
           .ai-section-title {
@@ -857,7 +857,7 @@ async function copyBlock(key, label, value) {
           .ai-stage-time {
             flex: none;
             color: var(--color-text-soft);
-            font-size: 11px;
+            font-size: var(--font-size-xs);
             font-variant-numeric: tabular-nums;
           }
 
@@ -866,14 +866,14 @@ async function copyBlock(key, label, value) {
             flex: none;
             align-items: center;
             gap: 4px;
-            height: 24px;
+            height: 28px;
             padding: 0 7px;
             border: 1px solid var(--color-line);
             border-radius: 5px;
             background: var(--color-panel);
             color: var(--color-text-muted);
             cursor: pointer;
-            font-size: 11px;
+            font-size: var(--font-size-xs);
 
             &:hover {
               border-color: var(--color-primary);
@@ -891,7 +891,7 @@ async function copyBlock(key, label, value) {
           background: var(--color-panel-soft);
           color: var(--color-text);
           font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-          font-size: 12px;
+          font-size: var(--font-size-sm);
           line-height: 1.55;
           white-space: pre-wrap;
           overflow-wrap: anywhere;
@@ -911,7 +911,7 @@ async function copyBlock(key, label, value) {
         background: var(--color-panel-soft);
         color: var(--color-text);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 12px;
+        font-size: var(--font-size-sm);
         line-height: 1.55;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
@@ -923,7 +923,7 @@ async function copyBlock(key, label, value) {
       border: 1px dashed var(--color-line);
       border-radius: 8px;
       color: var(--color-text-muted);
-      font-size: var(--font-size-xs);
+      font-size: var(--font-size-sm);
       text-align: center;
     }
   }
@@ -945,14 +945,14 @@ async function copyBlock(key, label, value) {
     .ai-inspector-empty-title {
       margin: 0;
       color: var(--color-text);
-      font-size: var(--font-size-sm);
+      font-size: var(--font-size-base);
     }
 
     .ai-inspector-empty-desc {
       max-width: 280px;
       margin: 0;
       color: var(--color-text-muted);
-      font-size: var(--font-size-xs);
+      font-size: var(--font-size-sm);
       line-height: 1.5;
     }
   }

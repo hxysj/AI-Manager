@@ -1248,14 +1248,14 @@ function formatAiStatusClass(item) {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          height: 28px;
+          height: 32px;
           padding: 0 10px;
           border: 1px solid transparent;
           border-radius: 6px;
           background: transparent;
           color: var(--color-text-muted);
           cursor: pointer;
-          font-size: var(--font-size-sm);
+          font-size: var(--font-size-base);
           white-space: nowrap;
           transition:
             background-color 0.15s ease,
@@ -1283,9 +1283,9 @@ function formatAiStatusClass(item) {
             border-radius: 999px;
             background: var(--color-panel-soft);
             color: var(--color-text-muted);
-            font-size: 11px;
+            font-size: var(--font-size-xs);
             font-variant-numeric: tabular-nums;
-            line-height: 17px;
+            line-height: 19px;
           }
         }
       }
@@ -1303,7 +1303,7 @@ function formatAiStatusClass(item) {
         border-radius: 999px;
         background: var(--color-panel-soft);
         color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
+        font-size: var(--font-size-sm);
         white-space: nowrap;
       }
 
@@ -1316,7 +1316,7 @@ function formatAiStatusClass(item) {
 
         .logs-clear-confirm-text {
           color: var(--color-danger);
-          font-size: var(--font-size-xs);
+          font-size: var(--font-size-sm);
           white-space: nowrap;
         }
       }
@@ -1332,14 +1332,14 @@ function formatAiStatusClass(item) {
     align-items: center;
     justify-content: center;
     gap: 5px;
-    height: 32px;
+    height: 36px;
     padding: 0 10px;
     border: 1px solid var(--color-line-strong);
     border-radius: 7px;
     background: var(--color-panel);
     color: var(--color-text);
     cursor: pointer;
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-base);
     white-space: nowrap;
     transition:
       border-color 0.15s ease,
@@ -1400,7 +1400,7 @@ function formatAiStatusClass(item) {
         display: flex;
         flex: 1;
         min-width: 0;
-        height: 34px;
+        height: 38px;
         align-items: center;
         gap: 8px;
         padding: 0 10px;
@@ -1428,7 +1428,7 @@ function formatAiStatusClass(item) {
           background: transparent;
           color: var(--color-text);
           font: inherit;
-          font-size: var(--font-size-sm);
+          font-size: var(--font-size-base);
           outline: none;
 
           &::placeholder {
@@ -1457,7 +1457,7 @@ function formatAiStatusClass(item) {
       }
 
       .logs-select {
-        height: 34px;
+        height: 38px;
         min-width: 112px;
         max-width: 156px;
         padding: 0 10px;
@@ -1466,7 +1466,7 @@ function formatAiStatusClass(item) {
         background: var(--color-panel);
         color: var(--color-text);
         font: inherit;
-        font-size: var(--font-size-sm);
+        font-size: var(--font-size-base);
         cursor: pointer;
         outline: none;
 
@@ -1480,14 +1480,14 @@ function formatAiStatusClass(item) {
         flex: none;
         align-items: center;
         gap: 4px;
-        height: 34px;
+        height: 38px;
         padding: 0 10px;
         border: 1px solid var(--color-line-strong);
         border-radius: 8px;
         background: var(--color-panel);
         color: var(--color-text-muted);
         cursor: pointer;
-        font-size: var(--font-size-xs);
+        font-size: var(--font-size-sm);
         white-space: nowrap;
 
         &:hover {
@@ -1513,14 +1513,14 @@ function formatAiStatusClass(item) {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          height: 26px;
+          height: 30px;
           padding: 0 10px;
           border: 1px solid var(--color-line);
           border-radius: 999px;
           background: var(--color-panel);
           color: var(--color-text-muted);
           cursor: pointer;
-          font-size: var(--font-size-xs);
+          font-size: var(--font-size-sm);
           white-space: nowrap;
           transition:
             background-color 0.15s ease,
@@ -1544,7 +1544,7 @@ function formatAiStatusClass(item) {
           }
 
           .logs-status-pill-count {
-            font-size: 11px;
+            font-size: var(--font-size-xs);
             font-variant-numeric: tabular-nums;
             opacity: 0.85;
           }
@@ -1555,7 +1555,7 @@ function formatAiStatusClass(item) {
         min-width: 0;
         overflow: hidden;
         color: var(--color-text-soft);
-        font-size: var(--font-size-xs);
+        font-size: var(--font-size-sm);
         text-overflow: ellipsis;
         white-space: nowrap;
       }
@@ -1596,12 +1596,12 @@ function formatAiStatusClass(item) {
 
         .logs-list-bar-title {
           color: var(--color-text);
-          font-size: var(--font-size-xs);
+          font-size: var(--font-size-sm);
         }
 
         .logs-list-bar-count {
           color: var(--color-text-muted);
-          font-size: var(--font-size-xs);
+          font-size: var(--font-size-sm);
           font-variant-numeric: tabular-nums;
         }
       }
@@ -1690,7 +1690,7 @@ function formatAiStatusClass(item) {
               flex: 1;
               overflow: hidden;
               color: var(--color-text);
-              font-size: var(--font-size-sm);
+              font-size: var(--font-size-base);
               text-overflow: ellipsis;
               white-space: nowrap;
             }
@@ -1723,7 +1723,7 @@ function formatAiStatusClass(item) {
               flex: none;
               padding: 1px 5px;
               border-radius: 4px;
-              font-size: 11px;
+              font-size: var(--font-size-xs);
               font-variant-numeric: tabular-nums;
 
               &.is-success {
@@ -1745,7 +1745,7 @@ function formatAiStatusClass(item) {
             .log-row-latency {
               flex: none;
               color: var(--color-text-soft);
-              font-size: 11px;
+              font-size: var(--font-size-xs);
               font-variant-numeric: tabular-nums;
             }
           }
@@ -1756,7 +1756,7 @@ function formatAiStatusClass(item) {
             gap: 8px;
             padding-left: 14px;
             color: var(--color-text-muted);
-            font-size: var(--font-size-xs);
+            font-size: var(--font-size-sm);
             font-variant-numeric: tabular-nums;
 
             .log-row-tag {
@@ -1766,7 +1766,7 @@ function formatAiStatusClass(item) {
               border-radius: 4px;
               background: var(--color-panel);
               color: var(--color-text-muted);
-              font-size: 11px;
+              font-size: var(--font-size-xs);
             }
 
             .log-row-time {
@@ -1781,7 +1781,7 @@ function formatAiStatusClass(item) {
             padding-left: 14px;
             overflow: hidden;
             color: var(--color-danger);
-            font-size: var(--font-size-xs);
+            font-size: var(--font-size-sm);
             text-overflow: ellipsis;
             white-space: nowrap;
           }
@@ -1798,7 +1798,7 @@ function formatAiStatusClass(item) {
         gap: 10px;
         padding: 24px;
         color: var(--color-text-muted);
-        font-size: var(--font-size-sm);
+        font-size: var(--font-size-base);
         text-align: center;
 
         &.is-error {
@@ -1820,17 +1820,17 @@ function formatAiStatusClass(item) {
         border-top: 1px solid var(--color-line);
         background: var(--color-panel);
         color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
+        font-size: var(--font-size-sm);
         font-variant-numeric: tabular-nums;
 
         .logs-page-select {
-          height: 26px;
+          height: 30px;
           padding: 0 6px;
           border: 1px solid var(--color-line);
           border-radius: 6px;
           background: var(--color-panel);
           color: var(--color-text);
-          font-size: var(--font-size-xs);
+          font-size: var(--font-size-sm);
           cursor: pointer;
         }
 
@@ -1842,7 +1842,7 @@ function formatAiStatusClass(item) {
           .logs-page-btn {
             display: inline-grid;
             width: 26px;
-            height: 26px;
+            height: 30px;
             padding: 0;
             place-items: center;
             border: 1px solid var(--color-line);
@@ -1882,7 +1882,7 @@ function formatAiStatusClass(item) {
         top: 50%;
         left: 50%;
         width: 3px;
-        height: 32px;
+        height: 36px;
         border-radius: 999px;
         background: var(--color-line);
         transform: translate(-50%, -50%);

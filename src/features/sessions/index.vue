@@ -1,450 +1,600 @@
 <template>
   <section class="sessions-view">
-    <header class="sessions-view-toolbar">
-      <div class="sessions-view-heading">
-        <p class="sessions-view-eyebrow">AI Workflow Sessions</p>
-        <h1 class="sessions-view-title">Sessions 管理</h1>
+    <header class="sessions-view-head">
+      <div class="sessions-view-title">
+        <h1 class="sessions-view-heading">会话管理</h1>
+        <span class="sessions-view-summary">
+          {{ filteredSessions.length }} / {{ sessions.length }} 个会话
+        </span>
+        <span v-if="remoteSearching" class="sessions-view-tag">
+          正在全文检索…
+        </span>
+        <span v-else-if="remoteSessions" class="sessions-view-tag is-active">
+          全文检索结果
+        </span>
       </div>
 
-      <div class="sessions-view-toolbar-actions">
-        <button class="action-button" type="button" @click="openRecycle">
-          <RotateCcw class="action-button-icon" :size="16" />
+      <div class="sessions-view-actions">
+        <button
+          class="sessions-btn"
+          type="button"
+          title="打开会话回收站"
+          @click="openRecycle"
+        >
+          <RotateCcw :size="15" />
           回收站
+          <span v-if="recycledSessions.length" class="sessions-btn-badge">
+            {{ recycledSessions.length }}
+          </span>
         </button>
-        <button class="action-button" type="button" @click="$emit('refresh')">
-          <RefreshCw class="action-button-icon" :size="16" />
+        <button
+          class="sessions-btn"
+          type="button"
+          title="刷新扫描本地 CLI 会话"
+          @click="handleRefresh"
+        >
+          <RefreshCw :size="15" />
           刷新扫描
         </button>
       </div>
     </header>
 
-    <div class="sessions-view-filters">
-      <label class="sessions-view-search">
-        <span class="sessions-view-filter-label">搜索</span>
-        <input
-          v-model.trim="searchQuery"
-          class="sessions-view-search-input"
-          type="text"
-          placeholder="title / messages / project / tool calls / files"
-          @keydown.enter="searchRemoteSessions"
-        />
-      </label>
-
-      <label class="sessions-view-select">
-        <span class="sessions-view-filter-label">CLI</span>
-        <select v-model="cliFilter" class="sessions-view-select-control">
-          <option value="all">全部</option>
-          <option v-for="item in cliOptions" :key="item" :value="item">
-            {{ item }}
-          </option>
-        </select>
-      </label>
-
-      <div
-        class="sessions-view-project-filter"
-        @click.stop
-      >
-        <span class="sessions-view-filter-label">项目</span>
-        <button
-          class="sessions-view-project-button"
-          type="button"
-          @click="projectDropdownOpen = !projectDropdownOpen"
-        >
-          {{ selectedProjectOption.label }}
-        </button>
-        <div
-          v-if="projectDropdownOpen"
-          class="sessions-view-project-menu"
-        >
+    <section class="sessions-filter-card">
+      <div class="sessions-filter-top">
+        <label class="sessions-search-box">
+          <Search :size="15" class="sessions-search-icon" aria-hidden="true" />
+          <input
+            ref="searchInputRef"
+            v-model.trim="searchQuery"
+            class="sessions-search-input"
+            type="text"
+            aria-label="搜索会话"
+            placeholder="搜索标题、消息内容、项目、工具调用或文件…（按 / 或 Ctrl+K 聚焦）"
+            @keydown.enter="searchRemoteSessions"
+          />
           <button
-            class="sessions-view-project-item"
+            v-if="searchQuery"
+            class="sessions-search-clear"
             type="button"
-            @click="selectProjectFilter('all')"
+            aria-label="清除搜索"
+            @click="searchQuery = ''"
           >
-            <span data-emphasis class="sessions-view-project-name">全部项目</span>
-            <span class="sessions-view-project-path">
-              显示当前范围内的全部 Session
-            </span>
+            <X :size="14" />
           </button>
+        </label>
+
+        <div class="sessions-project-filter" @click.stop>
           <button
-            v-for="item in projectOptions"
-            :key="item.value"
-            class="sessions-view-project-item"
+            class="sessions-project-trigger"
             type="button"
-            @click="selectProjectFilter(item.value)"
+            :aria-expanded="projectDropdownOpen"
+            @click="toggleProjectDropdown"
           >
-            <span data-emphasis class="sessions-view-project-name">{{ item.name }}</span>
-            <span class="sessions-view-project-path">{{ item.path }}</span>
+            <FolderOpen :size="15" class="sessions-project-trigger-icon" />
+            <span class="sessions-project-trigger-label">
+              {{ selectedProjectOption.label }}
+            </span>
+            <ChevronDown :size="14" class="sessions-project-trigger-arrow" />
+          </button>
+
+          <div v-if="projectDropdownOpen" class="sessions-project-menu">
+            <div class="sessions-project-menu-search">
+              <Search :size="14" class="sessions-project-menu-search-icon" />
+              <input
+                ref="projectSearchInputRef"
+                v-model.trim="projectSearchQuery"
+                class="sessions-project-menu-input"
+                type="text"
+                placeholder="筛选项目名称或路径…"
+              />
+            </div>
+
+            <div class="sessions-project-menu-list">
+              <button
+                class="sessions-project-item"
+                :class="{ 'is-active': projectFilter === 'all' }"
+                type="button"
+                @click="selectProjectFilter('all')"
+              >
+                <div class="sessions-project-item-top">
+                  <span class="sessions-project-name">全部项目</span>
+                  <span class="sessions-project-count">
+                    {{ cliFilteredSessions.length }}
+                  </span>
+                </div>
+                <span class="sessions-project-path">
+                  显示当前范围内的全部会话
+                </span>
+              </button>
+
+              <button
+                v-for="item in visibleProjectOptions"
+                :key="item.value"
+                class="sessions-project-item"
+                :class="{ 'is-active': projectFilter === item.value }"
+                type="button"
+                @click="selectProjectFilter(item.value)"
+              >
+                <div class="sessions-project-item-top">
+                  <span class="sessions-project-name">{{ item.name }}</span>
+                  <span class="sessions-project-count">{{ item.count }}</span>
+                </div>
+                <span class="sessions-project-path" :title="item.path">
+                  {{ item.path }}
+                </span>
+              </button>
+
+              <div
+                v-if="!visibleProjectOptions.length && projectSearchQuery"
+                class="sessions-project-empty"
+              >
+                没有匹配的项目
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button
+          v-if="hasActiveFilters"
+          class="sessions-reset-btn"
+          type="button"
+          @click="resetFilters"
+        >
+          <RotateCcw :size="14" />
+          重置
+        </button>
+      </div>
+
+      <div class="sessions-filter-bottom">
+        <div class="sessions-cli-pills" role="group" aria-label="CLI 来源筛选">
+          <button
+            v-for="tab in cliTabs"
+            :key="tab.id"
+            class="sessions-cli-pill"
+            :class="{ 'is-active': cliFilter === tab.id }"
+            type="button"
+            :aria-pressed="cliFilter === tab.id"
+            @click="cliFilter = tab.id"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="sessions-cli-pill-count">{{ tab.count }}</span>
           </button>
         </div>
+
+        <span class="sessions-filter-hint">
+          点击会话查看详情，回车可立即全文检索
+        </span>
       </div>
-    </div>
+    </section>
 
-    <div class="sessions-view-meta">
-      <span
-        class="sessions-view-meta-text"
-        >{{ filteredSessions.length }} / {{ sessions.length }} 个 Session</span
-      >
-      <span v-if="filteredSessions.length" class="sessions-view-meta-text"
-        >第 {{ currentPage }} / {{ pageCount }} 页 · 当前 {{ pageStart }}-{{
-          pageEnd
-        }}</span
-      >
-      <span v-else class="sessions-view-meta-text">
-        Filesystem Aggregation + 按需加载 Messages
-      </span>
-    </div>
+    <section class="sessions-list-shell">
+      <div class="sessions-list-bar">
+        <span class="sessions-list-bar-title">会话列表</span>
+        <span class="sessions-list-bar-count">
+          显示 {{ pageStart }}-{{ pageEnd }} / {{ filteredSessions.length }} 条
+        </span>
+      </div>
 
-    <div v-if="filteredSessions.length" class="sessions-view-layout">
-      <div class="sessions-view-list">
+      <div v-if="filteredSessions.length" ref="listRef" class="sessions-list">
         <article
           v-for="session in pagedSessions"
           :key="session.id"
-          class="sessions-view-card"
+          :data-session-id="session.id"
+          class="session-row"
+          :class="{ 'is-selected': selectedSession?.id === session.id }"
+          role="button"
+          tabindex="0"
           @click="selectSession(session)"
+          @keydown.enter.prevent="selectSession(session)"
         >
-          <div class="sessions-view-card-main">
-            <div class="sessions-view-title-row">
+          <div class="session-row-main">
+            <div class="session-row-title-line">
               <AiIcon
                 v-if="iconMap[session.cli]"
-                class="sessions-view-cli-icon"
+                class="session-row-cli-icon"
                 :name="iconMap[session.cli]"
-                :alt="`${session.cliName} 图标`"
+                :alt="`${session.cliName || session.cli} 图标`"
               />
-              <h3 class="sessions-view-card-title">{{ session.title }}</h3>
-              <span class="sessions-view-card-cli">
+              <span class="session-row-title" :title="session.title">
+                {{ session.title }}
+              </span>
+              <span class="session-row-tag">
                 {{ session.cliName || session.cli }}
               </span>
             </div>
-            <p class="sessions-view-card-summary">
-              {{ session.summary || "暂无摘要，点击查看工作流消息。" }}
+
+            <p class="session-row-summary">
+              {{ session.summary || "暂无摘要，点击查看会话消息。" }}
             </p>
-            <div class="sessions-view-card-meta">
-              <span class="sessions-view-card-meta-text">
+
+            <div class="session-row-meta">
+              <span
+                class="session-row-meta-item"
+                :title="session.projectPath || '未识别项目'"
+              >
                 {{ session.projectName || "未识别项目" }}
               </span>
-              <span class="sessions-view-card-meta-text">
+              <span>·</span>
+              <span class="session-row-meta-item">
                 {{ session.model || "未识别模型" }}
               </span>
-              <span class="sessions-view-card-meta-text">
-                {{ session.messageCount }} messages
-              </span>
-              <span class="sessions-view-card-meta-text">
-                {{ formatDateTime(session.updatedAt) }}
-              </span>
+              <span>·</span>
+              <span>{{ session.messageCount }} 条消息</span>
+              <span>·</span>
+              <span>{{ formatDateTime(session.updatedAt) }}</span>
             </div>
           </div>
 
-          <div class="sessions-view-card-actions">
+          <div class="session-row-actions" @click.stop>
             <button
-              v-if="!session.readOnly"
-              class="icon-button icon-button-danger"
+              class="session-row-icon-btn"
               type="button"
-              title="移动到回收站"
-              @click.stop="deleteSession(session)"
+              title="查看详情"
+              aria-label="查看详情"
+              @click="selectSession(session)"
             >
-              <Trash2 :size="15" />
+              <Eye :size="15" />
             </button>
+
+            <template v-if="!session.readOnly">
+              <div
+                v-if="confirmingDeleteId === session.id"
+                class="session-row-delete-confirm"
+              >
+                <button
+                  class="session-row-confirm-btn"
+                  type="button"
+                  @click="confirmingDeleteId = ''"
+                >
+                  取消
+                </button>
+                <button
+                  class="session-row-confirm-btn is-danger"
+                  type="button"
+                  @click="confirmDeleteSession(session)"
+                >
+                  移入回收站
+                </button>
+              </div>
+              <button
+                v-else
+                class="session-row-icon-btn is-danger"
+                type="button"
+                title="移动到回收站"
+                aria-label="移动到回收站"
+                @click="confirmingDeleteId = session.id"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </template>
           </div>
         </article>
       </div>
 
-      <SessionDrawer
-        :messages="selectedMessages"
-        :pending="detailPending"
-        :session="selectedSession"
-        @close="selectedSession = null"
-        @open-path="$emit('open-path', $event)"
-      />
-    </div>
-
-    <div v-if="filteredSessions.length" class="sessions-view-pagination">
-      <label class="sessions-view-page-size">
-        <span class="sessions-view-page-label">每页</span>
-        <select v-model.number="pageSize" class="sessions-view-page-select">
-          <option v-for="item in pageSizeOptions" :key="item" :value="item">
-            {{ item }}
-          </option>
-        </select>
-      </label>
-
-      <div class="sessions-view-page-actions">
+      <div v-else class="sessions-list-empty">
+        <p class="sessions-list-empty-title">没有匹配的会话</p>
+        <p class="sessions-list-empty-desc">
+          系统会扫描已检测 CLI 的本地会话目录并生成统一索引。
+        </p>
         <button
-          class="icon-button"
+          v-if="hasActiveFilters"
+          class="sessions-btn"
           type="button"
-          title="上一页"
-          :disabled="currentPage === 1"
-          @click="currentPage -= 1"
+          @click="resetFilters"
         >
-          <ChevronLeft :size="15" />
-        </button>
-        <span class="sessions-view-page-label">{{ currentPage }} / {{ pageCount }}</span>
-        <button
-          class="icon-button"
-          type="button"
-          title="下一页"
-          :disabled="currentPage === pageCount"
-          @click="currentPage += 1"
-        >
-          <ChevronRight :size="15" />
+          重置筛选条件
         </button>
       </div>
-    </div>
 
-    <div v-else class="sessions-view-empty">
-      <h2 class="sessions-view-empty-title">没有匹配的 Session</h2>
-      <p class="sessions-view-empty-desc">
-        系统会扫描已检测 CLI 的本地 Session 目录，生成统一索引。
-      </p>
-    </div>
-
-    <div v-if="showRecycle" class="sessions-view-modal">
-      <div
-        class="sessions-view-modal-overlay"
-        @click="showRecycle = false"
-      ></div>
-      <section class="sessions-view-modal-panel">
-        <header class="sessions-view-modal-header">
-          <div class="sessions-view-modal-title">
-            <span class="sessions-view-modal-eyebrow">Recycle Bin</span>
-            <h2 class="sessions-view-modal-heading">Session 回收站</h2>
-            <p class="sessions-view-modal-count">
-              <span data-emphasis class="sessions-view-modal-count-value">
-                {{ filteredRecycledSessions.length }}
-              </span>
-              / {{ recycledSessions.length }} 个已移动的 Session
-            </p>
+      <footer v-if="filteredSessions.length" class="sessions-pagination">
+        <span class="sessions-page-range">
+          第 {{ currentPage }} / {{ pageCount }} 页 · {{ pageStart }}-{{
+            pageEnd
+          }}
+          /
+          {{ filteredSessions.length }}
+        </span>
+        <div class="sessions-page-controls">
+          <select
+            v-model.number="pageSize"
+            class="sessions-page-select"
+            aria-label="每页条数"
+          >
+            <option v-for="item in pageSizeOptions" :key="item" :value="item">
+              {{ item }} / 页
+            </option>
+          </select>
+          <div class="sessions-page-nav">
+            <button
+              class="sessions-page-btn"
+              type="button"
+              title="上一页"
+              aria-label="上一页"
+              :disabled="currentPage <= 1"
+              @click="currentPage -= 1"
+            >
+              <ChevronLeft :size="15" />
+            </button>
+            <span class="sessions-page-num">
+              {{ currentPage }} / {{ pageCount }}
+            </span>
+            <button
+              class="sessions-page-btn"
+              type="button"
+              title="下一页"
+              aria-label="下一页"
+              :disabled="currentPage >= pageCount"
+              @click="currentPage += 1"
+            >
+              <ChevronRight :size="15" />
+            </button>
           </div>
-          <div class="sessions-view-modal-actions">
+        </div>
+      </footer>
+    </section>
+
+    <SessionDrawer
+      :cli-icon="selectedSession ? iconMap[selectedSession.cli] || '' : ''"
+      :messages="selectedMessages"
+      :pending="detailPending"
+      :session="selectedSession"
+      @close="closeDrawer"
+      @open-path="$emit('open-path', $event)"
+      @filter-project="filterBySessionProject"
+    />
+
+    <BaseModal
+      v-if="showRecycle"
+      title="会话回收站"
+      :description="`${filteredRecycledSessions.length} / ${recycledSessions.length} 个已移除的会话`"
+      @close="closeRecycle"
+    >
+      <template #header>
+        <div class="recycle-modal-head">
+          <div class="recycle-modal-title-group">
+            <h2 class="recycle-modal-heading">会话回收站</h2>
+            <span class="recycle-modal-count">
+              {{ filteredRecycledSessions.length }} /
+              {{ recycledSessions.length }} 个已移除会话
+            </span>
+          </div>
+          <div class="recycle-modal-actions">
             <button
               v-if="paths.sessionRecycleDir"
-              class="action-button"
+              class="sessions-btn"
               type="button"
               @click="$emit('open-path', paths.sessionRecycleDir)"
             >
-              <FolderOpen class="action-button-icon" :size="15" />
+              <FolderOpen :size="15" />
               打开目录
             </button>
             <button
-              class="icon-button"
+              class="sessions-icon-btn"
               type="button"
               title="关闭"
-              @click="showRecycle = false"
+              aria-label="关闭回收站"
+              @click="closeRecycle"
             >
-              <X :size="15" />
+              <X :size="16" />
             </button>
           </div>
-        </header>
+        </div>
+      </template>
 
+      <div class="recycle-modal-body">
         <div
           v-if="!recyclePending && recycledSessions.length"
-          class="sessions-view-recycle-tools"
+          class="recycle-filter-bar"
         >
-          <label class="sessions-view-recycle-search">
-            <span class="sessions-view-recycle-filter-label">搜索</span>
+          <label class="sessions-search-box">
+            <Search
+              :size="15"
+              class="sessions-search-icon"
+              aria-hidden="true"
+            />
             <input
               v-model.trim="recycleSearchQuery"
-              class="sessions-view-recycle-search-input"
+              class="sessions-search-input"
               type="text"
-              placeholder="title / project / path / cli"
+              placeholder="搜索标题、项目、路径或 CLI…"
             />
+            <button
+              v-if="recycleSearchQuery"
+              class="sessions-search-clear"
+              type="button"
+              aria-label="清除搜索"
+              @click="recycleSearchQuery = ''"
+            >
+              <X :size="13" />
+            </button>
           </label>
 
-          <label class="sessions-view-recycle-select">
-            <span class="sessions-view-recycle-filter-label">CLI</span>
-            <select
-              v-model="recycleCliFilter"
-              class="sessions-view-recycle-select-control"
-            >
-              <option value="all">全部</option>
-              <option
-                v-for="item in recycleCliOptions"
-                :key="item"
-                :value="item"
-              >
-                {{ item }}
-              </option>
-            </select>
-          </label>
+          <select
+            v-model="recycleCliFilter"
+            class="recycle-select"
+            aria-label="筛选回收站 CLI"
+          >
+            <option value="all">全部 CLI</option>
+            <option v-for="item in recycleCliOptions" :key="item" :value="item">
+              {{ item }}
+            </option>
+          </select>
 
-          <label class="sessions-view-recycle-select">
-            <span class="sessions-view-recycle-filter-label">项目</span>
-            <select
-              v-model="recycleProjectFilter"
-              class="sessions-view-recycle-select-control"
+          <select
+            v-model="recycleProjectFilter"
+            class="recycle-select"
+            aria-label="筛选回收站项目"
+          >
+            <option value="all">全部项目</option>
+            <option
+              v-for="item in recycleProjectOptions"
+              :key="item.value"
+              :value="item.value"
             >
-              <option value="all">全部项目</option>
-              <option
-                v-for="item in recycleProjectOptions"
-                :key="item.value"
-                :value="item.value"
-              >
-                {{ item.name }}
-              </option>
-            </select>
-          </label>
+              {{ item.name }}
+            </option>
+          </select>
 
           <button
-            class="action-button"
+            v-if="hasRecycleFilters"
+            class="sessions-reset-btn"
             type="button"
             @click="resetRecycleFilters"
           >
-            <RefreshCw class="action-button-icon" :size="15" />
+            <RotateCcw :size="14" />
             重置
           </button>
         </div>
 
-        <div v-if="recyclePending" class="sessions-view-recycle-empty">
-          <RotateCcw class="sessions-view-recycle-empty-icon" :size="24" />
-          <span class="sessions-view-recycle-empty-text">
-            正在读取回收站...
-          </span>
+        <div v-if="recyclePending" class="recycle-state">
+          <RotateCcw :size="20" class="recycle-state-icon" />
+          <span>正在读取回收站……</span>
         </div>
-        <div
-          v-else-if="!recycledSessions.length"
-          class="sessions-view-recycle-empty"
-        >
-          <RotateCcw class="sessions-view-recycle-empty-icon" :size="24" />
-          <span class="sessions-view-recycle-empty-text">回收站为空。</span>
+        <div v-else-if="!recycledSessions.length" class="recycle-state">
+          <RotateCcw :size="20" class="recycle-state-icon" />
+          <span>回收站为空。</span>
         </div>
-        <div
-          v-else-if="!filteredRecycledSessions.length"
-          class="sessions-view-recycle-empty"
-        >
-          <RotateCcw class="sessions-view-recycle-empty-icon" :size="24" />
-          <span class="sessions-view-recycle-empty-text">
-            没有匹配的回收站 Session。
-          </span>
+        <div v-else-if="!filteredRecycledSessions.length" class="recycle-state">
+          <RotateCcw :size="20" class="recycle-state-icon" />
+          <span>没有匹配的回收站会话。</span>
         </div>
-        <div v-else class="sessions-view-recycle-list">
+        <div v-else class="recycle-list">
           <article
             v-for="session in pagedRecycledSessions"
             :key="session.id"
-            class="sessions-view-recycle-card"
+            class="recycle-card"
           >
-            <div class="sessions-view-recycle-main">
-              <div class="sessions-view-recycle-title">
+            <div class="recycle-card-main">
+              <div class="recycle-card-title-row">
                 <AiIcon
                   v-if="iconMap[session.cli]"
-                  class="sessions-view-cli-icon"
+                  class="recycle-cli-icon"
                   :name="iconMap[session.cli]"
-                  :alt="`${session.cliName} 图标`"
+                  :alt="`${session.cliName || session.cli} 图标`"
                 />
-                <h3 class="sessions-view-recycle-heading">
-                  {{ session.title }}
-                </h3>
-                <span class="sessions-view-recycle-cli">{{
-                  session.cliName || session.cli
-                }}</span>
+                <h3 class="recycle-card-title">{{ session.title }}</h3>
+                <span class="recycle-card-cli">
+                  {{ session.cliName || session.cli }}
+                </span>
               </div>
-              <p
-                class="sessions-view-recycle-path"
-                :title="session.originalPath"
-              >
+              <p class="recycle-card-path" :title="session.originalPath">
                 {{ session.originalPath }}
               </p>
-              <div class="sessions-view-recycle-meta">
-                <span class="sessions-view-recycle-meta-text">
-                  {{ session.projectName || "未识别项目" }}
-                </span>
-                <span class="sessions-view-recycle-meta-text">
-                  删除于 {{ formatDateTime(session.recycledAt) }}
-                </span>
+              <div class="recycle-card-meta">
+                <span>{{ session.projectName || "未识别项目" }}</span>
+                <span>·</span>
+                <span>删除于 {{ formatDateTime(session.recycledAt) }}</span>
               </div>
             </div>
 
-            <div class="sessions-view-recycle-actions">
-              <button
-                class="action-button"
-                type="button"
-                @click="restoreRecycledSession(session)"
-              >
-                <RotateCcw class="action-button-icon" :size="15" />
-                还原
-              </button>
-              <button
-                class="icon-button icon-button-danger"
-                type="button"
-                title="永久删除"
-                @click="purgeRecycledSession(session)"
-              >
-                <Trash2 :size="15" />
-              </button>
+            <div class="recycle-card-actions">
+              <template v-if="confirmingPurgeId === session.id">
+                <button
+                  class="sessions-btn"
+                  type="button"
+                  @click="confirmingPurgeId = ''"
+                >
+                  取消
+                </button>
+                <button
+                  class="sessions-btn is-danger-solid"
+                  type="button"
+                  @click="confirmPurgeRecycledSession(session)"
+                >
+                  永久删除
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  class="sessions-btn"
+                  type="button"
+                  @click="restoreRecycledSession(session)"
+                >
+                  <RotateCcw :size="14" />
+                  还原
+                </button>
+                <button
+                  class="sessions-icon-btn is-danger"
+                  type="button"
+                  title="永久删除"
+                  aria-label="永久删除"
+                  @click="confirmingPurgeId = session.id"
+                >
+                  <Trash2 :size="15" />
+                </button>
+              </template>
             </div>
           </article>
         </div>
 
-        <div
+        <footer
           v-if="!recyclePending && filteredRecycledSessions.length"
-          class="sessions-view-recycle-pagination"
+          class="recycle-pagination"
         >
-          <span class="sessions-view-recycle-page-info">
-            第 {{ recycleCurrentPage }} / {{ recyclePageCount }} 页 · 当前
-            {{ recyclePageStart }}-{{ recyclePageEnd }}
+          <span class="recycle-page-info">
+            {{ recyclePageStart }}-{{ recyclePageEnd }} /
+            {{ filteredRecycledSessions.length }}
           </span>
-
-          <div class="sessions-view-recycle-page-controls">
-            <label class="sessions-view-recycle-page-size">
-              <span class="sessions-view-recycle-page-label">每页</span>
-              <select
-                v-model.number="recyclePageSize"
-                class="sessions-view-recycle-page-select"
-              >
-                <option
-                  v-for="item in pageSizeOptions"
-                  :key="item"
-                  :value="item"
-                >
-                  {{ item }}
-                </option>
-              </select>
-            </label>
-
-            <div class="sessions-view-recycle-page-actions">
+          <div class="recycle-page-controls">
+            <select
+              v-model.number="recyclePageSize"
+              class="sessions-page-select"
+              aria-label="回收站每页条数"
+            >
+              <option v-for="item in pageSizeOptions" :key="item" :value="item">
+                {{ item }} / 页
+              </option>
+            </select>
+            <div class="sessions-page-nav">
               <button
-                class="icon-button"
+                class="sessions-page-btn"
                 type="button"
                 title="上一页"
-                :disabled="recycleCurrentPage === 1"
+                :disabled="recycleCurrentPage <= 1"
                 @click="recycleCurrentPage -= 1"
               >
                 <ChevronLeft :size="15" />
               </button>
-              <span class="sessions-view-recycle-page-label">
+              <span class="sessions-page-num">
                 {{ recycleCurrentPage }} / {{ recyclePageCount }}
               </span>
               <button
-                class="icon-button"
+                class="sessions-page-btn"
                 type="button"
                 title="下一页"
-                :disabled="recycleCurrentPage === recyclePageCount"
+                :disabled="recycleCurrentPage >= recyclePageCount"
                 @click="recycleCurrentPage += 1"
               >
                 <ChevronRight :size="15" />
               </button>
             </div>
           </div>
-        </div>
-      </section>
-    </div>
+        </footer>
+      </div>
+    </BaseModal>
   </section>
 </template>
 
 <script setup>
 import Fuse from "fuse.js"
-import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Eye,
   FolderOpen,
   RefreshCw,
   RotateCcw,
+  Search,
   Trash2,
   X
 } from "lucide-vue-next"
 import AiIcon from "@/components/AiIcon.vue"
+import BaseModal from "@/components/BaseModal.vue"
 import { sessionApi } from "@/api"
 import { formatDateTime } from "@/utils/formatters"
+import { createMessage } from "@/utils/message"
 import SessionDrawer from "./components/SessionDrawer.vue"
 
 const props = defineProps({
@@ -465,18 +615,23 @@ const iconMap = {
   "claude-desktop": "claude.svg",
   codex: "codex.svg"
   // 当前版本暂不启用 Gemini 和 OpenCode。
-  // gemini: "geminicli.svg",
-  // opencode: "opencode.svg"
+  // gemini: 'geminicli.svg',
+  // opencode: 'opencode.svg'
 }
+
+const pageSizeOptions = [10, 20, 50, 100]
 
 const searchQuery = ref("")
 const cliFilter = ref("all")
 const projectFilter = ref("all")
 const projectDropdownOpen = ref(false)
+const projectSearchQuery = ref("")
 const remoteSessions = ref(null)
+const remoteSearching = ref(false)
 const selectedSession = ref(null)
 const selectedMessages = ref([])
 const detailPending = ref(false)
+const confirmingDeleteId = ref("")
 const showRecycle = ref(false)
 const recyclePending = ref(false)
 const recycledSessions = ref([])
@@ -485,24 +640,22 @@ const recycleCliFilter = ref("all")
 const recycleProjectFilter = ref("all")
 const recycleCurrentPage = ref(1)
 const recyclePageSize = ref(20)
+const confirmingPurgeId = ref("")
 const currentPage = ref(1)
 const pageSize = ref(20)
-const pageSizeOptions = [10, 20, 50, 100]
 
-const cliOptions = computed(() => {
-  return Array.from(
-    new Set(props.sessions.map((item) => item.cliName || item.cli))
-  )
-})
+const listRef = ref(null)
+const searchInputRef = ref(null)
+const projectSearchInputRef = ref(null)
+
+// 会话消息内存缓存，避免重复打开已读会话时重复请求闪烁
+const messagesCache = new Map()
+let searchRequestSeq = 0
+let detailRequestSeq = 0
 
 const searchedSessions = computed(() => {
-  if (remoteSessions.value) {
-    return remoteSessions.value
-  }
-
-  if (!searchQuery.value) {
-    return props.sessions
-  }
+  if (remoteSessions.value) return remoteSessions.value
+  if (!searchQuery.value) return props.sessions
 
   return new Fuse(props.sessions, {
     keys: [
@@ -519,92 +672,106 @@ const searchedSessions = computed(() => {
     .map((item) => item.item)
 })
 
-const cliFilteredSessions = computed(() => {
-  return searchedSessions.value.filter((item) => {
-    if (cliFilter.value === "all") {
-      return true
-    }
+const cliTabs = computed(() => {
+  const counts = new Map()
+  for (const item of searchedSessions.value) {
+    const label = item.cliName || item.cli
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  const tabs = [
+    { id: "all", label: "全部", count: searchedSessions.value.length }
+  ]
+  for (const [label, count] of counts.entries()) {
+    tabs.push({ id: label, label, count })
+  }
+  return tabs
+})
 
+const cliFilteredSessions = computed(() =>
+  searchedSessions.value.filter((item) => {
+    if (cliFilter.value === "all") return true
     return (item.cliName || item.cli) === cliFilter.value
   })
-})
+)
 
 const projectOptions = computed(() => {
   const options = new Map()
-
   for (const session of cliFilteredSessions.value) {
     const value = getProjectFilterValue(session)
-
-    if (!options.has(value)) {
+    const existing = options.get(value)
+    if (existing) {
+      existing.count += 1
+    } else {
       options.set(value, {
         value,
         name: resolveProjectName(session.projectPath),
-        path: value === "unknown-project" ? "未识别项目路径" : value
+        path: value === "unknown-project" ? "未识别项目路径" : value,
+        count: 1
       })
     }
   }
-
   return Array.from(options.values()).sort((left, right) =>
     left.name.localeCompare(right.name, "zh-Hans-CN")
   )
 })
 
-const selectedProjectOption = computed(() => {
-  if (projectFilter.value === "all") {
-    return { label: "全部项目" }
-  }
-
-  const option = projectOptions.value.find(
-    item => item.value === projectFilter.value
+const visibleProjectOptions = computed(() => {
+  const kw = projectSearchQuery.value.toLowerCase()
+  if (!kw) return projectOptions.value
+  return projectOptions.value.filter(
+    (item) =>
+      item.name.toLowerCase().includes(kw) ||
+      item.path.toLowerCase().includes(kw)
   )
+})
 
+const selectedProjectOption = computed(() => {
+  if (projectFilter.value === "all") return { label: "全部项目" }
+  const option = projectOptions.value.find(
+    (item) => item.value === projectFilter.value
+  )
   return { label: option?.name || "全部项目" }
 })
 
-const filteredSessions = computed(() => {
-  return cliFilteredSessions.value.filter((item) => {
-    if (projectFilter.value === "all") {
-      return true
-    }
-
+const filteredSessions = computed(() =>
+  cliFilteredSessions.value.filter((item) => {
+    if (projectFilter.value === "all") return true
     return getProjectFilterValue(item) === projectFilter.value
   })
-})
+)
 
-const pageCount = computed(() => {
-  return Math.max(1, Math.ceil(filteredSessions.value.length / pageSize.value))
-})
+const hasActiveFilters = computed(
+  () =>
+    Boolean(searchQuery.value) ||
+    cliFilter.value !== "all" ||
+    projectFilter.value !== "all"
+)
+
+const pageCount = computed(() =>
+  Math.max(1, Math.ceil(filteredSessions.value.length / pageSize.value))
+)
 
 const pageStart = computed(() => {
-  if (!filteredSessions.value.length) {
-    return 0
-  }
-
+  if (!filteredSessions.value.length) return 0
   return (currentPage.value - 1) * pageSize.value + 1
 })
 
-const pageEnd = computed(() => {
-  return Math.min(
-    currentPage.value * pageSize.value,
-    filteredSessions.value.length
-  )
-})
+const pageEnd = computed(() =>
+  Math.min(currentPage.value * pageSize.value, filteredSessions.value.length)
+)
 
-const pagedSessions = computed(() => {
-  return filteredSessions.value.slice(pageStart.value - 1, pageEnd.value)
-})
+const pagedSessions = computed(() =>
+  filteredSessions.value.slice(pageStart.value - 1, pageEnd.value)
+)
 
-const recycleCliOptions = computed(() => {
-  return Array.from(
-    new Set(recycledSessions.value.map(item => item.cliName || item.cli))
+const recycleCliOptions = computed(() =>
+  Array.from(
+    new Set(recycledSessions.value.map((item) => item.cliName || item.cli))
   )
-})
+)
 
 const searchedRecycledSessions = computed(() => {
-  if (!recycleSearchQuery.value) {
-    return recycledSessions.value
-  }
-
+  if (!recycleSearchQuery.value) return recycledSessions.value
   return new Fuse(recycledSessions.value, {
     keys: [
       "title",
@@ -619,25 +786,20 @@ const searchedRecycledSessions = computed(() => {
     threshold: 0.36
   })
     .search(recycleSearchQuery.value)
-    .map(item => item.item)
+    .map((item) => item.item)
 })
 
-const cliFilteredRecycledSessions = computed(() => {
-  return searchedRecycledSessions.value.filter(item => {
-    if (recycleCliFilter.value === "all") {
-      return true
-    }
-
+const cliFilteredRecycledSessions = computed(() =>
+  searchedRecycledSessions.value.filter((item) => {
+    if (recycleCliFilter.value === "all") return true
     return (item.cliName || item.cli) === recycleCliFilter.value
   })
-})
+)
 
 const recycleProjectOptions = computed(() => {
   const options = new Map()
-
   for (const session of cliFilteredRecycledSessions.value) {
     const value = getProjectFilterValue(session)
-
     if (!options.has(value)) {
       options.set(value, {
         value,
@@ -646,60 +808,59 @@ const recycleProjectOptions = computed(() => {
       })
     }
   }
-
   return Array.from(options.values()).sort((left, right) =>
     left.name.localeCompare(right.name, "zh-Hans-CN")
   )
 })
 
-const filteredRecycledSessions = computed(() => {
-  return cliFilteredRecycledSessions.value.filter(item => {
-    if (recycleProjectFilter.value === "all") {
-      return true
-    }
-
+const filteredRecycledSessions = computed(() =>
+  cliFilteredRecycledSessions.value.filter((item) => {
+    if (recycleProjectFilter.value === "all") return true
     return getProjectFilterValue(item) === recycleProjectFilter.value
   })
-})
+)
 
-const recyclePageCount = computed(() => {
-  return Math.max(
+const hasRecycleFilters = computed(
+  () =>
+    Boolean(recycleSearchQuery.value) ||
+    recycleCliFilter.value !== "all" ||
+    recycleProjectFilter.value !== "all"
+)
+
+const recyclePageCount = computed(() =>
+  Math.max(
     1,
     Math.ceil(filteredRecycledSessions.value.length / recyclePageSize.value)
   )
-})
+)
 
 const recyclePageStart = computed(() => {
-  if (!filteredRecycledSessions.value.length) {
-    return 0
-  }
-
+  if (!filteredRecycledSessions.value.length) return 0
   return (recycleCurrentPage.value - 1) * recyclePageSize.value + 1
 })
 
-const recyclePageEnd = computed(() => {
-  return Math.min(
+const recyclePageEnd = computed(() =>
+  Math.min(
     recycleCurrentPage.value * recyclePageSize.value,
     filteredRecycledSessions.value.length
   )
-})
+)
 
-const pagedRecycledSessions = computed(() => {
-  return filteredRecycledSessions.value.slice(
+const pagedRecycledSessions = computed(() =>
+  filteredRecycledSessions.value.slice(
     recyclePageStart.value - 1,
     recyclePageEnd.value
   )
-})
+)
 
 watch(searchQuery, (value) => {
   remoteSessions.value = null
   currentPage.value = 1
-
+  clearTimeout(searchRemoteSessions.timer)
   if (!value) {
+    remoteSearching.value = false
     return
   }
-
-  clearTimeout(searchRemoteSessions.timer)
   searchRemoteSessions.timer = setTimeout(() => {
     searchRemoteSessions()
   }, 360)
@@ -707,6 +868,7 @@ watch(searchQuery, (value) => {
 
 watch([cliFilter, projectFilter], () => {
   currentPage.value = 1
+  scrollListTop()
 })
 
 watch(cliFilter, () => {
@@ -714,10 +876,7 @@ watch(cliFilter, () => {
 })
 
 watch(projectOptions, (options) => {
-  if (projectFilter.value === "all") {
-    return
-  }
-
+  if (projectFilter.value === "all") return
   if (!options.some((item) => item.value === projectFilter.value)) {
     projectFilter.value = "all"
   }
@@ -725,18 +884,20 @@ watch(projectOptions, (options) => {
 
 watch(pageSize, () => {
   currentPage.value = 1
+  scrollListTop()
+})
+
+watch(currentPage, () => {
+  scrollListTop()
 })
 
 watch([recycleSearchQuery, recycleCliFilter, recycleProjectFilter], () => {
   recycleCurrentPage.value = 1
 })
 
-watch(recycleProjectOptions, options => {
-  if (recycleProjectFilter.value === "all") {
-    return
-  }
-
-  if (!options.some(item => item.value === recycleProjectFilter.value)) {
+watch(recycleProjectOptions, (options) => {
+  if (recycleProjectFilter.value === "all") return
+  if (!options.some((item) => item.value === recycleProjectFilter.value)) {
     recycleProjectFilter.value = "all"
   }
 })
@@ -767,27 +928,36 @@ watch(
   () => props.sessions,
   () => {
     remoteSessions.value = null
-
     if (
       selectedSession.value &&
       !props.sessions.find((item) => item.id === selectedSession.value.id)
     ) {
-      selectedSession.value = null
-      selectedMessages.value = []
+      closeDrawer()
     }
   }
 )
 
+function scrollListTop() {
+  if (listRef.value) listRef.value.scrollTop = 0
+}
+
 async function searchRemoteSessions() {
-  if (!searchQuery.value) {
+  const query = searchQuery.value
+  if (!query) {
     remoteSessions.value = null
+    remoteSearching.value = false
     return
   }
-
-  remoteSessions.value = await sessionApi.searchSessions({
-    query: searchQuery.value
-  })
-  currentPage.value = 1
+  const seq = ++searchRequestSeq
+  remoteSearching.value = true
+  try {
+    const result = await sessionApi.searchSessions({ query })
+    if (seq !== searchRequestSeq) return
+    remoteSessions.value = result
+    currentPage.value = 1
+  } finally {
+    if (seq === searchRequestSeq) remoteSearching.value = false
+  }
 }
 
 function normalizeProjectPath(value) {
@@ -804,8 +974,17 @@ function getProjectFilterValue(session) {
 function resolveProjectName(projectPath) {
   const text = normalizeProjectPath(projectPath)
   const parts = text.split("/").filter(Boolean)
-
   return parts[parts.length - 1] || "未识别项目"
+}
+
+function toggleProjectDropdown() {
+  projectDropdownOpen.value = !projectDropdownOpen.value
+  if (projectDropdownOpen.value) {
+    projectSearchQuery.value = ""
+    nextTick(() => {
+      projectSearchInputRef.value?.focus()
+    })
+  }
 }
 
 function selectProjectFilter(value) {
@@ -813,38 +992,77 @@ function selectProjectFilter(value) {
   projectDropdownOpen.value = false
 }
 
+function filterBySessionProject(session) {
+  projectFilter.value = getProjectFilterValue(session)
+}
+
+function resetFilters() {
+  searchQuery.value = ""
+  remoteSessions.value = null
+  cliFilter.value = "all"
+  projectFilter.value = "all"
+  projectDropdownOpen.value = false
+}
+
+function handleRefresh() {
+  messagesCache.clear()
+  emit("refresh")
+}
+
 async function selectSession(session) {
+  if (!session) return
+  confirmingDeleteId.value = ""
   selectedSession.value = session
+  const seq = ++detailRequestSeq
+
+  if (messagesCache.has(session.id)) {
+    selectedMessages.value = messagesCache.get(session.id)
+    detailPending.value = false
+    return
+  }
+
   detailPending.value = true
   selectedMessages.value = []
-
   try {
-    selectedMessages.value = await sessionApi.loadSessionMessages({
+    const messages = await sessionApi.loadSessionMessages({
       sessionId: session.id
     })
+    if (seq !== detailRequestSeq) return
+    messagesCache.set(session.id, messages || [])
+    selectedMessages.value = messages || []
   } finally {
-    detailPending.value = false
+    if (seq === detailRequestSeq) detailPending.value = false
   }
 }
 
-function deleteSession(session) {
-  const shouldContinue = window.confirm(
-    "删除后会将 CLI 原始 Session 移动到 Monkey Thief 回收站，是否继续？"
-  )
+function closeDrawer() {
+  selectedSession.value = null
+  selectedMessages.value = []
+  detailPending.value = false
+}
 
-  if (shouldContinue) {
-    emit("delete-session", session.id)
+function confirmDeleteSession(session) {
+  confirmingDeleteId.value = ""
+  messagesCache.delete(session.id)
+  if (selectedSession.value?.id === session.id) {
+    closeDrawer()
   }
+  emit("delete-session", session.id)
 }
 
 async function openRecycle() {
   showRecycle.value = true
+  confirmingPurgeId.value = ""
   await loadRecycle()
+}
+
+function closeRecycle() {
+  showRecycle.value = false
+  confirmingPurgeId.value = ""
 }
 
 async function loadRecycle() {
   recyclePending.value = true
-
   try {
     recycledSessions.value = await sessionApi.listRecycledSessions()
   } finally {
@@ -861,29 +1079,92 @@ function resetRecycleFilters() {
 
 async function restoreRecycledSession(session) {
   await sessionApi.restoreSession({ sessionId: session.id })
+  createMessage.success("会话已还原")
   await loadRecycle()
   emit("refresh")
 }
 
-async function purgeRecycledSession(session) {
-  const shouldContinue = window.confirm("永久删除后无法恢复，是否继续？")
+async function confirmPurgeRecycledSession(session) {
+  confirmingPurgeId.value = ""
+  await sessionApi.purgeSession({ sessionId: session.id })
+  createMessage.success("会话已永久删除")
+  await loadRecycle()
+}
 
-  if (!shouldContinue) {
+function handleKeydown(event) {
+  const tag = event.target?.tagName
+  const isEditing =
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    event.target?.isContentEditable
+
+  if (event.key === "Escape") {
+    if (showRecycle.value) {
+      closeRecycle()
+      return
+    }
+    if (projectDropdownOpen.value) {
+      projectDropdownOpen.value = false
+      return
+    }
+    if (selectedSession.value) {
+      closeDrawer()
+      return
+    }
+    if (confirmingDeleteId.value) {
+      confirmingDeleteId.value = ""
+      return
+    }
+    if (searchQuery.value) {
+      searchQuery.value = ""
+    }
     return
   }
 
-  await sessionApi.purgeSession({ sessionId: session.id })
-  await loadRecycle()
+  if (showRecycle.value) return
+
+  // Ctrl+K 或非输入态按 / 聚焦搜索框
+  if (
+    ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") ||
+    (!isEditing && event.key === "/")
+  ) {
+    event.preventDefault()
+    searchInputRef.value?.focus()
+    searchInputRef.value?.select()
+    return
+  }
+
+  // 抽屉打开时允许用方向键在当前页快速切换会话
+  if (
+    !isEditing &&
+    selectedSession.value &&
+    (event.key === "ArrowDown" || event.key === "ArrowUp")
+  ) {
+    const list = pagedSessions.value
+    if (!list.length) return
+    event.preventDefault()
+    const delta = event.key === "ArrowDown" ? 1 : -1
+    const idx = list.findIndex((item) => item.id === selectedSession.value?.id)
+    if (idx < 0) return
+    const nextIdx = Math.min(Math.max(idx + delta, 0), list.length - 1)
+    selectSession(list[nextIdx])
+  }
 }
 
 function closeProjectDropdown() {
   projectDropdownOpen.value = false
 }
 
-document.addEventListener("click", closeProjectDropdown)
+onMounted(() => {
+  document.addEventListener("click", closeProjectDropdown)
+  window.addEventListener("keydown", handleKeydown)
+})
 
 onBeforeUnmount(() => {
+  clearTimeout(searchRemoteSessions.timer)
   document.removeEventListener("click", closeProjectDropdown)
+  window.removeEventListener("keydown", handleKeydown)
 })
 </script>
 
@@ -893,612 +1174,935 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 0;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow: hidden;
 
-  .sessions-view-toolbar {
+  .sessions-view-head {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 18px;
-
-    .sessions-view-heading {
-      .sessions-view-eyebrow {
-        margin: 0 0 5px;
-        color: var(--color-text-soft);
-        font-size: var(--font-size-xs);
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-      }
-
-      .sessions-view-title {
-        margin: 0;
-        font-size: var(--font-size-xl);
-        line-height: 1.2;
-      }
-    }
-
-    .sessions-view-toolbar-actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-  }
-
-  .sessions-view-filters {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 180px 280px;
-    gap: 10px;
-    padding: 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-    box-shadow: 0 10px 28px rgba(34, 56, 83, 0.05);
-
-    .sessions-view-search,
-    .sessions-view-select,
-    .sessions-view-project-filter {
-      display: flex;
-      position: relative;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .sessions-view-filter-label {
-      color: var(--color-text-muted);
-      font-size: var(--font-size-sm);
-    }
-
-    .sessions-view-search-input,
-    .sessions-view-select-control,
-    .sessions-view-project-button {
-      height: 38px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
-      padding: 0 11px;
-      color: var(--color-text);
-      font: inherit;
-      font-size: var(--font-size-base);
-    }
-
-    .sessions-view-project-filter {
-      .sessions-view-project-button {
-        overflow: hidden;
-        cursor: pointer;
-        text-align: left;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .sessions-view-project-menu {
-        position: absolute;
-        top: 64px;
-        right: 0;
-        z-index: 20;
-        display: flex;
-        width: 420px;
-        max-height: 320px;
-        flex-direction: column;
-        overflow: auto;
-        border: 1px solid var(--color-line);
-        border-radius: 8px;
-        background: var(--color-panel);
-        box-shadow: var(--shadow-panel);
-
-        .sessions-view-project-item {
-          display: flex;
-          flex-direction: column;
-          gap: 5px;
-          padding: 10px 12px;
-          border: 0;
-          border-bottom: 1px solid var(--color-line);
-          background: transparent;
-          color: var(--color-text);
-          cursor: pointer;
-          text-align: left;
-
-          .sessions-view-project-name {
-            font-size: var(--font-size-base);
-            line-height: 1.3;
-          }
-
-          .sessions-view-project-path {
-            color: var(--color-text-muted);
-            font-family: "Cascadia Code", Consolas, monospace;
-            font-size: var(--font-size-sm);
-            line-height: 1.45;
-            white-space: normal;
-            word-break: break-all;
-          }
-        }
-
-        .sessions-view-project-item:last-child {
-          border-bottom: 0;
-        }
-
-        .sessions-view-project-item:hover {
-          background: var(--color-panel-soft);
-        }
-      }
-    }
-  }
-
-  .sessions-view-meta {
-    display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--color-line-strong);
+
+    .sessions-view-title {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 10px;
+
+      .sessions-view-heading {
+        margin: 0;
+        color: var(--color-text);
+        font-size: var(--font-size-xl);
+        line-height: 1.2;
+        white-space: nowrap;
+      }
+
+      .sessions-view-summary {
+        padding: 2px 9px;
+        border: 1px solid var(--color-line-strong);
+        border-radius: 999px;
+        background: var(--color-panel);
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .sessions-view-tag {
+        padding: 2px 9px;
+        border: 1px solid var(--color-line);
+        border-radius: 999px;
+        background: var(--color-panel-soft);
+        color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+        white-space: nowrap;
+
+        &.is-active {
+          border-color: var(--color-info-line);
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+        }
+      }
+    }
+
+    .sessions-view-actions {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 8px;
+    }
   }
 
-  .sessions-view-layout {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
+  .sessions-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    white-space: nowrap;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
 
-    .sessions-view-list {
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
+    &.is-danger-solid {
+      border-color: var(--color-danger);
+      background: var(--color-danger);
+      color: #ffffff;
+
+      &:hover:not(:disabled) {
+        border-color: var(--color-danger);
+        background: var(--color-danger);
+        color: #ffffff;
+        opacity: 0.92;
+      }
+    }
+
+    .sessions-btn-badge {
+      padding: 0 6px;
+      border-radius: 999px;
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+      font-size: var(--font-size-xs);
+      font-variant-numeric: tabular-nums;
+      line-height: 18px;
+    }
+  }
+
+  .sessions-icon-btn {
+    display: inline-grid;
+    width: 34px;
+    height: 34px;
+    flex: none;
+    padding: 0;
+    place-items: center;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
+    &.is-danger {
+      color: var(--color-danger);
+
+      &:hover {
+        border-color: var(--color-danger);
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+      }
+    }
+  }
+
+  .sessions-filter-card {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 10px;
+    background: var(--color-panel);
+
+    .sessions-filter-top {
       display: flex;
-      flex-direction: column;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      overflow: hidden;
-      background: var(--color-panel);
-      box-shadow: 0 10px 28px rgba(34, 56, 83, 0.05);
+      align-items: center;
+      gap: 8px;
 
-      .sessions-view-card {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 14px;
+      .sessions-project-filter {
+        position: relative;
+        flex: none;
+
+        .sessions-project-trigger {
+          display: inline-flex;
+          width: 220px;
+          height: 38px;
+          align-items: center;
+          gap: 7px;
+          padding: 0 10px;
+          border: 1px solid var(--color-line-strong);
+          border-radius: 8px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          cursor: pointer;
+          font: inherit;
+          font-size: var(--font-size-sm);
+          text-align: left;
+
+          &:hover {
+            border-color: var(--color-primary);
+          }
+
+          .sessions-project-trigger-icon,
+          .sessions-project-trigger-arrow {
+            flex: none;
+            color: var(--color-text-muted);
+          }
+
+          .sessions-project-trigger-label {
+            min-width: 0;
+            flex: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
+        .sessions-project-menu {
+          position: absolute;
+          top: calc(100% + 6px);
+          right: 0;
+          z-index: 25;
+          display: flex;
+          width: 380px;
+          max-height: 360px;
+          flex-direction: column;
+          overflow: hidden;
+          border: 1px solid var(--color-line-strong);
+          border-radius: 10px;
+          background: var(--color-panel);
+          box-shadow: var(--shadow-panel);
+
+          .sessions-project-menu-search {
+            display: flex;
+            flex: none;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--color-line);
+            color: var(--color-text-muted);
+
+            .sessions-project-menu-search-icon {
+              flex: none;
+            }
+
+            .sessions-project-menu-input {
+              flex: 1;
+              min-width: 0;
+              border: 0;
+              background: transparent;
+              color: var(--color-text);
+              font: inherit;
+              font-size: var(--font-size-sm);
+              outline: none;
+            }
+          }
+
+          .sessions-project-menu-list {
+            display: flex;
+            min-height: 0;
+            flex: 1;
+            flex-direction: column;
+            overflow: auto;
+
+            .sessions-project-item {
+              display: flex;
+              flex-direction: column;
+              gap: 3px;
+              padding: 9px 12px;
+              border: 0;
+              border-bottom: 1px solid var(--color-line);
+              background: transparent;
+              color: var(--color-text);
+              cursor: pointer;
+              text-align: left;
+
+              &:hover {
+                background: var(--color-panel-soft);
+              }
+
+              &.is-active {
+                background: var(--color-primary-soft);
+
+                .sessions-project-item-top .sessions-project-name {
+                  color: var(--color-primary);
+                }
+              }
+
+              .sessions-project-item-top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+
+                .sessions-project-name {
+                  min-width: 0;
+                  overflow: hidden;
+                  font-size: var(--font-size-base);
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                }
+
+                .sessions-project-count {
+                  flex: none;
+                  color: var(--color-text-soft);
+                  font-size: var(--font-size-xs);
+                  font-variant-numeric: tabular-nums;
+                }
+              }
+
+              .sessions-project-path {
+                overflow: hidden;
+                color: var(--color-text-muted);
+                font-size: var(--font-size-xs);
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+            }
+
+            .sessions-project-empty {
+              padding: 18px;
+              color: var(--color-text-muted);
+              font-size: var(--font-size-sm);
+              text-align: center;
+            }
+          }
+        }
+      }
+    }
+
+    .sessions-filter-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+
+      .sessions-cli-pills {
+        display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        min-height: 62px;
-        padding: 9px 14px;
+        gap: 6px;
+
+        .sessions-cli-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          height: 30px;
+          padding: 0 12px;
+          border: 1px solid var(--color-line);
+          border-radius: 999px;
+          background: var(--color-panel);
+          color: var(--color-text-muted);
+          cursor: pointer;
+          font-size: var(--font-size-sm);
+          white-space: nowrap;
+          transition:
+            background-color 0.15s ease,
+            border-color 0.15s ease,
+            color 0.15s ease;
+
+          &:hover {
+            border-color: var(--color-line-strong);
+            color: var(--color-text);
+          }
+
+          &.is-active {
+            border-color: var(--color-primary-solid);
+            background: var(--color-primary-solid);
+            color: #ffffff;
+          }
+
+          .sessions-cli-pill-count {
+            font-size: var(--font-size-xs);
+            font-variant-numeric: tabular-nums;
+            opacity: 0.85;
+          }
+        }
+      }
+
+      .sessions-filter-hint {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--color-text-soft);
+        font-size: var(--font-size-sm);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
+
+  .sessions-search-box {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    height: 38px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+    transition:
+      border-color 0.15s ease,
+      box-shadow 0.15s ease;
+
+    &:focus-within {
+      border-color: var(--color-primary);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .sessions-search-icon {
+      flex: none;
+    }
+
+    .sessions-search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--color-text);
+      font: inherit;
+      font-size: var(--font-size-base);
+      outline: none;
+
+      &::placeholder {
+        color: var(--color-text-soft);
+      }
+    }
+
+    .sessions-search-clear {
+      display: inline-grid;
+      flex: none;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      place-items: center;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--color-text-muted);
+      cursor: pointer;
+
+      &:hover {
+        background: var(--color-line);
+        color: var(--color-text);
+      }
+    }
+  }
+
+  .sessions-reset-btn {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    height: 38px;
+    padding: 0 12px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    white-space: nowrap;
+
+    &:hover {
+      border-color: var(--color-primary);
+      color: var(--color-primary);
+    }
+  }
+
+  .sessions-list-shell {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 10px;
+    background: var(--color-panel);
+
+    .sessions-list-bar {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--color-line);
+
+      .sessions-list-bar-title {
+        color: var(--color-text);
+        font-size: var(--font-size-sm);
+      }
+
+      .sessions-list-bar-count {
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        font-variant-numeric: tabular-nums;
+      }
+    }
+
+    .sessions-list {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+      flex-direction: column;
+      overflow: auto;
+
+      .session-row {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 14px 16px;
         border-bottom: 1px solid var(--color-line);
         background: var(--color-panel);
+        color: var(--color-text);
         cursor: pointer;
+        outline: none;
+        transition: background-color 0.12s ease;
 
-        .sessions-view-card-main {
+        &:hover {
+          background: var(--color-panel-soft);
+        }
+
+        &.is-selected {
+          background: var(--color-primary-soft);
+
+          &::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 0;
+            width: 3px;
+            background: var(--color-primary-solid);
+          }
+        }
+
+        .session-row-main {
           display: flex;
           min-width: 0;
+          flex: 1;
           flex-direction: column;
-          gap: 5px;
+          gap: 6px;
 
-          .sessions-view-title-row {
+          .session-row-title-line {
             display: flex;
+            min-width: 0;
             align-items: center;
             gap: 8px;
 
-            .sessions-view-cli-icon {
-              width: 20px;
-              height: 20px;
-              flex: 0 0 20px;
+            .session-row-cli-icon {
+              width: 17px;
+              height: 17px;
+              flex: none;
             }
 
-            .sessions-view-card-title {
+            .session-row-title {
+              min-width: 0;
               overflow: hidden;
-              margin: 0;
               color: var(--color-text);
               font-size: var(--font-size-base);
-              line-height: 1.2;
               text-overflow: ellipsis;
               white-space: nowrap;
             }
 
-            .sessions-view-card-cli {
-              flex: 0 0 auto;
-              color: var(--color-text-soft);
-              font-size: var(--font-size-sm);
+            .session-row-tag {
+              flex: none;
+              padding: 1px 8px;
+              border: 1px solid var(--color-line);
+              border-radius: 999px;
+              background: var(--color-panel-soft);
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+              white-space: nowrap;
             }
           }
 
-          .sessions-view-card-summary {
-            overflow: hidden;
+          .session-row-summary {
             margin: 0;
+            overflow: hidden;
             color: var(--color-text-muted);
             font-size: var(--font-size-sm);
-            line-height: 1.35;
             text-overflow: ellipsis;
             white-space: nowrap;
           }
 
-          .sessions-view-card-meta {
+          .session-row-meta {
             display: flex;
-            gap: 10px;
-            overflow: hidden;
-            color: var(--color-text-soft);
-            font-size: var(--font-size-sm);
-            white-space: nowrap;
-          }
-        }
-
-        .sessions-view-card-actions {
-          display: flex;
-          gap: 6px;
-        }
-      }
-
-      .sessions-view-card:hover {
-        background: var(--color-panel-soft);
-      }
-    }
-  }
-
-  .sessions-view-pagination {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-
-    .sessions-view-page-size,
-    .sessions-view-page-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-sm);
-    }
-
-    .sessions-view-page-label {
-    }
-
-    .sessions-view-page-size {
-      .sessions-view-page-select {
-        height: 30px;
-        border: 1px solid var(--color-line);
-        border-radius: 8px;
-        background: var(--color-panel);
-        padding: 0 8px;
-        color: var(--color-text);
-        font: inherit;
-      }
-    }
-  }
-
-  .sessions-view-modal {
-    position: fixed;
-    inset: 0;
-    z-index: 34;
-
-    .sessions-view-modal-overlay {
-      position: absolute;
-      inset: 0;
-      background: rgba(15, 23, 42, 0.28);
-      backdrop-filter: blur(2px);
-    }
-
-    .sessions-view-modal-panel {
-      position: absolute;
-      top: 58px;
-      left: 50%;
-      display: flex;
-      width: 780px;
-      max-height: 680px;
-      flex-direction: column;
-      overflow: hidden;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
-      box-shadow: var(--shadow-panel);
-      transform: translateX(-50%);
-
-      .sessions-view-modal-header {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
-        padding: 16px 18px 14px;
-        border-bottom: 1px solid var(--color-line);
-        background: linear-gradient(180deg, var(--color-panel) 0%, var(--color-primary-soft) 100%);
-
-        .sessions-view-modal-title {
-          display: flex;
-          min-width: 0;
-          flex-direction: column;
-          gap: 4px;
-
-          .sessions-view-modal-eyebrow {
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
             color: var(--color-text-soft);
             font-size: var(--font-size-xs);
-            letter-spacing: 0.12em;
-            line-height: 1;
-            text-transform: uppercase;
-          }
+            font-variant-numeric: tabular-nums;
 
-          .sessions-view-modal-heading {
-            margin: 0;
-            color: var(--color-text);
-            font-size: var(--font-size-lg);
-            line-height: 1.2;
-          }
-
-          .sessions-view-modal-count {
-            margin: 0;
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-
-            .sessions-view-modal-count-value {
-              color: var(--color-primary);
-            }
-          }
-        }
-
-        .sessions-view-modal-actions {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-      }
-
-      .sessions-view-recycle-tools {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 140px 180px auto;
-        gap: 10px;
-        align-items: end;
-        padding: 12px;
-        border-bottom: 1px solid var(--color-line);
-        background: var(--color-panel-soft);
-
-        .sessions-view-recycle-search,
-        .sessions-view-recycle-select {
-          display: flex;
-          min-width: 0;
-          flex-direction: column;
-          gap: 6px;
-        }
-
-        .sessions-view-recycle-filter-label {
-          color: var(--color-text-muted);
-          font-size: var(--font-size-xs);
-        }
-
-        .sessions-view-recycle-search-input,
-        .sessions-view-recycle-select-control {
-          height: 34px;
-          min-width: 0;
-          border: 1px solid var(--color-line);
-          border-radius: 8px;
-          background: var(--color-panel);
-          padding: 0 10px;
-          color: var(--color-text);
-          font: inherit;
-          font-size: var(--font-size-sm);
-        }
-      }
-
-      .sessions-view-recycle-list {
-        display: flex;
-        flex: 1;
-        min-height: 0;
-        overflow: auto;
-        flex-direction: column;
-        gap: 8px;
-        padding: 12px;
-
-        .sessions-view-recycle-card {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 14px;
-          padding: 12px 14px;
-          border: 1px solid var(--color-line);
-          border-radius: 8px;
-          background: var(--color-panel);
-
-          .sessions-view-recycle-main {
-            display: flex;
-            min-width: 0;
-            flex: 1;
-            flex-direction: column;
-            gap: 6px;
-
-            .sessions-view-recycle-title {
-              display: flex;
+            .session-row-meta-item {
               min-width: 0;
-              align-items: center;
-              gap: 7px;
-
-              .sessions-view-cli-icon {
-                width: 20px;
-                height: 20px;
-                flex: 0 0 20px;
-              }
-
-              .sessions-view-recycle-heading {
-                overflow: hidden;
-                margin: 0;
-                color: var(--color-text);
-                font-size: var(--font-size-base);
-                line-height: 1.2;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-              }
-
-              .sessions-view-recycle-cli {
-                display: inline-flex;
-                height: 20px;
-                flex: none;
-                align-items: center;
-                padding: 0 7px;
-                border-radius: 6px;
-                background: var(--color-primary-soft);
-                color: var(--color-primary);
-                font-size: var(--font-size-xs);
-              }
-            }
-
-            .sessions-view-recycle-path {
+              max-width: 260px;
               overflow: hidden;
-              margin: 0;
-              color: var(--color-text-muted);
-              font-size: var(--font-size-sm);
               text-overflow: ellipsis;
               white-space: nowrap;
             }
+          }
+        }
 
-            .sessions-view-recycle-meta {
-              display: flex;
-              min-width: 0;
-              gap: 12px;
-              overflow: hidden;
-              color: var(--color-text-soft);
-              font-size: var(--font-size-sm);
-              white-space: nowrap;
+        .session-row-actions {
+          display: flex;
+          flex: none;
+          align-items: center;
+          gap: 8px;
 
-              .sessions-view-recycle-meta-text {
-                overflow: hidden;
-                text-overflow: ellipsis;
+          .session-row-icon-btn {
+            display: inline-grid;
+            width: 32px;
+            height: 32px;
+            padding: 0;
+            place-items: center;
+            border: 1px solid var(--color-line);
+            border-radius: 7px;
+            background: var(--color-panel);
+            color: var(--color-text-muted);
+            cursor: pointer;
+
+            &:hover {
+              border-color: var(--color-primary);
+              background: var(--color-primary-soft);
+              color: var(--color-primary);
+            }
+
+            &.is-danger {
+              color: var(--color-danger);
+
+              &:hover {
+                border-color: var(--color-danger);
+                background: var(--color-danger-soft);
+                color: var(--color-danger);
               }
             }
           }
 
-          .sessions-view-recycle-actions {
-            display: flex;
-            flex: none;
+          .session-row-delete-confirm {
+            display: inline-flex;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
+
+            .session-row-confirm-btn {
+              height: 30px;
+              padding: 0 10px;
+              border: 1px solid var(--color-line-strong);
+              border-radius: 6px;
+              background: var(--color-panel);
+              color: var(--color-text-muted);
+              cursor: pointer;
+              font-size: var(--font-size-sm);
+              white-space: nowrap;
+
+              &.is-danger {
+                border-color: var(--color-danger);
+                background: var(--color-danger);
+                color: #ffffff;
+              }
+            }
           }
         }
+      }
+    }
 
-        .sessions-view-recycle-card:hover {
-          border-color: var(--color-info-line);
-          background: var(--color-panel-soft);
-        }
+    .sessions-list-empty {
+      display: flex;
+      min-height: 220px;
+      flex: 1;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 24px;
+      color: var(--color-text-muted);
+      text-align: center;
+
+      .sessions-list-empty-title {
+        margin: 0;
+        color: var(--color-text);
+        font-size: var(--font-size-base);
       }
 
-      .sessions-view-recycle-pagination {
+      .sessions-list-empty-desc {
+        margin: 0;
+        font-size: var(--font-size-sm);
+      }
+    }
+
+    .sessions-pagination {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--color-line);
+      background: var(--color-panel);
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+      font-variant-numeric: tabular-nums;
+
+      .sessions-page-controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+    }
+  }
+
+  .sessions-page-select {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    background: var(--color-panel);
+    color: var(--color-text);
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+  }
+
+  .sessions-page-nav {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+
+    .sessions-page-btn {
+      display: inline-grid;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      place-items: center;
+      border: 1px solid var(--color-line);
+      border-radius: 6px;
+      background: var(--color-panel);
+      color: var(--color-text);
+      cursor: pointer;
+
+      &:hover:not(:disabled) {
+        border-color: var(--color-primary);
+        color: var(--color-primary);
+      }
+
+      &:disabled {
+        cursor: not-allowed;
+        opacity: 0.45;
+      }
+    }
+
+    .sessions-page-num {
+      min-width: 52px;
+      text-align: center;
+    }
+  }
+
+  .recycle-modal-head {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+
+    .recycle-modal-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+
+      .recycle-modal-heading {
+        margin: 0;
+        color: var(--color-text);
+        font-size: var(--font-size-lg);
+      }
+
+      .recycle-modal-count {
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        font-variant-numeric: tabular-nums;
+      }
+    }
+
+    .recycle-modal-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+  }
+
+  .recycle-modal-body {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    padding-top: 8px;
+
+    .recycle-filter-bar {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 8px;
+
+      .recycle-select {
+        height: 38px;
+        min-width: 130px;
+        max-width: 180px;
+        padding: 0 10px;
+        border: 1px solid var(--color-line-strong);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        cursor: pointer;
+      }
+    }
+
+    .recycle-state {
+      display: flex;
+      min-height: 220px;
+      flex: 1;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border: 1px dashed var(--color-line-strong);
+      border-radius: 10px;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-base);
+
+      .recycle-state-icon {
+        color: var(--color-text-soft);
+      }
+    }
+
+    .recycle-list {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+      flex-direction: column;
+      gap: 8px;
+      overflow: auto;
+
+      .recycle-card {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        padding: 10px 12px;
-        border-top: 1px solid var(--color-line);
-        background: var(--color-panel-soft);
+        padding: 12px 14px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel);
 
-        .sessions-view-recycle-page-info {
-          color: var(--color-text-muted);
-          font-size: var(--font-size-sm);
-          white-space: nowrap;
+        &:hover {
+          background: var(--color-panel-soft);
         }
 
-        .sessions-view-recycle-page-controls {
+        .recycle-card-main {
           display: flex;
-          align-items: center;
-          gap: 10px;
+          min-width: 0;
+          flex: 1;
+          flex-direction: column;
+          gap: 4px;
 
-          .sessions-view-recycle-page-size,
-          .sessions-view-recycle-page-actions {
+          .recycle-card-title-row {
             display: flex;
+            min-width: 0;
             align-items: center;
             gap: 8px;
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-          }
 
-          .sessions-view-recycle-page-label {
-          }
+            .recycle-cli-icon {
+              width: 16px;
+              height: 16px;
+              flex: none;
+            }
 
-          .sessions-view-recycle-page-size {
-            .sessions-view-recycle-page-select {
-              height: 30px;
-              border: 1px solid var(--color-line);
-              border-radius: 8px;
-              background: var(--color-panel);
-              padding: 0 8px;
+            .recycle-card-title {
+              margin: 0;
+              min-width: 0;
+              overflow: hidden;
               color: var(--color-text);
-              font: inherit;
+              font-size: var(--font-size-base);
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+
+            .recycle-card-cli {
+              flex: none;
+              padding: 1px 7px;
+              border: 1px solid var(--color-line);
+              border-radius: 4px;
+              background: var(--color-panel-soft);
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
             }
           }
+
+          .recycle-card-path {
+            margin: 0;
+            overflow: hidden;
+            color: var(--color-text-muted);
+            font-family:
+              ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: var(--font-size-xs);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .recycle-card-meta {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--color-text-soft);
+            font-size: var(--font-size-xs);
+            font-variant-numeric: tabular-nums;
+          }
         }
-      }
 
-      .sessions-view-recycle-empty {
-        display: flex;
-        min-height: 220px;
-        align-items: center;
-        justify-content: center;
-        flex-direction: column;
-        gap: 10px;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-base);
-
-        .sessions-view-recycle-empty-icon {
-          color: var(--color-text-muted);
+        .recycle-card-actions {
+          display: flex;
+          flex: none;
+          align-items: center;
+          gap: 6px;
         }
       }
     }
-  }
 
-  .sessions-view-empty {
-    display: grid;
-    flex: 1;
-    min-height: 0;
-    place-items: center;
-    border: 1px dashed var(--color-line-strong);
-    border-radius: 8px;
-    background: var(--color-panel);
-    text-align: center;
-
-    .sessions-view-empty-title {
-      margin: 0 0 10px;
-      font-size: var(--font-size-xl);
-    }
-
-    .sessions-view-empty-desc {
-      margin: 0;
+    .recycle-pagination {
+      display: flex;
+      flex: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--color-line);
       color: var(--color-text-muted);
-      font-size: var(--font-size-base);
+      font-size: var(--font-size-sm);
+      font-variant-numeric: tabular-nums;
+
+      .recycle-page-controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
     }
-  }
-
-  .action-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 36px;
-    padding: 0 12px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-    color: var(--color-primary);
-    cursor: pointer;
-    font-size: var(--font-size-base);
-
-    .action-button-icon {
-      flex: 0 0 auto;
-    }
-  }
-
-  .icon-button {
-    display: inline-grid;
-    width: 30px;
-    height: 30px;
-    place-items: center;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-    color: var(--color-text-muted);
-    cursor: pointer;
-  }
-
-  .icon-button.icon-button-danger {
-    color: var(--color-danger);
-  }
-
-  .icon-button:disabled {
-    cursor: not-allowed;
-    opacity: 0.45;
-  }
-
-  .action-button:hover,
-  .icon-button:not(:disabled):hover {
-    border-color: var(--color-line-strong);
-    background: var(--color-primary-soft);
   }
 }
 </style>
