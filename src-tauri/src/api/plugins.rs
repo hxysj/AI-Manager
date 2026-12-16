@@ -56,15 +56,34 @@ fn default_catalog_url() -> String {
     format!("https://{API_GITHUB_HOST}/repos/{DEFAULT_REPOSITORY}/releases")
 }
 
-fn build_plugin_entry_url(plugin_id: &str, version: &str) -> String {
+fn build_plugin_asset_url(plugin_id: &str, version: &str, rel: &str) -> String {
+    let rel = rel.trim_start_matches('/');
     #[cfg(target_os = "windows")]
     {
-        format!("http://mt-plugin.localhost/{plugin_id}/index.html?v={version}")
+        format!("http://mt-plugin.localhost/{plugin_id}/{rel}?v={version}")
     }
     #[cfg(not(target_os = "windows"))]
     {
-        format!("mt-plugin://localhost/{plugin_id}/index.html?v={version}")
+        format!("mt-plugin://localhost/{plugin_id}/{rel}?v={version}")
     }
+}
+
+fn build_plugin_entry_url(plugin_id: &str, version: &str) -> String {
+    build_plugin_asset_url(plugin_id, version, "index.html")
+}
+
+fn resolve_installed_icon_url(plugin: &InstalledPlugin) -> String {
+    let icon = plugin.icon.trim();
+    if icon.is_empty() {
+        return String::new();
+    }
+    if icon.starts_with("data:image/") {
+        return icon.to_string();
+    }
+    if sanitize_zip_rel_path(icon).is_some() {
+        return build_plugin_asset_url(&plugin.id, &plugin.version, icon);
+    }
+    String::new()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,6 +93,10 @@ pub struct InstalledPlugin {
     pub name: String,
     pub description: String,
     pub version: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub theme: String,
     pub api_version: u64,
     #[serde(default)]
     pub min_app_version: String,
@@ -146,6 +169,10 @@ struct PluginManifest {
     #[serde(default)]
     description: String,
     version: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    theme: String,
     api_version: u64,
     #[serde(default)]
     min_app_version: String,
@@ -170,6 +197,12 @@ struct CatalogPluginItem {
     #[serde(default)]
     description: String,
     version: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    icon_data_url: String,
+    #[serde(default)]
+    theme: String,
     api_version: u64,
     #[serde(default)]
     min_app_version: String,
@@ -330,17 +363,25 @@ fn write_registry(user_data_path: &Path, registry: &PluginRegistry) -> Result<()
 }
 
 fn serialize_installed(plugin: &InstalledPlugin) -> Value {
+    let dev_url = if cfg!(debug_assertions) {
+        plugin.dev_url.as_str()
+    } else {
+        ""
+    };
     json!({
         "id": plugin.id,
         "name": plugin.name,
         "description": plugin.description,
         "version": plugin.version,
+        "icon": plugin.icon,
+        "iconUrl": resolve_installed_icon_url(plugin),
+        "theme": plugin.theme,
         "apiVersion": plugin.api_version,
         "minAppVersion": plugin.min_app_version,
         "permissions": plugin.permissions,
         "enabled": plugin.enabled,
         "source": plugin.source,
-        "devUrl": plugin.dev_url,
+        "devUrl": dev_url,
         "installedAt": plugin.installed_at,
         "entryUrl": build_plugin_entry_url(&plugin.id, &plugin.version)
     })
@@ -516,6 +557,11 @@ pub async fn dispatch(
             Ok(list_response(&registry))
         }
         "set-dev-url" => {
+            if !cfg!(debug_assertions) {
+                return Err(ManagerError::System(
+                    "生产环境不支持配置开发调试地址。".to_string(),
+                ));
+            }
             let plugin_id = require_plugin_id(&payload)?;
             let dev_url = payload
                 .get("devUrl")
@@ -660,11 +706,19 @@ fn fetch_local_catalog(
                     .join("dist")
                     .join("index.html")
                     .is_file();
+            let icon_url = if !item.icon_data_url.is_empty() {
+                item.icon_data_url.clone()
+            } else {
+                installed.map(resolve_installed_icon_url).unwrap_or_default()
+            };
             json!({
                 "id": item.id,
                 "name": item.name,
                 "description": item.description,
                 "version": item.version,
+                "icon": item.icon,
+                "iconUrl": icon_url,
+                "theme": item.theme,
                 "apiVersion": item.api_version,
                 "minAppVersion": item.min_app_version,
                 "permissions": item.permissions,
@@ -840,11 +894,29 @@ async fn fetch_remote_releases_catalog(registry: &PluginRegistry) -> Result<Valu
                 .map(|c| c.permissions.clone())
                 .unwrap_or_default();
 
+            let icon = catalog_item
+                .as_ref()
+                .map(|c| c.icon.clone())
+                .unwrap_or_default();
+            let theme = catalog_item
+                .as_ref()
+                .map(|c| c.theme.clone())
+                .unwrap_or_default();
+            let icon_url = catalog_item
+                .as_ref()
+                .map(|c| c.icon_data_url.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| installed.map(resolve_installed_icon_url).filter(|s| !s.is_empty()))
+                .unwrap_or_default();
+
             json!({
                 "id": plugin_id,
                 "name": name,
                 "description": description,
                 "version": version,
+                "icon": icon,
+                "iconUrl": icon_url,
+                "theme": theme,
                 "apiVersion": api_version,
                 "minAppVersion": min_app_version,
                 "permissions": permissions,
@@ -987,11 +1059,19 @@ async fn fetch_published_catalog_index(
     verified.dedup_by(|a, b| a.0.id == b.0.id);
     Ok(verified.into_iter().map(|(item, tag, url, size)| {
         let installed = registry.installed.iter().find(|plugin| plugin.id == item.id);
+        let icon_url = if !item.icon_data_url.is_empty() {
+            item.icon_data_url.clone()
+        } else {
+            installed.map(resolve_installed_icon_url).unwrap_or_default()
+        };
         json!({
             "id": item.id,
             "name": item.name,
             "description": item.description,
             "version": item.version,
+            "icon": item.icon,
+            "iconUrl": icon_url,
+            "theme": item.theme,
             "apiVersion": item.api_version,
             "minAppVersion": item.min_app_version,
             "permissions": item.permissions,
@@ -1094,6 +1174,16 @@ fn install_from_local_catalog(
     }
     let ui_dir = target_dir.join("ui");
     copy_dir_recursive(&dist_dir, &ui_dir)?;
+    if let Some(clean_icon) = sanitize_zip_rel_path(manifest.icon.trim()) {
+        let icon_src = catalog_dir.join("plugins").join(&plugin_id).join(&clean_icon);
+        if icon_src.is_file() {
+            let icon_dst = ui_dir.join(&clean_icon);
+            if let Some(parent) = icon_dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(icon_src, icon_dst)?;
+        }
+    }
     fs::write(target_dir.join("plugin.json"), manifest_text)?;
 
     upsert_installed_plugin(&mut registry, manifest, "local");
@@ -1855,6 +1945,8 @@ fn upsert_installed_plugin(
         name: manifest.name,
         description: manifest.description,
         version: manifest.version,
+        icon: manifest.icon,
+        theme: manifest.theme,
         api_version: manifest.api_version,
         min_app_version: manifest.min_app_version,
         permissions: manifest.permissions,

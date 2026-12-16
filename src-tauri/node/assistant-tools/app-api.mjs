@@ -10,12 +10,6 @@ import {
   bundledPublicHolidayYear,
   loadPublicHolidayYear
 } from "../../../src/features/calendar/public-holidays.js"
-import { compareStrings } from "../../../src/features/tools/stringDiff/compare-strings.js"
-import { extractImageLinks } from "../../../src/features/tools/imageLinkExtractor/extract-image-links.js"
-import {
-  buildBoxes,
-  normalizeQuestionItems
-} from "../../../src/features/tools/coordinateOverlay/question-boxes.js"
 
 // 日期文本按应用本地时区换算，避免让模型自行计算时间戳。
 function calendarDate(key) {
@@ -116,43 +110,13 @@ export const moduleTools = Object.entries(modules).map(
             unsuitable: lunar.getDayJi()
           }
         }
-        if (item.channel === "local:extract")
-          return {
-            links: extractImageLinks(
-              z.string().max(40000).parse(payload.text)
-            ).slice(0, 200)
-          }
-        if (item.channel === "local:compare") {
-          const left = z.string().max(4000).parse(payload.left)
-          const right = z.string().max(4000).parse(payload.right)
-          const { rows, ...summary } = compareStrings(left, right)
-          const differences = rows.filter((row) => !row.same)
-          return {
-            ...summary,
-            totalRows: rows.length,
-            differenceCount: differences.length,
-            differences: differences.slice(0, 100)
-          }
-        }
-        if (module === "json" || module === "coordinates") {
+        if (module === "json") {
           const text = z.string().max(40000).parse(payload.text)
           let value
           try {
             value = JSON.parse(text)
           } catch (error) {
             return { valid: false, error: error.message }
-          }
-          if (action === "boxes") {
-            const questions = normalizeQuestionItems(value)
-            return {
-              valid: questions.length > 0,
-              count: questions.length,
-              questions: questions
-                .slice(0, 30)
-                .map((question, index) =>
-                  buildBoxes(question, index).slice(0, 100)
-                )
-            }
           }
           if (action === "validate") return { valid: true }
           return {

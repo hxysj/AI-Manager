@@ -1,23 +1,201 @@
 <template>
   <section class="plugin-workspace">
-    <template v-if="activeDetail">
-      <header class="plugin-head">
-        <div class="plugin-head-left">
-          <button class="plugin-btn" type="button" @click="closeDetail">
-            <ArrowLeft :size="15" />
-            {{ mode === "catalog" ? "返回插件仓库" : "返回管理插件" }}
+    <BaseModal
+      v-if="activeDetail"
+      class="plugin-detail-modal"
+      @close="closeDetail"
+    >
+      <template #header>
+        <div class="plugin-detail-header">
+          <div class="plugin-detail-icon" aria-hidden="true">
+            <img
+              v-if="activeDetailLogo"
+              :src="activeDetailLogo"
+              alt=""
+              class="plugin-logo-img"
+            />
+            <Blocks v-else :size="22" />
+          </div>
+          <div class="plugin-detail-heading">
+            <h2 class="plugin-detail-title">{{ activeDetail.name }}</h2>
+            <div class="plugin-detail-badges">
+              <span class="plugin-chip">v{{ activeDetail.version }}</span>
+              <span class="plugin-chip">{{ activeDetail.id }}</span>
+              <span
+                v-if="activeDetail.installed"
+                class="plugin-chip"
+                :class="activeDetail.enabled ? 'is-success' : 'is-muted'"
+              >
+                {{ activeDetail.enabled ? "已启用" : "已禁用" }}
+              </span>
+              <span v-else class="plugin-chip is-muted">未安装</span>
+              <span
+                v-if="isDev && activeDetail.devUrl"
+                class="plugin-chip is-primary"
+              >
+                开发模式
+              </span>
+            </div>
+          </div>
+          <button
+            class="plugin-btn plugin-detail-close"
+            type="button"
+            aria-label="关闭插件详情"
+            @click="closeDetail"
+          >
+            <X :size="18" aria-hidden="true" />
           </button>
-          <span class="plugin-head-divider" aria-hidden="true" />
-          <h1 class="plugin-head-title">{{ activeDetail.name }}</h1>
-          <span class="plugin-chip">v{{ activeDetail.version }}</span>
+        </div>
+      </template>
+
+      <div class="plugin-detail-panel">
+        <div class="plugin-detail-body">
+          <p v-if="activeDetail.description" class="plugin-detail-desc">
+            {{ activeDetail.description }}
+          </p>
+          <PluginDownloadControls
+            :plugin-name="activeDetail.name"
+            :state="downloads.get(activeDetail.id)"
+            :installed="activeDetail.installed"
+            :can-start="
+              !activeDetail.canInstallLocal && Boolean(activeDetail.downloadUrl)
+            "
+            :pending="pendingPlugins.has(activeDetail.id)"
+            @start="installRemote(activeDetail)"
+            @pause="controlDownload(activeDetail.id, pluginApi.pauseDownload)"
+            @cancel="controlDownload(activeDetail.id, pluginApi.cancelDownload)"
+          />
+
+          <section class="plugin-detail-section">
+            <h3 class="plugin-detail-section-title">基本信息</h3>
+            <dl class="plugin-meta-grid">
+              <div class="plugin-meta-cell">
+                <dt>插件 ID</dt>
+                <dd class="plugin-mono">{{ activeDetail.id }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>仓库版本</dt>
+                <dd>
+                  v{{ activeDetail.catalogVersion || activeDetail.version }}
+                </dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>已安装版本</dt>
+                <dd>
+                  {{
+                    activeDetail.installed
+                      ? `v${activeDetail.installedVersion}`
+                      : "未安装"
+                  }}
+                </dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>安装来源</dt>
+                <dd>{{ formatSourceLabel(activeDetail.source) }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>宿主 API 版本</dt>
+                <dd>v{{ activeDetail.apiVersion || 1 }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>最低应用版本</dt>
+                <dd>{{ activeDetail.minAppVersion || "无要求" }}</dd>
+              </div>
+              <div v-if="activeDetail.releaseTag" class="plugin-meta-cell">
+                <dt>发布标签</dt>
+                <dd class="plugin-mono">{{ activeDetail.releaseTag }}</dd>
+              </div>
+              <div v-if="activeDetail.installedAt" class="plugin-meta-cell">
+                <dt>安装时间</dt>
+                <dd>{{ formatInstalledAt(activeDetail.installedAt) }}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="plugin-detail-section">
+            <h3 class="plugin-detail-section-title">
+              权限声明
+              <span class="plugin-detail-section-count">
+                {{ activeDetail.permissions.length }}
+              </span>
+            </h3>
+            <div
+              v-if="activeDetail.permissions.length"
+              class="plugin-perm-list"
+            >
+              <div
+                v-for="perm in activeDetail.permissions"
+                :key="perm"
+                class="plugin-perm-item"
+              >
+                <ShieldCheck :size="16" class="plugin-perm-icon" />
+                <div class="plugin-perm-copy">
+                  <span class="plugin-perm-code plugin-mono">{{ perm }}</span>
+                  <span class="plugin-perm-desc">
+                    {{ describePermission(perm) }}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <p v-else class="plugin-detail-muted">
+              该插件不申请任何额外系统或模型权限，仅在沙箱视图中独立运行。
+            </p>
+          </section>
+
+          <section
+            v-if="isDev && activeDetail.installed"
+            class="plugin-detail-section"
+          >
+            <h3 class="plugin-detail-section-title">运行与开发调试</h3>
+            <div class="plugin-runtime-box">
+              <div class="plugin-runtime-row">
+                <span class="plugin-runtime-label">本地入口</span>
+                <span class="plugin-runtime-value plugin-mono">
+                  {{ activeDetail.entryUrl || "—" }}
+                </span>
+              </div>
+              <div class="plugin-dev-editor">
+                <label for="plugin-detail-dev-url" class="plugin-runtime-label">
+                  开发地址
+                </label>
+                <input
+                  id="plugin-detail-dev-url"
+                  v-model.trim="devUrlDraft"
+                  class="plugin-input"
+                  type="text"
+                  placeholder="输入本机 Vite 调试地址（留空则使用已安装包）"
+                />
+                <button
+                  class="plugin-btn is-primary"
+                  type="button"
+                  :disabled="pluginLocked(activeDetail.id)"
+                  @click="saveDevUrl(activeDetail.id)"
+                >
+                  应用
+                </button>
+                <button
+                  v-if="activeDetail.devUrl"
+                  class="plugin-btn"
+                  type="button"
+                  :disabled="pluginLocked(activeDetail.id)"
+                  @click="clearDevUrl(activeDetail.id)"
+                >
+                  恢复安装包
+                </button>
+              </div>
+            </div>
+          </section>
         </div>
 
-        <div class="plugin-head-actions">
+        <footer
+          v-if="activeDetail.installed || activeDetail.canInstallLocal"
+          class="plugin-detail-actions"
+        >
           <button
             v-if="activeDetail.installed && activeDetail.enabled"
             class="plugin-btn is-primary"
             type="button"
-            @click="$emit('open-plugin', activeDetail.id)"
+            @click="openInstalledPlugin(activeDetail.id)"
           >
             <ExternalLink :size="15" />
             打开插件
@@ -84,162 +262,11 @@
               删除
             </button>
           </template>
-        </div>
-      </header>
-
-      <div class="plugin-detail-body">
-        <PluginDownloadControls
-          :plugin-name="activeDetail.name"
-          :state="downloads.get(activeDetail.id)"
-          :installed="activeDetail.installed"
-          :can-start="
-            !activeDetail.canInstallLocal && Boolean(activeDetail.downloadUrl)
-          "
-          :pending="pendingPlugins.has(activeDetail.id)"
-          @start="installRemote(activeDetail)"
-          @pause="controlDownload(activeDetail.id, pluginApi.pauseDownload)"
-          @cancel="controlDownload(activeDetail.id, pluginApi.cancelDownload)"
-        />
-        <section class="plugin-detail-hero">
-          <div class="plugin-detail-icon">
-            <Blocks :size="24" />
-          </div>
-          <div class="plugin-detail-hero-main">
-            <div class="plugin-detail-title-row">
-              <h2 class="plugin-detail-name">{{ activeDetail.name }}</h2>
-              <span class="plugin-chip">{{ activeDetail.id }}</span>
-              <span
-                v-if="activeDetail.installed"
-                class="plugin-chip"
-                :class="activeDetail.enabled ? 'is-success' : 'is-muted'"
-              >
-                {{ activeDetail.enabled ? "已启用" : "已禁用" }}
-              </span>
-              <span v-else class="plugin-chip is-muted">未安装</span>
-              <span v-if="activeDetail.devUrl" class="plugin-chip is-primary">
-                开发模式
-              </span>
-            </div>
-            <p class="plugin-detail-desc">
-              {{ activeDetail.description || "暂无插件描述。" }}
-            </p>
-          </div>
-        </section>
-
-        <section class="plugin-detail-section">
-          <h3 class="plugin-detail-section-title">基本信息</h3>
-          <dl class="plugin-meta-grid">
-            <div class="plugin-meta-cell">
-              <dt>插件 ID</dt>
-              <dd class="plugin-mono">{{ activeDetail.id }}</dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>仓库版本</dt>
-              <dd>
-                v{{ activeDetail.catalogVersion || activeDetail.version }}
-              </dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>已安装版本</dt>
-              <dd>
-                {{
-                  activeDetail.installed
-                    ? `v${activeDetail.installedVersion}`
-                    : "未安装"
-                }}
-              </dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>安装来源</dt>
-              <dd>{{ formatSourceLabel(activeDetail.source) }}</dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>宿主 API 版本</dt>
-              <dd>v{{ activeDetail.apiVersion || 1 }}</dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>最低应用版本</dt>
-              <dd>{{ activeDetail.minAppVersion || "无要求" }}</dd>
-            </div>
-            <div v-if="activeDetail.releaseTag" class="plugin-meta-cell">
-              <dt>发布标签</dt>
-              <dd class="plugin-mono">{{ activeDetail.releaseTag }}</dd>
-            </div>
-            <div v-if="activeDetail.installedAt" class="plugin-meta-cell">
-              <dt>安装时间</dt>
-              <dd>{{ formatInstalledAt(activeDetail.installedAt) }}</dd>
-            </div>
-          </dl>
-        </section>
-
-        <section class="plugin-detail-section">
-          <h3 class="plugin-detail-section-title">
-            权限声明
-            <span class="plugin-detail-section-count">
-              {{ activeDetail.permissions.length }}
-            </span>
-          </h3>
-          <div v-if="activeDetail.permissions.length" class="plugin-perm-list">
-            <div
-              v-for="perm in activeDetail.permissions"
-              :key="perm"
-              class="plugin-perm-item"
-            >
-              <ShieldCheck :size="16" class="plugin-perm-icon" />
-              <div class="plugin-perm-copy">
-                <span class="plugin-perm-code plugin-mono">{{ perm }}</span>
-                <span class="plugin-perm-desc">
-                  {{ describePermission(perm) }}
-                </span>
-              </div>
-            </div>
-          </div>
-          <p v-else class="plugin-detail-muted">
-            该插件不申请任何额外系统或模型权限，仅在沙箱视图中独立运行。
-          </p>
-        </section>
-
-        <section v-if="activeDetail.installed" class="plugin-detail-section">
-          <h3 class="plugin-detail-section-title">运行与开发调试</h3>
-          <div class="plugin-runtime-box">
-            <div class="plugin-runtime-row">
-              <span class="plugin-runtime-label">本地入口</span>
-              <span class="plugin-runtime-value plugin-mono">
-                {{ activeDetail.entryUrl || "—" }}
-              </span>
-            </div>
-            <div class="plugin-dev-editor">
-              <span class="plugin-runtime-label">开发地址</span>
-              <input
-                v-model.trim="devUrlDraft"
-                class="plugin-input"
-                type="text"
-                placeholder="输入本机 Vite 调试地址（留空则使用已安装包）"
-              />
-              <button
-                class="plugin-btn is-primary"
-                type="button"
-                :disabled="pluginLocked(activeDetail.id)"
-                @click="saveDevUrl(activeDetail.id)"
-              >
-                应用
-              </button>
-              <button
-                v-if="activeDetail.devUrl"
-                class="plugin-btn"
-                type="button"
-                :disabled="pluginLocked(activeDetail.id)"
-                @click="clearDevUrl(activeDetail.id)"
-              >
-                恢复安装包
-              </button>
-            </div>
-          </div>
-        </section>
+        </footer>
       </div>
-    </template>
+    </BaseModal>
 
-    <template v-else-if="mode === 'catalog'">
+    <template v-if="mode === 'catalog'">
       <header class="plugin-head">
         <div class="plugin-head-left">
           <button class="plugin-btn" type="button" @click="$emit('back')">
@@ -336,12 +363,11 @@
         <article
           v-for="item in catalogEntries"
           :key="item.id"
-          class="plugin-card is-clickable"
-          role="button"
-          tabindex="0"
-          @click="openDetail(item.id)"
-          @keydown.enter.self.prevent="openDetail(item.id)"
+          class="plugin-card"
         >
+          <span class="plugin-card-icon" aria-hidden="true">
+            <img :src="getPluginLogoUrl(item)" alt="" class="plugin-logo-img" />
+          </span>
           <div class="plugin-card-main">
             <div class="plugin-card-head">
               <span class="plugin-card-name">{{ item.name }}</span>
@@ -366,10 +392,12 @@
             </div>
           </div>
 
-          <div class="plugin-card-actions" @click.stop>
+          <div class="plugin-card-actions">
             <button
               class="plugin-btn"
               type="button"
+              aria-haspopup="dialog"
+              :aria-label="`查看${item.name}详情`"
               @click="openDetail(item.id)"
             >
               详情
@@ -449,15 +477,10 @@
       </div>
 
       <div v-else class="plugin-list">
-        <article
-          v-for="item in installed"
-          :key="item.id"
-          class="plugin-card is-clickable"
-          role="button"
-          tabindex="0"
-          @click="openDetail(item.id)"
-          @keydown.enter.self.prevent="openDetail(item.id)"
-        >
+        <article v-for="item in installed" :key="item.id" class="plugin-card">
+          <span class="plugin-card-icon" aria-hidden="true">
+            <img :src="getPluginLogoUrl(item)" alt="" class="plugin-logo-img" />
+          </span>
           <div class="plugin-card-main">
             <div class="plugin-card-head">
               <span class="plugin-card-name">{{ item.name }}</span>
@@ -469,7 +492,7 @@
               >
                 {{ item.enabled ? "已启用" : "已禁用" }}
               </span>
-              <span v-if="item.devUrl" class="plugin-chip is-primary">
+              <span v-if="isDev && item.devUrl" class="plugin-chip is-primary">
                 开发模式
               </span>
             </div>
@@ -488,7 +511,16 @@
             </div>
           </div>
 
-          <div class="plugin-card-actions" @click.stop>
+          <div class="plugin-card-actions">
+            <button
+              class="plugin-btn"
+              type="button"
+              aria-haspopup="dialog"
+              :aria-label="`查看${item.name}详情`"
+              @click="openDetail(item.id)"
+            >
+              详情
+            </button>
             <PluginDownloadControls
               v-if="downloads.has(item.id)"
               :plugin-name="item.name"
@@ -561,9 +593,12 @@ import {
   RefreshCw,
   ShieldCheck,
   Store,
-  Trash2
+  Trash2,
+  X
 } from "lucide-vue-next"
 import { pluginApi, systemApi } from "@/api"
+import BaseModal from "@/components/BaseModal.vue"
+import { getPluginLogoUrl } from "@/features/tools/constant"
 import { createMessage } from "@/utils/message"
 import PluginDownloadControls from "./PluginDownloadControls.vue"
 
@@ -590,6 +625,7 @@ const emit = defineEmits([
   "import-zip"
 ])
 
+const isDev = import.meta.env.DEV
 const selectedPluginId = ref("")
 const localCatalogDir = ref(props.config?.localCatalogDir || "")
 const catalogSource = ref(props.config?.localCatalogDir ? "local" : "remote")
@@ -651,6 +687,7 @@ const activeDetail = computed(() => {
     name: installedItem?.name || catalogItem?.name || id,
     description: installedItem?.description || catalogItem?.description || "",
     version: installedItem?.version || catalogItem?.version || "0.0.0",
+    iconUrl: installedItem?.iconUrl || catalogItem?.iconUrl || "",
     catalogVersion: catalogItem?.version || "",
     installedVersion: installedItem?.version || "",
     apiVersion: installedItem?.apiVersion || catalogItem?.apiVersion || 1,
@@ -676,11 +713,14 @@ const activeDetail = computed(() => {
   }
 })
 
+const activeDetailLogo = computed(() =>
+  activeDetail.value ? getPluginLogoUrl(activeDetail.value) : ""
+)
+
 watch(
   () => props.mode,
   (next) => {
-    selectedPluginId.value = ""
-    confirmUninstallId.value = ""
+    closeDetail()
     if (next === "catalog" && !catalogPlugins.value.length) {
       loadCatalog(localCatalogDir.value ? "local" : "remote")
     }
@@ -723,6 +763,17 @@ function openDetail(pluginId) {
 function closeDetail() {
   selectedPluginId.value = ""
   confirmUninstallId.value = ""
+}
+
+function openInstalledPlugin(pluginId) {
+  closeDetail()
+  emit("open-plugin", pluginId)
+}
+
+function handleDetailKeydown(event) {
+  if (event.key === "Escape" && activeDetail.value) {
+    closeDetail()
+  }
 }
 
 async function pickLocalCatalogDir() {
@@ -970,12 +1021,14 @@ async function observeDownloads() {
 }
 
 onMounted(() => {
+  window.addEventListener("keydown", handleDetailKeydown)
   observeDownloads()
   if (props.mode === "catalog") {
     loadCatalog(localCatalogDir.value ? "local" : "remote")
   }
 })
 onUnmounted(() => {
+  window.removeEventListener("keydown", handleDetailKeydown)
   unmounted = true
   unsubscribeProgress?.()
 })
@@ -1223,7 +1276,7 @@ onUnmounted(() => {
 
     .plugin-card {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: 16px;
       padding: 16px 18px;
@@ -1234,12 +1287,24 @@ onUnmounted(() => {
         border-color 0.15s ease,
         background-color 0.15s ease;
 
-      &.is-clickable {
-        cursor: pointer;
+      &:hover {
+        border-color: var(--color-line-strong);
+      }
 
-        &:hover {
-          border-color: var(--color-line-strong);
-          background: var(--color-panel-soft);
+      .plugin-card-icon {
+        display: inline-grid;
+        width: 42px;
+        height: 42px;
+        flex: none;
+        place-items: center;
+        overflow: hidden;
+        border-radius: 10px;
+
+        .plugin-logo-img {
+          width: 100%;
+          height: 100%;
+          object-fit: contain;
+          display: block;
         }
       }
 
@@ -1328,55 +1393,89 @@ onUnmounted(() => {
     }
   }
 
-  .plugin-detail-body {
-    display: flex;
-    min-height: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 16px;
-    overflow: auto;
-    padding-right: 4px;
+  .plugin-detail-modal {
+    :deep(.base-modal__panel) {
+      width: min(760px, calc(100vw - 48px));
+    }
 
-    .plugin-detail-hero {
+    :deep(.base-modal__header) {
+      padding: 18px 22px 14px;
+      border-bottom: 1px solid var(--color-line);
+    }
+
+    :deep(.base-modal__content) {
+      padding: 0;
+    }
+
+    .plugin-detail-header {
       display: flex;
+      width: 100%;
+      min-width: 0;
       align-items: flex-start;
       gap: 14px;
-      padding: 16px 18px;
-      border: 1px solid var(--color-line);
-      border-radius: 10px;
-      background: var(--color-panel-soft);
 
       .plugin-detail-icon {
         display: inline-grid;
-        width: 48px;
-        height: 48px;
+        width: 44px;
+        height: 44px;
         flex: none;
         place-items: center;
-        border: 1px solid var(--color-info-line);
-        border-radius: 12px;
-        background: var(--color-primary-soft);
-        color: var(--color-primary);
+        overflow: hidden;
+        border-radius: 10px;
       }
 
-      .plugin-detail-hero-main {
+      .plugin-logo-img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+
+      .plugin-detail-heading {
         display: flex;
         min-width: 0;
         flex: 1;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
 
-        .plugin-detail-title-row {
+        .plugin-detail-title {
+          margin: 0;
+          color: var(--color-text);
+          font-size: var(--font-size-lg);
+          line-height: 1.3;
+        }
+
+        .plugin-detail-badges {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
-          gap: 8px;
-
-          .plugin-detail-name {
-            margin: 0;
-            color: var(--color-text);
-            font-size: var(--font-size-lg);
-          }
+          gap: 6px;
         }
+      }
+
+      .plugin-detail-close {
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        color: var(--color-text-muted);
+      }
+    }
+
+    .plugin-detail-panel {
+      display: flex;
+      min-height: 0;
+      flex: 1;
+      flex-direction: column;
+      overflow: hidden;
+
+      .plugin-detail-body {
+        display: flex;
+        min-height: 0;
+        flex: 1;
+        flex-direction: column;
+        gap: 16px;
+        overflow: auto;
+        padding: 16px 22px;
 
         .plugin-detail-desc {
           margin: 0;
@@ -1384,144 +1483,155 @@ onUnmounted(() => {
           font-size: var(--font-size-sm);
           line-height: 1.6;
         }
-      }
-    }
 
-    .plugin-detail-section {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-
-      .plugin-detail-section-title {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin: 0;
-        color: var(--color-text);
-        font-size: var(--font-size-base);
-
-        .plugin-detail-section-count {
-          padding: 0 7px;
-          border-radius: 999px;
-          background: var(--color-panel-soft);
-          color: var(--color-text-muted);
-          font-size: var(--font-size-xs);
-        }
-      }
-
-      .plugin-meta-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px 14px;
-        margin: 0;
-        padding: 14px 16px;
-        border: 1px solid var(--color-line);
-        border-radius: 10px;
-        background: var(--color-panel);
-
-        .plugin-meta-cell {
+        .plugin-detail-section {
           display: flex;
-          min-width: 0;
           flex-direction: column;
-          gap: 3px;
+          gap: 10px;
 
-          dt {
-            color: var(--color-text-soft);
-            font-size: var(--font-size-xs);
-          }
-
-          dd {
+          .plugin-detail-section-title {
+            display: flex;
+            align-items: center;
+            gap: 6px;
             margin: 0;
             color: var(--color-text);
-            font-size: var(--font-size-sm);
-            overflow-wrap: anywhere;
-          }
-        }
-      }
+            font-size: var(--font-size-base);
 
-      .plugin-perm-list {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-
-        .plugin-perm-item {
-          display: flex;
-          align-items: flex-start;
-          gap: 10px;
-          padding: 10px 14px;
-          border: 1px solid var(--color-line);
-          border-radius: 8px;
-          background: var(--color-panel);
-
-          .plugin-perm-icon {
-            flex: none;
-            margin-top: 2px;
-            color: var(--color-primary);
-          }
-
-          .plugin-perm-copy {
-            display: flex;
-            min-width: 0;
-            flex-direction: column;
-            gap: 2px;
-
-            .plugin-perm-code {
-              color: var(--color-text);
-              font-size: var(--font-size-sm);
-            }
-
-            .plugin-perm-desc {
+            .plugin-detail-section-count {
+              padding: 0 7px;
+              border-radius: 999px;
+              background: var(--color-panel-soft);
               color: var(--color-text-muted);
               font-size: var(--font-size-xs);
             }
           }
-        }
-      }
 
-      .plugin-detail-muted {
-        margin: 0;
-        padding: 12px 14px;
-        border: 1px dashed var(--color-line);
-        border-radius: 8px;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-sm);
-      }
+          .plugin-meta-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px 14px;
+            margin: 0;
+            padding: 14px 16px;
+            border: 1px solid var(--color-line);
+            border-radius: 10px;
+            background: var(--color-panel);
 
-      .plugin-runtime-box {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 14px 16px;
-        border: 1px solid var(--color-line);
-        border-radius: 10px;
-        background: var(--color-panel-soft);
+            .plugin-meta-cell {
+              display: flex;
+              min-width: 0;
+              flex-direction: column;
+              gap: 3px;
 
-        .plugin-runtime-row {
-          display: flex;
-          align-items: center;
-          gap: 10px;
+              dt {
+                color: var(--color-text-soft);
+                font-size: var(--font-size-xs);
+              }
 
-          .plugin-runtime-value {
-            min-width: 0;
-            flex: 1;
-            color: var(--color-text);
+              dd {
+                margin: 0;
+                color: var(--color-text);
+                font-size: var(--font-size-sm);
+                overflow-wrap: anywhere;
+              }
+            }
+          }
+
+          .plugin-perm-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+
+            .plugin-perm-item {
+              display: flex;
+              align-items: flex-start;
+              gap: 10px;
+              padding: 10px 14px;
+              border: 1px solid var(--color-line);
+              border-radius: 8px;
+              background: var(--color-panel);
+
+              .plugin-perm-icon {
+                flex: none;
+                margin-top: 2px;
+                color: var(--color-primary);
+              }
+
+              .plugin-perm-copy {
+                display: flex;
+                min-width: 0;
+                flex-direction: column;
+                gap: 2px;
+
+                .plugin-perm-code {
+                  color: var(--color-text);
+                  font-size: var(--font-size-sm);
+                }
+
+                .plugin-perm-desc {
+                  color: var(--color-text-muted);
+                  font-size: var(--font-size-xs);
+                }
+              }
+            }
+          }
+
+          .plugin-detail-muted {
+            margin: 0;
+            padding: 12px 14px;
+            border: 1px dashed var(--color-line);
+            border-radius: 8px;
+            color: var(--color-text-muted);
             font-size: var(--font-size-sm);
-            overflow-wrap: anywhere;
+          }
+
+          .plugin-runtime-box {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 14px 16px;
+            border: 1px solid var(--color-line);
+            border-radius: 10px;
+            background: var(--color-panel-soft);
+
+            .plugin-runtime-row {
+              display: flex;
+              align-items: center;
+              gap: 10px;
+
+              .plugin-runtime-value {
+                min-width: 0;
+                flex: 1;
+                color: var(--color-text);
+                font-size: var(--font-size-sm);
+                overflow-wrap: anywhere;
+              }
+            }
+
+            .plugin-dev-editor {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+            }
+
+            .plugin-runtime-label {
+              flex: none;
+              width: 72px;
+              color: var(--color-text-muted);
+              font-size: var(--font-size-sm);
+            }
           }
         }
+      }
 
-        .plugin-dev-editor {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-
-        .plugin-runtime-label {
-          flex: none;
-          width: 72px;
-          color: var(--color-text-muted);
-          font-size: var(--font-size-sm);
-        }
+      .plugin-detail-actions {
+        display: flex;
+        flex: none;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 12px 22px 18px;
+        border-top: 1px solid var(--color-line);
+        background: var(--color-panel);
       }
     }
   }

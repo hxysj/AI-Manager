@@ -59,18 +59,6 @@
     "description": "生成、编辑、查询和管理图片任务",
     "module": "图片工作台"
   },
-  "image-links": {
-    "id": "app_image_links",
-    "name": "图片链接提取",
-    "description": "从用户提供的文本提取和去重图片链接",
-    "module": "图片链接提取"
-  },
-  "string-diff": {
-    "id": "app_string_diff",
-    "name": "字符串对比",
-    "description": "对比用户提供的两段文本或 JSON",
-    "module": "字符串对比"
-  },
   "gateway": {
     "id": "app_gateway",
     "name": "多协议网关",
@@ -142,11 +130,5 @@
     "name": "JSON 工具",
     "description": "校验、格式化、压缩用户给出的 JSON",
     "module": "JSON 工具"
-  },
-  "coordinates": {
-    "id": "app_coordinates",
-    "name": "坐标叠加",
-    "description": "解析题目和作答坐标，返回供叠图使用的框数据",
-    "module": "坐标叠加"
   }
 }

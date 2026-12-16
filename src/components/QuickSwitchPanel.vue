@@ -65,7 +65,14 @@
           @click="openToolWindow(tool.id)"
         >
           <span class="quick-switch-tool-icon">
-            <component :is="tool.icon" :size="24" :stroke-width="1.7" />
+            <img
+              v-if="tool.iconUrl"
+              :src="tool.iconUrl"
+              alt=""
+              width="24"
+              height="24"
+            />
+            <component v-else :is="tool.icon" :size="24" :stroke-width="1.7" />
           </span>
           <span class="quick-switch-tool-name">{{ tool.label }}</span>
         </button>

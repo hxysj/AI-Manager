@@ -137,7 +137,14 @@
                 saveSetting('quickSwitchTools', $event.target.checked, tool.id)
               "
             />
-            <component :is="tool.icon" :size="16" />
+            <img
+              v-if="tool.iconUrl"
+              :src="tool.iconUrl"
+              alt=""
+              width="16"
+              height="16"
+            />
+            <component v-else :is="tool.icon" :size="16" />
             <span class="system-settings-tool-label">{{ tool.label }}</span>
           </label>
         </div>

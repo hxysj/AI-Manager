@@ -1037,23 +1037,6 @@
     "payload": {}
   },
   {
-    "module": "image-links",
-    "channel": "local:extract",
-    "description": "从文本提取去重后的图片链接。",
-    "payload": {
-      "text": "包含链接的文本"
-    }
-  },
-  {
-    "module": "string-diff",
-    "channel": "local:compare",
-    "description": "比较两段文本，双方都能解析为 JSON 时按字段比较。",
-    "payload": {
-      "left": "左侧文本",
-      "right": "右侧文本"
-    }
-  },
-  {
     "module": "gateway",
     "channel": "gateway:state",
     "description": "查看网关启用状态、端口和凭据摘要。",
@@ -1517,14 +1500,6 @@
     "description": "检查字符串是否是有效 JSON。",
     "payload": {
       "text": "{\"a\":1}"
-    }
-  },
-  {
-    "module": "coordinates",
-    "channel": "local:boxes",
-    "description": "按坐标叠加页的规则解析题框、作答框或多连框。",
-    "payload": {
-      "text": "{\"question_area\":[{\"x\":10,\"y\":20,\"width\":100,\"height\":50}]}"
     }
   }
 ]

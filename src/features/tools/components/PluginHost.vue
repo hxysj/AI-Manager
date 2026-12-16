@@ -34,7 +34,7 @@ const iframeRef = ref(null)
 const reloadNonce = ref(0)
 
 const frameSrc = computed(() => {
-  const devUrl = String(props.plugin?.devUrl || "").trim()
+  const devUrl = import.meta.env.DEV ? String(props.plugin?.devUrl || "").trim() : ""
   return devUrl || String(props.plugin?.entryUrl || "").trim()
 })
 
