@@ -13,6 +13,9 @@ export const pluginApi = {
   setEnabled: (payload) => request("plugins:set-enabled", payload),
   setDevUrl: (payload) => request("plugins:set-dev-url", payload),
   uninstall: (payload) => request("plugins:uninstall", payload),
+  storageGet: (payload) => request("plugins:storage-get", payload),
+  storageSet: (payload) => request("plugins:storage-set", payload),
+  storageDelete: (payload) => request("plugins:storage-delete", payload),
   onChanged: (callback) => subscribe("plugins:changed", callback),
   onDownloadProgress: (callback) =>
     subscribeReady("plugins:download-progress", callback)

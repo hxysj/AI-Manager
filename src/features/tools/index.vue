@@ -360,6 +360,9 @@
         ref="pluginHostRef"
         :plugin="activePlugin"
         :theme-mode="themeMode"
+        :providers="providers"
+        :runtime-models="runtimeModels"
+        :runtime-profiles="runtimeProfiles"
       />
       <GitToolView
         v-else-if="activeTool === 'git'"
@@ -397,7 +400,6 @@
         ref="browserGuideRef"
         @status-change="browserStatus = $event"
       />
-      <CodexPetManager v-else-if="activeTool === 'codex-pets'" />
       <PortMonitor
         v-else-if="activeTool === 'port-monitor'"
         ref="portMonitorRef"
@@ -407,12 +409,6 @@
         v-else-if="activeTool === 'image-workbench'"
         ref="imageWorkbenchRef"
         v-model:generation-mode="imageGenerationMode"
-      />
-      <JsonAgentTool
-        v-else-if="activeTool === 'json-agent'"
-        :providers="providers"
-        :runtime-models="runtimeModels"
-        :runtime-profiles="runtimeProfiles"
       />
 
       <WebMcpGuide v-if="activeTool === 'web-mcp'" ref="webMcpGuide" />
@@ -458,14 +454,10 @@ import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
-import CodexPetManager from "@/features/tools/codexPetManager/index.vue"
 import PortMonitor from "@/features/tools/portMonitor/index.vue"
 
 const Zhishu = defineAsyncComponent(
   () => import("@/features/tools/zhishu/index.vue")
-)
-const JsonAgentTool = defineAsyncComponent(
-  () => import("@/features/tools/jsonAgent/index.vue")
 )
 // 速记工作区按需加载，助手仅复用轻量速记入口。
 const QuickNotes = defineAsyncComponent(

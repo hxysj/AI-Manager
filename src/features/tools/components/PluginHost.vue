@@ -16,7 +16,8 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
-import { systemApi, toolboxApi } from "@/api"
+import { listen } from "@tauri-apps/api/event"
+import { assistantApi, pluginApi, systemApi, toolboxApi } from "@/api"
 import { createMessage } from "@/utils/message"
 
 const props = defineProps({
@@ -27,20 +28,45 @@ const props = defineProps({
   themeMode: {
     type: String,
     default: "light"
+  },
+  providers: {
+    type: Array,
+    default: () => []
+  },
+  runtimeModels: {
+    type: Array,
+    default: () => []
+  },
+  runtimeProfiles: {
+    type: Array,
+    default: () => []
   }
 })
 
 const iframeRef = ref(null)
 const reloadNonce = ref(0)
+const activeAiRequests = new Set()
+let unlistenAiStream = null
+let unsubscribeAssistantEditor = null
+let disposed = false
 
 const frameSrc = computed(() => {
-  const devUrl = import.meta.env.DEV ? String(props.plugin?.devUrl || "").trim() : ""
-  return devUrl || String(props.plugin?.entryUrl || "").trim()
+  const devUrl = import.meta.env.DEV
+    ? String(props.plugin?.devUrl || "").trim()
+    : ""
+  if (devUrl) return devUrl
+  const entryUrl = String(props.plugin?.entryUrl || "").trim()
+  if (!entryUrl) return ""
+  // 同版本号重装时带上 installedAt，避免 WebView2 命中旧版 index.html 缓存。
+  const installedAt = props.plugin?.installedAt
+  if (!installedAt) return entryUrl
+  const sep = entryUrl.includes("?") ? "&" : "?"
+  return `${entryUrl}${sep}t=${installedAt}`
 })
 
 const frameKey = computed(
   () =>
-    `${props.plugin?.id || ""}:${props.plugin?.version || ""}:${frameSrc.value}:${reloadNonce.value}`
+    `${props.plugin?.id || ""}:${props.plugin?.version || ""}:${props.plugin?.installedAt || ""}:${frameSrc.value}:${reloadNonce.value}`
 )
 
 const themeCssVarNames = [
@@ -107,8 +133,120 @@ function syncThemeToPlugin() {
   })
 }
 
+function buildAiContext() {
+  const codexProfile = (props.runtimeProfiles || []).find(
+    (item) => item.cli === "codex"
+  )
+  const provider = (props.providers || []).find(
+    (item) => item.id === codexProfile?.providerId
+  )
+  const models = []
+  const seen = new Set()
+  const rawModels = [
+    codexProfile?.model,
+    provider?.runtimeConfig?.mainModel,
+    ...(props.runtimeModels || [])
+      .filter((item) => item.providerId === provider?.id)
+      .map((item) => item.name || item.id)
+  ]
+  for (const model of rawModels) {
+    const value = String(model || "").trim()
+    if (!value || seen.has(value)) continue
+    seen.add(value)
+    models.push(value)
+  }
+  return {
+    providerId: provider?.id || "",
+    providerName: provider?.name || "",
+    enabled: provider ? provider.enabled !== false : false,
+    hasApiKey: Boolean(provider?.hasApiKey),
+    defaultModel: models[0] || "",
+    models
+  }
+}
+
+function syncAiContextToPlugin() {
+  const permissions = Array.isArray(props.plugin?.permissions)
+    ? props.plugin.permissions
+    : []
+  if (!permissions.includes("ai.context")) return
+  postToPlugin({
+    type: "mt:event",
+    event: "host:ai-context",
+    payload: buildAiContext()
+  })
+}
+
+async function ensureAiStreamListener() {
+  if (unlistenAiStream) return
+  const stop = await listen("tools:json-agent-stream", (event) => {
+    const payload = event.payload || {}
+    if (!payload.requestId || !activeAiRequests.has(payload.requestId)) return
+    postToPlugin({
+      type: "mt:event",
+      event: "ai:stream",
+      payload
+    })
+    if (payload.type === "done" || payload.type === "error") {
+      activeAiRequests.delete(payload.requestId)
+    }
+  })
+  if (disposed) {
+    stop()
+    return
+  }
+  unlistenAiStream = stop
+}
+
+async function ensureAssistantEditorListener() {
+  const permissions = Array.isArray(props.plugin?.permissions)
+    ? props.plugin.permissions
+    : []
+  if (!permissions.includes("assistant.editor") || unsubscribeAssistantEditor) {
+    return
+  }
+  const stop = await assistantApi.onEditorRequest((request) => {
+    postToPlugin({
+      type: "mt:event",
+      event: "assistant:editor-request",
+      payload: request
+    })
+  })
+  if (disposed) {
+    stop()
+    return
+  }
+  unsubscribeAssistantEditor = stop
+}
+
+function resolveRequiredPermission(method) {
+  if (method === "storage.get") return "storage.read"
+  if (method === "storage.set" || method === "storage.delete") {
+    return "storage.write"
+  }
+  if (method === "ai.getContext") return "ai.context"
+  if (method === "ai.request") return "ai.request"
+  if (
+    method === "assistant.editorClaim" ||
+    method === "assistant.editorResult" ||
+    method === "assistant.editorPending"
+  ) {
+    return "assistant.editor"
+  }
+  if (
+    method === "codexPets.list" ||
+    method === "codexPets.rename" ||
+    method === "codexPets.toggle" ||
+    method === "codexPets.delete"
+  ) {
+    return "codex.pets"
+  }
+  return method
+}
+
 function handleFrameLoad() {
   syncThemeToPlugin()
+  syncAiContextToPlugin()
 }
 
 // 权限白名单：只执行插件 manifest 中已声明的能力
@@ -116,8 +254,9 @@ async function invokeHostMethod(method, payload) {
   const permissions = Array.isArray(props.plugin?.permissions)
     ? props.plugin.permissions
     : []
-  if (!permissions.includes(method)) {
-    throw new Error(`插件未声明权限：${method}`)
+  const required = resolveRequiredPermission(method)
+  if (!permissions.includes(required)) {
+    throw new Error(`插件未声明权限：${required}`)
   }
 
   if (method === "system.openExternal") {
@@ -126,8 +265,76 @@ async function invokeHostMethod(method, payload) {
   if (method === "system.saveFile") {
     return systemApi.saveFile(payload)
   }
+  if (method === "system.openPath") {
+    return systemApi.openPath(payload)
+  }
   if (method === "images.export") {
     return toolboxApi.exportImages(payload)
+  }
+  if (method === "storage.get") {
+    const res = await pluginApi.storageGet({
+      pluginId: props.plugin.id,
+      key: payload?.key
+    })
+    return res?.value ?? null
+  }
+  if (method === "storage.set") {
+    return pluginApi.storageSet({
+      pluginId: props.plugin.id,
+      key: payload?.key,
+      value: payload?.value
+    })
+  }
+  if (method === "storage.delete") {
+    return pluginApi.storageDelete({
+      pluginId: props.plugin.id,
+      key: payload?.key
+    })
+  }
+  if (method === "ai.getContext") {
+    return buildAiContext()
+  }
+  if (method === "ai.request") {
+    const requestId = String(payload?.requestId || "").trim()
+    if (!requestId) {
+      throw new Error("缺少 AI 请求 ID。")
+    }
+    await ensureAiStreamListener()
+    activeAiRequests.add(requestId)
+    try {
+      return await toolboxApi.requestJsonAgent({
+        requestId,
+        endpoint: payload?.endpoint || "/responses",
+        method: payload?.method || "POST",
+        model: payload?.model,
+        body: payload?.body || {}
+      })
+    } catch (error) {
+      activeAiRequests.delete(requestId)
+      throw error
+    }
+  }
+  if (method === "assistant.editorClaim") {
+    return assistantApi.editorClaim(payload)
+  }
+  if (method === "assistant.editorResult") {
+    return assistantApi.editorResult(payload)
+  }
+  if (method === "assistant.editorPending") {
+    await ensureAssistantEditorListener()
+    return assistantApi.editorPending()
+  }
+  if (method === "codexPets.list") {
+    return toolboxApi.listCodexPets()
+  }
+  if (method === "codexPets.rename") {
+    return toolboxApi.renameCodexPet(payload)
+  }
+  if (method === "codexPets.toggle") {
+    return toolboxApi.toggleCodexPet(payload)
+  }
+  if (method === "codexPets.delete") {
+    return toolboxApi.deleteCodexPet(payload)
   }
   throw new Error(`宿主暂不支持的方法：${method}`)
 }
@@ -140,6 +347,8 @@ async function handleWindowMessage(event) {
 
   if (data.type === "mt:ready") {
     syncThemeToPlugin()
+    syncAiContextToPlugin()
+    ensureAssistantEditorListener().catch(() => {})
     return
   }
 
@@ -183,11 +392,25 @@ watch(
   () => syncThemeToPlugin()
 )
 
+watch(
+  [
+    () => props.providers,
+    () => props.runtimeModels,
+    () => props.runtimeProfiles
+  ],
+  () => syncAiContextToPlugin(),
+  { deep: true }
+)
+
 onMounted(() => {
   window.addEventListener("message", handleWindowMessage)
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  activeAiRequests.clear()
+  unlistenAiStream?.()
+  unsubscribeAssistantEditor?.()
   window.removeEventListener("message", handleWindowMessage)
 })
 </script>

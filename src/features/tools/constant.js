@@ -1,7 +1,6 @@
 import {
   Activity,
   Blocks,
-  Braces,
   Cable,
   Compass,
   GitBranchIcon,
@@ -9,7 +8,6 @@ import {
   Keyboard,
   MessagesSquare,
   Network,
-  PawPrint,
   Plug,
   ServerCog,
   Share2,
@@ -34,13 +32,25 @@ const fallbackPluginLogos = {
     "data:image/svg+xml;utf8," +
     encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none"><defs><linearGradient id="sd-bg" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34d399"/><stop offset="100%" stop-color="#059669"/></linearGradient></defs><rect x="4" y="4" width="40" height="40" rx="11" fill="url(#sd-bg)"/><rect x="11" y="12" width="11.5" height="24" rx="2.5" fill="#ffffff" fill-opacity="0.22" stroke="#ffffff" stroke-width="2"/><rect x="25.5" y="12" width="11.5" height="24" rx="2.5" fill="#ffffff" fill-opacity="0.22" stroke="#ffffff" stroke-width="2"/><path d="M14.5 19H19M14.5 24H19M14.5 29H17.5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/><path d="M29 19H33.5M31.25 16.75V21.25" stroke="#fef08a" stroke-width="2" stroke-linecap="round"/><path d="M29 27H33.5" stroke="#fecaca" stroke-width="2.2" stroke-linecap="round"/></svg>'
+    ),
+  "json-agent":
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none"><defs><linearGradient id="ja-bg" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#818cf8"/><stop offset="100%" stop-color="#4f46e5"/></linearGradient></defs><rect x="4" y="4" width="40" height="40" rx="11" fill="url(#ja-bg)"/><path d="M19 14C16.8 14 15.8 15.1 15.8 17.1V20.3C15.8 22 14.9 23.2 13 24C14.9 24.8 15.8 26 15.8 27.7V30.9C15.8 32.9 16.8 34 19 34" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 14C31.2 14 32.2 15.1 32.2 17.1V20.3C32.2 22 33.1 23.2 35 24C33.1 24.8 32.2 26 32.2 27.7V30.9C32.2 32.9 31.2 34 29 34" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 18.2L25.4 21.8L29 23.2L25.4 24.6L24 28.2L22.6 24.6L19 23.2L22.6 21.8L24 18.2Z" fill="#fde047"/></svg>'
+    ),
+  "codex-pets":
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none"><defs><linearGradient id="cp-bg" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#0284c7"/></linearGradient></defs><rect x="4" y="4" width="40" height="40" rx="11" fill="url(#cp-bg)"/><circle cx="15.5" cy="21" r="3" fill="#ffffff"/><circle cx="21" cy="15.5" r="3" fill="#ffffff"/><circle cx="27" cy="15.5" r="3" fill="#ffffff"/><circle cx="32.5" cy="21" r="3" fill="#ffffff"/><path d="M24 22.5C19.6 22.5 16.5 25.8 16.5 29.4C16.5 32.1 18.6 33.8 21.3 33.8C22.4 33.8 23.2 33.4 24 33.4C24.8 33.4 25.6 33.8 26.7 33.8C29.4 33.8 31.5 32.1 31.5 29.4C31.5 25.8 28.4 22.5 24 22.5Z" fill="#fde047"/></svg>'
     )
 }
 
 const fallbackPluginThemes = {
   "coordinate-overlay": "blue",
   "image-link-extractor": "orange",
-  "string-diff": "green"
+  "string-diff": "green",
+  "json-agent": "purple",
+  "codex-pets": "sky"
 }
 
 const generatedGradients = [
@@ -112,14 +122,6 @@ export function getToolItems({
       meta: "文生图 / 图片编辑",
       icon: Images,
       theme: "sky"
-    },
-    {
-      id: "json-agent",
-      label: "JSON 智能解析",
-      summary: "格式化 JSON，并通过 Codex Agent 按指令修复异常内容。",
-      meta: "JSON / Agent",
-      icon: Braces,
-      theme: "purple"
     },
     {
       // 端口监测直接使用桌面端系统权限，不依赖浏览器工具服务。
@@ -200,22 +202,6 @@ export function getToolItems({
       theme: "blue"
     }
   ]
-
-  // 仅在应用状态确认本机已安装 Codex 后提供宠物管理入口。
-  if (
-    cliTargets.some(
-      (target) => target.id === "codex" && target.installed === true
-    )
-  ) {
-    items.push({
-      id: "codex-pets",
-      label: "Codex 宠物",
-      summary: "管理 Codex 宠物的名称、启用状态和本地文件。",
-      meta: "本机 Codex",
-      icon: PawPrint,
-      theme: "sky"
-    })
-  }
 
   // 合并已安装且启用的插件，工具中心、悬浮窗和系统设置共用同一列表。
   const existingIds = new Set(items.map((item) => item.id))

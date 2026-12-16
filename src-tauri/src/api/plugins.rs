@@ -161,6 +161,13 @@ fn lock_registry() -> MutexGuard<'static, ()> {
     REGISTRY.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+fn lock_plugin_storage() -> MutexGuard<'static, ()> {
+    static STORAGE: Mutex<()> = Mutex::new(());
+    STORAGE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+const MAX_PLUGIN_STORAGE_BYTES: usize = 4 * 1024 * 1024;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PluginManifest {
@@ -260,6 +267,68 @@ fn installed_root(user_data_path: &Path) -> PathBuf {
 
 fn downloads_root(user_data_path: &Path) -> PathBuf {
     plugins_root(user_data_path).join("downloads")
+}
+
+fn storage_file_path(user_data_path: &Path, plugin_id: &str) -> PathBuf {
+    plugins_root(user_data_path)
+        .join("storage")
+        .join(format!("{plugin_id}.json"))
+}
+
+fn require_storage_key(payload: &Value) -> Result<String, ManagerError> {
+    let key = payload
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if key.is_empty() || key.len() > 128 {
+        return Err(ManagerError::System("存储键名无效。".to_string()));
+    }
+    Ok(key)
+}
+
+fn handle_storage_action(
+    user_data_path: &Path,
+    action: &str,
+    payload: &Value,
+) -> Result<Value, ManagerError> {
+    let plugin_id = require_plugin_id(payload)?;
+    let key = require_storage_key(payload)?;
+    let _guard = lock_plugin_storage();
+    let path = storage_file_path(user_data_path, &plugin_id);
+    let mut map: serde_json::Map<String, Value> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+
+    match action {
+        "storage-get" => Ok(json!({ "value": map.get(&key).cloned().unwrap_or(Value::Null) })),
+        "storage-set" => {
+            let value = payload.get("value").cloned().unwrap_or(Value::Null);
+            map.insert(key, value);
+            let encoded = serde_json::to_string(&map)?;
+            if encoded.len() > MAX_PLUGIN_STORAGE_BYTES {
+                return Err(ManagerError::System("插件存储空间超出限制（4 MB）。".to_string()));
+            }
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&path, encoded)?;
+            Ok(json!({ "ok": true }))
+        }
+        "storage-delete" => {
+            map.remove(&key);
+            if map.is_empty() {
+                let _ = fs::remove_file(&path);
+            } else if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+                fs::write(&path, serde_json::to_string(&map)?)?;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        _ => Err(ManagerError::System(format!("不支持的存储操作：{action}"))),
+    }
 }
 
 fn part_file_path(user_data_path: &Path, plugin_id: &str) -> PathBuf {
@@ -515,6 +584,9 @@ pub async fn dispatch(
         "install-remote" => return start_remote_download(app, user_data_path, &payload),
         "pause-download" => return control_remote_download(app, user_data_path, &payload, SIGNAL_PAUSE),
         "cancel-download" => return control_remote_download(app, user_data_path, &payload, SIGNAL_CANCEL),
+        "storage-get" | "storage-set" | "storage-delete" => {
+            return handle_storage_action(user_data_path, action, &payload);
+        }
         _ => {}
     }
 

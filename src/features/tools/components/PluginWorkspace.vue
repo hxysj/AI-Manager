@@ -672,7 +672,14 @@ const catalogEntries = computed(() => {
 const permissionDescriptions = {
   "system.openExternal": "允许调用系统默认浏览器打开外部链接",
   "system.saveFile": "允许弹出文件保存对话框选择导出路径",
-  "images.export": "允许由宿主下载图片并打包导出为 PDF 或 ZIP 文件"
+  "system.openPath": "允许在系统文件管理器中打开本地文件或目录",
+  "images.export": "允许由宿主下载图片并打包导出为 PDF 或 ZIP 文件",
+  "ai.context": "允许读取当前已配置的模型名称与可用状态（不含密钥）",
+  "ai.request": "允许通过宿主模型网关发起流式 AI 对话与工具调用请求",
+  "storage.read": "允许读取当前插件私有隔离存储中的数据",
+  "storage.write": "允许写入和删除当前插件私有隔离存储中的数据",
+  "assistant.editor": "允许响应桌面助手发起的 JSON 读写联动请求",
+  "codex.pets": "允许读取和管理本机 Codex 宠物文件与启用状态"
 }
 
 const activeDetail = computed(() => {
