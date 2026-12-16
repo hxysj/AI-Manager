@@ -1,283 +1,129 @@
 <template>
   <section class="logs-view">
-    <header class="logs-view-header">
+    <header class="logs-view-head">
       <div class="logs-view-title">
-        <span class="logs-view-mark">{{
-          activeTab === "ai" ? "AI 请求追踪" : "应用诊断"
-        }}</span>
-        <h1 class="logs-view-heading">
-          {{ activeTab === "ai" ? "大模型请求日志" : "调试日志" }}
-        </h1>
-        <p class="logs-view-path">
-          {{
-            activeTab === "ai"
-              ? "完整记录请求原文、协议转换、上游收发和客户端响应，自动保留最近 3 小时。"
-              : filePath || "记录调用详情和前后端异常，按日期保存最近 7 天。"
-          }}
-        </p>
+        <h1 class="logs-view-heading">日志管理</h1>
+        <div class="logs-view-tabs" role="tablist" aria-label="日志类型">
+          <button
+            type="button"
+            role="tab"
+            class="logs-view-tab"
+            :class="{ 'is-active': activeTab === 'app' }"
+            :aria-selected="activeTab === 'app'"
+            @click="activeTab = 'app'"
+          >
+            <span>应用日志</span>
+            <span class="logs-view-tab-badge">{{ callLogs.length }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="logs-view-tab"
+            :class="{ 'is-active': activeTab === 'ai' }"
+            :aria-selected="activeTab === 'ai'"
+            @click="openAiLogs"
+          >
+            <span>大模型请求</span>
+            <span class="logs-view-tab-badge">{{ aiLogs.length }}</span>
+          </button>
+        </div>
       </div>
+
       <div v-if="activeTab === 'app'" class="logs-view-actions">
         <button
-          class="logs-view-action-button"
+          class="logs-btn"
           type="button"
+          title="刷新日志"
           @click="emit('refresh', selectedDate)"
         >
-          <RefreshCw :size="15" />
+          <RefreshCw :size="14" />
           刷新
         </button>
         <button
-          class="logs-view-action-button"
+          class="logs-btn"
           type="button"
           :disabled="!filteredLogs.length"
+          title="导出当前筛选结果为 JSON"
           @click="exportLogs"
         >
-          <Download :size="15" />
-          导出筛选结果
+          <Download :size="14" />
+          导出
         </button>
-        <button
-          class="logs-view-action-button"
-          type="button"
-          @click="emit('clear')"
+        <div
+          v-if="confirmingClear"
+          class="logs-clear-confirm"
+          role="group"
+          aria-label="确认清空日志"
         >
+          <span class="logs-clear-confirm-text">确认清空？</span>
+          <button
+            class="logs-btn"
+            type="button"
+            @click="confirmingClear = false"
+          >
+            取消
+          </button>
+          <button
+            class="logs-btn danger-solid"
+            type="button"
+            @click="confirmClearLogs"
+          >
+            确认清空
+          </button>
+        </div>
+        <button
+          v-else
+          class="logs-btn danger"
+          type="button"
+          title="清空日志"
+          @click="confirmingClear = true"
+        >
+          <Trash2 :size="14" />
           清空
+        </button>
+      </div>
+
+      <div v-else class="logs-view-actions">
+        <span class="logs-retention-pill">保留最近 3 小时</span>
+        <button
+          class="logs-btn"
+          type="button"
+          :disabled="aiLoading"
+          title="刷新大模型请求日志"
+          @click="refreshAiLogs"
+        >
+          <RefreshCw :size="14" :class="{ 'is-spinning': aiLoading }" />
+          刷新
         </button>
       </div>
     </header>
 
-    <div class="logs-view-tabs">
-      <button
-        type="button"
-        :class="{ 'is-active': activeTab === 'app' }"
-        @click="activeTab = 'app'"
-      >
-        应用日志
-      </button>
-      <button
-        type="button"
-        :class="{ 'is-active': activeTab === 'ai' }"
-        @click="openAiLogs"
-      >
-        大模型请求
-        <span>{{ aiLogs.length }}</span>
-      </button>
-    </div>
+    <section v-if="activeTab === 'app'" class="logs-filter-card">
+      <div class="logs-filter-top">
+        <label class="logs-search-box">
+          <Search :size="15" class="logs-search-icon" aria-hidden="true" />
+          <input
+            ref="appSearchInputRef"
+            v-model="keyword"
+            class="logs-search-input"
+            type="text"
+            aria-label="搜索调试日志"
+            placeholder="搜索接口、错误、调用编号或参数内容…（按 / 或 Ctrl+K 聚焦）"
+          />
+          <button
+            v-if="keyword"
+            class="logs-search-clear"
+            type="button"
+            aria-label="清除搜索"
+            @click="keyword = ''"
+          >
+            <X :size="13" />
+          </button>
+        </label>
 
-    <section v-if="activeTab === 'ai'" class="ai-logs-panel">
-      <div class="ai-logs-toolbar">
-        <div class="ai-logs-retention">
-          <strong>最近 3 小时</strong>
-          <span>自动清理超过 3 小时的请求原文和详情</span>
-        </div>
-        <button
-          class="logs-view-action-button"
-          type="button"
-          :disabled="aiLoading"
-          @click="loadAiLogs"
-        >
-          <RefreshCw :size="15" />
-          刷新
-        </button>
-      </div>
-
-      <div class="ai-logs-filters">
-        <input
-          v-model="aiKeyword"
-          class="logs-view-search"
-          type="search"
-          aria-label="搜索大模型请求"
-          placeholder="搜索模型、服务商、请求 ID 或错误信息"
-        />
-        <select
-          v-model="aiStatusFilter"
-          class="logs-view-select"
-          aria-label="请求状态"
-        >
-          <option value="all">全部状态</option>
-          <option value="success">成功</option>
-          <option value="error">失败</option>
-          <option value="pending">进行中</option>
-        </select>
-        <span>{{ filteredAiLogs.length }} 条请求</span>
-      </div>
-
-      <div v-if="aiError" class="ai-logs-message ai-logs-error">
-        {{ aiError }}
-      </div>
-      <div v-else-if="aiLoading && !aiLogs.length" class="ai-logs-message">
-        正在读取 AI 请求日志……
-      </div>
-      <div v-else-if="filteredAiLogs.length" class="ai-logs-list">
-        <article
-          v-for="item in pagedAiLogs"
-          :key="item.id"
-          class="ai-log-item"
-          :class="{ 'ai-log-item-error': item.ok === false }"
-        >
-          <div class="ai-log-summary">
-            <div class="ai-log-summary-main">
-              <div class="ai-log-title-row">
-                <strong>{{
-                  item.requestedModel || item.physicalModel || "未知模型"
-                }}</strong>
-                <span class="ai-log-status" :class="formatAiStatusClass(item)">
-                  {{ formatAiStatus(item) }}
-                </span>
-              </div>
-              <div class="ai-log-meta">
-                <span>{{ item.protocol || "未知协议" }}</span>
-                <span>{{ item.providerName || "未知服务商" }}</span>
-                <span
-                  v-if="
-                    item.physicalModel &&
-                    item.physicalModel !== item.requestedModel
-                  "
-                >
-                  上游模型：{{ item.physicalModel }}
-                </span>
-                <span>{{ formatLogTime(item.createdAt) }}</span>
-                <span>{{ item.latencyMs ?? "—" }} ms</span>
-                <span
-                  >客户端 HTTP
-                  {{
-                    item.clientResponseStatusCode || item.statusCode || "—"
-                  }}</span
-                >
-                <span v-if="item.upstreamStatusCode"
-                  >上游 HTTP {{ item.upstreamStatusCode }}</span
-                >
-                <span
-                  >{{ item.inputTokens || 0 }} 输入 /
-                  {{ item.outputTokens || 0 }} 输出</span
-                >
-              </div>
-              <p v-if="item.errorMessage" class="ai-log-error-text">
-                {{ item.errorMessage }}
-              </p>
-              <span class="ai-log-id">Trace ID：{{ item.id }}</span>
-            </div>
-            <button
-              class="ai-log-detail-toggle"
-              type="button"
-              @click="toggleAiLog(item)"
-            >
-              {{ selectedAiLogId === item.id ? "收起链路" : "查看完整链路" }}
-            </button>
-          </div>
-
-          <div v-if="selectedAiLogId === item.id" class="ai-log-detail">
-            <div v-if="aiDetailLoading" class="ai-logs-message">
-              正在读取请求详情……
-            </div>
-            <template v-else-if="aiLogDetail">
-              <div class="ai-log-detail-heading">
-                <div>
-                  <strong>请求转换链路</strong>
-                  <span
-                    >{{ aiLogDetail.upstreamMethod || "POST" }}
-                    {{
-                      aiLogDetail.upstreamUrl ||
-                      aiLogDetail.upstreamPath ||
-                      "上游地址未记录"
-                    }}</span
-                  >
-                </div>
-                <button
-                  class="ai-log-detail-toggle"
-                  type="button"
-                  @click="copyAiLog"
-                >
-                  <Copy :size="14" />
-                  复制完整记录
-                </button>
-              </div>
-
-              <div v-if="aiLogDetail.stages?.length" class="ai-log-stages">
-                <details
-                  v-for="(stage, index) in aiLogDetail.stages"
-                  :key="`${stage.name}-${index}`"
-                  class="ai-log-stage"
-                  :open="index === 0"
-                >
-                  <summary>
-                    <span class="ai-log-stage-index">{{ index + 1 }}</span>
-                    <strong>{{ stage.label || stage.name }}</strong>
-                    <time>{{ formatLogTime(stage.at) }}</time>
-                  </summary>
-                  <pre>{{ formatLogPayload(stage.data) }}</pre>
-                </details>
-              </div>
-
-              <div class="ai-log-payloads">
-                <template v-for="field in aiDetailFields" :key="field.key">
-                  <details
-                    v-if="
-                      aiLogDetail[field.key] !== undefined &&
-                      aiLogDetail[field.key] !== null
-                    "
-                    class="ai-log-payload"
-                    :open="
-                      field.key === 'upstreamResponseBody' &&
-                      aiLogDetail.ok === false
-                    "
-                  >
-                    <summary>{{ field.label }}</summary>
-                    <pre>{{ formatAiField(aiLogDetail[field.key]) }}</pre>
-                  </details>
-                </template>
-              </div>
-
-              <details class="ai-log-full-record">
-                <summary>完整记录 JSON</summary>
-                <pre>{{ formatLogPayload(aiLogDetail) }}</pre>
-              </details>
-            </template>
-            <div v-else class="ai-logs-message ai-logs-error">
-              {{ aiDetailError || "请求详情不可用，可能已超过 3 小时保留期。" }}
-            </div>
-          </div>
-        </article>
-      </div>
-      <div v-else class="logs-view-empty">
-        {{
-          aiLoading
-            ? "正在读取 AI 请求日志……"
-            : "最近 3 小时没有大模型请求记录。"
-        }}
-      </div>
-
-      <div v-if="filteredAiLogs.length" class="ai-logs-pagination">
-        <span
-          >{{ (aiPage - 1) * aiPageSize + 1 }}-{{
-            Math.min(aiPage * aiPageSize, filteredAiLogs.length)
-          }}
-          / {{ filteredAiLogs.length }}</span
-        >
-        <button
-          class="logs-view-page-button"
-          type="button"
-          :disabled="aiPage <= 1"
-          @click="aiPage--"
-        >
-          上一页
-        </button>
-        <span>{{ aiPage }} / {{ aiPageCount }}</span>
-        <button
-          class="logs-view-page-button"
-          type="button"
-          :disabled="aiPage >= aiPageCount"
-          @click="aiPage++"
-        >
-          下一页
-        </button>
-      </div>
-    </section>
-
-    <div v-if="activeTab === 'app'" class="logs-view-filters">
-      <label class="logs-view-filter">
-        <span class="logs-view-filter-label">日期</span>
         <select
           :value="selectedDate"
-          class="logs-view-select"
+          class="logs-select"
           aria-label="日期"
           @change="emit('refresh', $event.target.value)"
         >
@@ -286,28 +132,16 @@
             {{ date }}
           </option>
         </select>
-      </label>
-      <label class="logs-view-filter">
-        <span class="logs-view-filter-label">分类</span>
-        <select
-          v-model="scopeFilter"
-          class="logs-view-select"
-          aria-label="分类"
-        >
-          <option value="all">全部</option>
+
+        <select v-model="scopeFilter" class="logs-select" aria-label="分类">
+          <option value="all">全部分类</option>
           <option v-for="scope in scopeOptions" :key="scope" :value="scope">
             {{ formatLogScope(scope) }}
           </option>
         </select>
-      </label>
-      <label class="logs-view-filter">
-        <span class="logs-view-filter-label">服务</span>
-        <select
-          v-model="serviceFilter"
-          class="logs-view-select"
-          aria-label="服务"
-        >
-          <option value="all">全部</option>
+
+        <select v-model="serviceFilter" class="logs-select" aria-label="服务">
+          <option value="all">全部服务</option>
           <option
             v-for="service in serviceOptions"
             :key="service"
@@ -316,164 +150,438 @@
             {{ service }}
           </option>
         </select>
-      </label>
-      <label class="logs-view-filter">
-        <span class="logs-view-filter-label">状态</span>
-        <select
-          v-model="statusFilter"
-          class="logs-view-select"
-          aria-label="状态"
-        >
-          <option value="all">全部</option>
-          <option value="success">成功</option>
-          <option value="error">失败</option>
-          <option value="pending">进行中</option>
-        </select>
-      </label>
-      <span data-emphasis class="logs-view-count"
-        >{{ filteredLogs.length }} 条</span
-      >
-    </div>
 
-    <div v-if="activeTab === 'app'" class="logs-view-query">
-      <input
-        v-model="keyword"
-        class="logs-view-search"
-        type="search"
-        aria-label="搜索调试日志"
-        placeholder="搜索接口、错误、调用编号或参数内容"
-      />
-      <span class="logs-view-hint">
-        {{
-          hasMore
-            ? "当前仅展示最近 1000 条，可按日期缩小范围；磁盘日志保留 7 天。"
-            : "按日期存储，过期日志自动彻底删除。"
-        }}
-      </span>
-    </div>
+        <button
+          v-if="hasAppActiveFilters"
+          class="logs-reset-btn"
+          type="button"
+          @click="resetAppFilters"
+        >
+          <RotateCcw :size="13" />
+          重置
+        </button>
+      </div>
+
+      <div class="logs-filter-bottom">
+        <div class="logs-status-pills" role="group" aria-label="状态筛选">
+          <button
+            v-for="tab in appStatusTabs"
+            :key="tab.id"
+            type="button"
+            class="logs-status-pill-btn"
+            :class="{
+              'is-active': statusFilter === tab.id,
+              'is-danger': tab.id === 'error' && tab.count > 0
+            }"
+            :aria-pressed="statusFilter === tab.id"
+            @click="statusFilter = tab.id"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="logs-status-pill-count">{{ tab.count }}</span>
+          </button>
+        </div>
+
+        <span
+          class="logs-filter-hint"
+          :title="filePath || '按日期存储，过期日志自动彻底删除。'"
+        >
+          {{
+            hasMore
+              ? "仅展示最近 1000 条，可按日期缩小范围"
+              : filePath || "按日期保存最近 7 天"
+          }}
+        </span>
+      </div>
+    </section>
+
+    <section v-else class="logs-filter-card">
+      <div class="logs-filter-top">
+        <label class="logs-search-box">
+          <Search :size="15" class="logs-search-icon" aria-hidden="true" />
+          <input
+            ref="aiSearchInputRef"
+            v-model="aiKeyword"
+            class="logs-search-input"
+            type="text"
+            aria-label="搜索大模型请求"
+            placeholder="搜索模型、服务商、协议、Trace ID 或错误信息…（按 / 或 Ctrl+K 聚焦）"
+          />
+          <button
+            v-if="aiKeyword"
+            class="logs-search-clear"
+            type="button"
+            aria-label="清除搜索"
+            @click="aiKeyword = ''"
+          >
+            <X :size="13" />
+          </button>
+        </label>
+
+        <button
+          v-if="hasAiActiveFilters"
+          class="logs-reset-btn"
+          type="button"
+          @click="resetAiFilters"
+        >
+          <RotateCcw :size="13" />
+          重置
+        </button>
+      </div>
+
+      <div class="logs-filter-bottom">
+        <div class="logs-status-pills" role="group" aria-label="请求状态筛选">
+          <button
+            v-for="tab in aiStatusTabs"
+            :key="tab.id"
+            type="button"
+            class="logs-status-pill-btn"
+            :class="{
+              'is-active': aiStatusFilter === tab.id,
+              'is-danger': tab.id === 'error' && tab.count > 0
+            }"
+            :aria-pressed="aiStatusFilter === tab.id"
+            @click="aiStatusFilter = tab.id"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="logs-status-pill-count">{{ tab.count }}</span>
+          </button>
+        </div>
+
+        <span class="logs-filter-hint">
+          支持 ↑ / ↓ 切换记录，点击详情字段可快速筛选
+        </span>
+      </div>
+    </section>
 
     <div
-      v-if="activeTab === 'app' && filteredLogs.length"
-      class="logs-view-list"
+      ref="workspaceRef"
+      class="logs-workspace"
+      :class="{ 'is-resizing': isResizing }"
+      :style="{ '--logs-split-width': `${splitRatio}%` }"
     >
-      <article
-        v-for="item in pagedLogs"
-        :key="item.id"
-        :class="[
-          'logs-view-item',
-          { 'logs-view-item-error': item.status === 'error' }
-        ]"
-      >
-        <div class="logs-view-item-head">
-          <span data-emphasis class="logs-view-item-title">{{
-            formatLogTitle(item)
-          }}</span>
-          <div class="logs-view-item-actions">
-            <span class="logs-view-item-status">{{
-              formatLogStatus(item.status)
-            }}</span>
-            <button
-              class="logs-view-copy"
-              type="button"
-              aria-label="复制日志详情"
-              @click="copyLog(item)"
+      <template v-if="activeTab === 'app'">
+        <section class="logs-list-shell">
+          <div class="logs-list-bar">
+            <span class="logs-list-bar-title">调用记录</span>
+            <span class="logs-list-bar-count">
+              {{ filteredLogs.length }} / {{ callLogs.length }} 条
+            </span>
+          </div>
+
+          <div v-if="filteredLogs.length" ref="appListRef" class="logs-list">
+            <div
+              v-for="item in pagedLogs"
+              :key="item.id"
+              :data-log-id="item.id"
+              class="log-row"
+              :class="{
+                'is-selected': selectedAppLog?.id === item.id,
+                'is-error': item.status === 'error'
+              }"
+              role="button"
+              tabindex="0"
+              @click="selectedAppLogId = item.id"
+              @keydown.enter.prevent="selectedAppLogId = item.id"
             >
-              <Copy :size="14" />
-              复制
+              <div class="log-row-top">
+                <span
+                  class="log-row-dot"
+                  :class="`is-${item.status || 'unknown'}`"
+                  aria-hidden="true"
+                />
+                <span class="log-row-title">{{ formatLogTitle(item) }}</span>
+                <button
+                  class="log-row-copy"
+                  type="button"
+                  title="复制该条日志 JSON"
+                  aria-label="复制该条日志 JSON"
+                  @click.stop="copyLog(item)"
+                >
+                  <Copy :size="12" />
+                </button>
+                <span class="log-row-latency"
+                  >{{ item.durationMs || 0 }}ms</span
+                >
+              </div>
+              <div class="log-row-meta">
+                <span class="log-row-tag">{{
+                  formatLogScope(item.scope)
+                }}</span>
+                <span>{{ item.service || "未知服务" }}</span>
+                <span class="log-row-time">{{
+                  formatShortTime(item.createdAt)
+                }}</span>
+              </div>
+              <p v-if="item.message" class="log-row-error">
+                {{ item.message }}
+              </p>
+            </div>
+          </div>
+
+          <div v-else class="logs-list-empty">
+            <p class="logs-list-empty-title">暂无匹配的调用日志</p>
+            <button
+              v-if="hasAppActiveFilters"
+              class="logs-btn"
+              type="button"
+              @click="resetAppFilters"
+            >
+              重置筛选条件
             </button>
           </div>
-        </div>
-        <p v-if="item.message" class="logs-view-item-message">
-          {{ item.message }}
-        </p>
-        <div class="logs-view-meta">
-          <span class="logs-view-meta-item">{{
-            formatLogTime(item.createdAt)
-          }}</span>
-          <span class="logs-view-meta-item">{{
-            formatLogScope(item.scope)
-          }}</span>
-          <span class="logs-view-meta-item">{{
-            item.service || "未知服务"
-          }}</span>
-          <span class="logs-view-meta-item">{{
-            item.method || item.channel
-          }}</span>
-          <span class="logs-view-meta-item">{{ item.action }}</span>
-          <span class="logs-view-meta-item">{{ item.durationMs || 0 }}ms</span>
-          <span class="logs-view-meta-item">{{ item.traceId }}</span>
-          <span v-if="item.context?.window" class="logs-view-meta-item"
-            >窗口：{{ item.context.window }}</span
-          >
-          <span v-if="item.context?.view" class="logs-view-meta-item"
-            >页面：{{ item.context.view }}</span
-          >
-        </div>
-        <details class="logs-view-details" :open="item.status === 'error'">
-          <summary class="logs-view-detail-summary">
-            参数、结果、错误与运行环境
-          </summary>
-          <template v-for="field in detailFields" :key="field.key">
-            <template
-              v-if="item[field.key] !== undefined && item[field.key] !== null"
+
+          <footer v-if="filteredLogs.length" class="logs-pagination">
+            <span class="logs-page-range">
+              {{ pageStart }}-{{ pageEnd }} / {{ filteredLogs.length }}
+            </span>
+            <select
+              v-model.number="pageSize"
+              class="logs-page-select"
+              aria-label="每页条数"
             >
-              <p class="logs-view-detail-label">{{ field.label }}</p>
-              <pre class="logs-view-payload">{{
-                formatLogPayload(item[field.key])
-              }}</pre>
-            </template>
-          </template>
-        </details>
-      </article>
-    </div>
+              <option :value="20">20 / 页</option>
+              <option :value="50">50 / 页</option>
+              <option :value="100">100 / 页</option>
+            </select>
+            <div class="logs-page-nav">
+              <button
+                class="logs-page-btn"
+                type="button"
+                :disabled="currentPage <= 1"
+                aria-label="上一页"
+                @click="goPage(currentPage - 1)"
+              >
+                <ChevronLeft :size="14" />
+              </button>
+              <span class="logs-page-num"
+                >{{ currentPage }} / {{ pageCount }}</span
+              >
+              <button
+                class="logs-page-btn"
+                type="button"
+                :disabled="currentPage >= pageCount"
+                aria-label="下一页"
+                @click="goPage(currentPage + 1)"
+              >
+                <ChevronRight :size="14" />
+              </button>
+            </div>
+          </footer>
+        </section>
 
-    <div
-      v-if="activeTab === 'app' && filteredLogs.length"
-      class="logs-view-pagination"
-    >
-      <span class="logs-view-page-range">
-        {{ pageStart }}-{{ pageEnd }} / {{ filteredLogs.length }}
-      </span>
-      <select v-model.number="pageSize" class="logs-view-page-select">
-        <option :value="20">20 条/页</option>
-        <option :value="50">50 条/页</option>
-        <option :value="100">100 条/页</option>
-      </select>
-      <button
-        class="logs-view-page-button"
-        type="button"
-        :disabled="currentPage <= 1"
-        @click="goPage(currentPage - 1)"
-      >
-        上一页
-      </button>
-      <span data-emphasis class="logs-view-page-current">
-        {{ currentPage }} / {{ pageCount }}
-      </span>
-      <button
-        class="logs-view-page-button"
-        type="button"
-        :disabled="currentPage >= pageCount"
-        @click="goPage(currentPage + 1)"
-      >
-        下一页
-      </button>
-    </div>
+        <div
+          class="logs-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整列表与详情宽度，双击恢复默认"
+          title="拖拽调整宽度，双击恢复默认"
+          @mousedown="startResize"
+          @dblclick="resetSplitRatio"
+        />
 
-    <div
-      v-if="activeTab === 'app' && !filteredLogs.length"
-      class="logs-view-empty"
-    >
-      暂无调用日志。
+        <AppLogDetail
+          class="logs-detail-pane"
+          :log="selectedAppLog"
+          :title="selectedAppLog ? formatLogTitle(selectedAppLog) : ''"
+          :time-label="
+            selectedAppLog ? formatLogTime(selectedAppLog.createdAt) : ''
+          "
+          :scope-label="
+            selectedAppLog ? formatLogScope(selectedAppLog.scope) : ''
+          "
+          :status-label="
+            selectedAppLog ? formatLogStatus(selectedAppLog.status) : ''
+          "
+          @copy="copyLog"
+          @quick-filter="applyAppQuickFilter"
+        />
+      </template>
+
+      <template v-else>
+        <section class="logs-list-shell">
+          <div class="logs-list-bar">
+            <span class="logs-list-bar-title">请求记录</span>
+            <span class="logs-list-bar-count">
+              {{ filteredAiLogs.length }} / {{ aiLogs.length }} 条
+            </span>
+          </div>
+
+          <div v-if="aiError" class="logs-list-empty is-error">
+            {{ aiError }}
+          </div>
+          <div v-else-if="aiLoading && !aiLogs.length" class="logs-list-empty">
+            正在读取 AI 请求日志……
+          </div>
+          <div
+            v-else-if="filteredAiLogs.length"
+            ref="aiListRef"
+            class="logs-list"
+          >
+            <div
+              v-for="item in pagedAiLogs"
+              :key="item.id"
+              :data-log-id="item.id"
+              class="log-row"
+              :class="{
+                'is-selected': selectedAiLogId === item.id,
+                'is-error': item.ok === false
+              }"
+              role="button"
+              tabindex="0"
+              @click="selectAiLog(item)"
+              @keydown.enter.prevent="selectAiLog(item)"
+            >
+              <div class="log-row-top">
+                <span
+                  class="log-row-dot"
+                  :class="formatAiStatusClass(item)"
+                  aria-hidden="true"
+                />
+                <span class="log-row-title">
+                  {{ item.requestedModel || item.physicalModel || "未知模型" }}
+                </span>
+                <button
+                  class="log-row-copy"
+                  type="button"
+                  title="复制该条摘要 JSON"
+                  aria-label="复制该条摘要 JSON"
+                  @click.stop="copyLog(item)"
+                >
+                  <Copy :size="12" />
+                </button>
+                <span
+                  v-if="item.clientResponseStatusCode || item.statusCode"
+                  class="log-row-http"
+                  :class="formatAiStatusClass(item)"
+                >
+                  {{ item.clientResponseStatusCode || item.statusCode }}
+                </span>
+                <span class="log-row-latency"
+                  >{{ item.latencyMs ?? "—" }}ms</span
+                >
+              </div>
+              <div class="log-row-meta">
+                <span class="log-row-tag">{{
+                  item.protocol || "未知协议"
+                }}</span>
+                <span>{{ item.providerName || "未知服务商" }}</span>
+                <span>
+                  {{ item.inputTokens || 0 }}/{{ item.outputTokens || 0 }} tok
+                </span>
+                <span class="log-row-time">{{
+                  formatShortTime(item.createdAt)
+                }}</span>
+              </div>
+              <p v-if="item.errorMessage" class="log-row-error">
+                {{ item.errorMessage }}
+              </p>
+            </div>
+          </div>
+          <div v-else class="logs-list-empty">
+            <p class="logs-list-empty-title">
+              {{
+                aiLoading
+                  ? "正在读取 AI 请求日志……"
+                  : hasAiActiveFilters
+                    ? "没有匹配的大模型请求"
+                    : "最近 3 小时没有大模型请求记录"
+              }}
+            </p>
+            <button
+              v-if="hasAiActiveFilters"
+              class="logs-btn"
+              type="button"
+              @click="resetAiFilters"
+            >
+              重置筛选条件
+            </button>
+          </div>
+
+          <footer v-if="filteredAiLogs.length" class="logs-pagination">
+            <span class="logs-page-range">
+              {{ (aiPage - 1) * aiPageSize + 1 }}-{{
+                Math.min(aiPage * aiPageSize, filteredAiLogs.length)
+              }}
+              / {{ filteredAiLogs.length }}
+            </span>
+            <div class="logs-page-nav">
+              <button
+                class="logs-page-btn"
+                type="button"
+                :disabled="aiPage <= 1"
+                aria-label="上一页"
+                @click="aiPage--"
+              >
+                <ChevronLeft :size="14" />
+              </button>
+              <span class="logs-page-num"
+                >{{ aiPage }} / {{ aiPageCount }}</span
+              >
+              <button
+                class="logs-page-btn"
+                type="button"
+                :disabled="aiPage >= aiPageCount"
+                aria-label="下一页"
+                @click="aiPage++"
+              >
+                <ChevronRight :size="14" />
+              </button>
+            </div>
+          </footer>
+        </section>
+
+        <div
+          class="logs-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整列表与详情宽度，双击恢复默认"
+          title="拖拽调整宽度，双击恢复默认"
+          @mousedown="startResize"
+          @dblclick="resetSplitRatio"
+        />
+
+        <AiLogDetail
+          class="logs-detail-pane"
+          :item="selectedAiLogItem"
+          :detail="aiLogDetail"
+          :loading="aiDetailLoading"
+          :error="aiDetailError"
+          :time-label="
+            selectedAiLogItem ? formatLogTime(selectedAiLogItem.createdAt) : ''
+          "
+          :status-label="
+            selectedAiLogItem ? formatAiStatus(selectedAiLogItem) : ''
+          "
+          :status-class="
+            selectedAiLogItem ? formatAiStatusClass(selectedAiLogItem) : ''
+          "
+          :detail-fields="aiDetailFields"
+          :format-time="formatLogTime"
+          @copy="copyAiLog"
+          @quick-filter="applyAiQuickFilter"
+        />
+      </template>
     </div>
   </section>
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue"
-import { Copy, Download, RefreshCw } from "lucide-vue-next"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X
+} from "lucide-vue-next"
 import { createMessage } from "@/utils/message"
 import { multiProtocolGatewayApi } from "@/api/modules/multi-protocol-gateway"
+import AppLogDetail from "./components/AppLogDetail.vue"
+import AiLogDetail from "./components/AiLogDetail.vue"
 
 const props = defineProps({
   logs: {
@@ -491,7 +599,32 @@ const props = defineProps({
 
 const emit = defineEmits(["refresh", "clear"])
 
+const splitStorageKey = "ai-manager-logs-split-ratio"
+const defaultSplitRatio = 43
+
+function readSplitRatio() {
+  try {
+    const raw = Number(window.localStorage.getItem(splitStorageKey))
+    if (Number.isFinite(raw) && raw >= 28 && raw <= 65) return raw
+  } catch {
+    // 忽略本地存储读取异常
+  }
+  return defaultSplitRatio
+}
+
 const activeTab = ref("app")
+const confirmingClear = ref(false)
+const workspaceRef = ref(null)
+const appListRef = ref(null)
+const aiListRef = ref(null)
+const appSearchInputRef = ref(null)
+const aiSearchInputRef = ref(null)
+const splitRatio = ref(readSplitRatio())
+const isResizing = ref(false)
+
+// 大模型请求详情内存缓存，避免来回切换已看记录时重复请求和闪烁
+const aiDetailCache = new Map()
+
 const aiLogs = ref([])
 const aiLoading = ref(false)
 const aiError = ref("")
@@ -504,6 +637,7 @@ const aiLogDetail = ref(null)
 const aiDetailLoading = ref(false)
 const aiDetailError = ref("")
 let aiLoadRequest = 0
+let aiDetailRequest = 0
 
 const aiDetailFields = [
   { key: "requestSource", label: "请求来源" },
@@ -543,31 +677,73 @@ const aiDetailFields = [
   { key: "errorMessage", label: "最终错误信息" }
 ]
 
-const filteredAiLogs = computed(() => {
-  const keyword = aiKeyword.value.trim().toLowerCase()
-  return aiLogs.value.filter((item) => {
+const aiBaseFiltered = computed(() => {
+  const kw = aiKeyword.value.trim().toLowerCase()
+  if (!kw) return aiLogs.value
+  return aiLogs.value.filter((item) =>
+    JSON.stringify(item).toLowerCase().includes(kw)
+  )
+})
+
+const aiStatusTabs = computed(() => {
+  const list = aiBaseFiltered.value
+  let success = 0
+  let error = 0
+  let pending = 0
+  for (const item of list) {
+    if (item.ok === true) success++
+    else if (item.ok === false) error++
+    else pending++
+  }
+  return [
+    { id: "all", label: "全部", count: list.length },
+    { id: "success", label: "成功", count: success },
+    { id: "error", label: "失败", count: error },
+    { id: "pending", label: "进行中", count: pending }
+  ]
+})
+
+const filteredAiLogs = computed(() =>
+  aiBaseFiltered.value.filter((item) => {
     const status =
       item.ok === true ? "success" : item.ok === false ? "error" : "pending"
-    return (
-      (aiStatusFilter.value === "all" || aiStatusFilter.value === status) &&
-      (!keyword || JSON.stringify(item).toLowerCase().includes(keyword))
-    )
+    return aiStatusFilter.value === "all" || aiStatusFilter.value === status
   })
-})
+)
+
+const hasAiActiveFilters = computed(
+  () => Boolean(aiKeyword.value.trim()) || aiStatusFilter.value !== "all"
+)
 
 const aiPageCount = computed(() =>
   Math.max(1, Math.ceil(filteredAiLogs.value.length / aiPageSize))
 )
 
 const pagedAiLogs = computed(() => {
-  const page = Math.min(aiPage.value, aiPageCount.value)
-  const start = (page - 1) * aiPageSize
+  const current = Math.min(aiPage.value, aiPageCount.value)
+  const start = (current - 1) * aiPageSize
   return filteredAiLogs.value.slice(start, start + aiPageSize)
 })
 
+const selectedAiLogItem = computed(
+  () =>
+    filteredAiLogs.value.find((item) => item.id === selectedAiLogId.value) ||
+    null
+)
+
 watch([aiKeyword, aiStatusFilter, aiLogs], () => {
   aiPage.value = 1
+  scrollListTop(aiListRef.value)
 })
+
+watch(aiPage, () => {
+  scrollListTop(aiListRef.value)
+})
+
+function resetAiFilters() {
+  aiKeyword.value = ""
+  aiStatusFilter.value = "all"
+}
 
 const scopeFilter = ref("all")
 const serviceFilter = ref("all")
@@ -575,12 +751,7 @@ const statusFilter = ref("all")
 const page = ref(1)
 const pageSize = ref(20)
 const keyword = ref("")
-const detailFields = [
-  { key: "payload", label: "请求参数" },
-  { key: "result", label: "返回结果（过大内容会注明截断）" },
-  { key: "error", label: "错误详情" },
-  { key: "context", label: "调用来源与运行环境" }
-]
+const selectedAppLogId = ref("")
 
 // 开始和结束共用调用编号，已结束的调用合成一条；中断的调用仍显示为进行中。
 const callLogs = computed(() => {
@@ -609,21 +780,49 @@ const serviceOptions = computed(() =>
   ].sort()
 )
 
-const filteredLogs = computed(() =>
-  callLogs.value.filter((item) => {
+const appBaseFiltered = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return callLogs.value.filter((item) => {
     const scope = item.scope || "backend"
     const service = item.service || "未知服务"
-
     return (
       (scopeFilter.value === "all" || scopeFilter.value === scope) &&
       (serviceFilter.value === "all" || serviceFilter.value === service) &&
-      (statusFilter.value === "all" || statusFilter.value === item.status) &&
-      (!keyword.value.trim() ||
-        JSON.stringify(item)
-          .toLowerCase()
-          .includes(keyword.value.trim().toLowerCase()))
+      (!kw || JSON.stringify(item).toLowerCase().includes(kw))
     )
   })
+})
+
+const appStatusTabs = computed(() => {
+  const list = appBaseFiltered.value
+  let success = 0
+  let error = 0
+  let pending = 0
+  for (const item of list) {
+    if (item.status === "success") success++
+    else if (item.status === "error") error++
+    else if (item.status === "pending") pending++
+  }
+  return [
+    { id: "all", label: "全部", count: list.length },
+    { id: "success", label: "成功", count: success },
+    { id: "error", label: "失败", count: error },
+    { id: "pending", label: "进行中", count: pending }
+  ]
+})
+
+const filteredLogs = computed(() =>
+  appBaseFiltered.value.filter(
+    (item) => statusFilter.value === "all" || statusFilter.value === item.status
+  )
+)
+
+const hasAppActiveFilters = computed(
+  () =>
+    Boolean(keyword.value.trim()) ||
+    scopeFilter.value !== "all" ||
+    serviceFilter.value !== "all" ||
+    statusFilter.value !== "all"
 )
 
 const pageCount = computed(() =>
@@ -633,10 +832,7 @@ const pageCount = computed(() =>
 const currentPage = computed(() => Math.min(page.value, pageCount.value))
 
 const pageStart = computed(() => {
-  if (!filteredLogs.value.length) {
-    return 0
-  }
-
+  if (!filteredLogs.value.length) return 0
   return (currentPage.value - 1) * pageSize.value + 1
 })
 
@@ -647,6 +843,14 @@ const pageEnd = computed(() =>
 const pagedLogs = computed(() =>
   filteredLogs.value.slice(pageStart.value - 1, pageEnd.value)
 )
+
+const selectedAppLog = computed(() => {
+  if (!pagedLogs.value.length) return null
+  return (
+    pagedLogs.value.find((item) => item.id === selectedAppLogId.value) ||
+    pagedLogs.value[0]
+  )
+})
 
 watch(
   [
@@ -659,8 +863,174 @@ watch(
   ],
   () => {
     page.value = 1
+    scrollListTop(appListRef.value)
   }
 )
+
+watch(currentPage, () => {
+  scrollListTop(appListRef.value)
+})
+
+watch(activeTab, () => {
+  confirmingClear.value = false
+})
+
+watch(
+  pagedLogs,
+  (list) => {
+    if (!list.length) {
+      selectedAppLogId.value = ""
+      return
+    }
+    if (!list.some((item) => item.id === selectedAppLogId.value)) {
+      selectedAppLogId.value = list[0].id
+    }
+  },
+  { immediate: true }
+)
+
+function scrollListTop(container) {
+  if (container) container.scrollTop = 0
+}
+
+function scrollSelectedIntoView(container, id) {
+  if (!container || !id) return
+  nextTick(() => {
+    const row = container.querySelector(
+      `[data-log-id="${CSS.escape(String(id))}"]`
+    )
+    row?.scrollIntoView({ block: "nearest" })
+  })
+}
+
+function handleKeydown(event) {
+  const tag = event.target?.tagName
+  const isEditing =
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    event.target?.isContentEditable
+
+  // Ctrl+K 或非输入态按 / 聚焦搜索框
+  if (
+    ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") ||
+    (!isEditing && event.key === "/")
+  ) {
+    event.preventDefault()
+    const input =
+      activeTab.value === "app"
+        ? appSearchInputRef.value
+        : aiSearchInputRef.value
+    input?.focus()
+    input?.select()
+    return
+  }
+
+  if (event.key === "Escape") {
+    if (confirmingClear.value) {
+      confirmingClear.value = false
+      return
+    }
+    if (activeTab.value === "app" && keyword.value) {
+      keyword.value = ""
+    } else if (activeTab.value === "ai" && aiKeyword.value) {
+      aiKeyword.value = ""
+    }
+    return
+  }
+
+  if (isEditing || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) {
+    return
+  }
+
+  const delta = event.key === "ArrowDown" ? 1 : -1
+  if (activeTab.value === "app") {
+    const list = pagedLogs.value
+    if (!list.length) return
+    event.preventDefault()
+    const idx = list.findIndex((item) => item.id === selectedAppLog.value?.id)
+    const nextIdx = Math.min(Math.max(idx + delta, 0), list.length - 1)
+    selectedAppLogId.value = list[nextIdx].id
+    scrollSelectedIntoView(appListRef.value, list[nextIdx].id)
+  } else {
+    const list = pagedAiLogs.value
+    if (!list.length) return
+    event.preventDefault()
+    const idx = list.findIndex((item) => item.id === selectedAiLogId.value)
+    const nextIdx = Math.min(Math.max(idx + delta, 0), list.length - 1)
+    selectAiLog(list[nextIdx])
+    scrollSelectedIntoView(aiListRef.value, list[nextIdx].id)
+  }
+}
+
+// 左右分栏拖拽调整
+function startResize(event) {
+  const workspace = workspaceRef.value
+  if (!workspace) return
+  event.preventDefault()
+  isResizing.value = true
+  const rect = workspace.getBoundingClientRect()
+
+  function onMove(moveEvent) {
+    const ratio = ((moveEvent.clientX - rect.left) / rect.width) * 100
+    splitRatio.value = Math.min(Math.max(Math.round(ratio * 10) / 10, 28), 65)
+  }
+
+  function onUp() {
+    isResizing.value = false
+    window.removeEventListener("mousemove", onMove)
+    window.removeEventListener("mouseup", onUp)
+    try {
+      window.localStorage.setItem(splitStorageKey, String(splitRatio.value))
+    } catch {
+      // 忽略本地存储写入异常
+    }
+  }
+
+  window.addEventListener("mousemove", onMove)
+  window.addEventListener("mouseup", onUp)
+}
+
+function resetSplitRatio() {
+  splitRatio.value = defaultSplitRatio
+  try {
+    window.localStorage.removeItem(splitStorageKey)
+  } catch {
+    // 忽略本地存储异常
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleKeydown)
+})
+
+function confirmClearLogs() {
+  confirmingClear.value = false
+  emit("clear")
+}
+
+function resetAppFilters() {
+  keyword.value = ""
+  scopeFilter.value = "all"
+  serviceFilter.value = "all"
+  statusFilter.value = "all"
+}
+
+function applyAppQuickFilter({ type, value }) {
+  if (!value) return
+  if (type === "scope") scopeFilter.value = value
+  else if (type === "service") serviceFilter.value = value
+  else if (type === "keyword") keyword.value = value
+}
+
+function applyAiQuickFilter(value) {
+  if (!value) return
+  aiKeyword.value = value
+}
 
 function formatLogTime(value) {
   const date = new Date(Number(value || 0))
@@ -673,6 +1043,16 @@ function formatLogTime(value) {
     minute: "2-digit",
     second: "2-digit",
     fractionalSecondDigits: 3
+  }).format(date)
+}
+
+function formatShortTime(value) {
+  const date = new Date(Number(value || 0))
+  if (Number.isNaN(date.getTime())) return "—"
+  return new Intl.DateTimeFormat("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
   }).format(date)
 }
 
@@ -709,35 +1089,16 @@ function exportLogs() {
   URL.revokeObjectURL(url)
 }
 
-function formatLogPayload(value) {
-  return JSON.stringify(value, null, 2)
-}
-
 function formatLogScope(value) {
-  if (value === "backend") {
-    return "后端"
-  }
-
-  if (value === "renderer") {
-    return "渲染进程"
-  }
-
+  if (value === "backend") return "后端"
+  if (value === "renderer") return "渲染进程"
   return value || "未知"
 }
 
 function formatLogStatus(value) {
-  if (value === "success") {
-    return "成功"
-  }
-
-  if (value === "error") {
-    return "失败"
-  }
-
-  if (value === "pending") {
-    return "进行中"
-  }
-
+  if (value === "success") return "成功"
+  if (value === "error") return "失败"
+  if (value === "pending") return "进行中"
   return value || "未知"
 }
 
@@ -760,6 +1121,16 @@ async function loadAiLogs() {
     const result = await multiProtocolGatewayApi.getAiLogs()
     if (request !== aiLoadRequest) return
     aiLogs.value = result.logs || []
+    if (
+      aiLogs.value.length &&
+      !aiLogs.value.some((item) => item.id === selectedAiLogId.value)
+    ) {
+      selectAiLog(aiLogs.value[0])
+    } else if (!aiLogs.value.length) {
+      selectedAiLogId.value = ""
+      aiLogDetail.value = null
+      aiDetailError.value = ""
+    }
   } catch (error) {
     if (request !== aiLoadRequest) return
     aiError.value = error?.message || "读取 AI 请求日志失败"
@@ -768,30 +1139,42 @@ async function loadAiLogs() {
   }
 }
 
+function refreshAiLogs() {
+  aiDetailCache.clear()
+  loadAiLogs()
+}
+
 function openAiLogs() {
   activeTab.value = "ai"
   loadAiLogs()
 }
 
-async function toggleAiLog(item) {
-  if (selectedAiLogId.value === item.id) {
-    selectedAiLogId.value = ""
-    aiLogDetail.value = null
-    aiDetailError.value = ""
+async function selectAiLog(item) {
+  if (!item) return
+  const request = ++aiDetailRequest
+  selectedAiLogId.value = item.id
+  aiDetailError.value = ""
+
+  if (aiDetailCache.has(item.id)) {
+    aiLogDetail.value = aiDetailCache.get(item.id)
+    aiDetailLoading.value = false
     return
   }
-  selectedAiLogId.value = item.id
+
   aiLogDetail.value = null
-  aiDetailError.value = ""
   aiDetailLoading.value = true
   try {
-    aiLogDetail.value = await multiProtocolGatewayApi.getLogDetail({
+    const detail = await multiProtocolGatewayApi.getLogDetail({
       logId: item.id
     })
+    if (request !== aiDetailRequest) return
+    aiDetailCache.set(item.id, detail)
+    aiLogDetail.value = detail
   } catch (error) {
+    if (request !== aiDetailRequest) return
     aiDetailError.value = error?.message || "读取请求详情失败"
   } finally {
-    aiDetailLoading.value = false
+    if (request === aiDetailRequest) aiDetailLoading.value = false
   }
 }
 
@@ -805,10 +1188,6 @@ async function copyAiLog() {
   } catch {
     createMessage.error("复制失败")
   }
-}
-
-function formatAiField(value) {
-  return typeof value === "string" ? value : formatLogPayload(value)
 }
 
 function formatAiStatus(item) {
@@ -830,633 +1209,707 @@ function formatAiStatusClass(item) {
   height: 100%;
   min-height: 0;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   overflow: hidden;
 
-  .logs-view-header {
+  .logs-view-head {
     display: flex;
     flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: 18px;
-    padding: 12px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
+    gap: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--color-line-strong);
 
     .logs-view-title {
       display: flex;
       min-width: 0;
-      flex-direction: column;
-      gap: 4px;
-
-      .logs-view-mark {
-        color: var(--color-text-soft);
-        font-size: var(--font-size-xs);
-        letter-spacing: 0.14em;
-      }
+      align-items: center;
+      gap: 14px;
 
       .logs-view-heading {
         margin: 0;
-        color: var(--color-primary);
+        color: var(--color-text);
         font-size: var(--font-size-xl);
+        line-height: 1.2;
+        white-space: nowrap;
       }
 
-      .logs-view-path {
-        margin: 0;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-base);
+      .logs-view-tabs {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 3px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel-soft);
+
+        .logs-view-tab {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          height: 28px;
+          padding: 0 10px;
+          border: 1px solid transparent;
+          border-radius: 6px;
+          background: transparent;
+          color: var(--color-text-muted);
+          cursor: pointer;
+          font-size: var(--font-size-sm);
+          white-space: nowrap;
+          transition:
+            background-color 0.15s ease,
+            color 0.15s ease,
+            border-color 0.15s ease;
+
+          &:hover {
+            color: var(--color-text);
+          }
+
+          &.is-active {
+            border-color: var(--color-line);
+            background: var(--color-panel);
+            color: var(--color-primary);
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+
+            .logs-view-tab-badge {
+              background: var(--color-primary-soft);
+              color: var(--color-primary);
+            }
+          }
+
+          .logs-view-tab-badge {
+            padding: 0 6px;
+            border-radius: 999px;
+            background: var(--color-panel-soft);
+            color: var(--color-text-muted);
+            font-size: 11px;
+            font-variant-numeric: tabular-nums;
+            line-height: 17px;
+          }
+        }
       }
     }
 
     .logs-view-actions {
       display: flex;
-      gap: 8px;
-
-      .logs-view-action-button {
-        display: inline-flex;
-        height: 36px;
-        align-items: center;
-        gap: 6px;
-        padding: 0 12px;
-        border: 1px solid var(--color-line);
-        border-radius: 8px;
-        background: var(--color-panel-soft);
-        color: var(--color-primary);
-        cursor: pointer;
-
-        &:disabled {
-          cursor: not-allowed;
-          opacity: 0.5;
-        }
-      }
-    }
-  }
-
-  .logs-view-filters {
-    display: flex;
-    flex: none;
-    align-items: end;
-    gap: 10px;
-    padding: 14px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-
-    .logs-view-filter {
-      display: flex;
-      flex-direction: column;
+      flex: none;
+      align-items: center;
       gap: 6px;
 
-      .logs-view-filter-label {
-        color: var(--color-text-muted);
-        font-size: var(--font-size-sm);
-      }
-
-      .logs-view-select {
-        width: 140px;
-        height: 34px;
-        padding: 0 10px;
+      .logs-retention-pill {
+        padding: 4px 10px;
         border: 1px solid var(--color-line);
-        border-radius: 8px;
+        border-radius: 999px;
         background: var(--color-panel-soft);
-        color: var(--color-primary);
-      }
-    }
-
-    .logs-view-count {
-      margin-left: auto;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-base);
-    }
-  }
-
-  .logs-view-query {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 12px;
-
-    .logs-view-search {
-      min-width: 0;
-      height: 34px;
-      flex: 1;
-      padding: 0 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
-      color: var(--color-primary);
-    }
-
-    .logs-view-hint {
-      max-width: 360px;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-xs);
-    }
-  }
-
-  .logs-view-list {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-    flex-direction: column;
-    gap: 10px;
-    overflow: auto;
-    padding-right: 4px;
-
-    .logs-view-item {
-      padding: 14px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel);
-
-      .logs-view-item-head,
-      .logs-view-meta {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-      }
-
-      .logs-view-item-title {
-        color: var(--color-primary);
-        font-size: var(--font-size-lg);
-      }
-
-      .logs-view-item-status {
         color: var(--color-text-muted);
-        font-size: var(--font-size-sm);
+        font-size: var(--font-size-xs);
+        white-space: nowrap;
       }
 
-      .logs-view-item-actions {
-        display: flex;
+      .logs-clear-confirm {
+        display: inline-flex;
         align-items: center;
-        gap: 12px;
+        gap: 6px;
+        padding-left: 8px;
+        border-left: 1px solid var(--color-line);
 
-        .logs-view-copy {
-          display: inline-flex;
-          align-items: center;
-          gap: 5px;
-          padding: 4px 8px;
-          border: 1px solid var(--color-line);
-          border-radius: 6px;
-          background: var(--color-panel-soft);
-          color: var(--color-primary);
-          cursor: pointer;
+        .logs-clear-confirm-text {
+          color: var(--color-danger);
+          font-size: var(--font-size-xs);
+          white-space: nowrap;
         }
       }
 
-      .logs-view-item-message {
-        margin: 8px 0 0;
-        color: var(--color-danger);
-        font-size: var(--font-size-base);
-      }
-
-      .logs-view-meta {
-        justify-content: flex-start;
-        flex-wrap: wrap;
-        margin-top: 8px;
-
-        .logs-view-meta-item {
-          color: var(--color-text-soft);
-          font-size: var(--font-size-sm);
-        }
-      }
-
-      .logs-view-details {
-        margin-top: 10px;
-
-        .logs-view-detail-summary {
-          color: var(--color-primary);
-          cursor: pointer;
-          font-size: var(--font-size-sm);
-        }
-
-        .logs-view-detail-label {
-          margin: 12px 0 4px;
-          color: var(--color-text-muted);
-          font-size: var(--font-size-sm);
-        }
-
-        .logs-view-payload {
-          overflow: auto;
-          max-height: 260px;
-          margin: 0;
-          padding: 10px;
-          border-radius: 8px;
-          background: var(--color-panel-soft);
-          color: var(--color-text-muted);
-          font-size: var(--font-size-sm);
-          line-height: 1.55;
-        }
-      }
-    }
-
-    .logs-view-item-error {
-      border-color: var(--color-danger-line);
-      background: var(--color-danger-soft);
-    }
-  }
-
-  .logs-view-pagination {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-    padding: 12px 14px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-    color: var(--color-text-muted);
-    font-size: var(--font-size-base);
-
-    .logs-view-page-select,
-    .logs-view-page-button {
-      height: 32px;
-      padding: 0 10px;
-      border: 1px solid var(--color-line);
-      border-radius: 8px;
-      background: var(--color-panel-soft);
-      color: var(--color-primary);
-      cursor: pointer;
-    }
-
-    .logs-view-page-button {
-      &:disabled {
-        cursor: not-allowed;
-        opacity: 0.48;
+      .is-spinning {
+        animation: logs-spin 0.9s linear infinite;
       }
     }
   }
 
-  .logs-view-empty {
-    display: flex;
-    min-height: 300px;
+  .logs-btn {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: 1px dashed var(--color-line-strong);
-    border-radius: 8px;
+    gap: 5px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 7px;
     background: var(--color-panel);
-    color: var(--color-text-muted);
-  }
-}
-
-.logs-view-tabs {
-  display: flex;
-  flex: none;
-  gap: 6px;
-  padding: 4px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-
-  button {
-    display: inline-flex;
-    min-height: 34px;
-    align-items: center;
-    gap: 8px;
-    padding: 0 12px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--color-text-muted);
+    color: var(--color-text);
     cursor: pointer;
-
-    span {
-      color: var(--color-text-soft);
-      font-size: var(--font-size-xs);
-    }
-
-    &.is-active {
-      border-color: var(--color-line);
-      background: var(--color-panel-soft);
-      color: var(--color-primary);
-    }
-  }
-}
-
-.ai-logs-panel {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 10px;
-  overflow: hidden;
-}
-
-.ai-logs-toolbar,
-.ai-logs-filters,
-.ai-log-summary,
-.ai-log-detail-heading {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.ai-logs-toolbar,
-.ai-logs-filters {
-  padding: 10px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-}
-
-.ai-logs-retention {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-
-  strong {
-    color: var(--color-primary);
-    font-size: var(--font-size-base);
-  }
-
-  span {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-xs);
-  }
-}
-
-.ai-logs-toolbar .logs-view-action-button,
-.ai-log-detail-toggle {
-  display: inline-flex;
-  min-height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 10px;
-  border: 1px solid var(--color-line);
-  border-radius: 6px;
-  background: var(--color-panel-soft);
-  color: var(--color-primary);
-  cursor: pointer;
-
-  &:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-}
-
-.ai-logs-filters {
-  justify-content: flex-start;
-
-  .logs-view-search {
-    min-width: 0;
-    height: 34px;
-    flex: 1;
-    padding: 0 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 6px;
-    background: var(--color-panel-soft);
-    color: var(--color-primary);
-  }
-
-  .logs-view-select {
-    height: 34px;
-    padding: 0 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 6px;
-    background: var(--color-panel-soft);
-    color: var(--color-primary);
-  }
-
-  > span {
-    flex: none;
-    color: var(--color-text-muted);
     font-size: var(--font-size-sm);
-  }
-}
+    white-space: nowrap;
+    transition:
+      border-color 0.15s ease,
+      background-color 0.15s ease,
+      color 0.15s ease;
 
-.ai-logs-list {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 8px;
-  overflow: auto;
-  padding-right: 4px;
-}
-
-.ai-log-item {
-  flex: none;
-  overflow: hidden;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-}
-
-.ai-log-item-error {
-  border-color: var(--color-danger-line);
-}
-
-.ai-log-summary {
-  align-items: flex-start;
-  padding: 12px;
-}
-
-.ai-log-summary-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.ai-log-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--color-primary);
-  font-size: var(--font-size-base);
-}
-
-.ai-log-status {
-  font-size: var(--font-size-xs);
-
-  &.is-success {
-    color: var(--color-success, var(--color-text-muted));
-  }
-
-  &.is-error {
-    color: var(--color-danger);
-  }
-
-  &.is-pending {
-    color: var(--color-text-muted);
-  }
-}
-
-.ai-log-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.ai-log-error-text {
-  margin: 0;
-  color: var(--color-danger);
-  font-size: var(--font-size-sm);
-}
-
-.ai-log-id {
-  overflow-wrap: anywhere;
-  color: var(--color-text-soft);
-  font-size: var(--font-size-xs);
-}
-
-.ai-log-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-top: 1px solid var(--color-line);
-  background: var(--color-panel-soft);
-}
-
-.ai-log-detail-heading {
-  align-items: flex-start;
-
-  > div {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 4px;
-
-    strong {
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
       color: var(--color-primary);
-      font-size: var(--font-size-base);
     }
 
-    span {
-      overflow-wrap: anywhere;
-      color: var(--color-text-muted);
-      font-size: var(--font-size-xs);
+    &.danger {
+      color: var(--color-danger);
+
+      &:hover:not(:disabled) {
+        border-color: var(--color-danger);
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+      }
+    }
+
+    &.danger-solid {
+      border-color: var(--color-danger);
+      background: var(--color-danger);
+      color: #ffffff;
+
+      &:hover:not(:disabled) {
+        border-color: var(--color-danger);
+        background: var(--color-danger);
+        color: #ffffff;
+        opacity: 0.92;
+      }
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 0.5;
     }
   }
-}
 
-.ai-log-stages {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ai-log-stage,
-.ai-log-payload,
-.ai-log-full-record {
-  min-width: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 6px;
-  background: var(--color-panel);
-}
-
-.ai-log-stage > summary,
-.ai-log-payload > summary,
-.ai-log-full-record > summary {
-  display: flex;
-  min-height: 36px;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
-  color: var(--color-primary);
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-  list-style-position: inside;
-}
-
-.ai-log-stage > summary time {
-  margin-left: auto;
-  color: var(--color-text-soft);
-  font-size: var(--font-size-xs);
-}
-
-.ai-log-stage-index {
-  display: inline-flex;
-  width: 20px;
-  height: 20px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--color-panel-soft);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
-
-.ai-log-stage pre,
-.ai-log-payload pre,
-.ai-log-full-record pre {
-  max-height: 420px;
-  overflow: auto;
-  margin: 0;
-  padding: 10px;
-  border-top: 1px solid var(--color-line);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.ai-log-payloads {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.ai-logs-message {
-  padding: 18px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-  color: var(--color-text-muted);
-  text-align: center;
-}
-
-.ai-logs-error {
-  color: var(--color-danger);
-}
-
-.ai-logs-pagination {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  background: var(--color-panel);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-sm);
-}
-
-@media (max-width: 760px) {
-  .ai-log-summary {
+  .logs-filter-card {
+    display: flex;
+    flex: none;
     flex-direction: column;
-  }
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 10px;
+    background: var(--color-panel);
 
-  .ai-log-detail-toggle {
-    align-self: flex-start;
-  }
+    .logs-filter-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
 
-  .ai-log-payloads {
-    grid-template-columns: minmax(0, 1fr);
-  }
+      .logs-search-box {
+        display: flex;
+        flex: 1;
+        min-width: 0;
+        height: 34px;
+        align-items: center;
+        gap: 8px;
+        padding: 0 10px;
+        border: 1px solid var(--color-line-strong);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text-muted);
+        transition:
+          border-color 0.15s ease,
+          box-shadow 0.15s ease;
 
-  .ai-logs-filters {
-    flex-wrap: wrap;
+        &:focus-within {
+          border-color: var(--color-primary);
+          box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+        }
 
-    .logs-view-search {
-      flex-basis: 100%;
+        .logs-search-icon {
+          flex: none;
+        }
+
+        .logs-search-input {
+          flex: 1;
+          min-width: 0;
+          border: 0;
+          background: transparent;
+          color: var(--color-text);
+          font: inherit;
+          font-size: var(--font-size-sm);
+          outline: none;
+
+          &::placeholder {
+            color: var(--color-text-soft);
+          }
+        }
+
+        .logs-search-clear {
+          display: inline-grid;
+          flex: none;
+          width: 20px;
+          height: 20px;
+          padding: 0;
+          place-items: center;
+          border: 0;
+          border-radius: 50%;
+          background: transparent;
+          color: var(--color-text-muted);
+          cursor: pointer;
+
+          &:hover {
+            background: var(--color-line);
+            color: var(--color-text);
+          }
+        }
+      }
+
+      .logs-select {
+        height: 34px;
+        min-width: 112px;
+        max-width: 156px;
+        padding: 0 10px;
+        border: 1px solid var(--color-line-strong);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        cursor: pointer;
+        outline: none;
+
+        &:focus {
+          border-color: var(--color-primary);
+        }
+      }
+
+      .logs-reset-btn {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        gap: 4px;
+        height: 34px;
+        padding: 0 10px;
+        border: 1px solid var(--color-line-strong);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text-muted);
+        cursor: pointer;
+        font-size: var(--font-size-xs);
+        white-space: nowrap;
+
+        &:hover {
+          border-color: var(--color-primary);
+          color: var(--color-primary);
+        }
+      }
     }
+
+    .logs-filter-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+
+      .logs-status-pills {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+
+        .logs-status-pill-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          height: 26px;
+          padding: 0 10px;
+          border: 1px solid var(--color-line);
+          border-radius: 999px;
+          background: var(--color-panel);
+          color: var(--color-text-muted);
+          cursor: pointer;
+          font-size: var(--font-size-xs);
+          white-space: nowrap;
+          transition:
+            background-color 0.15s ease,
+            border-color 0.15s ease,
+            color 0.15s ease;
+
+          &:hover {
+            border-color: var(--color-line-strong);
+            color: var(--color-text);
+          }
+
+          &.is-danger:not(.is-active) {
+            border-color: var(--color-danger-line);
+            color: var(--color-danger);
+          }
+
+          &.is-active {
+            border-color: var(--color-primary-solid);
+            background: var(--color-primary-solid);
+            color: #ffffff;
+          }
+
+          .logs-status-pill-count {
+            font-size: 11px;
+            font-variant-numeric: tabular-nums;
+            opacity: 0.85;
+          }
+        }
+      }
+
+      .logs-filter-hint {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--color-text-soft);
+        font-size: var(--font-size-xs);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
+
+  .logs-workspace {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    overflow: hidden;
+
+    &.is-resizing {
+      user-select: none;
+      cursor: col-resize;
+    }
+
+    .logs-list-shell {
+      display: flex;
+      width: var(--logs-split-width, 43%);
+      min-width: 280px;
+      min-height: 0;
+      flex: none;
+      flex-direction: column;
+      overflow: hidden;
+      border: 1px solid var(--color-line-strong);
+      border-radius: 10px;
+      background: var(--color-panel);
+
+      .logs-list-bar {
+        display: flex;
+        flex: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px 14px;
+        border-bottom: 1px solid var(--color-line);
+
+        .logs-list-bar-title {
+          color: var(--color-text);
+          font-size: var(--font-size-xs);
+        }
+
+        .logs-list-bar-count {
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+          font-variant-numeric: tabular-nums;
+        }
+      }
+
+      .logs-list {
+        display: flex;
+        min-height: 0;
+        flex: 1;
+        flex-direction: column;
+        overflow: auto;
+
+        .log-row {
+          position: relative;
+          display: flex;
+          width: 100%;
+          flex: none;
+          flex-direction: column;
+          gap: 5px;
+          padding: 10px 14px;
+          border-bottom: 1px solid var(--color-line);
+          background: var(--color-panel);
+          color: var(--color-text);
+          cursor: pointer;
+          text-align: left;
+          outline: none;
+          transition: background-color 0.12s ease;
+
+          &:hover {
+            background: var(--color-panel-soft);
+
+            .log-row-top .log-row-copy {
+              opacity: 1;
+            }
+          }
+
+          &.is-error {
+            background: color-mix(
+              in srgb,
+              var(--color-danger-soft) 55%,
+              var(--color-panel)
+            );
+          }
+
+          &.is-selected {
+            background: var(--color-primary-soft);
+
+            &::before {
+              content: "";
+              position: absolute;
+              top: 0;
+              bottom: 0;
+              left: 0;
+              width: 3px;
+              background: var(--color-primary-solid);
+            }
+          }
+
+          .log-row-top {
+            display: flex;
+            min-width: 0;
+            align-items: center;
+            gap: 7px;
+
+            .log-row-dot {
+              width: 7px;
+              height: 7px;
+              flex: none;
+              border-radius: 50%;
+              background: var(--color-text-soft);
+
+              &.is-success {
+                background: var(--color-success);
+              }
+
+              &.is-error {
+                background: var(--color-danger);
+              }
+
+              &.is-pending {
+                background: var(--color-warning);
+              }
+            }
+
+            .log-row-title {
+              min-width: 0;
+              flex: 1;
+              overflow: hidden;
+              color: var(--color-text);
+              font-size: var(--font-size-sm);
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+
+            .log-row-copy {
+              display: inline-grid;
+              flex: none;
+              width: 22px;
+              height: 22px;
+              padding: 0;
+              place-items: center;
+              border: 1px solid var(--color-line);
+              border-radius: 5px;
+              background: var(--color-panel);
+              color: var(--color-text-muted);
+              cursor: pointer;
+              opacity: 0;
+              transition:
+                opacity 0.12s ease,
+                border-color 0.12s ease,
+                color 0.12s ease;
+
+              &:hover {
+                border-color: var(--color-primary);
+                color: var(--color-primary);
+              }
+            }
+
+            .log-row-http {
+              flex: none;
+              padding: 1px 5px;
+              border-radius: 4px;
+              font-size: 11px;
+              font-variant-numeric: tabular-nums;
+
+              &.is-success {
+                background: var(--color-success-soft);
+                color: var(--color-success);
+              }
+
+              &.is-error {
+                background: var(--color-danger-soft);
+                color: var(--color-danger);
+              }
+
+              &.is-pending {
+                background: var(--color-warning-soft);
+                color: var(--color-warning);
+              }
+            }
+
+            .log-row-latency {
+              flex: none;
+              color: var(--color-text-soft);
+              font-size: 11px;
+              font-variant-numeric: tabular-nums;
+            }
+          }
+
+          .log-row-meta {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding-left: 14px;
+            color: var(--color-text-muted);
+            font-size: var(--font-size-xs);
+            font-variant-numeric: tabular-nums;
+
+            .log-row-tag {
+              flex: none;
+              padding: 1px 6px;
+              border: 1px solid var(--color-line);
+              border-radius: 4px;
+              background: var(--color-panel);
+              color: var(--color-text-muted);
+              font-size: 11px;
+            }
+
+            .log-row-time {
+              margin-left: auto;
+              flex: none;
+              color: var(--color-text-soft);
+            }
+          }
+
+          .log-row-error {
+            margin: 0;
+            padding-left: 14px;
+            overflow: hidden;
+            color: var(--color-danger);
+            font-size: var(--font-size-xs);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+      }
+
+      .logs-list-empty {
+        display: flex;
+        min-height: 200px;
+        flex: 1;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 24px;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        text-align: center;
+
+        &.is-error {
+          color: var(--color-danger);
+        }
+
+        .logs-list-empty-title {
+          margin: 0;
+        }
+      }
+
+      .logs-pagination {
+        display: flex;
+        flex: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        border-top: 1px solid var(--color-line);
+        background: var(--color-panel);
+        color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+        font-variant-numeric: tabular-nums;
+
+        .logs-page-select {
+          height: 26px;
+          padding: 0 6px;
+          border: 1px solid var(--color-line);
+          border-radius: 6px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          font-size: var(--font-size-xs);
+          cursor: pointer;
+        }
+
+        .logs-page-nav {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+
+          .logs-page-btn {
+            display: inline-grid;
+            width: 26px;
+            height: 26px;
+            padding: 0;
+            place-items: center;
+            border: 1px solid var(--color-line);
+            border-radius: 6px;
+            background: var(--color-panel);
+            color: var(--color-text);
+            cursor: pointer;
+
+            &:hover:not(:disabled) {
+              border-color: var(--color-primary);
+              color: var(--color-primary);
+            }
+
+            &:disabled {
+              cursor: not-allowed;
+              opacity: 0.45;
+            }
+          }
+
+          .logs-page-num {
+            min-width: 44px;
+            text-align: center;
+          }
+        }
+      }
+    }
+
+    .logs-resizer {
+      position: relative;
+      width: 12px;
+      flex: none;
+      cursor: col-resize;
+
+      &::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 3px;
+        height: 32px;
+        border-radius: 999px;
+        background: var(--color-line);
+        transform: translate(-50%, -50%);
+        transition:
+          background-color 0.15s ease,
+          height 0.15s ease;
+      }
+
+      &:hover::after {
+        height: 52px;
+        background: var(--color-primary);
+      }
+    }
+
+    .logs-detail-pane {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+}
+
+@keyframes logs-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }
 </style>

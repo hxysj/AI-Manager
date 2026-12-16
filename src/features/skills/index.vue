@@ -2176,7 +2176,7 @@ function installRepositorySkill(skill) {
     padding: 12px 14px;
     border: 1px solid var(--color-line-strong);
     border-radius: 10px;
-    background: var(--color-panel-soft);
+    background: var(--color-panel);
   }
 
   .skills-view-filter-top {
@@ -2479,7 +2479,7 @@ function installRepositorySkill(skill) {
     gap: 12px;
     padding: 9px 16px;
     border-bottom: 1px solid var(--color-line-strong);
-    background: var(--color-panel-soft);
+    background: var(--color-panel);
   }
 
   .skills-view-result-count {

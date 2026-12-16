@@ -287,14 +287,14 @@ defineEmits([
     min-height: var(--sidebar-nav-item-min-height);
     max-height: var(--sidebar-nav-item-max-height);
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     padding: 0 14px;
     border: 0;
     border-radius: 8px;
     background: transparent;
     color: var(--color-text-muted);
     cursor: pointer;
-    text-align: left;
+    text-align: center;
     transition:
       transform 0.18s ease,
       background-color 0.18s ease,
@@ -327,7 +327,7 @@ defineEmits([
     width: 20px;
     height: 20px;
     flex: 0 0 20px;
-    color: var(--color-text-muted);
+    color: currentColor;
     place-items: center;
 
     :deep(svg) {
@@ -336,8 +336,12 @@ defineEmits([
   }
 
   &__nav-label {
+    display: inline-flex;
+    height: 20px;
+    align-items: center;
     font-size: var(--font-size-base);
-    line-height: 20px;
+    line-height: 1;
+    padding-top: 1px;
     white-space: nowrap;
   }
 }
