@@ -121,20 +121,45 @@ pub fn fail(message: impl Into<String>) -> ManagerError {
 pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
     database::initialize(paths)?;
     let mut connection = database::open(paths)?;
-    let version: Option<String> = connection
-        .query_row(
+    let read_version = |c: &Connection| -> rusqlite::Result<Option<String>> {
+        c.query_row(
             "SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",
             [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if version.as_deref().is_some_and(|v| !matches!(v, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")) {
-        return Err(fail("服务商配置数据库版本高于当前程序支持的版本"));
-    }
-    if !matches!(version.as_deref(), Some("5" | "6" | "7" | "8")) {
+            |row| row.get(0),
+        ).optional()
+    };
+    if !matches!(read_version(&connection)?.as_deref(), Some("5" | "6" | "7" | "8" | "9")) {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = read_version(&transaction)?;
+    // 临时开发版本 9 只改过目录视图。识别其签名后，在同一事务中重建视图并恢复版本标记。
+    let version = if version.as_deref() == Some("9")
+        && transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view'
+            AND name='service_provider_model_catalog' AND instr(sql,' AS codex_catalog_eligible')>0)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        transaction.execute_batch("DROP VIEW service_provider_model_catalog;")?;
+        transaction.execute(
+            "UPDATE app_metadata SET value='8' WHERE key='service_provider:schema_version'",
+            [],
+        )?;
+        Some("8".to_owned())
+    } else {
+        version
+    };
+    if version.as_deref().is_some_and(|v| !matches!(v, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")) {
+        return Err(fail("服务商配置数据库版本高于当前程序支持的版本"));
+    }
+    if version.as_deref() != Some("8") {
+        transaction.execute_batch(
+            "DROP VIEW IF EXISTS service_provider_model_catalog;
+             DROP VIEW IF EXISTS service_codex_catalog_eligibility;",
+        )?;
+    }
     if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8")) {
         migration::add_account_columns(&transaction)?;
     }
@@ -340,9 +365,16 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
         CASE WHEN kind='api' THEN EXISTS(SELECT 1 FROM service_provider_keys k WHERE k.provider_id=p.id AND k.is_active=1 AND k.status='active' AND k.secret_ciphertext<>'')
         ELSE credentials_ciphertext<>'' END AS hasCredential
         FROM service_provider_configs p WHERE deleted_at IS NULL ORDER BY created_at,id", &[])?;
-    let mut models = query(&c, "SELECT id,provider_id AS providerId,upstream_model_id AS upstreamModelId,display_name AS displayName,
-        context_window AS contextWindow,catalog_json AS catalogJson,enabled,input_price_micros AS inputPriceMicros,
-        cached_input_price_micros AS cachedInputPriceMicros,output_price_micros AS outputPriceMicros,currency FROM service_provider_model_catalog", &[])?;
+    let mut models = query(&c, "SELECT m.id,m.provider_id AS providerId,m.upstream_model_id AS upstreamModelId,m.display_name AS displayName,
+        m.context_window AS contextWindow,m.catalog_json AS catalogJson,m.enabled,m.input_price_micros AS inputPriceMicros,
+        m.cached_input_price_micros AS cachedInputPriceMicros,m.output_price_micros AS outputPriceMicros,m.currency,
+        CASE WHEN p.kind='codex_account' THEN eligible.id IS NOT NULL END AS codexCatalogEligible,
+        CASE WHEN p.kind='codex_account' THEN EXISTS(
+            SELECT 1 FROM json_each(p.codex_catalog_models_json) WHERE value=m.upstream_model_id
+        ) END AS inOfficialCatalog
+        FROM service_provider_model_catalog m
+        JOIN service_provider_configs p ON p.id=m.provider_id
+        LEFT JOIN service_codex_catalog_eligibility eligible ON eligible.id=m.id", &[])?;
     let pricing = crate::core::usage_store::read_pricing_connection(&c)?;
     for model in &mut models {
         model["effectivePricing"] = model_pricing(model, &pricing);

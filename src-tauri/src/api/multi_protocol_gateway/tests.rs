@@ -2092,6 +2092,54 @@ fn official_codex_catalog_replacement_stops_routing_removed_models() {
     assert!(service::resolve(&fixture.paths, &identity, "withdrawn").is_err());
     assert!(service::resolve(&fixture.paths, &identity, "disabled").is_err());
     assert_eq!(c.query_row("SELECT count(*) FROM service_provider_models WHERE provider_id=?1", [provider], |r| r.get::<_,i64>(0)).unwrap(), 3);
+    let state = store::state(&fixture.paths).unwrap();
+    let models = state["models"].as_array().unwrap();
+    let model = |name: &str| {
+        models.iter().find(|model| model["upstreamModelId"] == name).unwrap()
+    };
+    assert_eq!(model("disabled")["inOfficialCatalog"], 1);
+    assert_eq!(model("disabled")["codexCatalogEligible"], 1);
+    assert_eq!(model("disabled")["enabled"], 0);
+    assert_eq!(model("withdrawn")["inOfficialCatalog"], 0);
+    assert_eq!(model("withdrawn")["codexCatalogEligible"], 0);
+    assert_eq!(model("withdrawn")["enabled"], 0);
+}
+
+#[test]
+fn official_codex_can_enable_the_selected_catalog_model_when_applying_agent_config() {
+    use crate::core::{database, service_provider_store as store};
+    let fixture = Fixture::new();
+    let saved = store::save(&fixture.paths, &json!({"name":"Codex 官方","kind":"codex_account"})).unwrap();
+    let provider = store::text(&saved, "id");
+    let c = database::open(&fixture.paths).unwrap();
+    store::save_account(&c, provider, &json!({"account_id":"account-a","access_token":"offline-test-token"})).unwrap();
+    for name in ["chosen", "untouched", "withdrawn"] {
+        store::save_model(&c, provider, &json!({"upstreamModelId":name,"enabled":false})).unwrap();
+    }
+    c.execute(
+        "UPDATE service_provider_configs SET codex_catalog_models_json='[\"chosen\",\"untouched\"]' WHERE id=?1",
+        [provider],
+    ).unwrap();
+    // 模拟已有数据库尚未创建候选视图，初始化时补齐。
+    c.execute_batch("DROP VIEW service_codex_catalog_eligibility;").unwrap();
+    store::initialize(&fixture.paths).unwrap();
+    let api = &crate::api::service_provider::configure_agent;
+    crate::api::service_provider::switch_backend(&fixture.paths, "service").unwrap();
+    let targets = json!([{"id":"codex","installed":true,"configPath":fixture.root.join("codex")}]);
+    let config = |name, enable| json!({
+        "agentType":"codex","providerId":provider,"defaultModelName":name,
+        "revision":store::config(&c, provider).unwrap()["revision"],
+        "enableCatalogModel":enable,"options":{}
+    });
+    assert!(api(&fixture.paths, &targets, &config("chosen", false)).is_err());
+    assert!(api(&fixture.paths, &targets, &config("withdrawn", true)).is_err());
+    let mut invalid = config("chosen", true);
+    invalid["options"]["defaultSubagentModel"] = json!("withdrawn");
+    assert!(api(&fixture.paths, &targets, &invalid).is_err());
+    assert_eq!(c.query_row("SELECT count(*) FROM service_provider_models WHERE provider_id=?1 AND enabled=1", [provider], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    api(&fixture.paths, &targets, &config("chosen", true)).unwrap();
+    assert_eq!(c.query_row("SELECT upstream_model_id FROM service_provider_models WHERE provider_id=?1 AND enabled=1", [provider], |row| row.get::<_, String>(0)).unwrap(), "chosen");
+    assert!(std::fs::read_to_string(fixture.root.join("codex/config.toml")).unwrap().contains("model = \"chosen\""));
 }
 
 #[test]

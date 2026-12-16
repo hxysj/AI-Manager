@@ -9,7 +9,9 @@ pub(super) fn add_account_columns(c: &Connection) -> Result<(), ManagerError> {
     // 沿用唯一建表定义，已有配置只增加字段，不改变主键及模型、Usage 关联。
     for definition in SCHEMA.lines().map(str::trim) {
         let name = definition.split_whitespace().next().unwrap_or("");
-        if ACCOUNT_LOCAL_COLUMNS.contains(&name)
+        // 目录字段的多行约束由版本 8 的迁移单独添加。
+        if name != "codex_catalog_models_json"
+            && ACCOUNT_LOCAL_COLUMNS.contains(&name)
             && !columns.iter().any(|column| text(column, "name") == name)
         {
             c.execute_batch(&format!(

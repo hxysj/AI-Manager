@@ -1,4 +1,4 @@
-CREATE VIEW IF NOT EXISTS service_provider_model_catalog AS
+CREATE VIEW IF NOT EXISTS service_codex_catalog_eligibility AS
 WITH codex_limits AS (
     SELECT p.id AS provider_id,
         CASE WHEN entry.type='object' THEN entry.value ELSE '{}' END AS limit_json,
@@ -18,10 +18,10 @@ WITH codex_limits AS (
         json_extract(limit_json,'$.meteredFeature'))) name
     WHERE name.type='text'
 )
-SELECT m.id,m.provider_id,m.upstream_model_id,m.display_name,m.context_window,m.catalog_json,
-    CASE
-        WHEN p.kind='codex_account' THEN CASE WHEN
-            m.enabled=1 AND p.enabled=1 AND p.deleted_at IS NULL AND p.credentials_ciphertext<>''
+SELECT m.id FROM service_provider_models m
+    JOIN service_provider_configs p ON p.id=m.provider_id
+    WHERE p.kind='codex_account'
+            AND p.enabled=1 AND p.deleted_at IS NULL AND p.credentials_ciphertext<>''
             AND EXISTS(SELECT 1 FROM json_each(p.codex_catalog_models_json) verified
                 WHERE verified.value=m.upstream_model_id)
             AND json_type(m.catalog_json,'$.supported_in_api') IS NOT 'false'
@@ -39,13 +39,18 @@ SELECT m.id,m.provider_id,m.upstream_model_id,m.display_name,m.context_window,m.
                 AND EXISTS(SELECT 1 FROM codex_limit_names q WHERE q.provider_id=p.id
                     AND q.allowed='true' AND (q.model IN ('gpt-reserve','gptreserve')
                         OR q.model GLOB 'gpt-reserve-*' OR q.model GLOB 'gptreserve-*'))
-            ))
-        THEN 1 ELSE 0 END
+            ));
+
+CREATE VIEW IF NOT EXISTS service_provider_model_catalog AS
+SELECT m.id,m.provider_id,m.upstream_model_id,m.display_name,m.context_window,m.catalog_json,
+    CASE
+        WHEN p.kind='codex_account' THEN m.enabled AND eligible.id IS NOT NULL
         WHEN k.models_json IS NULL THEN m.enabled
         ELSE CAST(entry.value AS INTEGER)
     END AS enabled,
     m.input_price_micros,m.cached_input_price_micros,m.output_price_micros,m.currency,m.created_at
 FROM service_provider_models m JOIN service_provider_configs p ON p.id=m.provider_id
+LEFT JOIN service_codex_catalog_eligibility eligible ON eligible.id=m.id
 LEFT JOIN service_provider_keys k ON k.provider_id=m.provider_id AND k.is_active=1
     AND k.is_current=1 AND k.status='active' AND k.secret_ciphertext<>''
 LEFT JOIN json_each(k.models_json) entry ON entry.key=m.upstream_model_id

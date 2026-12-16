@@ -31,6 +31,28 @@
               >
                 {{ model.displayName || model.upstreamModelId }}
               </option>
+              <optgroup v-if="enableableModels.length" label="保存时启用">
+                <option
+                  v-for="model in enableableModels"
+                  :key="model.upstreamModelId"
+                  :value="model.upstreamModelId"
+                >
+                  {{ model.displayName || model.upstreamModelId }}
+                </option>
+              </optgroup>
+              <optgroup
+                v-if="unavailableModels.length"
+                label="目录中暂不可选的模型"
+              >
+                <option
+                  v-for="model in unavailableModels"
+                  :key="model.upstreamModelId"
+                  :value="model.upstreamModelId"
+                  disabled
+                >
+                  {{ model.displayName || model.upstreamModelId }}
+                </option>
+              </optgroup>
             </select>
             <ChevronDown
               class="agent-select-arrow"
@@ -46,8 +68,11 @@
         class="agent-official-models"
         role="status"
       >
-        <ShieldCheck :size="17" />
-        <span>使用官方模型列表</span>
+        <ShieldCheck :size="17" aria-hidden="true" />
+        <span v-if="providerKind === 'codex_account'">
+          模型来源为内置目录和本地同步缓存。选择尚未启用的模型后，保存时启用该模型。
+        </span>
+        <span v-else>使用官方模型列表</span>
       </div>
     </section>
 
@@ -564,6 +589,8 @@ const props = defineProps({
   modelValue: { type: Object, default: null },
   providerKind: { type: String, default: "api" },
   models: { type: Array, default: () => [] },
+  enableableModels: { type: Array, default: () => [] },
+  unavailableModels: { type: Array, default: () => [] },
   schema: { type: Object, default: () => ({}) },
   desktopRoutes: { type: Array, default: () => [] },
   disabled: { type: Boolean, default: false }
@@ -605,7 +632,7 @@ watch(
 )
 const defaultModel = computed(
   () =>
-    props.models.find(
+    [...props.models, ...props.enableableModels].find(
       (model) => model.upstreamModelId === props.modelValue?.defaultModelName
     ) || props.models[0]
 )
@@ -711,10 +738,12 @@ function updateSubagentModel(value) {
 
 function updateDefault(value) {
   if (!props.modelValue || props.disabled) return
-  const next = { ...props.modelValue, defaultModelName: value }
-  const levels = modelLevels(
-    props.models.find((model) => model.upstreamModelId === value)
+  const model = [...props.models, ...props.enableableModels].find(
+    (item) => item.upstreamModelId === value
   )
+  if (value && !model) return
+  const next = { ...props.modelValue, defaultModelName: value }
+  const levels = modelLevels(model)
   if (
     next.agentType === "codex" &&
     next.options.modelReasoningEffort &&
@@ -933,11 +962,17 @@ function updateDesktop(id, key, value) {
 
   .agent-official-models {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     margin-top: 16px;
     color: var(--color-primary);
     font-size: var(--font-size-sm);
+    line-height: 1.5;
+
+    svg {
+      flex: none;
+      margin-top: 1px;
+    }
   }
 
   .model-field {

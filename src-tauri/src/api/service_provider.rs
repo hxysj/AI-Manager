@@ -4,7 +4,7 @@ use crate::api::{
 use crate::core::{
     database, error::ManagerError, paths::AppPaths, service_provider_store as store,
 };
-use rusqlite::{params, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -450,12 +450,6 @@ pub(crate) fn configure_agent(
         return Err(store::fail("配置已被修改，请重新打开 Agent 配置"));
     }
     let model = store::text(value, "defaultModelName");
-    if !c.query_row("SELECT EXISTS(SELECT 1 FROM service_provider_model_catalog
-        WHERE provider_id=?1 AND upstream_model_id=?2 AND enabled=1)",
-        params![provider, model], |row| row.get::<_, bool>(0))? {
-        return Err(store::fail("请选择服务商可用的模型"));
-    }
-    store::validate_agent_options(&c, provider, agent, true, &value["options"])?;
     store::validate_credential(&c, provider)?;
     let directory = target.filter(|_| agent != "claude-desktop")
         .map(|target| normalized(Path::new(store::text(target, "configPath"))))
@@ -463,8 +457,9 @@ pub(crate) fn configure_agent(
     let mut options = value["options"].clone();
     let mut profile = json!({});
     if agent == "codex" {
+        let fields = options.as_object_mut().ok_or_else(|| store::fail("Agent 选项必须为对象"))?;
         for field in ["reasoningOverrides", "defaultSubagentModel", "defaultSubagentReasoningEffort"] {
-            if let Some(setting) = options.as_object_mut().unwrap().remove(field) {
+            if let Some(setting) = fields.remove(field) {
                 profile[field] = setting;
             }
         }
@@ -472,17 +467,28 @@ pub(crate) fn configure_agent(
     // Agent 规则独立更新，不能走服务商整体保存，否则其他 Agent 也会失去同步状态。
     let mut c = database::open(paths)?;
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    store::validate_agent_options(&tx, provider, agent, true, &value["options"])?;
     if tx.execute("UPDATE service_provider_configs SET revision=revision+1,updated_at=?3
         WHERE id=?1 AND revision=?2 AND enabled=1 AND deleted_at IS NULL",
         params![provider, value["revision"].as_i64(), store::now()])? != 1 {
         return Err(store::fail("配置已被修改，请重新打开 Agent 配置"));
     }
+    if agent == "codex" && value["enableCatalogModel"] == true {
+        tx.execute("UPDATE service_provider_models SET enabled=1,updated_at=?3 WHERE enabled=0 AND id IN (
+            SELECT m.id FROM service_provider_models m JOIN service_codex_catalog_eligibility eligible ON eligible.id=m.id
+            WHERE m.provider_id=?1 AND m.upstream_model_id=?2 AND json_extract(m.catalog_json,'$.visibility') IS NOT 'hide')",
+            params![provider, model, store::now()])?;
+    }
+    let model_id: String = tx.query_row(
+        "SELECT id FROM service_provider_model_catalog WHERE provider_id=?1 AND upstream_model_id=?2 AND enabled=1",
+        params![provider, model],
+        |row| row.get(0),
+    ).optional()?.ok_or_else(|| store::fail("请选择服务商可用的模型"))?;
+    store::validate_agent_options(&tx, provider, agent, true, &value["options"])?;
     tx.execute("INSERT INTO service_provider_agent_bindings(provider_id,agent_type,enabled,default_model_id,options_json,updated_at)
-        VALUES(?1,?2,1,(SELECT id FROM service_provider_model_catalog WHERE provider_id=?1 AND upstream_model_id=?3 AND enabled=1),?4,?5)
+        VALUES(?1,?2,1,?3,?4,?5)
         ON CONFLICT(provider_id,agent_type) DO UPDATE SET enabled=1,default_model_id=excluded.default_model_id,
         options_json=excluded.options_json,revision=revision+1,updated_at=excluded.updated_at",
-        params![provider, agent, model, options.to_string(), store::now()])?;
+        params![provider, agent, model_id, options.to_string(), store::now()])?;
     if let Some(directory) = directory.filter(|_| agent == "codex") {
         tx.execute("INSERT INTO service_codex_reasoning_profiles(provider_id,config_path,options_json)
             VALUES(?1,?2,?3) ON CONFLICT(provider_id,config_path) DO UPDATE SET options_json=excluded.options_json",

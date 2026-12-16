@@ -1273,7 +1273,40 @@ const officialAgentHtml = await renderCenter(
     providers: [official]
   },
   (value) => {
-    value.form.value = { ...bindings.form.value, kind: "codex_account" }
+    value.form.value = {
+      ...bindings.form.value,
+      kind: "codex_account",
+      modelsJson: JSON.stringify([
+        {
+          upstreamModelId: "upstream-model",
+          enabled: true,
+          inOfficialCatalog: 1
+        },
+        {
+          upstreamModelId: "local-disabled",
+          inOfficialCatalog: 1,
+          codexCatalogEligible: 1,
+          enabled: false
+        },
+        {
+          upstreamModelId: "catalog-unavailable",
+          inOfficialCatalog: 1,
+          codexCatalogEligible: 0,
+          enabled: false
+        },
+        {
+          upstreamModelId: "stale-model",
+          enabled: false,
+          inOfficialCatalog: 0
+        },
+        {
+          upstreamModelId: "hidden-model",
+          enabled: false,
+          inOfficialCatalog: 1,
+          catalog: { visibility: "hide" }
+        }
+      ])
+    }
     value.editorSection.value = "agent"
     value.agentConfig.value = cliTargets[0]
     value.agentProviderId.value = "p"
@@ -1283,7 +1316,18 @@ assert.ok(
   officialAgentHtml.includes("使用来源") &&
     officialAgentHtml.includes("思考强度")
 )
-assert.ok(officialAgentHtml.includes("使用官方模型列表"))
+assert.ok(
+  officialAgentHtml.includes(
+    "模型来源为内置目录和本地同步缓存。选择尚未启用的模型后，保存时启用该模型。"
+  )
+)
+assert.match(
+  officialAgentHtml,
+  /label="保存时启用">(?:<!--.*?-->)?<option value="local-disabled">/
+)
+assert.match(officialAgentHtml, /value="catalog-unavailable" disabled>/)
+assert.ok(!officialAgentHtml.includes("stale-model"))
+assert.ok(!officialAgentHtml.includes("hidden-model"))
 for (const forbidden of [
   "provider-model-editor",
   "同步模型列表",

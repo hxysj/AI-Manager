@@ -1326,6 +1326,8 @@
             v-model="agentBinding"
             :provider-kind="form?.kind || 'api'"
             :models="availableAgentModels"
+            :enableable-models="enableableCodexModels"
+            :unavailable-models="unavailableOfficialModels"
             :schema="runtimeConfigSchemas[agentConfig.id] || {}"
             :desktop-routes="data.desktopModelRoutes || []"
             :disabled="busy"
@@ -1909,6 +1911,26 @@ const availableAgentModels = computed(() =>
       item.enabled &&
       (form.value?.kind !== "codex_account" ||
         item.catalog?.visibility !== "hide")
+  )
+)
+const disabledCatalogModels = computed(() =>
+  form.value?.kind === "codex_account"
+    ? draftModels.value.filter(
+        (model) =>
+          model.inOfficialCatalog &&
+          !model.enabled &&
+          model.catalog?.visibility !== "hide"
+      )
+    : []
+)
+const enableableCodexModels = computed(() =>
+  agentConfig.value?.id === "codex"
+    ? disabledCatalogModels.value.filter((model) => model.codexCatalogEligible)
+    : []
+)
+const unavailableOfficialModels = computed(() =>
+  disabledCatalogModels.value.filter(
+    (model) => !enableableCodexModels.value.includes(model)
   )
 )
 const draftModelNames = computed(() =>
@@ -2782,7 +2804,16 @@ function closeAgentConfig() {
 
 async function saveAgentConfig() {
   const binding = form.value?.bindings[agentBindingIndex.value]
-  if (agentProviderId.value && (!binding || !binding.defaultModelName))
+  const enableCatalogModel = enableableCodexModels.value.some(
+    (model) => model.upstreamModelId === binding?.defaultModelName
+  )
+  if (
+    agentProviderId.value &&
+    !enableCatalogModel &&
+    !availableAgentModels.value.some(
+      (model) => model.upstreamModelId === binding?.defaultModelName
+    )
+  )
     return createMessage.error("请先选择可用模型")
   const targetAgentId = agentConfig.value.id
   const targetProvider = data.value.providers.find(
@@ -2796,6 +2827,7 @@ async function saveAgentConfig() {
         providerId: agentProviderId.value,
         revision: form.value?.revision,
         defaultModelName: binding?.defaultModelName,
+        ...(enableCatalogModel ? { enableCatalogModel: true } : {}),
         options: binding ? JSON.parse(JSON.stringify(binding.options)) : {},
         skipModelRefresh: true
       },

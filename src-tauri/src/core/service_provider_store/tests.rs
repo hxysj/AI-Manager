@@ -38,7 +38,9 @@ impl Drop for Fixture {
 // 使用真实 v3 账号表形状，验证升级时既有配置和历史关联保持不变。
 fn account_schema_three(c: &Connection) {
     operation_schema_four(c);
-    c.execute_batch("DROP INDEX service_config_google_subject;
+    c.execute_batch("DROP VIEW service_provider_model_catalog;
+        DROP VIEW service_codex_catalog_eligibility;
+        DROP INDEX service_config_google_subject;
         CREATE TABLE service_provider_accounts (
           id TEXT PRIMARY KEY NOT NULL,provider_id TEXT NOT NULL UNIQUE REFERENCES service_provider_configs(id),
           external_account_id TEXT NOT NULL,email TEXT NOT NULL DEFAULT '',
@@ -485,7 +487,9 @@ fn service_schema_three_upgrades_old_type_constraint_and_preserves_foreign_keys(
     let f = Fixture::new();
     let c = database::open(&f.paths).unwrap();
     c.pragma_update(None,"foreign_keys","OFF").unwrap();
-    c.execute_batch("DROP TABLE service_provider_configs;").unwrap();
+    c.execute_batch("DROP VIEW service_provider_model_catalog;
+        DROP VIEW service_codex_catalog_eligibility;
+        DROP TABLE service_provider_configs;").unwrap();
     let old = SCHEMA.split("CREATE TABLE IF NOT EXISTS service_provider_keys").next().unwrap()
         .replace("'api','codex_account','google_account'","'api','codex_account'");
     c.execute_batch(&old).unwrap();
@@ -503,6 +507,30 @@ fn service_schema_three_upgrades_old_type_constraint_and_preserves_foreign_keys(
     assert!(query(&c,"PRAGMA foreign_key_check",&[]).unwrap().is_empty());
     assert!(save(&f.paths,&json!({"name":"Google","kind":"google_account"})).is_ok());
     assert!(c.execute("UPDATE service_provider_agent_bindings SET default_model_id='missing'",[]).is_err());
+}
+
+#[test]
+fn service_schema_recovers_transient_view_version_and_rejects_unknown_versions() {
+    let f = Fixture::new();
+    let provider = f.provider();
+    let c = database::open(&f.paths).unwrap();
+    let models = query(&c, "SELECT * FROM service_provider_models WHERE provider_id=?1", &[&provider]).unwrap();
+    c.execute_batch(
+        "DROP VIEW service_provider_model_catalog;
+         DROP VIEW service_codex_catalog_eligibility;
+         CREATE VIEW service_provider_model_catalog AS
+            SELECT *, NULL AS codex_catalog_eligible FROM service_provider_models;
+         UPDATE app_metadata SET value='9' WHERE key='service_provider:schema_version';",
+    ).unwrap();
+    initialize(&f.paths).unwrap();
+    initialize(&f.paths).unwrap();
+    assert_eq!(query(&c, "SELECT * FROM service_provider_models WHERE provider_id=?1", &[&provider]).unwrap(), models);
+    assert_eq!(query(&c, "SELECT value FROM app_metadata WHERE key='service_provider:schema_version'", &[]).unwrap()[0]["value"], "8");
+    assert_eq!(state(&f.paths).unwrap()["models"][0]["enabled"], 1);
+
+    c.execute("UPDATE app_metadata SET value='9' WHERE key='service_provider:schema_version'", []).unwrap();
+    assert!(initialize(&f.paths).unwrap_err().to_string().contains("高于当前程序支持的版本"));
+    assert_eq!(query(&c, "SELECT value FROM app_metadata WHERE key='service_provider:schema_version'", &[]).unwrap()[0]["value"], "9");
 }
 
 #[test]
