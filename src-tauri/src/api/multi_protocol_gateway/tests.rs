@@ -116,6 +116,30 @@ fn upstream_error_details_keep_nested_messages_and_string_errors() {
 }
 
 #[test]
+fn codex_session_metadata_and_thread_are_independent() {
+    let mut headers = HeaderMap::new();
+    codex_client_headers(&mut headers, &json!({"thread-id":"thread", "authorization":"ignored"}),
+        &json!({"client_metadata":{"session_id":"session"}})).unwrap();
+    assert_eq!(headers["session_id"], "session");
+    assert_eq!(headers["conversation_id"], "thread");
+    assert_eq!(headers["thread-id"], "thread");
+    assert!(!headers.contains_key("authorization"));
+    assert_eq!(headers["originator"], "ai-manager");
+    codex_client_headers(&mut headers, &json!({"session_id":"legacy"}), &Value::Null).unwrap();
+    assert_eq!(headers["session_id"], "legacy");
+}
+
+#[test]
+fn codex_model_rejection_keeps_code_and_subreason() {
+    let raw = json!({"error":{"message":"unsupported","type":"invalid_request_error",
+        "code":"model_not_found","subreason":"model_not_in_accessible_catalog"}});
+    let model_error = codex_model_error(&serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert_eq!(failure_body(&json!({"modelError":model_error}), "fallback"), raw);
+    assert!(codex_model_error(br#"{"error":{"code":"invalid_token"}}"#).is_none());
+    assert_eq!(failure_body(&json!({}), "other")["error"]["type"], "gateway_error");
+}
+
+#[test]
 fn codex_official_responses_request_includes_native_auth_context_headers() {
     let fixture = Fixture::new();
     let context = GatewayContext {
@@ -161,7 +185,8 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
             &auth,
             "gpt-test",
             &request,
-            Some("client-session-id"),
+            Some(&json!({"session-id":"client-session-id","originator":"codex_vscode",
+                "user-agent":"codex_vscode/0.178.0-alpha.5 (Windows)"})),
         )
         .unwrap();
 
@@ -183,7 +208,7 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
         headers
             .get("originator")
             .and_then(|value| value.to_str().ok()),
-        Some("codex-tui")
+        Some("codex_vscode")
     );
     assert_eq!(
         headers
@@ -197,18 +222,14 @@ fn codex_official_responses_request_includes_native_auth_context_headers() {
     );
     assert_eq!(
         headers.get("version").and_then(|value| value.to_str().ok()),
-        Some("0.153.4")
+        Some("0.178.0-alpha.5")
     );
-    let expected_user_agent = format!(
-        "codex-tui/0.153.4 ({}; {})",
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
+    let expected_user_agent = "codex_vscode/0.178.0-alpha.5 (Windows)";
     assert_eq!(
         headers
             .get("user-agent")
             .and_then(|value| value.to_str().ok()),
-        Some(expected_user_agent.as_str())
+        Some(expected_user_agent)
     );
     assert_eq!(headers.get("session_id"), headers.get("conversation_id"));
     assert_eq!(
@@ -2230,7 +2251,7 @@ fn official_codex_merges_remote_cache_with_bundled_models() {
         let variants = added.iter().filter(|model| model["slug"].as_str().unwrap()
             .eq_ignore_ascii_case("gpt-6.2-sol")).collect::<Vec<_>>();
         assert_eq!(variants.len(), 1);
-        assert_eq!(variants[0]["display_name"], sol["display_name"]);
+        assert_eq!(variants[0]["display_name"], "Name from the remote cache");
         assert!(added.iter().any(|model| model["slug"] == "gpt-6.3-fixture"));
         assert!(added.iter().any(|model| model["slug"] == "gpt-6.3-astra"));
         assert!(!added.iter().any(|model| model["slug"] == "old-catalog-model"));

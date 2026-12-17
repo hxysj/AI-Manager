@@ -825,6 +825,7 @@ async fn handle_request(
     match result {
         Ok(response) => response,
         Err(error) => {
+            let response_body = failure_body(&record, &error.message);
             finish_usage(
                 &context,
                 record,
@@ -834,7 +835,7 @@ async fn handle_request(
                 started,
             )
             .await;
-            error_response(error.status, &error.message)
+            json_response(error.status, response_body)
         }
     }
 }
@@ -1270,7 +1271,7 @@ async fn send_to_target(
             &auth,
             physical_model,
             request,
-            record["sessionId"].as_str(),
+            Some(&record["requestHeaders"]),
         )
         .map_err(
             |error| GatewayFailure {
@@ -1432,6 +1433,7 @@ async fn send_to_target(
     record["upstreamRequestId"] = json!(upstream
         .headers()
         .get("x-request-id")
+        .or_else(|| upstream.headers().get("x-oai-request-id"))
         .and_then(|value| value.to_str().ok())
         .unwrap_or(""));
     record["upstreamStatusCode"] = json!(status.as_u16());
@@ -1509,6 +1511,13 @@ async fn send_to_target(
         record["upstreamResponseTruncated"] = json!(response_truncated);
         if let Some(error) = &response_read_error {
             record["upstreamResponseReadError"] = json!(error);
+        }
+        if target.kind == TargetKind::CodexAccount && !response_truncated && response_read_error.is_none() {
+            if let Some(model_error) = codex_model_error(&body.bytes) {
+                record["errorCategory"] = json!("capability_unsupported");
+                record["responseBody"] = json!(model_error.to_string());
+                record["modelError"] = model_error;
+            }
         }
         let detail = upstream_error_detail(&body.bytes);
         body.save(record, "upstreamResponseBody");
@@ -2322,13 +2331,64 @@ fn apply_reasoning(
     Ok(requested_reasoning(upstream_protocol, body))
 }
 
+fn codex_client_headers(headers: &mut HeaderMap, incoming: &Value, body: &Value) -> Result<(), ManagerError> {
+    let field = |key: &str| incoming[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let ua = field("user-agent").filter(|s| s.to_ascii_lowercase().starts_with("codex"));
+    if let Some(agent) = ua {
+        let (client, version) = agent.split_whitespace().next().unwrap_or_default()
+            .split_once('/').unwrap_or((agent, ""));
+        let origin = field("originator").filter(|s| s.starts_with("codex")).unwrap_or(client);
+        for (name, value) in [
+            ("originator", origin),
+            ("user-agent", agent),
+            ("version", field("version").unwrap_or(version)),
+        ] {
+            if !value.is_empty() {
+                headers.insert(name, HeaderValue::from_str(value)
+                    .map_err(|e| ManagerError::System(e.to_string()))?);
+            }
+        }
+    } else {
+        headers.insert("originator", HeaderValue::from_static("ai-manager"));
+        headers.insert("version", HeaderValue::from_static(env!("CARGO_PKG_VERSION")));
+        headers.insert("user-agent", HeaderValue::from_static(concat!("ai-manager/", env!("CARGO_PKG_VERSION"))));
+    }
+
+    let meta = &body["client_metadata"];
+    let thread = field("thread-id").or_else(|| field("thread_id"))
+        .or_else(|| meta["thread_id"].as_str().filter(|s| !s.trim().is_empty()));
+    let session = ["session-id", "session_id", "x-session-id", "x-codex-session-id"]
+        .into_iter().find_map(field)
+        .or_else(|| body["session_id"].as_str().filter(|s| !s.trim().is_empty()))
+        .or_else(|| meta["session_id"].as_str().filter(|s| !s.trim().is_empty()));
+    let conversation = ["conversation_id", "conversation-id", "x-conversation-id"]
+        .into_iter().find_map(field)
+        .or_else(|| body["conversation_id"].as_str().filter(|s| !s.trim().is_empty()))
+        .or(thread);
+    let session = session.or(conversation).or_else(|| field("x-claude-code-session-id"))
+        .map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    for (name, value) in [
+        ("session_id", Some(session.as_str())),
+        ("conversation_id", Some(conversation.unwrap_or(&session))),
+        ("session-id", field("session-id")),
+        ("thread-id", thread),
+        ("x-client-request-id", field("x-client-request-id")),
+    ] {
+        if let Some(value) = value {
+            headers.insert(name, HeaderValue::from_str(value)
+                .map_err(|e| ManagerError::System(e.to_string()))?);
+        }
+    }
+    Ok(())
+}
+
 fn build_upstream_request(
     context: &GatewayContext,
     target: &GatewayTarget,
     auth: &TargetAuth,
     model: &str,
     request: &CanonicalRequest,
-    client_session_id: Option<&str>,
+    incoming_headers: Option<&Value>,
 ) -> Result<(String, Value, HeaderMap, UpstreamFormat, Option<KeyRequest>), ManagerError> {
     let format = upstream_format(target);
     // 百炼的 Responses 对该模型不提供预算参数，Chat Completions 支持 thinking_budget。
@@ -2377,50 +2437,15 @@ fn build_upstream_request(
                 HeaderValue::from_str(&auth.account_id)
                     .map_err(|e| ManagerError::System(e.to_string()))?,
             );
-            headers.insert("originator", HeaderValue::from_static("codex-tui"));
             // Codex 官方 Responses 接口要求的客户端上下文头；与图片工作台中已验证的
             // 官方账号请求保持一致，不能只发送普通 OpenAI API 的 Bearer 头。
-            headers.insert("version", HeaderValue::from_static("0.153.4"));
-            headers.insert(
-                "user-agent",
-                HeaderValue::from_str(&format!(
-                    "codex-tui/0.153.4 ({}; {})",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                ))
-                .map_err(|error| ManagerError::System(error.to_string()))?,
-            );
+            codex_client_headers(&mut headers, incoming_headers.unwrap_or(&Value::Null), &request.original)?;
             headers.insert(
                 "openai-beta",
                 HeaderValue::from_static("responses=experimental"),
             );
             headers.insert("accept", HeaderValue::from_static("text/event-stream"));
-            let session_id = client_session_id
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned)
-                .or_else(|| {
-                    request.original["session_id"]
-                        .as_str()
-                        .filter(|value| !value.trim().is_empty())
-                        .map(str::to_owned)
-                })
-                .or_else(|| {
-                    request.original["conversation_id"]
-                        .as_str()
-                        .filter(|value| !value.trim().is_empty())
-                        .map(str::to_owned)
-                })
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            headers.insert(
-                "session_id",
-                HeaderValue::from_str(&session_id)
-                    .map_err(|error| ManagerError::System(error.to_string()))?,
-            );
-            headers.insert(
-                "conversation_id",
-                HeaderValue::from_str(&session_id)
-                    .map_err(|error| ManagerError::System(error.to_string()))?,
-            );
+
             body["stream"] = json!(true);
             if body.get("instructions").is_none() {
                 body["instructions"] = json!("");
@@ -3564,12 +3589,26 @@ fn error_response(status: StatusCode, message: &str) -> Response<GatewayBody> {
     json_response(status, error_body(message))
 }
 
-pub(super) fn error_response_with_request_id(
-    status: StatusCode,
-    message: &str,
-    request_id: Option<&str>,
-) -> Response<GatewayBody> {
-    json_response_with_request_id(status, error_body(message), request_id)
+fn codex_model_error(bytes: &[u8]) -> Option<Value> {
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    let error = &body["error"];
+    let code = error["code"].as_str()?;
+    if !matches!(code, "model_not_found" | "model_not_supported" | "official_model_unavailable" | "capability_unsupported") {
+        return None;
+    }
+    let mut result = json!({"error": {
+        "type": error["type"].as_str().unwrap_or("invalid_request_error"),
+        "code": code,
+        "message": error["message"].as_str().or_else(|| body["detail"].as_str()).unwrap_or(code)
+    }});
+    if let Some(reason) = error["subreason"].as_str() {
+        result["error"]["subreason"] = json!(reason);
+    }
+    Some(result)
+}
+
+fn failure_body(record: &Value, message: &str) -> Value {
+    record.get("modelError").cloned().unwrap_or_else(|| error_body(message))
 }
 
 fn error_body(message: &str) -> Value {

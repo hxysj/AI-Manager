@@ -558,11 +558,15 @@ pub(super) async fn handle_request(
         .unwrap_or("")
         .to_string();
     let session_id = [
+        "session-id",
         "session_id",
         "x-session-id",
         "x-codex-session-id",
         "conversation_id",
+        "conversation-id",
         "x-conversation-id",
+        "thread-id",
+        "thread_id",
         "x-claude-code-session-id",
     ]
     .iter()
@@ -611,7 +615,7 @@ pub(super) async fn handle_request(
     record["requestContentType"] = json!(request_content_type);
     record["clientIp"] = json!(_peer.ip().to_string());
     record["clientRequestId"] = json!(client_id);
-    record["sessionId"] = json!(session_id);
+
     record["userAgent"] = json!(user_agent);
     record["protocol"] = json!(protocol);
     record["requestBodyCaptureComplete"] = json!(false);
@@ -647,6 +651,15 @@ pub(super) async fn handle_request(
         );
         let mut payload:Value=serde_json::from_slice(&bytes).ok().filter(Value::is_object)
             .ok_or_else(||GatewayFailure{status:StatusCode::BAD_REQUEST,message:"请求体必须是 JSON 对象".into()})?;
+        let session_id = if session_id.is_empty() {
+            [&payload["session_id"], &payload["client_metadata"]["session_id"],
+             &payload["conversation_id"], &payload["client_metadata"]["thread_id"]]
+                .into_iter().filter_map(Value::as_str).find(|s| !s.trim().is_empty())
+                .unwrap_or_default().to_owned()
+        } else {
+            session_id
+        };
+        record["sessionId"] = json!(session_id);
         crate::api::usage::record_gateway_skills(&context.paths, &record, &payload, &session_id)?;
         if compact && payload["stream"]==true {
             return Err(GatewayFailure{status:StatusCode::BAD_REQUEST,message:"Responses 压缩接口不支持流式请求".into()});
@@ -783,6 +796,7 @@ pub(super) async fn handle_request(
         Ok(response) => response,
         Err(error) => {
             let upstream_request_id = record["upstreamRequestId"].as_str().map(str::to_owned);
+            let response_body = super::failure_body(&record, &error.message);
             finish_usage(
                 &context,
                 record,
@@ -792,9 +806,9 @@ pub(super) async fn handle_request(
                 started,
             )
             .await;
-            super::error_response_with_request_id(
+            super::json_response_with_request_id(
                 error.status,
-                &error.message,
+                response_body,
                 upstream_request_id.as_deref(),
             )
         }
