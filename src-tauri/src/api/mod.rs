@@ -7,7 +7,7 @@ pub(crate) mod claude_desktop_runtime;
 pub mod codex_account;
 pub(crate) mod codex_models;
 pub mod data;
-pub mod git_tool;
+pub(crate) mod git_command;
 pub mod google_account;
 pub(crate) mod google_gateway;
 pub(crate) mod google_protocol;

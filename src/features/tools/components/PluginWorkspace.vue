@@ -921,7 +921,8 @@ const permissionDescriptions = {
   "storage.write": "允许写入和删除当前插件私有隔离存储中的数据",
   "assistant.editor": "允许响应桌面助手发起的 JSON 读写联动请求",
   "cli.paths": "允许插件后端获取已配置 CLI 的安装状态与配置目录",
-  "backend.process": "以当前用户权限运行插件自带的本地程序，仅安装可信来源的插件"
+  "backend.process":
+    "以当前用户权限运行插件自带的本地程序，仅安装可信来源的插件"
 }
 
 const activeDetail = computed(() => {

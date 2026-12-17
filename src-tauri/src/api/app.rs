@@ -535,7 +535,6 @@ fn tool_window_title(app: &tauri::AppHandle, tool_id: &str) -> Result<String, Ma
         "multi-protocol-gateway" => Ok("多协议反代".into()),
         "browser-guide" => Ok("SIMO".into()),
         "web-mcp" => Ok("网页端 MCP".into()),
-        "git" => Ok("Git 管理".into()),
         "lan-share" => Ok("设备快传".into()),
         _ => super::plugins::enabled_name(app.state::<crate::core::state::AppState>().user_data_path(), tool_id)
             .ok_or_else(|| ManagerError::System("工具不存在或插件未启用".to_string())),
@@ -578,7 +577,7 @@ pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: b
     }
     let large = matches!(
         tool_id,
-        "assistant" | "image-workbench" | "git" | "lan-share" | "multi-protocol-gateway" | "zhishu"
+        "assistant" | "image-workbench" | "lan-share" | "multi-protocol-gateway" | "zhishu"
     );
     let builder = WebviewWindowBuilder::new(
         app,

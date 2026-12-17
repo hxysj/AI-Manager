@@ -108,29 +108,6 @@
             {{ activeToolMeta?.label || "工具" }}
           </span>
         </nav>
-        <div v-if="activeTool === 'git'" class="tools-view-git-status">
-          <template v-for="(item, index) in gitToolStatus" :key="item.label">
-            <div class="tools-view-git-status-item">
-              <div class="tools-view-git-status-item-head">
-                <component
-                  :is="getGitStatusIcon(item.label)"
-                  :size="14"
-                  class="tools-view-git-status-icon"
-                />
-                <span class="tools-view-git-status-label">{{
-                  item.label
-                }}</span>
-              </div>
-              <span data-emphasis class="tools-view-git-status-value">{{
-                item.value
-              }}</span>
-            </div>
-            <div
-              v-if="index < gitToolStatus.length - 1"
-              class="tools-view-git-status-divider"
-            />
-          </template>
-        </div>
         <div
           v-if="activeTool === 'image-workbench'"
           class="image-workbench-header-actions"
@@ -304,7 +281,6 @@
           打开主面板
         </button>
         <button
-          v-if="activeTool !== 'git'"
           class="tools-view-theme"
           type="button"
           :title="themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'"
@@ -326,12 +302,6 @@
         :providers="providers"
         :runtime-models="runtimeModels"
         :runtime-profiles="runtimeProfiles"
-      />
-      <GitToolView
-        v-else-if="activeTool === 'git'"
-        :repos="repos"
-        @add-repo="$emit('add-repo')"
-        @status-change="gitToolStatus = $event"
       />
       <LanShareView v-else-if="activeTool === 'lan-share'" />
       <QuickNotes
@@ -378,15 +348,12 @@ import {
   watch
 } from "vue"
 import {
-  Archive,
   ArrowLeft,
   Blocks,
   BookOpen,
   FolderArchive,
   SlidersHorizontal,
   Store,
-  Database,
-  GitBranchIcon,
   LoaderCircle,
   Moon,
   PanelsTopLeft,
@@ -404,7 +371,6 @@ import { getToolItems } from "@/features/tools/constant"
 import PluginHost from "@/features/tools/components/PluginHost.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
-import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
 
 const Zhishu = defineAsyncComponent(
@@ -482,7 +448,6 @@ const emit = defineEmits([
 ])
 
 const activeTool = ref("")
-const gitToolStatus = ref([])
 const imageWorkbenchRef = ref(null)
 const gatewayRef = ref(null)
 // 使用手册由 MCP 模块管理，工具栏只负责打开。
@@ -511,12 +476,6 @@ function refreshGateway() {
   gatewayRef.value?.load?.()
 }
 
-function getGitStatusIcon(label) {
-  if (label === "当前分支" || label === "本地分支") return GitBranchIcon
-  if (label === "Stash") return Database
-  if (label === "归档") return Archive
-  return GitBranchIcon
-}
 // 头部和工作台共享模式，历史任务回填时也同步切换。
 const imageGenerationMode = ref("web")
 const imageGenerationModes = [
@@ -846,18 +805,7 @@ onMounted(() => {
     }
   }
 
-  .tools-view-git-status {
-    background: var(--color-panel);
-    border-color: var(--color-line);
 
-    .tools-view-git-status-icon {
-      color: #60a5fa;
-    }
-
-    .tools-view-git-status-value {
-      color: #60a5fa;
-    }
-  }
 
   .tools-view-gateway-status-pill {
     background: var(--color-panel);
@@ -1180,58 +1128,7 @@ onMounted(() => {
     }
   }
 
-  .tools-view-git-status {
-    display: flex;
-    align-items: center;
-    flex: none;
-    padding: 2px 8px;
-    border: 1px solid var(--color-line);
-    border-radius: 9px;
-    background: var(--color-panel);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
 
-    .tools-view-git-status-item {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 0 14px;
-      gap: 2px;
-
-      .tools-view-git-status-item-head {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-      }
-
-      .tools-view-git-status-icon {
-        color: #2563eb;
-      }
-
-      .tools-view-git-status-label {
-        overflow: hidden;
-        color: var(--color-text-muted);
-        font-size: 12px;
-        line-height: 1.2;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .tools-view-git-status-value {
-        color: #2563eb;
-        font-size: 16px;
-        font-weight: 700;
-        line-height: 1;
-      }
-    }
-
-    .tools-view-git-status-divider {
-      width: 1px;
-      height: 26px;
-      background: var(--color-line);
-      flex-shrink: 0;
-    }
-  }
 
   .spinning {
     animation: tools-spin 0.8s linear infinite;

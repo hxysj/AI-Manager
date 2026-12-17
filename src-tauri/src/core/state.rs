@@ -1,5 +1,5 @@
 use crate::api::{
-    app, app_logs, assistant, claude_desktop, codex_account, data, git_tool, google_account, image_workbench,
+    app, app_logs, assistant, claude_desktop, codex_account, data, google_account, image_workbench,
     lan_share, local_models, multi_protocol_gateway, proxy, repos, rules,
     runtime_provider, service_provider, screenshot, sessions, settings, skills, system, translation, usage,
 };
@@ -40,7 +40,6 @@ pub struct AppState {
     manager: Mutex<ManagerState>,
     user_data_path: PathBuf,
     close_action: RwLock<String>,
-    git_tool_lock: Mutex<()>,
     local_models: local_models::LocalModelService,
     assistant: assistant::AssistantService,
     assistant_sync: Mutex<()>,
@@ -153,7 +152,6 @@ impl AppState {
             user_data_path: manager.user_data_path.clone(),
             manager: Mutex::new(manager),
             close_action: RwLock::new(close_action),
-            git_tool_lock: Mutex::new(()),
             local_models: local_models::LocalModelService::default(),
             assistant: assistant::AssistantService::default(),
             assistant_sync: Mutex::new(()),
@@ -361,47 +359,6 @@ impl AppState {
             return self
                 .local_models
                 .dispatch(&app, &paths, action, payload.unwrap_or_else(|| json!({})))
-                .await;
-        }
-        // Git 写操作串行执行；远程同步仅持有路径快照，不阻塞应用状态。
-        if channel.starts_with("git-tool:") {
-            let _git_guard = self.git_tool_lock.lock().await;
-            if matches!(
-                channel,
-                "git-tool:status"
-                    | "git-tool:worktree-diff"
-                    | "git-tool:branch-diff"
-                    | "git-tool:commit-authors"
-                    | "git-tool:revision-preview"
-                    | "git-tool:operation"
-            ) {
-                let manager = self.manager.lock().await;
-                let paths = manager.paths.clone();
-                let repos = manager.state["repos"].clone();
-                drop(manager);
-                let payload = payload.unwrap_or_else(|| json!({}));
-                return match channel {
-                    "git-tool:status" => git_tool::get_status(&paths, &repos, payload).await,
-                    "git-tool:worktree-diff" => {
-                        git_tool::get_worktree_diff(&paths, &repos, payload).await
-                    }
-                    "git-tool:branch-diff" => {
-                        git_tool::get_branch_diff(&paths, &repos, payload).await
-                    }
-                    "git-tool:commit-authors" => {
-                        git_tool::list_commit_authors(&paths, &repos, payload).await
-                    }
-                    "git-tool:revision-preview" => {
-                        git_tool::preview_revision(&paths, &repos, payload).await
-                    }
-                    _ => git_tool::execute_operation(&paths, &repos, payload).await,
-                };
-            }
-            return self
-                .manager
-                .lock()
-                .await
-                .dispatch(app, channel, payload)
                 .await;
         }
         // 文件传输仅持有快照，限速等待期间不阻塞其他页面。
@@ -1498,174 +1455,6 @@ impl ManagerState {
                 lan_share::save_file(
                     &self.lan_share_registry,
                     &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:branches" => {
-                git_tool::scan_branches(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:commits" => {
-                git_tool::list_commits(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:file-history" => {
-                git_tool::list_file_history(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:worktree-files" => {
-                git_tool::list_worktree_files(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:commit-detail" => {
-                git_tool::get_commit_detail(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:update-check-branch" => {
-                git_tool::update_check_branch(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:clear-check-cache" => {
-                git_tool::clear_commit_check_cache(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:check-commit" => {
-                git_tool::check_commit_on_branch_api(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:archive-branch" => {
-                git_tool::archive_branch(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:archives" => {
-                git_tool::list_archives(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:archive-commits" => {
-                git_tool::list_archive_commits(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:archive-commit-detail" => {
-                git_tool::get_archive_commit_detail(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:restore-archive" => {
-                git_tool::restore_archive(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:delete-archive" => {
-                git_tool::delete_archive(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:stashes" => {
-                git_tool::list_stashes(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:stash-archives" => {
-                git_tool::list_stash_archives(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:stash-detail" => {
-                git_tool::get_stash_detail(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:stash-archive-detail" => {
-                git_tool::get_stash_archive_detail(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:archive-stash" => {
-                git_tool::archive_stash(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:restore-stash-archive" => {
-                git_tool::restore_stash_archive(
-                    &self.paths,
-                    &self.state["repos"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "git-tool:delete-stash-archive" => {
-                git_tool::delete_stash_archive(
-                    &self.paths,
-                    &self.state["repos"],
                     payload.unwrap_or_else(|| json!({})),
                 )
                 .await

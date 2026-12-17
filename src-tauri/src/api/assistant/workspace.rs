@@ -210,7 +210,7 @@ pub(super) fn scope(paths: &AppPaths, id: Option<&str>) -> Result<Scope, Manager
 pub(super) async fn git_operation(scope: &Scope, operation: &str) -> Result<Value, ManagerError> {
     let cwd = files::program_path(&scope.root);
     let cwd = cwd.to_str().ok_or_else(|| error("工作区目录不是有效的 UTF-8 路径"))?;
-    let root = crate::api::git_tool::run_git(&["rev-parse", "--show-toplevel"], cwd).await
+    let root = crate::api::git_command::run_git(&["rev-parse", "--show-toplevel"], cwd).await
         .map_err(|_| error("当前工作区不是 Git 仓库根目录"))?;
     let actual_root = files::directory(Path::new(root.trim()))?;
     if !same_root(&scope.root, &actual_root) {
@@ -221,7 +221,7 @@ pub(super) async fn git_operation(scope: &Scope, operation: &str) -> Result<Valu
         "git-pull" => &["pull", "--ff-only", "--no-recurse-submodules"],
         _ => return Err(error("不支持的工作区 Git 操作")),
     };
-    let output = crate::api::git_tool::run_git(args, cwd).await?;
+    let output = crate::api::git_command::run_git(args, cwd).await?;
     Ok(json!({"operation":operation,"output":output.chars().take(6000).collect::<String>()}))
 }
 
@@ -497,7 +497,7 @@ mod tests {
             let paths = files::program_path(&sandbox);
             let cwd = paths.to_str().unwrap();
             std::fs::create_dir(&sandbox).unwrap();
-            let git = crate::api::git_tool::run_git;
+            let git = crate::api::git_command::run_git;
             git(&["init", "-q", "--bare", "--initial-branch=workspace-test", "upstream.git"], cwd).await.unwrap();
             git(&["clone", "-q", "upstream.git", "seed"], cwd).await.unwrap();
             let seed = paths.join("seed");

@@ -37,7 +37,7 @@ pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &
     let workspace_mode = service.state.lock().await["workspaceMode"] == true;
     let mut items = catalog();
     if workspace_mode {
-        items.retain(|item| !matches!(item["module"].as_str(), Some("repos" | "git")));
+        items.retain(|item| !matches!(item["module"].as_str(), Some("repos")));
     }
     let modules = modules();
     if name == "read_app_api" {
@@ -68,16 +68,6 @@ pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &
             "ids" | "text" | "noteId" | "requestId" | "idempotencyKey"));
         if channel != "quick-notes:summary" {
             payload["preview"] = json!(true);
-        }
-    }
-    if channel == "git-tool:operation" {
-        let allowed = matches!(payload["action"].as_str(), Some(
-            "stage" | "unstage" | "commit" | "create-branch" | "switch-branch" |
-            "stash-save" | "stash-apply" | "stash-pop" | "fetch" | "pull" | "push"
-        ));
-        if !allowed || !["expectedHead", "expectedBranch", "expectedWorktreePath"].iter()
-            .all(|field| payload[*field].is_string()) {
-            return Err(ManagerError::System("请先查询工作树状态，使用支持的 Git 操作及完整状态参数".into()));
         }
     }
     if channel == "lan-share:send-message" {

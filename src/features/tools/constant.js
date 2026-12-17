@@ -1,7 +1,6 @@
 import {
   Blocks,
   Compass,
-  GitBranchIcon,
   Images,
   MessagesSquare,
   Plug,
@@ -116,14 +115,6 @@ export function getToolItems({
       meta: "ChatGPT / Gemini",
       icon: Plug,
       theme: "sky"
-    },
-    {
-      id: "git",
-      label: "Git 管理",
-      summary: "管理项目的本地分支归档、提交检查和 stash 归档。",
-      meta: `${repos.length} 个项目`,
-      icon: GitBranchIcon,
-      theme: "rose"
     },
     {
       id: "lan-share",

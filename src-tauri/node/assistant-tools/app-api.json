@@ -13,7 +13,9 @@
       "title": "双号周六上班",
       "kind": "work",
       "repeat": "weekly",
-      "weekdays": [5],
+      "weekdays": [
+        5
+      ],
       "dateParity": "even",
       "priority": 20,
       "enabled": true
@@ -182,7 +184,9 @@
     "channel": "quick-notes:summary",
     "description": "根据选择的便签生成工作小结。返回 requestId 后用 capture-state 查询结果。",
     "payload": {
-      "ids": ["便签ID"],
+      "ids": [
+        "便签ID"
+      ],
       "requestId": "本次请求的唯一ID"
     }
   },
@@ -247,7 +251,9 @@
     "channel": "quick-notes:export",
     "description": "读取指定便签的 Markdown，可在聊天中返回，无需弹出文件选择器。",
     "payload": {
-      "ids": ["便签ID"]
+      "ids": [
+        "便签ID"
+      ]
     }
   },
   {
@@ -462,7 +468,9 @@
     "channel": "skill:delete",
     "description": "将指定技能移入技能回收站。",
     "payload": {
-      "skillNames": ["技能名称"]
+      "skillNames": [
+        "技能名称"
+      ]
     }
   },
   {
@@ -485,7 +493,9 @@
     "action": "restore-trash",
     "description": "恢复指定技能回收站条目。",
     "payload": {
-      "itemIds": ["回收站条目ID"]
+      "itemIds": [
+        "回收站条目ID"
+      ]
     }
   },
   {
@@ -504,7 +514,9 @@
     "description": "新增或更新技能分组。编辑前读取实际 groupId 和完整 skillIds。",
     "payload": {
       "name": "分组名称",
-      "skillIds": ["技能ID"]
+      "skillIds": [
+        "技能ID"
+      ]
     }
   },
   {
@@ -626,233 +638,6 @@
     }
   },
   {
-    "module": "git",
-    "channel": "git-tool:status",
-    "description": "查询受管仓库工作区状态。先用仓库工具确定 repoId。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:branches",
-    "description": "查询仓库分支。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:commits",
-    "description": "分页查询提交。",
-    "payload": {
-      "repoId": "仓库ID",
-      "page": 1,
-      "pageSize": 20
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:worktree-diff",
-    "description": "查看工作区变更。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:branch-diff",
-    "description": "比较两个分支。先列出并确认实际分支。",
-    "payload": {
-      "repoId": "仓库ID",
-      "baseBranch": "基准分支",
-      "targetBranch": "对比分支"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:commit-detail",
-    "description": "查看指定提交的详情。",
-    "payload": {
-      "repoId": "仓库ID",
-      "commitHash": "实际提交哈希"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:stashes",
-    "description": "列出暂存。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:archives",
-    "description": "列出分支归档。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:stash-archives",
-    "description": "列出暂存归档。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:file-history",
-    "description": "查询指定仓库文件的提交历史。",
-    "payload": {
-      "repoId": "仓库ID",
-      "filePath": "仓库相对路径",
-      "page": 1
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:worktree-files",
-    "description": "查询当前工作树的文件列表。",
-    "payload": {
-      "repoId": "仓库ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:archive-branch",
-    "description": "将选定的本地分支移入归档。先查询真实分支和工作树状态。",
-    "payload": {
-      "repoId": "仓库ID",
-      "branchName": "要归档的分支"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:archive-stash",
-    "description": "归档选定 Git stash。先读取实际暂存引用和哈希。",
-    "payload": {
-      "repoId": "仓库ID",
-      "stashRef": "实际stash引用",
-      "stashHash": "实际stash提交哈希"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:operation",
-    "action": "run-operation",
-    "description": "执行受管仓库的指定 Git 操作。支持 stage、unstage、commit、create-branch、switch-branch、stash-save、stash-apply、stash-pop、fetch、pull、push。先用 status 核对工作树，把 headHash、branch、projectPath 分别传 expectedHead、expectedBranch、expectedWorktreePath。暂存传 filePaths，提交传 message，分支传 branchName，暂存恢复传 stashHash，同步传 remote 与 remoteBranch。仅在用户明确要求对应写操作时执行。",
-    "payload": {
-      "repoId": "仓库ID",
-      "action": "switch-branch",
-      "branchName": "目标分支",
-      "expectedHead": "当前HEAD哈希",
-      "expectedBranch": "当前分支",
-      "expectedWorktreePath": "当前工作树路径"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:update-check-branch",
-    "description": "设置仓库的默认检查分支。",
-    "payload": {
-      "repoId": "仓库ID",
-      "branchName": "分支名"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:check-commit",
-    "description": "检查提交是否已进入目标分支，优先使用 commits 返回的完整提交信息。",
-    "payload": {
-      "repoId": "仓库ID",
-      "sourceBranchName": "原分支",
-      "targetBranchName": "目标分支",
-      "commitHash": "提交哈希",
-      "subject": "提交标题",
-      "date": "提交日期"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:clear-check-cache",
-    "description": "清理指定分支对的提交检查缓存。",
-    "payload": {
-      "repoId": "仓库ID",
-      "sourceBranchName": "原分支",
-      "targetBranchName": "目标分支"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:archive-commits",
-    "description": "查看指定分支归档的提交列表。",
-    "payload": {
-      "archiveId": "归档ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:archive-commit-detail",
-    "description": "查看归档提交的详情。",
-    "payload": {
-      "archiveId": "归档ID",
-      "commitHash": "提交哈希"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:restore-archive",
-    "description": "将分支归档恢复到用户指定的新分支。",
-    "payload": {
-      "archiveId": "归档ID",
-      "targetBranchName": "新分支名"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:delete-archive",
-    "description": "删除用户指定的分支归档。",
-    "payload": {
-      "archiveId": "归档ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:stash-detail",
-    "description": "查询指定暂存的改动。",
-    "payload": {
-      "repoId": "仓库ID",
-      "stashHash": "暂存哈希"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:stash-archive-detail",
-    "description": "查询指定归档暂存的改动。",
-    "payload": {
-      "stashArchiveId": "暂存归档ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:restore-stash-archive",
-    "description": "恢复指定归档暂存。",
-    "payload": {
-      "stashArchiveId": "暂存归档ID"
-    }
-  },
-  {
-    "module": "git",
-    "channel": "git-tool:delete-stash-archive",
-    "description": "删除指定暂存归档。",
-    "payload": {
-      "stashArchiveId": "暂存归档ID"
-    }
-  },
-  {
     "module": "images",
     "channel": "tools:image-accounts",
     "description": "读取可用生图账号，只返回账号标识和状态。",
@@ -903,7 +688,9 @@
     "channel": "tools:image-wait",
     "description": "等待指定图片任务结束，读取实际成功或失败状态。",
     "payload": {
-      "ids": ["任务 ID"]
+      "ids": [
+        "任务 ID"
+      ]
     }
   },
   {
@@ -919,7 +706,9 @@
     "channel": "tools:image-cancel",
     "description": "取消用户指定的图片任务。",
     "payload": {
-      "ids": ["任务 ID"],
+      "ids": [
+        "任务 ID"
+      ],
       "recoverable": true
     }
   },
@@ -985,7 +774,9 @@
     "channel": "tools:image-delete",
     "description": "删除用户指定的已存图片任务。",
     "payload": {
-      "ids": ["任务ID"]
+      "ids": [
+        "任务ID"
+      ]
     }
   },
   {
@@ -993,7 +784,9 @@
     "channel": "tools:image-clear-results",
     "description": "清除指定图片任务的生成结果，保留任务。",
     "payload": {
-      "ids": ["任务ID"]
+      "ids": [
+        "任务ID"
+      ]
     }
   },
   {
@@ -1001,7 +794,9 @@
     "channel": "tools:image-export",
     "description": "将指定任务图片导出到用户提供的目标文件。可用 index 指定任务中的一张图。",
     "payload": {
-      "ids": ["任务ID"],
+      "ids": [
+        "任务ID"
+      ],
       "targetPath": "目标文件路径"
     }
   },
@@ -1010,7 +805,9 @@
     "channel": "tools:image-task-export",
     "description": "生成用户指定的图片任务备份文件。",
     "payload": {
-      "ids": ["任务ID"],
+      "ids": [
+        "任务ID"
+      ],
       "targetPath": "备份文件路径"
     }
   },
@@ -1027,7 +824,9 @@
     "channel": "tools:image-task-cloud-push",
     "description": "将选定图片任务备份到已配置的 Koofr。",
     "payload": {
-      "ids": ["任务ID"]
+      "ids": [
+        "任务ID"
+      ]
     }
   },
   {
@@ -1229,7 +1028,10 @@
     "channel": "lan-share:create-group",
     "description": "为用户指定的已配对设备创建快传群聊。",
     "payload": {
-      "deviceIds": ["第一台设备ID", "第二台设备ID"],
+      "deviceIds": [
+        "第一台设备ID",
+        "第二台设备ID"
+      ],
       "name": "群名"
     }
   },

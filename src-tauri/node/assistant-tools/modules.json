@@ -47,12 +47,6 @@
     "description": "查看、同步和管理受管仓库",
     "module": "仓库管理"
   },
-  "git": {
-    "id": "app_git",
-    "name": "Git 工具",
-    "description": "受管仓库的分支、提交、差异、暂存和归档",
-    "module": "Git 工具"
-  },
   "images": {
     "id": "app_images",
     "name": "图片工作台",
