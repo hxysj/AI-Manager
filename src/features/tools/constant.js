@@ -7,7 +7,6 @@ import {
   Images,
   Keyboard,
   MessagesSquare,
-  Network,
   Plug,
   ServerCog,
   Share2,
@@ -42,6 +41,11 @@ const fallbackPluginLogos = {
     "data:image/svg+xml;utf8," +
     encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none"><defs><linearGradient id="cp-bg" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#0284c7"/></linearGradient></defs><rect x="4" y="4" width="40" height="40" rx="11" fill="url(#cp-bg)"/><circle cx="15.5" cy="21" r="3" fill="#ffffff"/><circle cx="21" cy="15.5" r="3" fill="#ffffff"/><circle cx="27" cy="15.5" r="3" fill="#ffffff"/><circle cx="32.5" cy="21" r="3" fill="#ffffff"/><path d="M24 22.5C19.6 22.5 16.5 25.8 16.5 29.4C16.5 32.1 18.6 33.8 21.3 33.8C22.4 33.8 23.2 33.4 24 33.4C24.8 33.4 25.6 33.8 26.7 33.8C29.4 33.8 31.5 32.1 31.5 29.4C31.5 25.8 28.4 22.5 24 22.5Z" fill="#fde047"/></svg>'
+    ),
+  "port-monitor":
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none"><defs><linearGradient id="pm-bg" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#1d4ed8"/></linearGradient></defs><rect x="4" y="4" width="40" height="40" rx="11" fill="url(#pm-bg)"/><rect x="11" y="13" width="26" height="17" rx="3" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-width="2.2"/><path d="M18 35H30M24 30V35" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/><path d="M15 22H18.5L21 17.5L24.5 25.5L27.5 20.5L29.5 22H33" stroke="#fde047" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     )
 }
 
@@ -50,7 +54,8 @@ const fallbackPluginThemes = {
   "image-link-extractor": "orange",
   "string-diff": "green",
   "json-agent": "purple",
-  "codex-pets": "sky"
+  "codex-pets": "sky",
+  "port-monitor": "blue"
 }
 
 const generatedGradients = [
@@ -122,15 +127,6 @@ export function getToolItems({
       meta: "文生图 / 图片编辑",
       icon: Images,
       theme: "sky"
-    },
-    {
-      // 端口监测直接使用桌面端系统权限，不依赖浏览器工具服务。
-      id: "port-monitor",
-      label: "端口监测",
-      summary: "查看本机监听端口、所属程序和系统服务，并按需关闭进程。",
-      meta: "本机进程",
-      icon: Network,
-      theme: "blue"
     },
     {
       id: "network-quality",

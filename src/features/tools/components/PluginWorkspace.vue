@@ -679,7 +679,9 @@ const permissionDescriptions = {
   "storage.read": "允许读取当前插件私有隔离存储中的数据",
   "storage.write": "允许写入和删除当前插件私有隔离存储中的数据",
   "assistant.editor": "允许响应桌面助手发起的 JSON 读写联动请求",
-  "codex.pets": "允许读取和管理本机 Codex 宠物文件与启用状态"
+  "codex.pets": "允许读取和管理本机 Codex 宠物文件与启用状态",
+  "ports.read": "允许读取本机监听端口、所属程序和系统服务信息",
+  "ports.terminate": "允许按进程 ID 与启动时间安全关闭本机端口占用进程"
 }
 
 const activeDetail = computed(() => {

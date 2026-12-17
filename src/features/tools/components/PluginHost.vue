@@ -241,6 +241,12 @@ function resolveRequiredPermission(method) {
   ) {
     return "codex.pets"
   }
+  if (method === "ports.list") {
+    return "ports.read"
+  }
+  if (method === "ports.terminate") {
+    return "ports.terminate"
+  }
   return method
 }
 
@@ -335,6 +341,12 @@ async function invokeHostMethod(method, payload) {
   }
   if (method === "codexPets.delete") {
     return toolboxApi.deleteCodexPet(payload)
+  }
+  if (method === "ports.list") {
+    return toolboxApi.listPorts()
+  }
+  if (method === "ports.terminate") {
+    return toolboxApi.terminatePortProcess(payload)
   }
   throw new Error(`宿主暂不支持的方法：${method}`)
 }

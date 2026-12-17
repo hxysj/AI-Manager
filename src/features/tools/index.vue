@@ -132,33 +132,6 @@
           </template>
         </div>
         <div
-          v-if="activeTool === 'port-monitor'"
-          class="port-monitor-header-actions"
-        >
-          <label class="port-auto-refresh-toggle">
-            <input
-              v-model="portAutoRefresh"
-              type="checkbox"
-              class="port-toggle-input"
-            />
-            <span class="port-toggle-slider" />
-            <span class="port-toggle-text">自动刷新</span>
-          </label>
-          <button
-            class="tools-view-icon-btn tools-view-icon-btn--square"
-            type="button"
-            title="刷新端口列表"
-            aria-label="刷新端口列表"
-            :disabled="portMonitorRef?.loading || portMonitorRef?.terminating"
-            @click="portMonitorRef?.loadPorts?.()"
-          >
-            <RefreshCw
-              :size="16"
-              :class="{ spinning: portMonitorRef?.loading }"
-            />
-          </button>
-        </div>
-        <div
           v-if="activeTool === 'image-workbench'"
           class="image-workbench-header-actions"
         >
@@ -400,11 +373,6 @@
         ref="browserGuideRef"
         @status-change="browserStatus = $event"
       />
-      <PortMonitor
-        v-else-if="activeTool === 'port-monitor'"
-        ref="portMonitorRef"
-        v-model:auto-refresh="portAutoRefresh"
-      />
       <ImageWorkbench
         v-else-if="activeTool === 'image-workbench'"
         ref="imageWorkbenchRef"
@@ -454,7 +422,6 @@ import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 import GitToolView from "@/features/gitTool/index.vue"
 import LanShareView from "@/features/lanShare/index.vue"
-import PortMonitor from "@/features/tools/portMonitor/index.vue"
 
 const Zhishu = defineAsyncComponent(
   () => import("@/features/tools/zhishu/index.vue")
@@ -543,8 +510,6 @@ const emit = defineEmits([
 const activeTool = ref("")
 const gitToolStatus = ref([])
 const imageWorkbenchRef = ref(null)
-const portMonitorRef = ref(null)
-const portAutoRefresh = ref(false)
 const gatewayRef = ref(null)
 // 使用手册由 MCP 模块管理，工具栏只负责打开。
 const webMcpGuide = ref(null)
@@ -1136,65 +1101,6 @@ onMounted(() => {
 
       &--square {
         border-radius: 8px;
-      }
-    }
-
-    .port-monitor-header-actions {
-      display: flex;
-      align-items: center;
-      gap: 14px;
-
-      .port-auto-refresh-toggle {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        cursor: pointer;
-        user-select: none;
-
-        .port-toggle-input {
-          position: absolute;
-          opacity: 0;
-          width: 0;
-          height: 0;
-          pointer-events: none;
-        }
-
-        .port-toggle-slider {
-          position: relative;
-          display: inline-block;
-          width: 36px;
-          height: 20px;
-          border-radius: 9999px;
-          background: #e2e8f0;
-          transition: background-color 0.2s ease;
-
-          &::before {
-            content: "";
-            position: absolute;
-            left: 2px;
-            top: 2px;
-            width: 16px;
-            height: 16px;
-            border-radius: 50%;
-            background: #ffffff;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-            transition: transform 0.2s ease;
-          }
-        }
-
-        .port-toggle-input:checked + .port-toggle-slider {
-          background: #2563eb;
-
-          &::before {
-            transform: translateX(16px);
-          }
-        }
-
-        .port-toggle-text {
-          font-size: 13px;
-          font-weight: 500;
-          color: var(--color-text);
-        }
       }
     }
 
