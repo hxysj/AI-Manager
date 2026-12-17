@@ -78,6 +78,24 @@ async fn fail_all_pending(pending: &Arc<Mutex<PendingMap>>, reason: &str) {
     }
 }
 
+fn backend_paths(root: &Path, id: &str, version: &str) -> (PathBuf, PathBuf) {
+    let plugins = super::plugins::plugins_root(root);
+    (plugins.join("installed").join(id).join(version), plugins.join("data").join(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backend_uses_plugin_registry_workspace_root() {
+        let root = Path::new("test-user-data");
+        let (installed, data) = backend_paths(root, "fixture", "0.1.1");
+        let plugins = super::super::plugins::plugins_root(root);
+        assert_eq!(installed, plugins.join("installed/fixture/0.1.1"));
+        assert_eq!(data, plugins.join("data/fixture"));
+    }
+}
+
 async fn ensure_process(
     app: &AppHandle,
     user_data_path: &Path,
@@ -99,16 +117,8 @@ async fn ensure_process(
 
     stop(plugin_id).await;
 
-    let plugin_dir = user_data_path
-        .join("plugins")
-        .join("installed")
-        .join(plugin_id)
-        .join(version);
+    let (plugin_dir, data_dir) = backend_paths(user_data_path, plugin_id, version);
     let binary_path = resolve_binary_path(&plugin_dir, command_rel)?;
-    let data_dir = user_data_path
-        .join("plugins")
-        .join("data")
-        .join(plugin_id);
     std::fs::create_dir_all(&data_dir)?;
 
     let mut cmd = Command::new(&binary_path);

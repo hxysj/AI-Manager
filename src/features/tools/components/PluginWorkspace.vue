@@ -914,6 +914,7 @@ function resetManageFilters() {
 const permissionDescriptions = {
   "system.openExternal": "允许调用系统默认浏览器打开外部链接",
   "system.saveFile": "允许弹出文件保存对话框选择导出路径",
+  "system.selectDirectory": "允许用户选择本地目录",
   "system.openPath": "允许在系统文件管理器中打开本地文件或目录",
   "ai.context": "允许读取当前已配置的模型名称与可用状态（不含密钥）",
   "ai.request": "允许通过宿主模型网关发起流式 AI 对话与工具调用请求",

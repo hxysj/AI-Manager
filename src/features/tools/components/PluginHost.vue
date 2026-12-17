@@ -17,12 +17,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { listen } from "@tauri-apps/api/event"
-import {
-  assistantApi,
-  pluginApi,
-  systemApi,
-  toolboxApi
-} from "@/api"
+import { assistantApi, pluginApi, systemApi, toolboxApi } from "@/api"
 import { createMessage } from "@/utils/message"
 
 const props = defineProps({
@@ -234,7 +229,9 @@ async function ensureBackendEventListener() {
     return
   }
   if (backendListenerReady) return backendListenerReady
-  backendListenerReady = subscribeBackendEvents().finally(() => { backendListenerReady = null })
+  backendListenerReady = subscribeBackendEvents().finally(() => {
+    backendListenerReady = null
+  })
   return backendListenerReady
 }
 
@@ -287,6 +284,9 @@ async function invokeHostMethod(method, payload) {
   const permissions = Array.isArray(props.plugin?.permissions)
     ? props.plugin.permissions
     : []
+  if (/^(traffic|networkQuality|inputShare|codexPets|ports)\./.test(method)) {
+    throw new Error("插件页面仍使用旧通信接口，请更新插件后重新打开：" + method)
+  }
   const required = resolveRequiredPermission(method)
   if (!permissions.includes(required)) {
     throw new Error(`插件未声明权限：${required}`)
@@ -298,6 +298,8 @@ async function invokeHostMethod(method, payload) {
   if (method === "system.saveFile") {
     return systemApi.saveFile(payload)
   }
+  if (method === "system.selectDirectory")
+    return systemApi.selectDirectory(payload)
   if (method === "system.openPath") {
     return systemApi.openPath(payload)
   }

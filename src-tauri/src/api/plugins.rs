@@ -265,7 +265,7 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-fn plugins_root(user_data_path: &Path) -> PathBuf {
+pub(super) fn plugins_root(user_data_path: &Path) -> PathBuf {
     user_data_path.join("workspace").join("plugins")
 }
 
