@@ -356,8 +356,6 @@
         :runtime-models="runtimeModels"
         :note-request="noteRequest"
       />
-      <NetworkQualityView v-else-if="activeTool === 'network-quality'" />
-      <TrafficMonitor v-else-if="activeTool === 'traffic-monitor'" />
       <Zhishu v-else-if="activeTool === 'zhishu'" />
       <MultiProtocolGateway
         v-else-if="activeTool === 'multi-protocol-gateway'"
@@ -432,13 +430,6 @@ const QuickNotes = defineAsyncComponent(
 )
 const notesRef = ref(null)
 
-// 网络诊断包含多组明细表，进入工具后再加载页面代码。
-const NetworkQualityView = defineAsyncComponent(
-  () => import("@/features/networkQuality/index.vue")
-)
-const TrafficMonitor = defineAsyncComponent(
-  () => import("@/features/tools/trafficMonitor/index.vue")
-)
 const MultiProtocolGateway = defineAsyncComponent(
   () => import("@/features/tools/multiProtocolGateway/index.vue")
 )

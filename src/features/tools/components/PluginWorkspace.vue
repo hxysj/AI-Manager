@@ -230,39 +230,63 @@
             {{ activeDetail.enabled ? "禁用" : "启用" }}
           </button>
 
-          <template v-if="activeDetail.installed">
-            <div
-              v-if="confirmUninstallId === activeDetail.id"
-              class="plugin-confirm"
-            >
-              <button
-                class="plugin-btn"
-                type="button"
-                @click="confirmUninstallId = ''"
-              >
-                取消
-              </button>
-              <button
-                class="plugin-btn is-danger-solid"
-                type="button"
-                :disabled="pluginLocked(activeDetail.id)"
-                @click="uninstallPlugin(activeDetail.id)"
-              >
-                确认删除
-              </button>
-            </div>
-            <button
-              v-else
-              class="plugin-btn is-danger"
-              type="button"
-              :disabled="pluginLocked(activeDetail.id)"
-              @click="confirmUninstallId = activeDetail.id"
-            >
-              <Trash2 :size="15" />
-              删除
-            </button>
-          </template>
+          <button
+            v-if="activeDetail.installed"
+            class="plugin-btn is-danger"
+            type="button"
+            :disabled="pluginLocked(activeDetail.id)"
+            @click="confirmUninstallId = activeDetail.id"
+          >
+            <Trash2 :size="15" />
+            <span>删除</span>
+          </button>
         </footer>
+      </div>
+    </BaseModal>
+
+    <BaseModal
+      v-if="pendingUninstallPlugin"
+      class="plugin-confirm-modal"
+      @close="confirmUninstallId = ''"
+    >
+      <template #header>
+        <div class="plugin-confirm-header">
+          <h2 class="plugin-confirm-title">确认删除插件</h2>
+          <button
+            class="plugin-btn plugin-detail-close"
+            type="button"
+            aria-label="关闭确认弹窗"
+            @click="confirmUninstallId = ''"
+          >
+            <X :size="18" aria-hidden="true" />
+          </button>
+        </div>
+      </template>
+      <div class="plugin-confirm-body">
+        <p class="plugin-confirm-desc">
+          确定要删除插件「{{
+            pendingUninstallPlugin.name
+          }}」吗？删除后将一并移除该插件的本地安装包和产生的私有存储数据，且无法恢复。
+        </p>
+      </div>
+      <div class="plugin-confirm-footer">
+        <button
+          class="plugin-btn"
+          type="button"
+          :disabled="pluginLocked(pendingUninstallPlugin.id)"
+          @click="confirmUninstallId = ''"
+        >
+          <span>取消</span>
+        </button>
+        <button
+          class="plugin-btn is-danger-solid"
+          type="button"
+          :disabled="pluginLocked(pendingUninstallPlugin.id)"
+          @click="uninstallPlugin(pendingUninstallPlugin.id)"
+        >
+          <Trash2 :size="15" />
+          <span>确认删除</span>
+        </button>
       </div>
     </BaseModal>
 
@@ -271,7 +295,7 @@
         <div class="plugin-head-left">
           <button class="plugin-btn" type="button" @click="$emit('back')">
             <ArrowLeft :size="15" />
-            工具中心
+            <span>工具中心</span>
           </button>
           <span class="plugin-head-divider" aria-hidden="true" />
           <h1 class="plugin-head-title">插件仓库</h1>
@@ -302,17 +326,27 @@
           </div>
           <button
             class="plugin-btn"
+            :class="{ 'is-active-toggle': showCatalogConfig }"
+            type="button"
+            title="配置本地插件仓库目录"
+            @click="showCatalogConfig = !showCatalogConfig"
+          >
+            <FolderOpen :size="15" />
+            <span>目录配置</span>
+          </button>
+          <button
+            class="plugin-btn"
             type="button"
             :disabled="catalogLoading"
             @click="loadCatalog(catalogSource)"
           >
             <RefreshCw :size="15" :class="{ 'is-spinning': catalogLoading }" />
-            刷新
+            <span>刷新</span>
           </button>
         </div>
       </header>
 
-      <div class="plugin-config-row">
+      <div v-if="showCatalogConfig" class="plugin-config-row">
         <span class="plugin-config-label">本地仓库目录</span>
         <input
           v-model.trim="localCatalogDir"
@@ -327,7 +361,7 @@
           @click="pickLocalCatalogDir"
         >
           <FolderOpen :size="15" />
-          选择目录
+          <span>选择目录</span>
         </button>
         <button
           class="plugin-btn is-primary"
@@ -335,8 +369,42 @@
           :disabled="configPending"
           @click="saveConfig"
         >
-          保存
+          <span>保存</span>
         </button>
+      </div>
+
+      <div v-if="catalogEntries.length || catalogQuery" class="plugin-toolbar">
+        <div class="plugin-search-box">
+          <Search :size="15" class="plugin-search-icon" aria-hidden="true" />
+          <input
+            v-model.trim="catalogQuery"
+            class="plugin-search-input"
+            type="text"
+            placeholder="搜索插件名称、ID 或描述"
+          />
+          <button
+            v-if="catalogQuery"
+            class="plugin-search-clear"
+            type="button"
+            aria-label="清空搜索"
+            @click="catalogQuery = ''"
+          >
+            <X :size="14" />
+          </button>
+        </div>
+        <div class="plugin-filter-pills">
+          <button
+            v-for="tab in catalogFilterOptions"
+            :key="tab.value"
+            class="plugin-filter-pill"
+            :class="{ 'is-active': catalogFilter === tab.value }"
+            type="button"
+            @click="catalogFilter = tab.value"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="plugin-filter-count">{{ tab.count }}</span>
+          </button>
+        </div>
       </div>
 
       <p v-if="catalogError" class="plugin-error-banner">
@@ -346,91 +414,130 @@
         {{ catalogNotice }}
       </p>
 
-      <div v-if="catalogLoading && !catalogEntries.length" class="plugin-empty">
-        <p class="plugin-empty-title">正在读取插件仓库……</p>
-      </div>
-      <div v-else-if="!catalogEntries.length" class="plugin-empty">
-        <p class="plugin-empty-title">插件仓库为空</p>
-        <p class="plugin-empty-desc">
-          {{
-            catalogSource === "remote"
-              ? "暂无包含 ZIP 安装包的已发布插件。"
-              : "可在上方配置本地插件仓库目录，或切换到「GitHub 远程」。"
-          }}
-        </p>
-      </div>
-      <div v-else class="plugin-list">
-        <article
-          v-for="item in catalogEntries"
-          :key="item.id"
-          class="plugin-card"
+      <div class="plugin-content-wrap">
+        <div
+          v-if="catalogLoading && catalogEntries.length"
+          class="plugin-loading-mask"
+          role="status"
+          aria-live="polite"
         >
-          <span class="plugin-card-icon" aria-hidden="true">
-            <img :src="getPluginLogoUrl(item)" alt="" class="plugin-logo-img" />
-          </span>
-          <div class="plugin-card-main">
-            <div class="plugin-card-head">
-              <span class="plugin-card-name">{{ item.name }}</span>
-              <span class="plugin-chip">v{{ item.version }}</span>
-              <span class="plugin-chip">{{ item.id }}</span>
-              <span v-if="item.installed" class="plugin-chip is-success">
-                已安装 v{{ item.installedVersion }}
-              </span>
-            </div>
-            <p class="plugin-card-desc">
-              {{ item.description || "暂无描述" }}
-            </p>
-            <div v-if="item.permissions?.length" class="plugin-perm-row">
-              <span class="plugin-perm-label">所需权限：</span>
-              <span
-                v-for="perm in item.permissions"
-                :key="perm"
-                class="plugin-perm-tag"
-              >
-                {{ perm }}
-              </span>
-            </div>
-          </div>
+          <RefreshCw :size="18" class="is-spinning" />
+          <span>正在刷新插件仓库……</span>
+        </div>
 
-          <div class="plugin-card-actions">
-            <button
-              class="plugin-btn"
-              type="button"
-              aria-haspopup="dialog"
-              :aria-label="`查看${item.name}详情`"
-              @click="openDetail(item.id)"
-            >
-              详情
-            </button>
-            <button
-              v-if="catalogSource === 'local' && !item.downloadOnly"
-              class="plugin-btn is-primary"
-              type="button"
-              :disabled="pluginLocked(item.id) || !item.localReady"
-              :title="
-                item.localReady
-                  ? '从本地构建产物或 ZIP 包安装'
-                  : '请先在本地仓库构建或打包该插件'
-              "
-              @click="installLocal(item)"
-            >
-              <Download :size="15" />
-              {{ item.installed ? "重新安装" : "本地安装" }}
-            </button>
-            <PluginDownloadControls
-              :plugin-name="item.name"
-              :state="downloads.get(item.id)"
-              :installed="item.installed"
-              :can-start="
-                catalogSource === 'remote' && Boolean(item.downloadUrl)
-              "
-              :pending="pendingPlugins.has(item.id)"
-              @start="installRemote(item)"
-              @pause="controlDownload(item.id, pluginApi.pauseDownload)"
-              @cancel="controlDownload(item.id, pluginApi.cancelDownload)"
-            />
-          </div>
-        </article>
+        <div
+          v-if="catalogLoading && !catalogEntries.length"
+          class="plugin-empty"
+        >
+          <RefreshCw :size="20" class="is-spinning" />
+          <p class="plugin-empty-title">正在读取插件仓库……</p>
+        </div>
+        <div v-else-if="!catalogEntries.length" class="plugin-empty">
+          <p class="plugin-empty-title">插件仓库为空</p>
+          <p class="plugin-empty-desc">
+            {{
+              catalogSource === "remote"
+                ? "暂无包含 ZIP 安装包的已发布插件。"
+                : "可在上方「目录配置」中设置本地插件仓库目录，或切换到「GitHub 远程」。"
+            }}
+          </p>
+        </div>
+        <div v-else-if="!filteredCatalogEntries.length" class="plugin-empty">
+          <p class="plugin-empty-title">没有匹配的插件</p>
+          <p class="plugin-empty-desc">请尝试调整搜索关键词或切换状态筛选。</p>
+          <button class="plugin-btn" type="button" @click="resetCatalogFilters">
+            <span>重置筛选</span>
+          </button>
+        </div>
+        <div v-else class="plugin-list">
+          <article
+            v-for="item in filteredCatalogEntries"
+            :key="item.id"
+            class="plugin-card"
+          >
+            <span class="plugin-card-icon" aria-hidden="true">
+              <img
+                :src="getPluginLogoUrl(item)"
+                alt=""
+                class="plugin-logo-img"
+              />
+            </span>
+            <div class="plugin-card-main">
+              <div class="plugin-card-head">
+                <span class="plugin-card-name">{{ item.name }}</span>
+                <span class="plugin-chip">v{{ item.version }}</span>
+                <span v-if="item.installed" class="plugin-chip is-success">
+                  已安装 v{{ item.installedVersion }}
+                </span>
+                <span v-else class="plugin-chip is-muted">未安装</span>
+                <span v-if="hasUpdate(item)" class="plugin-chip is-primary">
+                  可更新
+                </span>
+              </div>
+              <p class="plugin-card-desc">
+                {{ item.description || "暂无描述" }}
+              </p>
+              <div class="plugin-card-meta">
+                <span class="plugin-card-id plugin-mono">{{ item.id }}</span>
+                <template v-if="item.permissions?.length">
+                  <span class="plugin-meta-dot" aria-hidden="true">·</span>
+                  <span
+                    v-for="perm in visiblePermissions(item.permissions)"
+                    :key="perm"
+                    class="plugin-perm-tag"
+                  >
+                    {{ perm }}
+                  </span>
+                  <span
+                    v-if="hiddenPermissionCount(item.permissions) > 0"
+                    class="plugin-perm-more"
+                  >
+                    +{{ hiddenPermissionCount(item.permissions) }} 项权限
+                  </span>
+                </template>
+              </div>
+            </div>
+
+            <div class="plugin-card-actions">
+              <button
+                class="plugin-btn"
+                type="button"
+                aria-haspopup="dialog"
+                :aria-label="`查看${item.name}详情`"
+                @click="openDetail(item.id)"
+              >
+                <span>详情</span>
+              </button>
+              <button
+                v-if="catalogSource === 'local' && !item.downloadOnly"
+                class="plugin-btn is-primary"
+                type="button"
+                :disabled="pluginLocked(item.id) || !item.localReady"
+                :title="
+                  item.localReady
+                    ? '从本地构建产物或 ZIP 包安装'
+                    : '请先在本地仓库构建或打包该插件'
+                "
+                @click="installLocal(item)"
+              >
+                <Download :size="15" />
+                <span>{{ item.installed ? "重新安装" : "本地安装" }}</span>
+              </button>
+              <PluginDownloadControls
+                :plugin-name="item.name"
+                :state="downloads.get(item.id)"
+                :installed="item.installed"
+                :can-start="
+                  catalogSource === 'remote' && Boolean(item.downloadUrl)
+                "
+                :pending="pendingPlugins.has(item.id)"
+                @start="installRemote(item)"
+                @pause="controlDownload(item.id, pluginApi.pauseDownload)"
+                @cancel="controlDownload(item.id, pluginApi.cancelDownload)"
+              />
+            </div>
+          </article>
+        </div>
       </div>
     </template>
 
@@ -439,7 +546,7 @@
         <div class="plugin-head-left">
           <button class="plugin-btn" type="button" @click="$emit('back')">
             <ArrowLeft :size="15" />
-            工具中心
+            <span>工具中心</span>
           </button>
           <span class="plugin-head-divider" aria-hidden="true" />
           <h1 class="plugin-head-title">管理插件</h1>
@@ -453,14 +560,48 @@
             @click="$emit('switch-mode', 'catalog')"
           >
             <Store :size="15" />
-            插件仓库
+            <span>插件仓库</span>
           </button>
           <button class="plugin-btn" type="button" @click="$emit('import-zip')">
             <FolderArchive :size="15" />
-            导入插件
+            <span>导入插件</span>
           </button>
         </div>
       </header>
+
+      <div v-if="installed.length || manageQuery" class="plugin-toolbar">
+        <div class="plugin-search-box">
+          <Search :size="15" class="plugin-search-icon" aria-hidden="true" />
+          <input
+            v-model.trim="manageQuery"
+            class="plugin-search-input"
+            type="text"
+            placeholder="搜索已安装插件名称、ID 或描述"
+          />
+          <button
+            v-if="manageQuery"
+            class="plugin-search-clear"
+            type="button"
+            aria-label="清空搜索"
+            @click="manageQuery = ''"
+          >
+            <X :size="14" />
+          </button>
+        </div>
+        <div class="plugin-filter-pills">
+          <button
+            v-for="tab in manageFilterOptions"
+            :key="tab.value"
+            class="plugin-filter-pill"
+            :class="{ 'is-active': manageFilter === tab.value }"
+            type="button"
+            @click="manageFilter = tab.value"
+          >
+            <span>{{ tab.label }}</span>
+            <span class="plugin-filter-count">{{ tab.count }}</span>
+          </button>
+        </div>
+      </div>
 
       <div v-if="!installed.length" class="plugin-empty">
         <p class="plugin-empty-title">暂未安装任何插件</p>
@@ -472,12 +613,24 @@
           type="button"
           @click="$emit('switch-mode', 'catalog')"
         >
-          前往插件仓库
+          <span>前往插件仓库</span>
         </button>
       </div>
-
+      <div v-else-if="!filteredInstalled.length" class="plugin-empty">
+        <p class="plugin-empty-title">没有匹配的已安装插件</p>
+        <p class="plugin-empty-desc">
+          请尝试调整搜索关键词或切换启用状态筛选。
+        </p>
+        <button class="plugin-btn" type="button" @click="resetManageFilters">
+          <span>重置筛选</span>
+        </button>
+      </div>
       <div v-else class="plugin-list">
-        <article v-for="item in installed" :key="item.id" class="plugin-card">
+        <article
+          v-for="item in filteredInstalled"
+          :key="item.id"
+          class="plugin-card"
+        >
           <span class="plugin-card-icon" aria-hidden="true">
             <img :src="getPluginLogoUrl(item)" alt="" class="plugin-logo-img" />
           </span>
@@ -485,7 +638,6 @@
             <div class="plugin-card-head">
               <span class="plugin-card-name">{{ item.name }}</span>
               <span class="plugin-chip">v{{ item.version }}</span>
-              <span class="plugin-chip">{{ item.id }}</span>
               <span
                 class="plugin-chip"
                 :class="item.enabled ? 'is-success' : 'is-muted'"
@@ -499,15 +651,24 @@
             <p class="plugin-card-desc">
               {{ item.description || "暂无描述" }}
             </p>
-            <div v-if="item.permissions?.length" class="plugin-perm-row">
-              <span class="plugin-perm-label">权限：</span>
-              <span
-                v-for="perm in item.permissions"
-                :key="perm"
-                class="plugin-perm-tag"
-              >
-                {{ perm }}
-              </span>
+            <div class="plugin-card-meta">
+              <span class="plugin-card-id plugin-mono">{{ item.id }}</span>
+              <template v-if="item.permissions?.length">
+                <span class="plugin-meta-dot" aria-hidden="true">·</span>
+                <span
+                  v-for="perm in visiblePermissions(item.permissions)"
+                  :key="perm"
+                  class="plugin-perm-tag"
+                >
+                  {{ perm }}
+                </span>
+                <span
+                  v-if="hiddenPermissionCount(item.permissions) > 0"
+                  class="plugin-perm-more"
+                >
+                  +{{ hiddenPermissionCount(item.permissions) }} 项权限
+                </span>
+              </template>
             </div>
           </div>
 
@@ -519,7 +680,7 @@
               :aria-label="`查看${item.name}详情`"
               @click="openDetail(item.id)"
             >
-              详情
+              <span>详情</span>
             </button>
             <PluginDownloadControls
               v-if="downloads.has(item.id)"
@@ -537,7 +698,7 @@
               type="button"
               @click="$emit('open-plugin', item.id)"
             >
-              打开
+              <span>打开</span>
             </button>
             <button
               class="plugin-btn"
@@ -545,34 +706,16 @@
               :disabled="pluginLocked(item.id)"
               @click="toggleEnabled(item)"
             >
-              {{ item.enabled ? "禁用" : "启用" }}
+              <span>{{ item.enabled ? "禁用" : "启用" }}</span>
             </button>
-            <div v-if="confirmUninstallId === item.id" class="plugin-confirm">
-              <button
-                class="plugin-btn"
-                type="button"
-                @click="confirmUninstallId = ''"
-              >
-                取消
-              </button>
-              <button
-                class="plugin-btn is-danger-solid"
-                type="button"
-                :disabled="pluginLocked(item.id)"
-                @click="uninstallPlugin(item.id)"
-              >
-                确认删除
-              </button>
-            </div>
             <button
-              v-else
               class="plugin-btn is-danger"
               type="button"
               :disabled="pluginLocked(item.id)"
               @click="confirmUninstallId = item.id"
             >
               <Trash2 :size="15" />
-              删除
+              <span>删除</span>
             </button>
           </div>
         </article>
@@ -591,6 +734,7 @@ import {
   FolderArchive,
   FolderOpen,
   RefreshCw,
+  Search,
   ShieldCheck,
   Store,
   Trash2,
@@ -628,6 +772,11 @@ const emit = defineEmits([
 const isDev = import.meta.env.DEV
 const selectedPluginId = ref("")
 const localCatalogDir = ref(props.config?.localCatalogDir || "")
+const showCatalogConfig = ref(!props.config?.localCatalogDir)
+const catalogQuery = ref("")
+const catalogFilter = ref("all")
+const manageQuery = ref("")
+const manageFilter = ref("all")
 const catalogSource = ref(props.config?.localCatalogDir ? "local" : "remote")
 const catalogPlugins = ref([])
 const catalogLoading = ref(false)
@@ -669,6 +818,99 @@ const catalogEntries = computed(() => {
   })
 })
 
+function hasUpdate(item) {
+  return Boolean(
+    item?.installed &&
+    item?.version &&
+    item?.installedVersion &&
+    item.version !== item.installedVersion
+  )
+}
+
+function matchesQuery(item, rawQuery) {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) return true
+  const text = `${item.name || ""} ${item.id || ""} ${item.description || ""}`
+  return text.toLowerCase().includes(query)
+}
+
+// 卡片内最多展示 2 个权限标签，其余在详情弹窗中查看完整声明。
+function visiblePermissions(permissions) {
+  return Array.isArray(permissions) ? permissions.slice(0, 2) : []
+}
+
+function hiddenPermissionCount(permissions) {
+  return Array.isArray(permissions) ? Math.max(0, permissions.length - 2) : 0
+}
+
+const catalogFilterOptions = computed(() => {
+  const list = catalogEntries.value
+  return [
+    { label: "全部", value: "all", count: list.length },
+    {
+      label: "已安装",
+      value: "installed",
+      count: list.filter((item) => item.installed).length
+    },
+    {
+      label: "未安装",
+      value: "uninstalled",
+      count: list.filter((item) => !item.installed).length
+    },
+    {
+      label: "可更新",
+      value: "update",
+      count: list.filter((item) => hasUpdate(item)).length
+    }
+  ]
+})
+
+const filteredCatalogEntries = computed(() =>
+  catalogEntries.value.filter((item) => {
+    if (!matchesQuery(item, catalogQuery.value)) return false
+    if (catalogFilter.value === "installed") return item.installed
+    if (catalogFilter.value === "uninstalled") return !item.installed
+    if (catalogFilter.value === "update") return hasUpdate(item)
+    return true
+  })
+)
+
+const manageFilterOptions = computed(() => {
+  const list = props.installed
+  return [
+    { label: "全部", value: "all", count: list.length },
+    {
+      label: "已启用",
+      value: "enabled",
+      count: list.filter((item) => item.enabled).length
+    },
+    {
+      label: "已禁用",
+      value: "disabled",
+      count: list.filter((item) => !item.enabled).length
+    }
+  ]
+})
+
+const filteredInstalled = computed(() =>
+  props.installed.filter((item) => {
+    if (!matchesQuery(item, manageQuery.value)) return false
+    if (manageFilter.value === "enabled") return item.enabled
+    if (manageFilter.value === "disabled") return !item.enabled
+    return true
+  })
+)
+
+function resetCatalogFilters() {
+  catalogQuery.value = ""
+  catalogFilter.value = "all"
+}
+
+function resetManageFilters() {
+  manageQuery.value = ""
+  manageFilter.value = "all"
+}
+
 const permissionDescriptions = {
   "system.openExternal": "允许调用系统默认浏览器打开外部链接",
   "system.saveFile": "允许弹出文件保存对话框选择导出路径",
@@ -681,7 +923,10 @@ const permissionDescriptions = {
   "assistant.editor": "允许响应桌面助手发起的 JSON 读写联动请求",
   "codex.pets": "允许读取和管理本机 Codex 宠物文件与启用状态",
   "ports.read": "允许读取本机监听端口、所属程序和系统服务信息",
-  "ports.terminate": "允许按进程 ID 与启动时间安全关闭本机端口占用进程"
+  "ports.terminate": "允许按进程 ID 与启动时间安全关闭本机端口占用进程",
+  "network.quality": "允许执行本机网络质量诊断、接收实时进度并导出报告",
+  "traffic.read": "允许读取本机连接、网卡流量、已安装应用图标及分流配置",
+  "traffic.write": "允许保存代理服务器与应用分流规则配置"
 }
 
 const activeDetail = computed(() => {
@@ -725,6 +970,15 @@ const activeDetail = computed(() => {
 const activeDetailLogo = computed(() =>
   activeDetail.value ? getPluginLogoUrl(activeDetail.value) : ""
 )
+
+const pendingUninstallPlugin = computed(() => {
+  const id = confirmUninstallId.value
+  if (!id) return null
+  return (
+    installedById.value.get(id) ||
+    catalogEntries.value.find((item) => item.id === id) || { id, name: id }
+  )
+})
 
 watch(
   () => props.mode,
@@ -780,7 +1034,12 @@ function openInstalledPlugin(pluginId) {
 }
 
 function handleDetailKeydown(event) {
-  if (event.key === "Escape" && activeDetail.value) {
+  if (event.key !== "Escape") return
+  if (confirmUninstallId.value) {
+    confirmUninstallId.value = ""
+    return
+  }
+  if (activeDetail.value) {
     closeDetail()
   }
 }
@@ -1211,6 +1470,12 @@ onUnmounted(() => {
       color: #ffffff;
     }
 
+    &.is-active-toggle {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+
     &:disabled {
       cursor: not-allowed;
       opacity: 0.5;
@@ -1221,10 +1486,61 @@ onUnmounted(() => {
     }
   }
 
-  .plugin-confirm {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .plugin-confirm-modal {
+    :deep(.base-modal__panel) {
+      width: min(440px, calc(100vw - 48px));
+    }
+
+    :deep(.base-modal__header) {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--color-line);
+    }
+
+    :deep(.base-modal__content) {
+      padding: 0;
+    }
+
+    .plugin-confirm-header {
+      display: flex;
+      width: 100%;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+
+      .plugin-confirm-title {
+        margin: 0;
+        color: var(--color-text);
+        font-size: var(--font-size-lg);
+      }
+
+      .plugin-detail-close {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        color: var(--color-text-muted);
+      }
+    }
+
+    .plugin-confirm-body {
+      padding: 18px 20px;
+
+      .plugin-confirm-desc {
+        margin: 0;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-sm);
+        line-height: 1.6;
+      }
+    }
+
+    .plugin-confirm-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 20px 16px;
+      border-top: 1px solid var(--color-line);
+      background: var(--color-panel);
+    }
   }
 
   .plugin-chip {
@@ -1272,6 +1588,138 @@ onUnmounted(() => {
     background: var(--color-danger-soft);
     color: var(--color-danger);
     font-size: var(--font-size-sm);
+  }
+
+  .plugin-toolbar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+
+    .plugin-search-box {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      max-width: 360px;
+      height: 36px;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px 0 12px;
+      border: 1px solid var(--color-line-strong);
+      border-radius: 8px;
+      background: var(--color-panel);
+      transition: border-color 0.15s ease;
+
+      &:focus-within {
+        border-color: var(--color-primary);
+      }
+
+      .plugin-search-icon {
+        flex: none;
+        color: var(--color-text-soft);
+      }
+
+      .plugin-search-input {
+        min-width: 0;
+        flex: 1;
+        border: 0;
+        background: transparent;
+        color: var(--color-text);
+        font: inherit;
+        font-size: var(--font-size-sm);
+        outline: none;
+      }
+
+      .plugin-search-clear {
+        display: inline-flex;
+        flex: none;
+        width: 22px;
+        height: 22px;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--color-text-soft);
+        cursor: pointer;
+
+        &:hover {
+          background: var(--color-panel-soft);
+          color: var(--color-text);
+        }
+      }
+    }
+
+    .plugin-filter-pills {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      border: 1px solid var(--color-line);
+      border-radius: 8px;
+      background: var(--color-panel-soft);
+
+      .plugin-filter-pill {
+        display: inline-flex;
+        height: 30px;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--color-text-muted);
+        cursor: pointer;
+        font-size: var(--font-size-sm);
+        white-space: nowrap;
+
+        .plugin-filter-count {
+          padding: 0 6px;
+          border-radius: 999px;
+          background: var(--color-panel);
+          color: var(--color-text-soft);
+          font-size: var(--font-size-xs);
+        }
+
+        &.is-active {
+          border-color: var(--color-line);
+          background: var(--color-panel);
+          color: var(--color-primary);
+
+          .plugin-filter-count {
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+        }
+      }
+    }
+  }
+
+  .plugin-content-wrap {
+    position: relative;
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+
+    .plugin-loading-mask {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.72);
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+      backdrop-filter: blur(2px);
+    }
   }
 
   .plugin-list {
@@ -1343,13 +1791,18 @@ onUnmounted(() => {
           line-height: 1.5;
         }
 
-        .plugin-perm-row {
+        .plugin-card-meta {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
           gap: 6px;
 
-          .plugin-perm-label {
+          .plugin-card-id {
+            color: var(--color-text-soft);
+            font-size: var(--font-size-xs);
+          }
+
+          .plugin-meta-dot {
             color: var(--color-text-soft);
             font-size: var(--font-size-xs);
           }
@@ -1362,6 +1815,11 @@ onUnmounted(() => {
             color: var(--color-text-muted);
             font-family:
               ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: var(--font-size-xs);
+          }
+
+          .plugin-perm-more {
+            color: var(--color-text-soft);
             font-size: var(--font-size-xs);
           }
         }

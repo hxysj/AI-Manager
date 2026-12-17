@@ -17,7 +17,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { listen } from "@tauri-apps/api/event"
-import { assistantApi, pluginApi, systemApi, toolboxApi } from "@/api"
+import {
+  assistantApi,
+  networkQualityApi,
+  pluginApi,
+  systemApi,
+  toolboxApi
+} from "@/api"
+import { trafficMonitorApi } from "@/api/modules/traffic-monitor"
 import { createMessage } from "@/utils/message"
 
 const props = defineProps({
@@ -48,6 +55,7 @@ const reloadNonce = ref(0)
 const activeAiRequests = new Set()
 let unlistenAiStream = null
 let unsubscribeAssistantEditor = null
+let unsubscribeNetworkQuality = null
 let disposed = false
 
 const frameSrc = computed(() => {
@@ -219,6 +227,27 @@ async function ensureAssistantEditorListener() {
   unsubscribeAssistantEditor = stop
 }
 
+async function ensureNetworkQualityListener() {
+  const permissions = Array.isArray(props.plugin?.permissions)
+    ? props.plugin.permissions
+    : []
+  if (!permissions.includes("network.quality") || unsubscribeNetworkQuality) {
+    return
+  }
+  const stop = await networkQualityApi.onProgress((payload) => {
+    postToPlugin({
+      type: "mt:event",
+      event: "network-quality:progress",
+      payload
+    })
+  })
+  if (disposed) {
+    stop()
+    return
+  }
+  unsubscribeNetworkQuality = stop
+}
+
 function resolveRequiredPermission(method) {
   if (method === "storage.get") return "storage.read"
   if (method === "storage.set" || method === "storage.delete") {
@@ -246,6 +275,26 @@ function resolveRequiredPermission(method) {
   }
   if (method === "ports.terminate") {
     return "ports.terminate"
+  }
+  if (
+    method === "networkQuality.run" ||
+    method === "networkQuality.cancel" ||
+    method === "networkQuality.exportReport"
+  ) {
+    return "network.quality"
+  }
+  if (
+    method === "traffic.snapshot" ||
+    method === "traffic.installedApps" ||
+    method === "traffic.appIcons" ||
+    method === "traffic.checkProxy" ||
+    method === "traffic.getProfile" ||
+    method === "traffic.previewRule"
+  ) {
+    return "traffic.read"
+  }
+  if (method === "traffic.saveProfile") {
+    return "traffic.write"
   }
   return method
 }
@@ -348,6 +397,37 @@ async function invokeHostMethod(method, payload) {
   if (method === "ports.terminate") {
     return toolboxApi.terminatePortProcess(payload)
   }
+  if (method === "networkQuality.run") {
+    await ensureNetworkQualityListener()
+    return networkQualityApi.run(payload)
+  }
+  if (method === "networkQuality.cancel") {
+    return networkQualityApi.cancel(payload)
+  }
+  if (method === "networkQuality.exportReport") {
+    return networkQualityApi.exportReport(payload)
+  }
+  if (method === "traffic.snapshot") {
+    return trafficMonitorApi.snapshot()
+  }
+  if (method === "traffic.installedApps") {
+    return trafficMonitorApi.installedApps()
+  }
+  if (method === "traffic.appIcons") {
+    return trafficMonitorApi.appIcons(payload)
+  }
+  if (method === "traffic.checkProxy") {
+    return trafficMonitorApi.checkProxy(payload)
+  }
+  if (method === "traffic.getProfile") {
+    return trafficMonitorApi.getProfile()
+  }
+  if (method === "traffic.previewRule") {
+    return trafficMonitorApi.previewRule(payload)
+  }
+  if (method === "traffic.saveProfile") {
+    return trafficMonitorApi.saveProfile(payload)
+  }
   throw new Error(`宿主暂不支持的方法：${method}`)
 }
 
@@ -361,6 +441,7 @@ async function handleWindowMessage(event) {
     syncThemeToPlugin()
     syncAiContextToPlugin()
     ensureAssistantEditorListener().catch(() => {})
+    ensureNetworkQualityListener().catch(() => {})
     return
   }
 
@@ -423,6 +504,7 @@ onBeforeUnmount(() => {
   activeAiRequests.clear()
   unlistenAiStream?.()
   unsubscribeAssistantEditor?.()
+  unsubscribeNetworkQuality?.()
   window.removeEventListener("message", handleWindowMessage)
 })
 </script>

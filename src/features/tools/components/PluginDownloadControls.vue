@@ -107,26 +107,30 @@ function formatBytes(bytes) {
 
 <style scoped lang="less">
 .plugin-download-controls {
-  display: grid;
+  display: flex;
   min-width: 0;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
 }
 
 .plugin-download-progress {
-  display: grid;
-  min-width: 170px;
+  display: flex;
+  width: 190px;
+  flex-direction: column;
   gap: 4px;
 }
 
 .plugin-download-caption,
 .plugin-download-buttons {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
 }
 
 .plugin-download-caption {
+  width: 100%;
   justify-content: space-between;
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
@@ -140,7 +144,7 @@ progress {
 }
 
 .plugin-download-error {
-  max-width: 290px;
+  max-width: 240px;
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--color-danger);

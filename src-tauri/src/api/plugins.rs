@@ -673,6 +673,12 @@ pub async fn dispatch(
             if dir.exists() {
                 let _ = fs::remove_dir_all(&dir);
             }
+            // 同步清理插件私有隔离存储数据
+            let _storage_guard = lock_plugin_storage();
+            let storage_path = storage_file_path(user_data_path, &plugin_id);
+            if storage_path.exists() {
+                let _ = fs::remove_file(&storage_path);
+            }
             Ok(list_response(&registry))
         }
         _ => Err(ManagerError::System(format!("不支持的插件操作：{action}"))),
