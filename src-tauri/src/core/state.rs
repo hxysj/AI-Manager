@@ -1,6 +1,6 @@
 use crate::api::{
     app, app_logs, assistant, claude_desktop, codex_account, data, google_account, image_workbench,
-    lan_share, local_models, multi_protocol_gateway, proxy, repos, rules,
+    local_models, multi_protocol_gateway, proxy, repos, rules,
     runtime_provider, service_provider, screenshot, sessions, settings, skills, system, translation, usage,
 };
 use crate::core::error::ManagerError;
@@ -32,7 +32,6 @@ pub struct ManagerState {
     gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry,
     service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry,
     desktop_manager: claude_desktop::DesktopManager,
-    lan_share_registry: lan_share::LanShareServerRegistry,
     state: Value,
 }
 
@@ -360,35 +359,6 @@ impl AppState {
                 .local_models
                 .dispatch(&app, &paths, action, payload.unwrap_or_else(|| json!({})))
                 .await;
-        }
-        // 文件传输仅持有快照，限速等待期间不阻塞其他页面。
-        if matches!(
-            channel,
-            "lan-share:send-message"
-                | "lan-share:retry-message"
-                | "lan-share:add-files"
-                | "lan-share:file-info"
-        ) {
-            let (registry, paths) = {
-                let manager = self.manager.lock().await;
-                (manager.lan_share_registry.clone(), manager.paths.clone())
-            };
-            let payload = payload.unwrap_or_else(|| json!({}));
-            return match channel {
-                "lan-share:send-message" => {
-                    lan_share::send_message(app, &registry, &paths, payload).await
-                }
-                "lan-share:retry-message" => {
-                    lan_share::retry_message(app, &registry, &paths, payload).await
-                }
-                "lan-share:file-info" => lan_share::file_info(payload).await,
-                _ => {
-                    let result = lan_share::add_files(&registry, &paths, payload).await?;
-                    lan_share::broadcast_files_changed(&registry).await?;
-                    self.manager.lock().await.emit_state_changed(&app)?;
-                    Ok(result)
-                }
-            };
         }
         // 各官方账号独立查询额度，在网络请求期间不持有应用状态锁。
         if channel == "service-provider:refresh-quota" {
@@ -725,27 +695,6 @@ impl AppState {
         gateway_result
     }
 
-    pub async fn upload_lan_share_chunk(
-        &self,
-        metadata: String,
-        bytes: Vec<u8>,
-    ) -> Result<Value, ManagerError> {
-        let (registry, paths) = {
-            let manager = self.manager.lock().await;
-            (manager.lan_share_registry.clone(), manager.paths.clone())
-        };
-        lan_share::upload_local_chunk(&registry, &paths, &metadata, bytes).await
-    }
-
-    pub async fn start_lan_share_service(&self, app: AppHandle) -> Result<(), ManagerError> {
-        let (registry, paths) = {
-            let manager = self.manager.lock().await;
-            (manager.lan_share_registry.clone(), manager.paths.clone())
-        };
-        let _ = lan_share::start_service(app, &registry, &paths, Value::Null).await?;
-        Ok(())
-    }
-
     pub async fn state_snapshot(&self) -> Value {
         let manager = self.manager.lock().await;
 
@@ -809,7 +758,6 @@ impl ManagerState {
             gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
             service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
             desktop_manager: claude_desktop::DesktopManager::new(),
-            lan_share_registry: lan_share::LanShareServerRegistry::new(),
             state,
         })
     }
@@ -1199,265 +1147,6 @@ impl ManagerState {
                 repos::remove_repo(&self.paths, payload.unwrap_or_else(|| json!({}))).await?;
                 self.refresh_state().await?;
                 Ok(self.state.clone())
-            }
-            "lan-share:state" => lan_share::get_state(&self.lan_share_registry, &self.paths).await,
-            "lan-share:set-access-ip" => {
-                lan_share::set_access_ip(
-                    app.clone(),
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:clipboard-files" => lan_share::clipboard_files().await,
-            "lan-share:connect-peer" => {
-                lan_share::connect_peer(
-                    app.clone(),
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:respond-pairing" => {
-                lan_share::respond_pairing(
-                    app.clone(),
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:discard-uploads" => {
-                lan_share::discard_uploads(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:start" => {
-                lan_share::start_service(
-                    app.clone(),
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:stop" => {
-                lan_share::stop_service(app.clone(), &self.lan_share_registry, &self.paths).await
-            }
-            "lan-share:remove-file" => {
-                let result = lan_share::remove_file(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::broadcast_files_changed(&self.lan_share_registry).await?;
-                self.emit_state_changed(&app)?;
-                Ok(result)
-            }
-            "lan-share:remove-files" => {
-                let result = lan_share::remove_files(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::broadcast_files_changed(&self.lan_share_registry).await?;
-                self.emit_state_changed(&app)?;
-                Ok(result)
-            }
-            "lan-share:refresh-files" => {
-                let result =
-                    lan_share::refresh_files(&self.lan_share_registry, &self.paths).await?;
-                lan_share::broadcast_files_changed(&self.lan_share_registry).await?;
-                Ok(result)
-            }
-            "lan-share:list-messages" => {
-                lan_share::list_messages(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:scan-devices" => {
-                lan_share::scan_devices(app.clone(), &self.lan_share_registry, &self.paths).await
-            }
-            "lan-share:set-hidden" => {
-                lan_share::set_hidden(
-                    app.clone(),
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:create-session" => {
-                lan_share::create_session(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:activate-session" => {
-                let result = lan_share::activate_session(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                // 会话清零后同步所有窗口的未读徽标。
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:delete-message" => {
-                let result = lan_share::delete_message(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:delete-messages" => {
-                let result = lan_share::delete_messages(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:clear-session" => {
-                let result = lan_share::clear_session(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:delete-session" => {
-                let result = lan_share::delete_session(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::broadcast_files_changed(&self.lan_share_registry).await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:delete-device-history" => {
-                let result = lan_share::delete_device_history(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:delete-device" => {
-                let result = lan_share::delete_device(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                app.emit(lan_share::EVENT_STATE_CHANGED, &result["data"])
-                    .map_err(|error| ManagerError::System(error.to_string()))?;
-                app.emit(lan_share::EVENT_DEVICES_CHANGED, &result["data"]["devices"])
-                    .map_err(|error| ManagerError::System(error.to_string()))?;
-                Ok(result)
-            }
-            "lan-share:delete-all-devices-and-messages" => {
-                let result = lan_share::delete_all_devices_and_messages(
-                    &self.lan_share_registry,
-                    &self.paths,
-                )
-                .await?;
-                app.emit(lan_share::EVENT_STATE_CHANGED, &result["data"])
-                    .map_err(|error| ManagerError::System(error.to_string()))?;
-                app.emit(lan_share::EVENT_DEVICES_CHANGED, &result["data"]["devices"])
-                    .map_err(|error| ManagerError::System(error.to_string()))?;
-                Ok(result)
-            }
-            "lan-share:create-group" => {
-                let result = lan_share::create_group(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:update-group" => {
-                let result = lan_share::update_group(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:remove-group-member" => {
-                let result = lan_share::remove_group_member(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:clear-group-messages" => {
-                let result = lan_share::clear_group_messages(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:delete-group" => {
-                let result = lan_share::delete_group(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await?;
-                lan_share::broadcast_files_changed(&self.lan_share_registry).await?;
-                lan_share::emit_state_changed(&app, &self.lan_share_registry, &self.paths).await?;
-                Ok(result)
-            }
-            "lan-share:export-files-zip" => {
-                lan_share::export_files_zip(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "lan-share:save-file" => {
-                lan_share::save_file(
-                    &self.lan_share_registry,
-                    &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
             }
             "codex-account:login" => {
                 codex_account::start_login(
@@ -2942,7 +2631,6 @@ mod tests {
             gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
             service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
             desktop_manager: claude_desktop::DesktopManager::new(),
-            lan_share_registry: lan_share::LanShareServerRegistry::new(),
             state: json!({ "ready": true }),
         }));
         (paths, state)

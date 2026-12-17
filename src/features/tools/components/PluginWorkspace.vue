@@ -914,6 +914,10 @@ function resetManageFilters() {
 const permissionDescriptions = {
   "system.openExternal": "允许调用系统默认浏览器打开外部链接",
   "system.saveFile": "允许弹出文件保存对话框选择导出路径",
+  "desktop.badge": "允许插件在悬浮窗显示未读数量",
+  "files.drop": "允许接收当前插件区域的本机拖拽文件路径",
+  "system.notifications": "允许插件发送系统通知",
+  "system.selectFiles": "允许用户选择本机文件",
   "system.selectDirectory": "允许用户选择本地目录",
   "system.openPath": "允许在系统文件管理器中打开本地文件或目录",
   "ai.context": "允许读取当前已配置的模型名称与可用状态（不含密钥）",

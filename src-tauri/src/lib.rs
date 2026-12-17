@@ -10,33 +10,12 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
 };
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Listener, Manager};
 
 #[cfg(windows)]
 pub use assistant::browser::run_browser_host;
 
 static CLOSE_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
-
-#[tauri::command]
-async fn lan_share_upload_chunk(
-    state: tauri::State<'_, AppState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<Value, String> {
-    let metadata = request
-        .headers()
-        .get("x-lan-share-upload")
-        .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| "缺少附件分块信息。".to_string())?
-        .to_string();
-    let bytes = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
-        _ => return Err("附件分块必须使用二进制数据。".into()),
-    };
-    state
-        .upload_lan_share_chunk(metadata, bytes)
-        .await
-        .map_err(|error| error.to_string())
-}
 
 #[tauri::command]
 async fn dispatch_api(
@@ -345,6 +324,20 @@ pub fn run() {
             }
             app::sync_quick_switch_window(app.handle(), &app_settings, quick_switch_collapsed)?;
             create_tray(app.handle())?;
+            let plugin_events=app.handle().clone();
+            app.listen("plugins:changed",move |_|{
+                let handle=plugin_events.clone();
+                tauri::async_runtime::spawn(async move{
+                    let state=handle.state::<AppState>();
+                    plugins::start_background(&handle,state.user_data_path()).await;
+                });
+            });
+            let plugin_app=app.handle().clone();
+            tauri::async_runtime::spawn(async move{
+                let state=plugin_app.state::<AppState>();
+                plugins::start_background(&plugin_app,state.user_data_path()).await;
+            });
+
             app::start_update_checker(app.handle().clone());
             if let Some(state) = app.handle().try_state::<AppState>() {
                 let snapshot = tauri::async_runtime::block_on(async {
@@ -353,21 +346,6 @@ pub fn run() {
                 });
                 update_tray_menu(app.handle(), &snapshot)?;
             }
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    if let Err(error) = state.start_lan_share_service(app_handle.clone()).await {
-                        eprintln!("设备快传后台服务启动失败：{error}");
-                        let root = state.user_data_path();
-                        if let Err(error) =
-                            app_logs::record_background_error(root, "lan-share:startup", error)
-                                .await
-                        {
-                            eprintln!("[日志错误] {error}");
-                        }
-                    }
-                }
-            });
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(state) = app_handle.try_state::<AppState>() {
@@ -405,7 +383,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dispatch_api,
-            lan_share_upload_chunk,
             screenshot::screenshot_frame,
             screenshot::screenshot_region_frame,
             screenshot::screenshot_image

@@ -17,6 +17,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { listen } from "@tauri-apps/api/event"
+import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { assistantApi, pluginApi, systemApi, toolboxApi } from "@/api"
 import { createMessage } from "@/utils/message"
 
@@ -51,6 +52,8 @@ let unsubscribeAssistantEditor = null
 let unsubscribeBackendEvent = null
 let backendListenerReady = null
 let disposed = false
+let unsubscribeFileDrop = null
+let fileDropReady = null
 
 const frameSrc = computed(() => {
   const devUrl = import.meta.env.DEV
@@ -221,6 +224,42 @@ async function ensureAssistantEditorListener() {
   unsubscribeAssistantEditor = stop
 }
 
+async function ensureFileDropListener() {
+  if (unsubscribeFileDrop || !props.plugin?.permissions?.includes("files.drop"))
+    return
+  if (fileDropReady) return fileDropReady
+  fileDropReady = getCurrentWebview()
+    .onDragDropEvent((event) => {
+      if (event.payload.type === "drop") {
+        const rect = iframeRef.value?.getBoundingClientRect()
+        const position = event.payload.position
+        const scale = window.devicePixelRatio || 1
+        if (
+          rect &&
+          position &&
+          (position.x / scale < rect.left ||
+            position.x / scale > rect.right ||
+            position.y / scale < rect.top ||
+            position.y / scale > rect.bottom)
+        )
+          return
+      }
+      postToPlugin({
+        type: "mt:event",
+        event: "host:drag-drop",
+        payload: event.payload
+      })
+    })
+    .then((stop) => {
+      if (disposed) stop()
+      else unsubscribeFileDrop = stop
+    })
+    .finally(() => {
+      fileDropReady = null
+    })
+  return fileDropReady
+}
+
 async function ensureBackendEventListener() {
   const permissions = Array.isArray(props.plugin?.permissions)
     ? props.plugin.permissions
@@ -298,6 +337,7 @@ async function invokeHostMethod(method, payload) {
   if (method === "system.saveFile") {
     return systemApi.saveFile(payload)
   }
+  if (method === "system.selectFiles") return systemApi.selectFiles(payload)
   if (method === "system.selectDirectory")
     return systemApi.selectDirectory(payload)
   if (method === "system.openPath") {
@@ -357,6 +397,7 @@ async function invokeHostMethod(method, payload) {
     return assistantApi.editorPending()
   }
   if (method === "backend.call") {
+    await ensureFileDropListener()
     await ensureBackendEventListener()
     return pluginApi.backendCall({
       pluginId: props.plugin.id,
@@ -383,6 +424,7 @@ async function handleWindowMessage(event) {
     syncAiContextToPlugin()
     ensureAssistantEditorListener().catch(() => {})
     ensureBackendEventListener().catch(() => {})
+    ensureFileDropListener().catch(() => {})
     return
   }
 
@@ -446,6 +488,7 @@ onBeforeUnmount(() => {
   unlistenAiStream?.()
   unsubscribeAssistantEditor?.()
   unsubscribeBackendEvent?.()
+  unsubscribeFileDrop?.()
   window.removeEventListener("message", handleWindowMessage)
 })
 </script>

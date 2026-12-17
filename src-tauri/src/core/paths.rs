@@ -21,9 +21,7 @@ pub struct AppPaths {
     pub logs_dir: String,
     pub temp_dir: String,
     pub storage_dir: String,
-    pub lan_share_dir: String,
     pub storage_files: StorageFiles,
-    pub lan_share_files: LanShareFiles,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,19 +63,6 @@ pub struct StorageFiles {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LanShareFiles {
-    pub config: String,
-    pub files: String,
-    pub devices: String,
-    pub sessions: String,
-    pub groups: String,
-    pub messages: String,
-    pub downloads: String,
-    pub saved_files: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PublicPaths {
     pub workspace_root: String,
     pub skills_dir: String,
@@ -108,7 +93,6 @@ pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
     let profiles_dir = workspace_root.join("profiles");
     let pets_dir = workspace_root.join("pets");
     let disabled_pets_dir = workspace_root.join("pets-disabled");
-    let lan_share_dir = workspace_root.join("lan-share");
 
     AppPaths {
         user_data_path: path_text(user_data_path),
@@ -126,7 +110,6 @@ pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
         logs_dir: path_text(&logs_dir),
         temp_dir: path_text(&temp_dir),
         storage_dir: path_text(&storage_dir),
-        lan_share_dir: path_text(&lan_share_dir),
         storage_files: StorageFiles {
             database: path_text(storage_dir.join("ai-manager.db")),
             usage_database: path_text(logs_dir.join("usage.db")),
@@ -165,16 +148,6 @@ pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
             gateway_config: path_text(storage_dir.join("multi-protocol-gateway.json")),
             gateway_request_logs: path_text(storage_dir.join("multi-protocol-gateway-requests.json")),
         },
-        lan_share_files: LanShareFiles {
-            config: path_text(lan_share_dir.join("config.json")),
-            files: path_text(lan_share_dir.join("files.json")),
-            devices: path_text(lan_share_dir.join("devices.json")),
-            sessions: path_text(lan_share_dir.join("sessions.json")),
-            groups: path_text(lan_share_dir.join("groups.json")),
-            messages: path_text(lan_share_dir.join("messages.json")),
-            downloads: path_text(lan_share_dir.join("downloads.json")),
-            saved_files: path_text(lan_share_dir.join("saved-files.json")),
-        },
     }
 }
 
@@ -195,7 +168,6 @@ pub async fn ensure_app_directories(paths: &AppPaths) -> Result<(), std::io::Err
         &paths.logs_dir,
         &paths.temp_dir,
         &paths.storage_dir,
-        &paths.lan_share_dir,
     ] {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -309,21 +281,8 @@ mod tests {
     }
 
     #[test]
-    fn resolves_lan_share_paths_under_workspace() {
+    fn resolves_storage_paths_under_workspace() {
         let paths = resolve_app_paths(Path::new(r"D:\ai-manager-data"));
-
-        assert_eq!(
-            paths.lan_share_dir.replace('/', "\\"),
-            r"D:\ai-manager-data\workspace\lan-share"
-        );
-        assert_eq!(
-            paths.lan_share_files.files.replace('/', "\\"),
-            r"D:\ai-manager-data\workspace\lan-share\files.json"
-        );
-        assert_eq!(
-            paths.lan_share_files.messages.replace('/', "\\"),
-            r"D:\ai-manager-data\workspace\lan-share\messages.json"
-        );
         assert_eq!(
             paths.storage_files.usage_database.replace('/', "\\"),
             r"D:\ai-manager-data\workspace\logs\usage.db"

@@ -6,9 +6,23 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
+
+fn badges()->&'static std::sync::Mutex<HashMap<String,u64>>{
+ static BADGES:OnceLock<std::sync::Mutex<HashMap<String,u64>>>=OnceLock::new();
+ BADGES.get_or_init(||std::sync::Mutex::new(HashMap::new()))
+}
+pub(crate) fn badge_snapshot()->Value{
+ let values=badges().lock().unwrap_or_else(|e|e.into_inner());
+ json!(values.iter().map(|(id,count)|json!({"pluginId":id,"count":count})).collect::<Vec<_>>())
+}
+fn set_badge(app:&AppHandle,id:&str,count:u64){
+ badges().lock().unwrap_or_else(|e|e.into_inner()).insert(id.into(),count);
+ let _=app.emit("plugins:badges",badge_snapshot());
+}
 
 type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 
@@ -102,6 +116,7 @@ async fn ensure_process(
     plugin_id: &str,
     version: &str,
     command_rel: &str,
+    allow_notifications: bool,
 ) -> Result<Arc<SidecarHandle>, ManagerError> {
     // 同一插件的并发首请求必须共享同一个进程。
     static START: Mutex<()> = Mutex::const_new(());
@@ -168,6 +183,7 @@ async fn ensure_process(
 
     // 读取插件后端 stdout 的 JSON-Lines 响应与主动事件
     let stdout_plugin_id = plugin_id.to_string();
+    let stdout_data_root=user_data_path.to_path_buf();
     let stdout_pending = pending.clone();
     let stdout_app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -195,6 +211,22 @@ async fn ensure_process(
                     }
                 }
             } else if let Some(event_name) = value.get("event").and_then(Value::as_str) {
+                if event_name=="host:badge" {
+                    if super::plugins::has_permission(&stdout_data_root,&stdout_plugin_id,"desktop.badge"){
+                        set_badge(&stdout_app,&stdout_plugin_id,value["payload"]["count"].as_u64().unwrap_or_default());
+                    }
+                    continue;
+                }
+                if event_name=="host:notification" {
+                    if allow_notifications {
+                        let data=&value["payload"];
+                        let _=stdout_app.notification().builder()
+                            .title(data["title"].as_str().unwrap_or("插件通知"))
+                            .body(data["body"].as_str().unwrap_or_default()).show();
+                    }
+                    continue;
+                }
+
                 let _ = stdout_app.emit(
                     "plugins:backend-event",
                     json!({
@@ -222,6 +254,7 @@ async fn ensure_process(
 
     // 监管子进程生命周期，退出或被要求停止时自动清理映射与挂起请求
     let watch_plugin_id = plugin_id.to_string();
+    let watch_app=app.clone();
     let watch_handle = handle.clone();
     let watch_pending = pending.clone();
     tauri::async_runtime::spawn(async move {
@@ -241,6 +274,7 @@ async fn ensure_process(
                 map.remove(&watch_plugin_id);
             }
         }
+        set_badge(&watch_app,&watch_plugin_id,0);
         fail_all_pending(&watch_pending, "插件后端进程已停止。").await;
     });
 
@@ -256,8 +290,9 @@ pub async fn call(
     method: &str,
     payload: Value,
     cli_targets: Value,
+    allow_notifications: bool,
 ) -> Result<Value, ManagerError> {
-    let handle = ensure_process(app, user_data_path, plugin_id, version, command_rel).await?;
+    let handle = ensure_process(app, user_data_path, plugin_id, version, command_rel, allow_notifications).await?;
     let id = handle.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     handle.pending.lock().await.insert(id, tx);

@@ -12,7 +12,7 @@ pub(super) async fn execute(
     let tool_id = args["toolId"].as_str().unwrap_or("");
     if tool_id != "main" && ![
         "assistant", "image-workbench",
-        "multi-protocol-gateway", "lan-share", "quick-notes", "zhishu",
+        "multi-protocol-gateway", "quick-notes", "zhishu",
     ].contains(&tool_id) && crate::api::plugins::enabled_name(state.user_data_path(), tool_id).is_none() {
         return Err(ManagerError::System("未知应用窗口".into()));
     }

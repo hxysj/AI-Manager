@@ -71,12 +71,6 @@
     "description": "查看截图历史和设置，处理已有截图",
     "module": "截图贴图"
   },
-  "lan-share": {
-    "id": "app_lan_share",
-    "name": "设备快传",
-    "description": "查看配对设备、会话和消息，管理共享服务",
-    "module": "设备快传"
-  },
   "network": {
     "id": "app_network",
     "name": "网络质量",

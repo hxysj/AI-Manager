@@ -358,6 +358,22 @@ pub(crate) fn provider_for_permission(root: &Path, permission: &str) -> Option<S
         .map(|plugin| plugin.id)
 }
 
+pub(crate) async fn start_background(app:&AppHandle,root:&Path){
+ let installed={let _guard=lock_registry();read_registry(root).installed};
+ for plugin in installed.into_iter().filter(|p|p.enabled&&p.backend.as_ref().is_some_and(|b|b.mode=="background")){
+  if !plugin.permissions.iter().any(|p|p=="backend.process"){continue}
+  let Some(backend)=plugin.backend.as_ref() else{continue};
+  if let Err(error)=super::plugin_sidecar::call(app,root,&plugin.id,&plugin.version,&backend.command,"ping",json!({}),Value::Null,plugin.permissions.iter().any(|p|p=="system.notifications")).await{
+    eprintln!("[plugin:{}] {}",plugin.id,error);
+  }
+ }
+}
+
+pub(crate) fn has_permission(root:&Path,id:&str,permission:&str)->bool{
+ let _guard=lock_registry();
+ read_registry(root).installed.into_iter().any(|p|p.enabled&&p.id==id&&p.permissions.iter().any(|s|s==permission))
+}
+
 pub(crate) fn enabled_name(root: &Path, id: &str) -> Option<String> {
     if !is_valid_plugin_id(id) {
         return None;
@@ -607,6 +623,7 @@ pub async fn dispatch(
 ) -> Result<Value, ManagerError> {
     let payload = payload.unwrap_or_else(|| json!({}));
     match action {
+        "badges" => return Ok(super::plugin_sidecar::badge_snapshot()),
         "download-states" => {
             let states = collect_download_states(user_data_path);
             return Ok(json!({ "downloads": states }));
@@ -664,6 +681,7 @@ pub async fn dispatch(
                 &method,
                 call_payload,
                 cli_targets,
+                plugin.permissions.iter().any(|p|p=="system.notifications"),
             )
             .await;
         }
@@ -804,8 +822,9 @@ pub async fn dispatch(
                 let _ = fs::remove_file(&storage_path);
             }
             let data_dir = plugins_root(user_data_path).join("data").join(&plugin_id);
-            if data_dir.exists() {
-                let _ = fs::remove_dir_all(&data_dir);
+            // 默认保留插件业务数据，只有显式要求时清理。
+            if payload["deleteData"] == true && data_dir.exists() {
+                fs::remove_dir_all(&data_dir)?;
             }
             Ok(list_response(&registry))
         }

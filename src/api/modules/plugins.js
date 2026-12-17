@@ -1,6 +1,8 @@
 import { request, subscribe, subscribeReady } from "../request"
 
 export const pluginApi = {
+  badges: () => request("plugins:badges"),
+  onBadges: (callback) => subscribeReady("plugins:badges", callback),
   list: () => request("plugins:list"),
   saveConfig: (payload) => request("plugins:save-config", payload),
   catalog: (payload) => request("plugins:catalog", payload),
@@ -19,7 +21,8 @@ export const pluginApi = {
   backendCall: (payload) => request("plugins:backend-call", payload),
   backendStop: (payload) => request("plugins:backend-stop", payload),
   onChanged: (callback) => subscribe("plugins:changed", callback),
-  onBackendEvent: (callback) => subscribeReady("plugins:backend-event", callback),
+  onBackendEvent: (callback) =>
+    subscribeReady("plugins:backend-event", callback),
   onDownloadProgress: (callback) =>
     subscribeReady("plugins:download-progress", callback)
 }

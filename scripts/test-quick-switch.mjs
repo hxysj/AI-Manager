@@ -21,7 +21,7 @@ const calls = []
 const messages = []
 let handlers = {}
 const visibilityListeners = new Set()
-const lanShareListeners = new Set()
+const pluginBadgeListeners = new Set()
 const assistantListeners = new Set()
 const noteListeners = new Set()
 let noteSnapshot = {}
@@ -47,7 +47,7 @@ const quickNotesApi = {
 const desktopOpenListeners = new Set()
 const appStateListeners = new Set()
 let assistantSnapshot = { status: "idle" }
-let lanShareState = { service: {}, totalUnread: 0 }
+let pluginBadgeState = []
 let nativeLayout = { centerX: 64, centerY: 64, edge: "" }
 const api = new Proxy(
   {},
@@ -93,7 +93,7 @@ function loadComponent(path) {
   const code = transformSync(
     `${script.content}\n${template.code}\n__component.render = render\nexport default __component`,
     { format: "cjs" }
-  ).code
+  ).code.replace(/\bimport\(/g, "asyncImport(")
   const module = { exports: {} }
   const localRequire = (name) => {
     if (name === "@/api/modules/quick-notes") return { quickNotesApi }
@@ -125,12 +125,14 @@ function loadComponent(path) {
           send: api.send,
           cancel: api.cancel
         },
-        lanShareApi: {
-          onStateChanged: (callback) => {
-            lanShareListeners.add(callback)
-            return () => lanShareListeners.delete(callback)
+        pluginApi: {
+          list:async()=>({installed:[]}),
+          onChanged:()=>()=>{},
+          onBadges: (callback) => {
+            pluginBadgeListeners.add(callback)
+            return () => pluginBadgeListeners.delete(callback)
           },
-          getState: async () => lanShareState
+          badges: async () => pluginBadgeState
         },
         usageApi: api,
         systemApi: api
@@ -203,10 +205,11 @@ function loadComponent(path) {
       return { default: { render: () => vue.h("div") }, __esModule: true }
     return require(name)
   }
-  new Function("require", "module", "exports", code)(
+  new Function("require", "module", "exports", "asyncImport", code)(
     localRequire,
     module,
-    module.exports
+    module.exports,
+    async (name) => localRequire(name)
   )
   modules.set(path, module.exports.default)
   return module.exports.default
@@ -453,7 +456,7 @@ const nativeToolWindowRegistry = readFileSync(
 assert.ok(nativeToolWindowRegistry, "未找到独立窗口注册表")
 const nativeToolWindowTitles = Object.fromEntries(
   Array.from(
-    nativeToolWindowRegistry.matchAll(/^\s*"([\w-]+)" => Ok\("([^"]+)"\),/gm),
+    nativeToolWindowRegistry.matchAll(/^\s*"([\w-]+)" => Ok\("([^"]+)"(?:\.into\(\))?\),/gm),
     ([, id, title]) => [id, title]
   )
 )
@@ -475,8 +478,8 @@ assert.equal(findNodes(panel.root, "quick-switch-tool").length, 0)
 assert.equal(panel.state.centerPages.length, 3)
 assert.equal(panel.state.usageSummary.actualTokens, 25000)
 assertNoHoverTitles(findNodes(panel.root, "quick-switch-center")[0])
-lanShareState = { service: {}, totalUnread: 5 }
-lanShareListeners.forEach((callback) => callback(lanShareState))
+pluginBadgeState = [{pluginId:"fixture-plugin",count:5}]
+pluginBadgeListeners.forEach((callback) => callback(pluginBadgeState))
 await tick()
 assert.equal(findNodes(panel.root, "quick-switch-unread-badge").length, 1)
 assert.equal(findNodes(panel.root, "quick-switch-unread-badge-right").length, 0)
@@ -1822,7 +1825,7 @@ const Tools = loadComponent("src/features/tools/index.vue")
 const detailChanges = []
 let handledRequests = 0
 const tools = mount(Tools, {
-  toolRequest: { toolId: "git" },
+  toolRequest: { toolId: "web-mcp" },
   cliTargets: fixture().cliTargets,
   onDetailChange: (value) => detailChanges.push(value),
   onToolRequestHandled: () => {
@@ -1830,24 +1833,24 @@ const tools = mount(Tools, {
   }
 })
 await tick()
-assert.equal(tools.state.activeTool, "git")
+assert.equal(tools.state.activeTool, "web-mcp")
 assert.equal(detailChanges.at(-1), true)
 assert.equal(handledRequests, 1)
 tools.component.props.toolRequest = null
 await tick()
-assert.equal(tools.state.activeTool, "git")
+assert.equal(tools.state.activeTool, "web-mcp")
 tools.state.closeTool()
 await tick()
 tools.component.props.repos = [{ id: "new" }]
 await tick()
 assert.equal(tools.state.activeTool, "")
-tools.component.props.toolRequest = { toolId: "git" }
+tools.component.props.toolRequest = { toolId: "web-mcp" }
 await tick()
-assert.equal(tools.state.activeTool, "git")
+assert.equal(tools.state.activeTool, "web-mcp")
 assert.equal(handledRequests, 2)
 tools.component.props.toolRequest = { toolId: "missing" }
 await tick()
-assert.equal(tools.state.activeTool, "git")
+assert.equal(tools.state.activeTool, "web-mcp")
 tools.unmount()
 assert.deepEqual(tools.errors, [])
 assert.deepEqual(tools.warnings, [])

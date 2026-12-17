@@ -70,14 +70,6 @@ pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &
             payload["preview"] = json!(true);
         }
     }
-    if channel == "lan-share:send-message" {
-        // 文本发送与本地文件选择分开，防止路径参数被误作待发送附件。
-        payload.as_object_mut().unwrap().retain(|key, _| matches!(key.as_str(),
-            "deviceId" | "sessionId" | "content" | "messageId"));
-        if payload["sessionId"].as_str().is_none_or(|id| id.is_empty()) {
-            return Err(ManagerError::System("请先确定接收消息的会话".into()));
-        }
-    }
     if matches!(channel, "data:cloud-inspect" | "data:cloud-push" | "data:cloud-preview") {
         // 云备份只使用已配置目标，不接受模型生成的地址和认证信息。
         let snapshot = app.state::<AppState>().state_snapshot().await;
@@ -98,14 +90,6 @@ pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &
             for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
                 entry.remove("thumbnail");
             }
-        }
-    }
-    if channel.starts_with("lan-share:") {
-        if let Some(data) = result["data"].as_object_mut() {
-            if let Some(service) = data.get_mut("service").and_then(Value::as_object_mut) {
-                service.remove("qrSvg");
-            }
-            data.remove("qrSvg");
         }
     }
     if channel.starts_with("gateway:") {

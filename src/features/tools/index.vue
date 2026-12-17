@@ -303,7 +303,6 @@
         :runtime-models="runtimeModels"
         :runtime-profiles="runtimeProfiles"
       />
-      <LanShareView v-else-if="activeTool === 'lan-share'" />
       <QuickNotes
         v-else-if="activeTool === 'quick-notes'"
         ref="notesRef"
@@ -371,7 +370,6 @@ import { getToolItems } from "@/features/tools/constant"
 import PluginHost from "@/features/tools/components/PluginHost.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
-import LanShareView from "@/features/lanShare/index.vue"
 
 const Zhishu = defineAsyncComponent(
   () => import("@/features/tools/zhishu/index.vue")
@@ -805,8 +803,6 @@ onMounted(() => {
     }
   }
 
-
-
   .tools-view-gateway-status-pill {
     background: var(--color-panel);
     border-color: var(--color-line);
@@ -1127,8 +1123,6 @@ onMounted(() => {
       }
     }
   }
-
-
 
   .spinning {
     animation: tools-spin 0.8s linear infinite;

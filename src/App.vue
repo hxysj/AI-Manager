@@ -488,13 +488,6 @@
       :active-view="activeView"
       :settings="state.appSettings?.agents?.translation"
     />
-    <LanShareGlobalPairModal
-      v-if="pendingPairingRequest"
-      :request="pendingPairingRequest"
-      :loading="pairingLoading"
-      @accept="handleGlobalPairingResponse(true)"
-      @reject="handleGlobalPairingResponse(false)"
-    />
     <GlobalLoading />
   </div>
 </template>
@@ -537,7 +530,6 @@ import {
   accountApi,
   appApi,
   dataApi,
-  lanShareApi,
   providerApi,
   proxyApi,
   repoApi,
@@ -555,9 +547,6 @@ import { serviceProviderApi } from "@/api/modules/service-providers"
 
 const AppAnnouncementModal = defineAsyncComponent(
   () => import("@/components/AppAnnouncementModal.vue")
-)
-const LanShareGlobalPairModal = defineAsyncComponent(
-  () => import("@/features/lanShare/components/LanShareGlobalPairModal.vue")
 )
 const ProvidersView = defineAsyncComponent(
   () => import("@/features/providers/index.vue")
@@ -2398,36 +2387,6 @@ async function uninstallWithoutTrace() {
   }
 }
 
-const pendingPairingRequest = ref(null)
-const pairingLoading = ref(false)
-let unsubscribeLanShare = null
-let unsubscribeLanShareNative = null
-
-async function handleGlobalPairingResponse(accept) {
-  if (!pendingPairingRequest.value || pairingLoading.value) return
-  // 后台事件可能在提交期间移除请求，保留本次确认对象，避免误清除后续请求。
-  const request = pendingPairingRequest.value
-  pairingLoading.value = true
-  try {
-    await lanShareApi.respondPairing({
-      requestId: request.id,
-      accept
-    })
-    if (accept) {
-      createMessage.success(`已允许与设备「${request.name}」建立连接`)
-    } else {
-      createMessage.info(`已拒绝与设备「${request.name}」的连接请求`)
-    }
-    if (pendingPairingRequest.value?.id === request.id) {
-      pendingPairingRequest.value = null
-    }
-  } catch (err) {
-    createMessage.error(err?.message || "处理连接请求失败")
-  } finally {
-    pairingLoading.value = false
-  }
-}
-
 onMounted(() => {
   window.addEventListener("storage", handleStoredThemeChange)
 
@@ -2459,16 +2418,6 @@ onMounted(() => {
     }
     toolRequest.value = request
     activeView.value = "tools"
-  })
-
-  // 后端启动时已开启后台快传服务，这里只监听全局设备连接配对请求。
-  unsubscribeLanShare = lanShareApi.onStateChanged((payload) => {
-    const data = payload?.service ? payload : payload?.data || {}
-    pendingPairingRequest.value = data?.native?.pairingRequests?.[0] || null
-  })
-  // 过期和隐藏状态通过轻量事件同步，关闭已经失效的全局确认弹框。
-  unsubscribeLanShareNative = lanShareApi.onNativeChanged((native) => {
-    pendingPairingRequest.value = native?.pairingRequests?.[0] || null
   })
 
   // 视图切换按需加载
@@ -2522,11 +2471,6 @@ onBeforeUnmount(() => {
   if (typeof unsubscribeUpdate === "function") {
     unsubscribeUpdate()
   }
-
-  if (typeof unsubscribeLanShare === "function") {
-    unsubscribeLanShare()
-  }
-  unsubscribeLanShareNative?.()
 
   if (isQuickSwitchPanel) {
     document.documentElement.classList.remove("quick-switch-html")

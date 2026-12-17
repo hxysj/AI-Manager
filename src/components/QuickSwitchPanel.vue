@@ -175,16 +175,16 @@
         </nav>
       </template>
       <button
-        v-if="lanShareUnreadCount"
+        v-if="pluginUnreadCount"
         class="quick-switch-unread-badge"
         :class="{
           'quick-switch-unread-badge-left': screenEdge === 'left',
           'quick-switch-unread-badge-right': screenEdge === 'right'
         }"
         type="button"
-        :title="`设备快传有 ${lanShareUnreadCount} 条未读消息`"
+        :title="`插件有 ${pluginUnreadCount} 条未读消息`"
         @pointerdown.stop
-        @click.stop="openLanShare"
+        @click.stop="openUnreadPlugin"
       >
         {{ displayUnreadCount }}
       </button>
@@ -294,7 +294,7 @@ import {
   watch
 } from "vue"
 import { Square, X } from "lucide-vue-next"
-import { appApi, assistantApi, lanShareApi, usageApi } from "@/api"
+import { appApi, assistantApi, pluginApi, usageApi } from "@/api"
 import { quickNotesApi } from "@/api/modules/quick-notes"
 import AiIcon from "@/components/AiIcon.vue"
 import DesktopPet from "@/components/DesktopPet.vue"
@@ -319,8 +319,11 @@ const hovered = ref(false)
 const selectedPage = ref("home")
 const usageSummary = ref(null)
 const usageError = ref("")
-const lanShareUnreadCount = ref(0)
-let unsubscribeLanShare = null
+const pluginBadges = ref([])
+const pluginUnreadCount = computed(() =>
+  pluginBadges.value.reduce((total, p) => total + p.count, 0)
+)
+let unsubscribePluginBadges = null
 const assistantState = ref({})
 const noteState = ref({})
 const desktopTask = computed(() =>
@@ -577,20 +580,23 @@ async function stopDesktopChat() {
 }
 
 // 统一使用后端快照，避免主窗口和悬浮窗各自累加产生偏差。
-function applyLanShareState(payload) {
-  const data = payload?.service ? payload : payload?.data || {}
-  lanShareUnreadCount.value = Number(data.totalUnread || 0)
+function applyPluginBadges(payload) {
+  pluginBadges.value = Array.isArray(payload)
+    ? payload.filter((p) => p.count > 0)
+    : []
 }
 
-// 气泡点击直接打开设备快传工具窗口。
-function openLanShare() {
-  appApi.showMainPanel({ toolId: "lan-share" }).catch((error) => {
-    createMessage.error(error.message || String(error))
-  })
+// 点击徽标打开对应插件。
+function openUnreadPlugin() {
+  appApi
+    .showMainPanel({ toolId: pluginBadges.value[0]?.pluginId })
+    .catch((error) => {
+      createMessage.error(error.message || String(error))
+    })
 }
 
 const displayUnreadCount = computed(() =>
-  lanShareUnreadCount.value > 99 ? "99+" : lanShareUnreadCount.value
+  pluginUnreadCount.value > 99 ? "99+" : pluginUnreadCount.value
 )
 const desktopPet = computed(() =>
   props.state.appSettings?.desktop?.enabled
@@ -1006,9 +1012,9 @@ function handleVisibilityChange(layout) {
   if (layout.visible) {
     centerPosition.value = { x: layout.centerX, y: layout.centerY }
     screenEdge.value = layout.edge || ""
-    lanShareApi
-      .getState()
-      .then(applyLanShareState)
+    pluginApi
+      .badges()
+      .then(applyPluginBadges)
       .catch(() => {})
   }
   windowVisible.value = layout.visible
@@ -1179,7 +1185,7 @@ onBeforeUnmount(() => {
   clearInterval(usageTimer)
   clearInterval(pageTimer)
   unsubscribeVisibility?.()
-  unsubscribeLanShare?.()
+  unsubscribePluginBadges?.()
   unsubscribeAssistant?.()
   unsubscribeNotes?.()
   stopDrag()
@@ -1203,11 +1209,11 @@ onMounted(async () => {
   } catch {
     // 速记尚未运行时保持原有聊天和桌宠功能。
   }
-  // 悬浮窗单独加载设备快传状态，主窗口隐藏时也能及时更新气泡。
-  unsubscribeLanShare = lanShareApi.onStateChanged(applyLanShareState)
-  lanShareApi
-    .getState()
-    .then(applyLanShareState)
+  // 悬浮窗监听插件徽标，主窗口隐藏时仍可显示未读提示。
+  unsubscribePluginBadges = await pluginApi.onBadges(applyPluginBadges)
+  pluginApi
+    .badges()
+    .then(applyPluginBadges)
     .catch(() => {})
   try {
     let updated = false

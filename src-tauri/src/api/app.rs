@@ -535,7 +535,6 @@ fn tool_window_title(app: &tauri::AppHandle, tool_id: &str) -> Result<String, Ma
         "multi-protocol-gateway" => Ok("多协议反代".into()),
         "browser-guide" => Ok("SIMO".into()),
         "web-mcp" => Ok("网页端 MCP".into()),
-        "lan-share" => Ok("设备快传".into()),
         _ => super::plugins::enabled_name(app.state::<crate::core::state::AppState>().user_data_path(), tool_id)
             .ok_or_else(|| ManagerError::System("工具不存在或插件未启用".to_string())),
     }
@@ -577,7 +576,7 @@ pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: b
     }
     let large = matches!(
         tool_id,
-        "assistant" | "image-workbench" | "lan-share" | "multi-protocol-gateway" | "zhishu"
+        "assistant" | "image-workbench" | "multi-protocol-gateway" | "zhishu"
     );
     let builder = WebviewWindowBuilder::new(
         app,
@@ -586,7 +585,7 @@ pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: b
     );
     // Windows 下原生拖放处理会拦截页面的 HTML5 拖拽事件，工具页需要自行接收文件拖放。
     // 设备快传依赖原生事件中的文件路径，独立窗口与主窗口保持一致。
-    let builder = if tool_id == "lan-share" {
+    let builder = if super::plugins::has_permission(app.state::<crate::core::state::AppState>().user_data_path(),tool_id,"files.drop") {
         builder
     } else {
         builder.disable_drag_drop_handler()
