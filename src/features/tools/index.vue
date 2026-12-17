@@ -74,7 +74,14 @@
               <span data-emphasis class="tools-view-tool-name">{{
                 tool.label
               }}</span>
-              <span class="tools-view-tool-meta">{{ tool.meta }}</span>
+              <span class="tools-view-tool-meta-group">
+                <span v-if="tool.version" class="tools-view-tool-version">{{
+                  tool.version
+                }}</span>
+                <span v-if="tool.meta" class="tools-view-tool-meta">{{
+                  tool.meta
+                }}</span>
+              </span>
             </span>
             <span class="tools-view-tool-desc">{{ tool.summary }}</span>
           </span>
@@ -844,20 +851,28 @@ onMounted(() => {
 
 .tools-view-tool-icon {
   display: inline-flex;
-  width: 52px;
-  height: 52px;
-  flex: 0 0 52px;
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
   align-items: center;
   justify-content: center;
   border-radius: 12px;
   background: var(--tool-bg);
   color: var(--tool-color);
+  overflow: hidden;
   margin-top: 1px;
   transition: transform 0.2s ease;
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
 }
 
 .tools-view-tool:hover .tools-view-tool-icon {
-  transform: scale(1.05);
+  transform: scale(1.04);
 }
 
 .tools-view-tool-main {
@@ -865,49 +880,66 @@ onMounted(() => {
   min-width: 0;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .tools-view-tool-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .tools-view-tool-name {
+  min-width: 0;
+  overflow: hidden;
   color: var(--color-text);
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 16px;
   line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools-view-tool-meta-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.tools-view-tool-version {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--color-panel-soft);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
 .tools-view-tool-meta {
   flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 3px 12px;
-  border-radius: 9999px;
+  padding: 2px 9px;
+  border-radius: 6px;
   background: var(--tool-bg);
   color: var(--tool-color);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11.5px;
   line-height: 1.4;
-  letter-spacing: 0.01em;
 }
 
 .tools-view-tool-desc {
+  display: -webkit-box;
   margin: 0;
+  overflow: hidden;
   color: var(--color-text-muted);
-  font-size: 13.5px;
-  line-height: 1.55;
-  letter-spacing: 0.01em;
-}
-
-@media (max-width: 860px) {
-  .tools-view-list {
-    grid-template-columns: 1fr;
-  }
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .tools-view-detail-page {
