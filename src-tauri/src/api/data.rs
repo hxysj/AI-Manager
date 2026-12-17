@@ -1,4 +1,4 @@
-use crate::api::{runtime_provider, sessions, skills, tools, web_mcp};
+use crate::api::{runtime_provider, sessions, skills, web_mcp};
 use crate::core::error::ManagerError;
 use crate::core::paths::{ensure_app_directories, home_path, path_text, AppPaths};
 use crate::core::settings::{
@@ -1038,7 +1038,8 @@ async fn collect_codex_pet_entries(
             continue;
         }
 
-        if tools::is_codex_pet_directory(&pet_dir).await {
+        if tokio::fs::metadata(pet_dir.join("pet.json")).await.is_ok_and(|s| s.is_file())
+            && tokio::fs::metadata(pet_dir.join("spritesheet.webp")).await.is_ok_and(|s| s.is_file()) {
             pet_dirs.push(pet_dir);
         }
     }

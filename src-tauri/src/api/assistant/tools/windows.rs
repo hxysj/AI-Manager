@@ -11,10 +11,9 @@ pub(super) async fn execute(
     let state = app.state::<AppState>();
     let tool_id = args["toolId"].as_str().unwrap_or("");
     if tool_id != "main" && ![
-        "assistant", "json-agent", "image-workbench", "string-diff", "image-link-extractor",
-        "coordinate-overlay", "port-monitor", "network-quality",
-        "multi-protocol-gateway", "git", "lan-share", "codex-pets", "quick-notes", "zhishu",
-    ].contains(&tool_id) {
+        "assistant", "image-workbench",
+        "multi-protocol-gateway", "git", "lan-share", "quick-notes", "zhishu",
+    ].contains(&tool_id) && crate::api::plugins::enabled_name(state.user_data_path(), tool_id).is_none() {
         return Err(ManagerError::System("未知应用窗口".into()));
     }
     let independent = tool_id != "main"

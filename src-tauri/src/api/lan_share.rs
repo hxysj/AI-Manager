@@ -41,7 +41,7 @@ mod attachments;
 mod native;
 mod transfer;
 pub use attachments::{clipboard_files, discard_uploads, upload_local_chunk};
-pub use native::{connect_peer, input_share_command, restore_input_share, respond_pairing};
+pub use native::{connect_peer, respond_pairing};
 
 pub const DEFAULT_PORT: u16 = 17631;
 pub const EVENT_STATE_CHANGED: &str = "lan-share:state-changed";
@@ -57,7 +57,6 @@ pub struct LanShareServerRegistry {
     storage: Arc<Mutex<()>>,
     uploads: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     transfer: Arc<transfer::Control>,
-    input_only: bool,
 }
 
 pub struct LanShareRuntime {
@@ -200,7 +199,6 @@ impl LanShareServerRegistry {
             storage: Arc::new(Mutex::new(())),
             uploads: Arc::new(Mutex::new(HashMap::new())),
             transfer: Arc::new(transfer::Control::default()),
-            input_only: false,
             inner: Arc::new(Mutex::new(LanShareRuntime {
                 native: native::NativeRuntime::default(),
                 handle: None,
@@ -218,18 +216,7 @@ impl LanShareServerRegistry {
         }
     }
 
-    pub fn for_input_share() -> Self {
-        Self { input_only: true, ..Self::new() }
-    }
-
     fn config_file(&self, paths: &AppPaths) -> String {
-        if self.input_only {
-            return Path::new(&paths.workspace_root)
-                .join("input-share")
-                .join("config.json")
-                .to_string_lossy()
-                .into_owned();
-        }
         paths.lan_share_files.config.clone()
     }
 }

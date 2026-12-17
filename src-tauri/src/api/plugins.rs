@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{header, Response, StatusCode};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use url::Url;
@@ -88,6 +88,14 @@ fn resolve_installed_icon_url(plugin: &InstalledPlugin) -> String {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PluginBackendConfig {
+    pub command: String,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstalledPlugin {
     pub id: String,
     pub name: String,
@@ -102,6 +110,8 @@ pub struct InstalledPlugin {
     pub min_app_version: String,
     #[serde(default)]
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub backend: Option<PluginBackendConfig>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -185,6 +195,8 @@ struct PluginManifest {
     min_app_version: String,
     #[serde(default)]
     permissions: Vec<String>,
+    #[serde(default)]
+    backend: Option<PluginBackendConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -339,6 +351,23 @@ fn meta_file_path(user_data_path: &Path, plugin_id: &str) -> PathBuf {
     downloads_root(user_data_path).join(format!("{plugin_id}.meta.json"))
 }
 
+pub(crate) fn provider_for_permission(root: &Path, permission: &str) -> Option<String> {
+    let _guard = lock_registry();
+    read_registry(root).installed.into_iter()
+        .find(|plugin| plugin.enabled && plugin.permissions.iter().any(|item| item == permission))
+        .map(|plugin| plugin.id)
+}
+
+pub(crate) fn enabled_name(root: &Path, id: &str) -> Option<String> {
+    if !is_valid_plugin_id(id) {
+        return None;
+    }
+    let _guard = lock_registry();
+    read_registry(root).installed.into_iter()
+        .find(|plugin| plugin.enabled && plugin.id == id)
+        .map(|plugin| plugin.name)
+}
+
 fn is_valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -448,6 +477,8 @@ fn serialize_installed(plugin: &InstalledPlugin) -> Value {
         "apiVersion": plugin.api_version,
         "minAppVersion": plugin.min_app_version,
         "permissions": plugin.permissions,
+        "backend": plugin.backend,
+        "hasBackend": plugin.backend.is_some(),
         "enabled": plugin.enabled,
         "source": plugin.source,
         "devUrl": dev_url,
@@ -587,6 +618,99 @@ pub async fn dispatch(
         "storage-get" | "storage-set" | "storage-delete" => {
             return handle_storage_action(user_data_path, action, &payload);
         }
+        "backend-call" => {
+            let plugin_id = require_plugin_id(&payload)?;
+            let method = payload
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if method.is_empty() {
+                return Err(ManagerError::System("缺少插件后端调用方法。".to_string()));
+            }
+            let call_payload = payload.get("payload").cloned().unwrap_or(Value::Null);
+            let plugin = {
+                let _guard = lock_registry();
+                let registry = read_registry(user_data_path);
+                registry
+                    .installed
+                    .into_iter()
+                    .find(|p| p.id == plugin_id)
+                    .ok_or_else(|| ManagerError::System(format!("未找到已安装插件：{plugin_id}")))?
+            };
+            if !plugin.enabled {
+                return Err(ManagerError::System(format!("插件已禁用：{plugin_id}")));
+            }
+            if !plugin.permissions.iter().any(|perm| perm == "backend.process") {
+                return Err(ManagerError::System("插件未声明后端进程权限（backend.process）。".to_string()));
+            }
+            let backend = plugin
+                .backend
+                .as_ref()
+                .filter(|cfg| !cfg.command.trim().is_empty())
+                .ok_or_else(|| ManagerError::System("当前插件未配置后端可执行程序。".to_string()))?;
+            let cli_targets = if plugin.permissions.iter().any(|perm| perm == "cli.paths") {
+                app.state::<crate::core::state::AppState>().plugin_cli_paths().await
+            } else {
+                Value::Null
+            };
+            return super::plugin_sidecar::call(
+                app,
+                user_data_path,
+                &plugin.id,
+                &plugin.version,
+                &backend.command,
+                &method,
+                call_payload,
+                cli_targets,
+            )
+            .await;
+        }
+        "backend-stop" => {
+            let plugin_id = require_plugin_id(&payload)?;
+            super::plugin_sidecar::stop(&plugin_id).await;
+            return Ok(json!({ "ok": true }));
+        }
+        _ => {}
+    }
+
+    // 禁用、卸载或覆盖安装前先停止可能正在运行的插件后端进程，释放可执行文件锁。
+    match action {
+        "uninstall" | "install-local" => {
+            if let Ok(plugin_id) = require_plugin_id(&payload) {
+                super::plugin_sidecar::stop(&plugin_id).await;
+            }
+        }
+        "set-enabled" => {
+            let enabled = payload
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if !enabled {
+                if let Ok(plugin_id) = require_plugin_id(&payload) {
+                    super::plugin_sidecar::stop(&plugin_id).await;
+                }
+            }
+        }
+        "install-zip" => {
+            let zip_plugin_id = payload
+                .get("zipPath")
+                .and_then(Value::as_str)
+                .and_then(|zip_path| fs::read(zip_path.trim()).ok())
+                .and_then(|bytes| {
+                    let mut archive = ZipArchive::new(Cursor::new(bytes)).ok()?;
+                    let mut entry = archive.by_name("plugin.json").ok()?;
+                    let mut text = String::new();
+                    entry.read_to_string(&mut text).ok()?;
+                    serde_json::from_str::<PluginManifest>(&text)
+                        .ok()
+                        .map(|manifest| manifest.id)
+                });
+            if let Some(plugin_id) = zip_plugin_id {
+                super::plugin_sidecar::stop(&plugin_id).await;
+            }
+        }
         _ => {}
     }
 
@@ -673,11 +797,15 @@ pub async fn dispatch(
             if dir.exists() {
                 let _ = fs::remove_dir_all(&dir);
             }
-            // 同步清理插件私有隔离存储数据
+            // 同步清理插件私有隔离存储与后端数据目录
             let _storage_guard = lock_plugin_storage();
             let storage_path = storage_file_path(user_data_path, &plugin_id);
             if storage_path.exists() {
                 let _ = fs::remove_file(&storage_path);
+            }
+            let data_dir = plugins_root(user_data_path).join("data").join(&plugin_id);
+            if data_dir.exists() {
+                let _ = fs::remove_dir_all(&data_dir);
             }
             Ok(list_response(&registry))
         }
@@ -1252,6 +1380,10 @@ fn install_from_local_catalog(
     }
     let ui_dir = target_dir.join("ui");
     copy_dir_recursive(&dist_dir, &ui_dir)?;
+    let bin_src = catalog_dir.join("plugins").join(&plugin_id).join("bin");
+    if bin_src.is_dir() {
+        copy_dir_recursive(&bin_src, &target_dir.join("bin"))?;
+    }
     if let Some(clean_icon) = sanitize_zip_rel_path(manifest.icon.trim()) {
         let icon_src = catalog_dir.join("plugins").join(&plugin_id).join(&clean_icon);
         if icon_src.is_file() {
@@ -1767,6 +1899,7 @@ async fn run_resumable_download(
     emit_download_state(&app, &installing_state);
 
     let expected_sha = (!sha256.is_empty()).then_some(sha256.as_str());
+    super::plugin_sidecar::stop(&plugin_id).await;
     let _guard = lock_registry();
     let mut registry = read_registry(&user_data_path);
     match install_zip_bytes(
@@ -2028,6 +2161,7 @@ fn upsert_installed_plugin(
         api_version: manifest.api_version,
         min_app_version: manifest.min_app_version,
         permissions: manifest.permissions,
+        backend: manifest.backend,
         enabled,
         source: source.to_string(),
         dev_url,

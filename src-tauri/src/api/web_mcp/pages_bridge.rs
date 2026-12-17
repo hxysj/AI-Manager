@@ -124,7 +124,7 @@ fn settings(runtime: &Runtime) -> Result<Settings, ManagerError> {
                 .map(|value| Url::parse(value.trim()))
         })
         .or_else(|| {
-            crate::api::network_quality::detect_system_proxy()
+            crate::api::system_proxy::detect_system_proxy()
                 .ok()
                 .flatten()
                 .and_then(|proxy| proxy.https)

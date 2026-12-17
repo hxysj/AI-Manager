@@ -304,17 +304,7 @@
           打开主面板
         </button>
         <button
-          v-if="activeTool === 'input-share'"
-          class="tools-view-theme"
-          type="button"
-          title="刷新设备状态"
-          aria-label="刷新设备状态"
-          @click="inputShareRef?.refresh()"
-        >
-          <RefreshCw :size="17" aria-hidden="true" />
-        </button>
-        <button
-          v-else-if="activeTool !== 'git'"
+          v-if="activeTool !== 'git'"
           class="tools-view-theme"
           type="button"
           :title="themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'"
@@ -344,10 +334,6 @@
         @status-change="gitToolStatus = $event"
       />
       <LanShareView v-else-if="activeTool === 'lan-share'" />
-      <InputShare
-        v-else-if="activeTool === 'input-share'"
-        ref="inputShareRef"
-      />
       <QuickNotes
         v-else-if="activeTool === 'quick-notes'"
         ref="notesRef"
@@ -440,9 +426,6 @@ const WebMcp = defineAsyncComponent(
 const BrowserGuide = defineAsyncComponent(
   () => import("@/features/tools/browser-guide/index.vue")
 )
-const InputShare = defineAsyncComponent(
-  () => import("@/features/tools/input-share/index.vue")
-)
 
 // 图片工作台按需加载，进入工具后再读取任务和官方账号。
 const ImageWorkbench = defineAsyncComponent(
@@ -506,7 +489,6 @@ const gatewayRef = ref(null)
 const webMcpGuide = ref(null)
 const gatewayStatus = ref({ enabled: false, loading: false, busy: false })
 const browserGuideRef = ref(null)
-const inputShareRef = ref(null)
 const browserStatus = ref({
   available: false,
   enabled: false,

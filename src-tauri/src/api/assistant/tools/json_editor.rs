@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use crate::core::error::ManagerError;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 // 此模块只处理对应能力，任务身份和工具开关由统一入口校验。
 pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &Value, cancellation: CancellationToken, request: &Value) -> Result<Value, ManagerError> {
@@ -23,7 +23,10 @@ pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &
     let (reply, received) = oneshot::channel();
     service.editors.lock().await.insert(id.clone(), EditorRequest { payload: payload.clone(), reply });
     let result = async {
-        crate::api::app::prepare_tool_window(app, "json-agent", false)?;
+        let state = app.state::<crate::core::state::AppState>();
+        let editor = crate::api::plugins::provider_for_permission(state.user_data_path(), "assistant.editor")
+            .ok_or_else(|| ManagerError::System("请先安装并启用支持编辑器交互的插件".into()))?;
+        crate::api::app::prepare_tool_window(app, &editor, false)?;
         app.emit("assistant:editor-request", payload)
             .map_err(|error| ManagerError::System(error.to_string()))?;
         // 窗口启动和编辑回执有界等待，未收到回执不能向模型宣称已写入。

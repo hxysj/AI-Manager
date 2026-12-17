@@ -1,7 +1,7 @@
 use crate::api::{
     app, app_logs, assistant, claude_desktop, codex_account, data, git_tool, google_account, image_workbench,
-    lan_share, local_models, multi_protocol_gateway, network_quality, proxy, repos, rules,
-    runtime_provider, service_provider, screenshot, sessions, settings, skills, system, tools, translation, usage,
+    lan_share, local_models, multi_protocol_gateway, proxy, repos, rules,
+    runtime_provider, service_provider, screenshot, sessions, settings, skills, system, translation, usage,
 };
 use crate::core::error::ManagerError;
 use crate::core::paths::{
@@ -38,7 +38,6 @@ pub struct ManagerState {
 
 pub struct AppState {
     manager: Mutex<ManagerState>,
-    input_share: lan_share::LanShareServerRegistry,
     user_data_path: PathBuf,
     close_action: RwLock<String>,
     git_tool_lock: Mutex<()>,
@@ -59,6 +58,18 @@ fn simo_skill_bundle(workspace_root: &Path, resource_dir: &Path) -> PathBuf {
 }
 
 impl AppState {
+    pub(crate) async fn plugin_cli_paths(&self) -> Value {
+        let manager = self.manager.lock().await;
+        let targets = manager.state["cliTargets"].as_array().into_iter().flatten().map(|target| {
+            serde_json::json!({
+                "id": target["id"],
+                "installed": target["installed"],
+                "configPath": target["configPath"]
+            })
+        }).collect();
+        Value::Array(targets)
+    }
+
     pub async fn show_assistant_reply(&self, app: &AppHandle, visible: bool) -> Result<bool, ManagerError> {
         let settings = self.manager.lock().await.app_settings.clone();
         app::show_assistant_reply(app, &settings, visible)
@@ -141,7 +152,6 @@ impl AppState {
         Self {
             user_data_path: manager.user_data_path.clone(),
             manager: Mutex::new(manager),
-            input_share: lan_share::LanShareServerRegistry::for_input_share(),
             close_action: RwLock::new(close_action),
             git_tool_lock: Mutex::new(()),
             local_models: local_models::LocalModelService::default(),
@@ -280,12 +290,6 @@ impl AppState {
         channel: &str,
         payload: Option<Value>,
     ) -> Result<Value, ManagerError> {
-        if channel == "input-share:action" {
-            let paths = self.manager.lock().await.paths.clone();
-            return lan_share::input_share_command(
-                app, &self.input_share, &paths, payload.unwrap_or_else(|| json!({})),
-            ).await;
-        }
         if let Some(action) = channel.strip_prefix("web-mcp:") {
             let paths = self.manager.lock().await.paths.clone();
             return self.web_mcp.dispatch(&paths, action, payload.unwrap_or(Value::Null)).await;
@@ -428,32 +432,6 @@ impl AppState {
                     Ok(result)
                 }
             };
-        }
-        // 网络诊断不持有应用状态锁，避免慢端点阻塞其他页面。
-        if let Some(action) = channel.strip_prefix("network-quality:") {
-            return network_quality::dispatch(&app, action, payload.unwrap_or_else(|| json!({})))
-                .await;
-        }
-        if channel == "traffic-monitor:snapshot" {
-            return crate::api::traffic_monitor::snapshot().await;
-        }
-        if channel == "traffic-monitor:installed-apps" {
-            return crate::api::traffic_monitor::installed_apps().await;
-        }
-        if channel == "traffic-monitor:app-icons" {
-            return crate::api::traffic_monitor::app_icons(payload.unwrap_or_default()).await;
-        }
-        if channel == "traffic-monitor:check-proxy" {
-            return crate::api::traffic_monitor::check_proxy(payload.unwrap_or_default()).await;
-        }
-        if channel == "traffic-monitor:get-profile" {
-            return crate::api::traffic_monitor::get_profile(self.user_data_path()).await;
-        }
-        if channel == "traffic-monitor:save-profile" {
-            return crate::api::traffic_monitor::save_profile(self.user_data_path(), payload.unwrap_or_default()).await;
-        }
-        if channel == "traffic-monitor:preview-rule" {
-            return crate::api::traffic_monitor::preview_rule(payload.unwrap_or_default());
         }
         // 各官方账号独立查询额度，在网络请求期间不持有应用状态锁。
         if channel == "service-provider:refresh-quota" {
@@ -809,11 +787,6 @@ impl AppState {
         };
         let _ = lan_share::start_service(app, &registry, &paths, Value::Null).await?;
         Ok(())
-    }
-
-    pub async fn restore_input_share_service(&self) -> Result<(), ManagerError> {
-        let paths = self.manager.lock().await.paths.clone();
-        lan_share::restore_input_share(&self.input_share, &paths).await
     }
 
     pub async fn state_snapshot(&self) -> Value {
@@ -2683,44 +2656,10 @@ impl ManagerState {
             "system:open-path" => system::open_path(&app, payload),
             "system:open-external" => system::open_external(&app, payload),
             "tools:image-accounts" => image_workbench::accounts(&self.paths),
-            "tools:export-images" => {
-                tools::export_images(payload.unwrap_or_else(|| json!({}))).await
-            }
-            "tools:json-agent-request" => {
+            "tools:ai-request" => {
                 proxy::request_active_codex_provider(
                     &app,
                     &self.paths,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "tools:list-ports" => tools::list_ports().await,
-            "tools:terminate-port-process" => {
-                tools::terminate_port_process(payload.unwrap_or_else(|| json!({}))).await
-            }
-            "tools:codex-pets" => {
-                tools::list_codex_pets(&self.paths, &self.state["cliTargets"]).await
-            }
-            "tools:rename-codex-pet" => {
-                tools::rename_codex_pet(
-                    &self.paths,
-                    &self.state["cliTargets"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "tools:toggle-codex-pet" => {
-                tools::toggle_codex_pet(
-                    &self.paths,
-                    &self.state["cliTargets"],
-                    payload.unwrap_or_else(|| json!({})),
-                )
-                .await
-            }
-            "tools:delete-codex-pet" => {
-                tools::delete_codex_pet(
-                    &self.paths,
-                    &self.state["cliTargets"],
                     payload.unwrap_or_else(|| json!({})),
                 )
                 .await

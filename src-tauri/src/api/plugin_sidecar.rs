@@ -1,0 +1,308 @@
+use crate::core::error::ManagerError;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, Command};
+use tokio::sync::{oneshot, Mutex};
+
+type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
+
+struct SidecarHandle {
+    version: String,
+    command_rel: String,
+    stdin: Mutex<ChildStdin>,
+    pending: Arc<Mutex<PendingMap>>,
+    next_id: AtomicU64,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+fn registry() -> &'static Mutex<HashMap<String, Arc<SidecarHandle>>> {
+    static SIDECARS: OnceLock<Mutex<HashMap<String, Arc<SidecarHandle>>>> = OnceLock::new();
+    SIDECARS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for component in Path::new(raw.trim()).components() {
+        match component {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn resolve_binary_path(plugin_dir: &Path, command_rel: &str) -> Result<PathBuf, ManagerError> {
+    let Some(clean_rel) = sanitize_rel_path(command_rel) else {
+        return Err(ManagerError::System("插件后端命令路径无效。".to_string()));
+    };
+    let bin_root = plugin_dir.join("bin");
+    let mut candidate = plugin_dir.join(&clean_rel);
+    #[cfg(windows)]
+    if !candidate.is_file() && candidate.extension().is_none() {
+        let with_exe = candidate.with_extension("exe");
+        if with_exe.is_file() {
+            candidate = with_exe;
+        }
+    }
+    let (Ok(canon_bin), Ok(canon_exe)) =
+        (std::fs::canonicalize(&bin_root), std::fs::canonicalize(&candidate))
+    else {
+        return Err(ManagerError::System(format!(
+            "未找到插件后端程序：{}",
+            clean_rel.display()
+        )));
+    };
+    if !canon_exe.starts_with(&canon_bin) || !canon_exe.is_file() {
+        return Err(ManagerError::System(
+            "插件后端程序必须位于插件包的 bin 目录内。".to_string(),
+        ));
+    }
+    Ok(canon_exe)
+}
+
+async fn fail_all_pending(pending: &Arc<Mutex<PendingMap>>, reason: &str) {
+    let mut map = pending.lock().await;
+    for (_, tx) in map.drain() {
+        let _ = tx.send(Err(reason.to_string()));
+    }
+}
+
+async fn ensure_process(
+    app: &AppHandle,
+    user_data_path: &Path,
+    plugin_id: &str,
+    version: &str,
+    command_rel: &str,
+) -> Result<Arc<SidecarHandle>, ManagerError> {
+    // 同一插件的并发首请求必须共享同一个进程。
+    static START: Mutex<()> = Mutex::const_new(());
+    let _start = START.lock().await;
+    {
+        let map = registry().lock().await;
+        if let Some(existing) = map.get(plugin_id) {
+            if existing.version == version && existing.command_rel == command_rel {
+                return Ok(existing.clone());
+            }
+        }
+    }
+
+    stop(plugin_id).await;
+
+    let plugin_dir = user_data_path
+        .join("plugins")
+        .join("installed")
+        .join(plugin_id)
+        .join(version);
+    let binary_path = resolve_binary_path(&plugin_dir, command_rel)?;
+    let data_dir = user_data_path
+        .join("plugins")
+        .join("data")
+        .join(plugin_id);
+    std::fs::create_dir_all(&data_dir)?;
+
+    let mut cmd = Command::new(&binary_path);
+    cmd.current_dir(&plugin_dir)
+        .env("MT_PLUGIN_ID", plugin_id)
+        .env("MT_HOST_PID", std::process::id().to_string())
+        .env("MT_HOST_DATA_DIR", user_data_path)
+        .env("MT_PLUGIN_DIR", &plugin_dir)
+        .env("MT_PLUGIN_DATA_DIR", &data_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let mut child = cmd.spawn().map_err(|error| {
+        ManagerError::System(format!("启动插件后端进程失败（{plugin_id}）：{error}"))
+    })?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| ManagerError::System("无法打开插件后端标准输入。".to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ManagerError::System("无法打开插件后端标准输出。".to_string()))?;
+    let stderr = child.stderr.take();
+
+    let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+
+    let handle = Arc::new(SidecarHandle {
+        version: version.to_string(),
+        command_rel: command_rel.to_string(),
+        stdin: Mutex::new(stdin),
+        pending: pending.clone(),
+        next_id: AtomicU64::new(1),
+        shutdown_tx: Mutex::new(Some(shutdown_tx)),
+    });
+
+    {
+        let mut map = registry().lock().await;
+        map.insert(plugin_id.to_string(), handle.clone());
+    }
+
+    // 读取插件后端 stdout 的 JSON-Lines 响应与主动事件
+    let stdout_plugin_id = plugin_id.to_string();
+    let stdout_pending = pending.clone();
+    let stdout_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            if let Some(id) = value.get("id").and_then(Value::as_u64) {
+                let tx = stdout_pending.lock().await.remove(&id);
+                if let Some(tx) = tx {
+                    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                        let _ = tx.send(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+                    } else {
+                        let message = value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("插件后端处理失败")
+                            .to_string();
+                        let _ = tx.send(Err(message));
+                    }
+                }
+            } else if let Some(event_name) = value.get("event").and_then(Value::as_str) {
+                let _ = stdout_app.emit(
+                    "plugins:backend-event",
+                    json!({
+                        "pluginId": stdout_plugin_id,
+                        "event": event_name,
+                        "payload": value.get("payload").cloned().unwrap_or(Value::Null)
+                    }),
+                );
+            }
+        }
+    });
+
+    // 消费插件后端 stderr，避免缓冲区写满阻塞子进程
+    if let Some(stderr) = stderr {
+        let stderr_plugin_id = plugin_id.to_string();
+        tauri::async_runtime::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !line.trim().is_empty() {
+                    eprintln!("[plugin:{stderr_plugin_id}] {line}");
+                }
+            }
+        });
+    }
+
+    // 监管子进程生命周期，退出或被要求停止时自动清理映射与挂起请求
+    let watch_plugin_id = plugin_id.to_string();
+    let watch_handle = handle.clone();
+    let watch_pending = pending.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = &mut shutdown_rx => {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+            _ = child.wait() => {}
+        }
+        {
+            let mut map = registry().lock().await;
+            if map
+                .get(&watch_plugin_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &watch_handle))
+            {
+                map.remove(&watch_plugin_id);
+            }
+        }
+        fail_all_pending(&watch_pending, "插件后端进程已停止。").await;
+    });
+
+    Ok(handle)
+}
+
+pub async fn call(
+    app: &AppHandle,
+    user_data_path: &Path,
+    plugin_id: &str,
+    version: &str,
+    command_rel: &str,
+    method: &str,
+    payload: Value,
+    cli_targets: Value,
+) -> Result<Value, ManagerError> {
+    let handle = ensure_process(app, user_data_path, plugin_id, version, command_rel).await?;
+    let id = handle.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    handle.pending.lock().await.insert(id, tx);
+
+    let line = format!(
+        "{}\n",
+        serde_json::to_string(&json!({
+            "id": id,
+            "method": method,
+            "payload": payload,
+            "cliTargets": cli_targets
+        }))?
+    );
+
+    let write_result = {
+        let mut stdin = handle.stdin.lock().await;
+        match stdin.write_all(line.as_bytes()).await {
+            Ok(()) => stdin.flush().await,
+            Err(error) => Err(error),
+        }
+    };
+    if let Err(error) = write_result {
+        handle.pending.lock().await.remove(&id);
+        stop(plugin_id).await;
+        return Err(ManagerError::System(format!(
+            "向插件后端发送请求失败：{error}"
+        )));
+    }
+
+    match rx.await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(message)) => Err(ManagerError::System(message)),
+        Err(_) => Err(ManagerError::System("插件后端进程意外退出。".to_string())),
+    }
+}
+
+pub async fn stop(plugin_id: &str) {
+    let removed = registry().lock().await.remove(plugin_id);
+    if let Some(handle) = removed {
+        if let Some(tx) = handle.shutdown_tx.lock().await.take() {
+            let _ = tx.send(());
+        }
+        fail_all_pending(&handle.pending, "插件后端进程已停止。").await;
+    }
+}
+
+pub async fn shutdown_all() {
+    let handles: Vec<Arc<SidecarHandle>> = {
+        let mut map = registry().lock().await;
+        map.drain().map(|(_, handle)| handle).collect()
+    };
+    for handle in handles {
+        if let Some(tx) = handle.shutdown_tx.lock().await.take() {
+            let _ = tx.send(());
+        }
+        fail_all_pending(&handle.pending, "应用正在退出。").await;
+    }
+}

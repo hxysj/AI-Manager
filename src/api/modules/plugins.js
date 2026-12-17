@@ -16,7 +16,10 @@ export const pluginApi = {
   storageGet: (payload) => request("plugins:storage-get", payload),
   storageSet: (payload) => request("plugins:storage-set", payload),
   storageDelete: (payload) => request("plugins:storage-delete", payload),
+  backendCall: (payload) => request("plugins:backend-call", payload),
+  backendStop: (payload) => request("plugins:backend-stop", payload),
   onChanged: (callback) => subscribe("plugins:changed", callback),
+  onBackendEvent: (callback) => subscribeReady("plugins:backend-event", callback),
   onDownloadProgress: (callback) =>
     subscribeReady("plugins:download-progress", callback)
 }

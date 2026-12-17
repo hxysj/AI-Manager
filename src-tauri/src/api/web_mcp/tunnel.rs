@@ -111,12 +111,12 @@ pub(super) fn start(
             #[cfg(windows)]
             let no_proxy = {
                 let proxy = if env::var_os("HTTPS_PROXY").is_none_or(|value| value.is_empty()) {
-                    crate::api::network_quality::detect_system_proxy()?
+                    crate::api::system_proxy::detect_system_proxy()?
                 } else {
                     None
                 };
                 match proxy {
-                    Some(crate::api::network_quality::SystemProxy {
+                    Some(crate::api::system_proxy::SystemProxy {
                         https: Some(https),
                         no_proxy: bypass,
                         ..

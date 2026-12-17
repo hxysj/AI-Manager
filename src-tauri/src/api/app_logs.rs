@@ -137,7 +137,7 @@ pub fn should_record_call(channel: &str, payload: Option<&Value>) -> bool {
     {
         return false;
     }
-    if channel.starts_with("translation:desktop-") || channel.starts_with("network-quality:") {
+    if channel.starts_with("translation:desktop-") {
         return false;
     }
     if matches!(

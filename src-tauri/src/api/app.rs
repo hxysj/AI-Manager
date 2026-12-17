@@ -526,27 +526,19 @@ pub fn show_main_panel(
     Ok(json!(true))
 }
 
-fn tool_window_title(tool_id: &str) -> Result<&'static str, ManagerError> {
+fn tool_window_title(app: &tauri::AppHandle, tool_id: &str) -> Result<String, ManagerError> {
     match tool_id {
-        "assistant" => Ok("NOVA"),
-        "image-workbench" => Ok("图片工作台"),
-        "json-agent" => Ok("JSON 智能解析"),
-        "quick-notes" => Ok("速记便签"),
-        "string-diff" => Ok("差异对比"),
-        "image-link-extractor" => Ok("图片链接提取"),
-        "coordinate-overlay" => Ok("坐标框预览"),
-        "port-monitor" => Ok("端口监测"),
-        "network-quality" => Ok("网络质量监测"),
-        "traffic-monitor" => Ok("流量观测"),
-        "zhishu" => Ok("智枢"),
-        "multi-protocol-gateway" => Ok("多协议反代"),
-        "browser-guide" => Ok("SIMO"),
-        "web-mcp" => Ok("网页端 MCP"),
-        "git" => Ok("Git 管理"),
-        "lan-share" => Ok("设备快传"),
-        "input-share" => Ok("键鼠共享"),
-        "codex-pets" => Ok("Codex 宠物"),
-        _ => Err(ManagerError::System("工具不存在".to_string())),
+        "assistant" => Ok("NOVA".into()),
+        "image-workbench" => Ok("图片工作台".into()),
+        "quick-notes" => Ok("速记便签".into()),
+        "zhishu" => Ok("智枢".into()),
+        "multi-protocol-gateway" => Ok("多协议反代".into()),
+        "browser-guide" => Ok("SIMO".into()),
+        "web-mcp" => Ok("网页端 MCP".into()),
+        "git" => Ok("Git 管理".into()),
+        "lan-share" => Ok("设备快传".into()),
+        _ => super::plugins::enabled_name(app.state::<crate::core::state::AppState>().user_data_path(), tool_id)
+            .ok_or_else(|| ManagerError::System("工具不存在或插件未启用".to_string())),
     }
 }
 
@@ -555,7 +547,7 @@ pub fn open_tool_window(app: &tauri::AppHandle, tool_id: &str) -> Result<Value, 
 }
 
 pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: bool) -> Result<Value, ManagerError> {
-    let title = tool_window_title(tool_id)?;
+    let title = tool_window_title(app, tool_id)?;
     let _guard = QUICK_SWITCH_WINDOW_POSITION
         .lock()
         .map_err(|error| ManagerError::System(error.to_string()))?;
@@ -586,7 +578,7 @@ pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: b
     }
     let large = matches!(
         tool_id,
-        "assistant" | "image-workbench" | "git" | "network-quality" | "traffic-monitor" | "lan-share" | "multi-protocol-gateway" | "zhishu"
+        "assistant" | "image-workbench" | "git" | "lan-share" | "multi-protocol-gateway" | "zhishu"
     );
     let builder = WebviewWindowBuilder::new(
         app,
@@ -636,7 +628,7 @@ pub fn mark_tool_window_ready(
     app: &tauri::AppHandle,
     tool_id: &str,
 ) -> Result<Value, ManagerError> {
-    tool_window_title(tool_id)?;
+    tool_window_title(app, tool_id)?;
     let _guard = QUICK_SWITCH_WINDOW_POSITION
         .lock()
         .map_err(|error| ManagerError::System(error.to_string()))?;

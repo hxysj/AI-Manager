@@ -28,7 +28,7 @@ const PROXY_MANAGED_API_KEY: &str = "PROXY_MANAGED";
 const PROXY_PROVIDER_INSTANCE_TOKEN_PREFIX: &str = "AI_MANAGER_PROVIDER:";
 const CODEX_ACCOUNT_PREFIX: &str = "account:";
 const CODEX_OFFICIAL_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
-const JSON_AGENT_STREAM_EVENT: &str = "tools:json-agent-stream";
+const PLUGIN_AI_STREAM_EVENT: &str = "tools:ai-stream";
 
 #[derive(Clone)]
 pub struct ProxyServerRegistry {
@@ -398,7 +398,7 @@ pub(crate) async fn request_active_codex_provider<R: Runtime>(
     payload: Value,
 ) -> Result<Value, ManagerError> {
     request_active_codex_provider_with_emitter(paths, payload, |event| {
-        app.emit(JSON_AGENT_STREAM_EVENT, event)
+        app.emit(PLUGIN_AI_STREAM_EVENT, event)
             .map_err(|error| ManagerError::System(error.to_string()))
     })
     .await
@@ -416,13 +416,13 @@ where
 
     if endpoint != "/responses" {
         return Err(ManagerError::System(
-            "JSON Agent 仅允许调用 /responses".to_string(),
+            "插件 AI 仅允许调用 /responses".to_string(),
         ));
     }
 
     if string_value(payload.get("method")).to_ascii_uppercase() != "POST" {
         return Err(ManagerError::System(
-            "JSON Agent 仅允许 POST 请求".to_string(),
+            "插件 AI 仅允许 POST 请求".to_string(),
         ));
     }
 
@@ -430,7 +430,7 @@ where
 
     if request_id.is_empty() {
         return Err(ManagerError::System(
-            "JSON Agent 流请求缺少 requestId".to_string(),
+            "插件 AI 流请求缺少 requestId".to_string(),
         ));
     }
 
@@ -440,7 +440,7 @@ where
             .ok_or_else(||ManagerError::System("请先在配置中心为 Codex 应用服务商".into()))?;
         let requested=payload["model"].as_str().filter(|v|!v.is_empty()).or(profile["model"].as_str()).unwrap_or("");
         let target=prepare_service_target(paths,profile["providerId"].as_str().unwrap_or(""),requested,"responses",InternalAgent::Text)?;
-        let mut body=payload["body"].as_object().cloned().ok_or_else(||ManagerError::System("JSON Agent 请求体无效".into()))?;
+        let mut body=payload["body"].as_object().cloned().ok_or_else(||ManagerError::System("插件 AI 请求体无效".into()))?;
         body.insert("stream".into(),json!(true));
         let response=target.send_agent(Value::Object(body)).await?;
         let status=response.status().as_u16();
@@ -464,12 +464,12 @@ where
     let provider = target
         .provider
         .as_ref()
-        .ok_or_else(|| ManagerError::System("JSON Agent 仅支持 Codex Provider".to_string()))?;
+        .ok_or_else(|| ManagerError::System("插件 AI 仅支持 Codex Provider".to_string()))?;
     let mut request_body = payload
         .get("body")
         .and_then(Value::as_object)
         .cloned()
-        .ok_or_else(|| ManagerError::System("JSON Agent 请求体无效".to_string()))?;
+        .ok_or_else(|| ManagerError::System("插件 AI 请求体无效".to_string()))?;
     let requested_model = string_value(payload.get("model"));
     let profile_model = string_value(profile.get("model"));
     let active_model = if profile_model.is_empty() {

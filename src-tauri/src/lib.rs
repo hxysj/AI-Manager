@@ -75,19 +75,8 @@ async fn dispatch_api(
             .await
             .map_err(|error| error.to_string());
     }
-    // MCP 配置、短时授权码和流量观测数据只经过本地 IPC，不写应用诊断日志。
+    // MCP 配置、短时授权码只经过本地 IPC，不写应用诊断日志。
     if channel.starts_with("app-log:") || channel.starts_with("web-mcp:")
-        || channel == "input-share:action"
-        || matches!(
-            channel.as_str(),
-            "traffic-monitor:snapshot"
-                | "traffic-monitor:installed-apps"
-                | "traffic-monitor:app-icons"
-                | "traffic-monitor:check-proxy"
-                | "traffic-monitor:get-profile"
-                | "traffic-monitor:save-profile"
-                | "traffic-monitor:preview-rule"
-        )
     {
         return state
             .dispatch(app, &channel, payload)
@@ -177,7 +166,7 @@ async fn dispatch_command(
     ) {
         return state.dispatch(app, channel, payload).await;
     }
-    if channel.starts_with("app-log:") || channel.starts_with("network-quality:")
+    if channel.starts_with("app-log:")
         || channel.starts_with("quick-notes:")
         || matches!(channel, "data:cloud-preview" | "data:cloud-preview-cancel")
     {
@@ -367,9 +356,6 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Some(state) = app_handle.try_state::<AppState>() {
-                    if let Err(error) = state.restore_input_share_service().await {
-                        eprintln!("键鼠共享后台服务启动失败：{error}");
-                    }
                     if let Err(error) = state.start_lan_share_service(app_handle.clone()).await {
                         eprintln!("设备快传后台服务启动失败：{error}");
                         let root = state.user_data_path();
@@ -435,6 +421,7 @@ pub fn run() {
                     let state = app.state::<AppState>();
                     state.shutdown_web_mcp().await;
                     state.shutdown_assistant().await;
+                    api::plugin_sidecar::shutdown_all().await;
                     app.state::<assistant::browser::BrowserGuide>().shutdown().await;
                     app.state::<assistant::browser::ZhishuBrowser>().0.shutdown().await;
                 });

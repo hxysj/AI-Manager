@@ -942,7 +942,7 @@ import {
 import { ElDrawer } from "element-plus"
 import AssistantChoices from "./components/AssistantChoices.vue"
 import "element-plus/es/components/drawer/style/css"
-import { appApi, assistantApi, settingsApi, systemApi } from "@/api"
+import { appApi, assistantApi, pluginApi, settingsApi, systemApi } from "@/api"
 import { formatDateTime } from "@/utils/formatters"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
@@ -1537,7 +1537,12 @@ async function openMainPanel() {
 
 async function openJsonEditor() {
   try {
-    await appApi.openToolWindow({ toolId: "json-agent" })
+    const { installed } = await pluginApi.list()
+    const editor = installed.find(
+      (item) => item.enabled && item.permissions.includes("assistant.editor")
+    )
+    if (!editor) throw new Error("请先安装并启用支持编辑器交互的插件")
+    await appApi.openToolWindow({ toolId: editor.id })
   } catch (error) {
     errorMessage.value = error.message || String(error)
   }

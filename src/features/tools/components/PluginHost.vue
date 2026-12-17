@@ -19,12 +19,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { listen } from "@tauri-apps/api/event"
 import {
   assistantApi,
-  networkQualityApi,
   pluginApi,
   systemApi,
   toolboxApi
 } from "@/api"
-import { trafficMonitorApi } from "@/api/modules/traffic-monitor"
 import { createMessage } from "@/utils/message"
 
 const props = defineProps({
@@ -55,7 +53,8 @@ const reloadNonce = ref(0)
 const activeAiRequests = new Set()
 let unlistenAiStream = null
 let unsubscribeAssistantEditor = null
-let unsubscribeNetworkQuality = null
+let unsubscribeBackendEvent = null
+let backendListenerReady = null
 let disposed = false
 
 const frameSrc = computed(() => {
@@ -187,7 +186,7 @@ function syncAiContextToPlugin() {
 
 async function ensureAiStreamListener() {
   if (unlistenAiStream) return
-  const stop = await listen("tools:json-agent-stream", (event) => {
+  const stop = await listen("tools:ai-stream", (event) => {
     const payload = event.payload || {}
     if (!payload.requestId || !activeAiRequests.has(payload.requestId)) return
     postToPlugin({
@@ -227,25 +226,35 @@ async function ensureAssistantEditorListener() {
   unsubscribeAssistantEditor = stop
 }
 
-async function ensureNetworkQualityListener() {
+async function ensureBackendEventListener() {
   const permissions = Array.isArray(props.plugin?.permissions)
     ? props.plugin.permissions
     : []
-  if (!permissions.includes("network.quality") || unsubscribeNetworkQuality) {
+  if (!permissions.includes("backend.process") || unsubscribeBackendEvent) {
     return
   }
-  const stop = await networkQualityApi.onProgress((payload) => {
+  if (backendListenerReady) return backendListenerReady
+  backendListenerReady = subscribeBackendEvents().finally(() => { backendListenerReady = null })
+  return backendListenerReady
+}
+
+async function subscribeBackendEvents() {
+  const stop = await pluginApi.onBackendEvent((payload) => {
+    if (!payload || payload.pluginId !== props.plugin?.id) return
     postToPlugin({
       type: "mt:event",
-      event: "network-quality:progress",
-      payload
+      event: "backend:event",
+      payload: {
+        event: payload.event,
+        payload: payload.payload
+      }
     })
   })
   if (disposed) {
     stop()
     return
   }
-  unsubscribeNetworkQuality = stop
+  unsubscribeBackendEvent = stop
 }
 
 function resolveRequiredPermission(method) {
@@ -262,39 +271,8 @@ function resolveRequiredPermission(method) {
   ) {
     return "assistant.editor"
   }
-  if (
-    method === "codexPets.list" ||
-    method === "codexPets.rename" ||
-    method === "codexPets.toggle" ||
-    method === "codexPets.delete"
-  ) {
-    return "codex.pets"
-  }
-  if (method === "ports.list") {
-    return "ports.read"
-  }
-  if (method === "ports.terminate") {
-    return "ports.terminate"
-  }
-  if (
-    method === "networkQuality.run" ||
-    method === "networkQuality.cancel" ||
-    method === "networkQuality.exportReport"
-  ) {
-    return "network.quality"
-  }
-  if (
-    method === "traffic.snapshot" ||
-    method === "traffic.installedApps" ||
-    method === "traffic.appIcons" ||
-    method === "traffic.checkProxy" ||
-    method === "traffic.getProfile" ||
-    method === "traffic.previewRule"
-  ) {
-    return "traffic.read"
-  }
-  if (method === "traffic.saveProfile") {
-    return "traffic.write"
+  if (method === "backend.call" || method === "backend.stop") {
+    return "backend.process"
   }
   return method
 }
@@ -322,9 +300,6 @@ async function invokeHostMethod(method, payload) {
   }
   if (method === "system.openPath") {
     return systemApi.openPath(payload)
-  }
-  if (method === "images.export") {
-    return toolboxApi.exportImages(payload)
   }
   if (method === "storage.get") {
     const res = await pluginApi.storageGet({
@@ -357,7 +332,7 @@ async function invokeHostMethod(method, payload) {
     await ensureAiStreamListener()
     activeAiRequests.add(requestId)
     try {
-      return await toolboxApi.requestJsonAgent({
+      return await toolboxApi.requestPluginAi({
         requestId,
         endpoint: payload?.endpoint || "/responses",
         method: payload?.method || "POST",
@@ -379,54 +354,18 @@ async function invokeHostMethod(method, payload) {
     await ensureAssistantEditorListener()
     return assistantApi.editorPending()
   }
-  if (method === "codexPets.list") {
-    return toolboxApi.listCodexPets()
+  if (method === "backend.call") {
+    await ensureBackendEventListener()
+    return pluginApi.backendCall({
+      pluginId: props.plugin.id,
+      method: payload?.method,
+      payload: payload?.payload
+    })
   }
-  if (method === "codexPets.rename") {
-    return toolboxApi.renameCodexPet(payload)
-  }
-  if (method === "codexPets.toggle") {
-    return toolboxApi.toggleCodexPet(payload)
-  }
-  if (method === "codexPets.delete") {
-    return toolboxApi.deleteCodexPet(payload)
-  }
-  if (method === "ports.list") {
-    return toolboxApi.listPorts()
-  }
-  if (method === "ports.terminate") {
-    return toolboxApi.terminatePortProcess(payload)
-  }
-  if (method === "networkQuality.run") {
-    await ensureNetworkQualityListener()
-    return networkQualityApi.run(payload)
-  }
-  if (method === "networkQuality.cancel") {
-    return networkQualityApi.cancel(payload)
-  }
-  if (method === "networkQuality.exportReport") {
-    return networkQualityApi.exportReport(payload)
-  }
-  if (method === "traffic.snapshot") {
-    return trafficMonitorApi.snapshot()
-  }
-  if (method === "traffic.installedApps") {
-    return trafficMonitorApi.installedApps()
-  }
-  if (method === "traffic.appIcons") {
-    return trafficMonitorApi.appIcons(payload)
-  }
-  if (method === "traffic.checkProxy") {
-    return trafficMonitorApi.checkProxy(payload)
-  }
-  if (method === "traffic.getProfile") {
-    return trafficMonitorApi.getProfile()
-  }
-  if (method === "traffic.previewRule") {
-    return trafficMonitorApi.previewRule(payload)
-  }
-  if (method === "traffic.saveProfile") {
-    return trafficMonitorApi.saveProfile(payload)
+  if (method === "backend.stop") {
+    return pluginApi.backendStop({
+      pluginId: props.plugin.id
+    })
   }
   throw new Error(`宿主暂不支持的方法：${method}`)
 }
@@ -441,7 +380,7 @@ async function handleWindowMessage(event) {
     syncThemeToPlugin()
     syncAiContextToPlugin()
     ensureAssistantEditorListener().catch(() => {})
-    ensureNetworkQualityListener().catch(() => {})
+    ensureBackendEventListener().catch(() => {})
     return
   }
 
@@ -504,7 +443,7 @@ onBeforeUnmount(() => {
   activeAiRequests.clear()
   unlistenAiStream?.()
   unsubscribeAssistantEditor?.()
-  unsubscribeNetworkQuality?.()
+  unsubscribeBackendEvent?.()
   window.removeEventListener("message", handleWindowMessage)
 })
 </script>

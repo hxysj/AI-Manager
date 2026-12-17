@@ -6,20 +6,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 const DISCOVERY_PROTOCOL: &str = "monkey-thief-device-drop-v2";
-const INPUT_PREFIX: &str = "native-input-";
-const INPUT_PROTOCOL: &str = "monkey-thief-input-share-v1";
-const INPUT_ENDPOINT: &str = "/api/input-share/secure";
-const INPUT_PORT: u16 = 17632;
-const INPUT_ALTERNATE_PORTS: std::ops::RangeInclusive<u16> = 17652..=17671;
-
-fn is_input_port(port: u16) -> bool {
-    port == INPUT_PORT || INPUT_ALTERNATE_PORTS.contains(&port)
-}
 const PAIRING_LIFETIME: u64 = 90_000;
 
 mod discovery;
-#[cfg(windows)]
-mod input_share;
 mod transport;
 use transport::{secure_call, TransportAuth};
 
@@ -59,43 +48,6 @@ pub(super) struct Config {
     pub(super) transfer: transfer::Settings,
     #[serde(default)]
     pub(super) transfer_configured: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_preference: Option<InputPreference>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_layout: Option<InputLayout>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_port: Option<u16>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum InputEdge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum InputRole {
-    Source,
-    Receiver,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InputPreference {
-    peer_id: String,
-    role: InputRole,
-    edge: InputEdge,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InputLayout {
-    two_rows: bool,
-    slots: [String; 4],
 }
 
 fn migrate_transfer_config(config: &mut Config) {
@@ -116,9 +68,6 @@ impl Default for Config {
             revoked_peers: Vec::new(),
             transfer: transfer::Settings::default(),
             transfer_configured: true,
-            input_preference: None,
-            input_layout: None,
-            input_port: None,
         }
     }
 }
@@ -132,8 +81,6 @@ pub(super) struct Pairing {
 
 #[derive(Default)]
 pub(super) struct NativeRuntime {
-    #[cfg(windows)]
-    input_share: input_share::Sessions,
     pub(super) config: Config,
     pub(super) nearby: HashMap<String, Peer>,
     pub(super) pairing: HashMap<String, Pairing>,
@@ -151,8 +98,6 @@ pub(super) struct NativeRuntime {
 
 impl NativeRuntime {
     pub(super) fn stop(&mut self) {
-        #[cfg(windows)]
-        self.input_share.stop();
         if let Some(handle) = self.handle.take() {
             handle.abort();
         }
@@ -251,16 +196,6 @@ impl NativeRuntime {
             }
         }
         config.peers.retain(|trusted| trusted.peer.id != device_id);
-        if config.input_preference.as_ref().is_some_and(|item| item.peer_id == device_id) {
-            config.input_preference = None;
-        }
-        if let Some(layout) = &mut config.input_layout {
-            for slot in &mut layout.slots {
-                if slot == device_id {
-                    slot.clear();
-                }
-            }
-        }
         config
             .remote_deleted_peers
             .retain(|remote_id| remote_id != device_id);
@@ -325,38 +260,6 @@ impl NativeRuntime {
     }
 }
 
-pub async fn input_share_command(
-    app: tauri::AppHandle,
-    registry: &LanShareServerRegistry,
-    paths: &AppPaths,
-    payload: Value,
-) -> Result<Value, ManagerError> {
-    #[cfg(windows)]
-    {
-        input_share::start_service(registry, paths).await?;
-        return match payload["action"].as_str() {
-            Some("pair") => connect_peer(app, registry, paths, payload).await,
-            Some("respond-pairing") => respond_pairing(app, registry, paths, payload).await,
-            _ => input_share::action(registry, paths, payload).await.map(lan_share_response),
-        };
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (app, registry, paths, payload);
-        Ok(lan_share_response(json!({"supported": false})))
-    }
-}
-
-pub async fn restore_input_share(
-    registry: &LanShareServerRegistry, paths: &AppPaths,
-) -> Result<(), ManagerError> {
-    #[cfg(windows)]
-    if Path::new(&registry.config_file(paths)).is_file() {
-        input_share::start_service(registry, paths).await?;
-    }
-    let _ = (registry, paths);
-    Ok(())
-}
 fn pairing_code(secret: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(secret.as_bytes());
@@ -518,7 +421,6 @@ async fn schedule_peer_check(
         pairing_id: String::new(),
     };
     let checking = candidate.clone();
-    let input_port = registry.input_only.then_some(runtime.port);
     // 地址认证与文件发送分别运行，长传输不能阻塞发现心跳。
     let task = tauri::async_runtime::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
@@ -535,7 +437,7 @@ async fn schedule_peer_check(
                 &candidate,
                 &auth,
                 "ping",
-                input_port.map_or_else(|| json!({}), |port| json!({"listenPort": port})),
+                json!({}),
                 &[],
                 None,
             ),
@@ -567,10 +469,6 @@ async fn schedule_peer_check(
             Ok(changed) => changed,
             Err(_) => return,
         };
-        #[cfg(windows)]
-        if registry.input_only {
-            input_share::auto_connect(&registry).await;
-        }
         let Some(app) = app else {
             return;
         };
@@ -792,27 +690,14 @@ async fn remember(
     paths: &AppPaths,
     trusted: TrustedPeer,
 ) -> Result<(), ManagerError> {
-    if !registry.input_only {
-        upsert_device(
-            registry, paths, &trusted.peer.id, &trusted.peer.name,
-            "MonkeyThief/Desktop", &trusted.peer.ip,
-        ).await?;
-    }
+    upsert_device(
+        registry, paths, &trusted.peer.id, &trusted.peer.name,
+        "MonkeyThief/Desktop", &trusted.peer.ip,
+    ).await?;
     let _storage = registry.storage.lock().await;
-    if !registry.input_only {
-        ensure_session(paths, &trusted.peer.id, "", &trusted.peer.name, &trusted.peer.ip)?;
-    }
+    ensure_session(paths, &trusted.peer.id, "", &trusted.peer.name, &trusted.peer.ip)?;
     let mut runtime = registry.inner.lock().await;
     let mut config = runtime.native.config.clone();
-    if registry.input_only && trusted.secure {
-        if let Some(layout) = &mut config.input_layout {
-            if !layout.slots.contains(&trusted.peer.id) {
-                if let Some(slot) = layout.slots.iter_mut().find(|slot| slot.is_empty()) {
-                    *slot = trusted.peer.id.clone();
-                }
-            }
-        }
-    }
     config
         .peers
         .retain(|current| current.peer.id != trusted.peer.id);
@@ -860,7 +745,7 @@ async fn refresh_peer(
     if changed {
         write_json(&registry.config_file(paths), &json!(runtime.native.config)).await?;
     }
-    if changed && !registry.input_only {
+    if changed {
         let mut devices: Vec<LanShareDevice> = read_array(&paths.lan_share_files.devices)?;
         let mut old_ip = previous_ip;
         if let Some(device) = devices.iter_mut().find(|device| device.id == peer.id) {
@@ -893,7 +778,7 @@ pub async fn connect_peer(
             .map_err(|_| ManagerError::System("连接地址格式不正确。".into()))?;
         Peer {
             ip: url.host_str().unwrap_or_default().into(),
-            port: url.port().unwrap_or(if registry.input_only { INPUT_PORT } else { DEFAULT_PORT }),
+            port: url.port().unwrap_or(DEFAULT_PORT),
             ..Peer::default()
         }
     } else {
@@ -946,7 +831,7 @@ pub async fn connect_peer(
             return Ok(lan_share_response(json!(true)));
         }
     }
-    if !is_native_id(&peer.id) || peer.id.starts_with(INPUT_PREFIX) != registry.input_only {
+    if !is_native_id(&peer.id) {
         return Err(ManagerError::System(
             "对方没有开启对应的配对服务。".into(),
         ));
@@ -1038,9 +923,7 @@ pub async fn connect_peer(
                 runtime.native.error = error.to_string();
             }
         }
-        if !task_registry.input_only {
-            let _ = emit_state_changed(&app, &task_registry, &task_paths).await;
-        }
+        let _ = emit_state_changed(&app, &task_registry, &task_paths).await;
     });
     {
         let mut runtime = registry.inner.lock().await;
@@ -1051,9 +934,6 @@ pub async fn connect_peer(
         } else {
             handle.abort();
         }
-    }
-    if registry.input_only {
-        return Ok(lan_share_response(json!(true)));
     }
     get_state(registry, paths).await
 }
@@ -1099,9 +979,6 @@ pub async fn respond_pairing(
         .get_mut(&identifier)
     {
         request.status = if accepted { "accepted" } else { "rejected" }.into();
-    }
-    if registry.input_only {
-        return Ok(lan_share_response(json!(true)));
     }
     emit_state_changed(&app, registry, paths).await?;
     get_state(registry, paths).await
@@ -1211,10 +1088,6 @@ async fn process_secure_operation(
     bytes: Bytes,
 ) -> Result<Value, ManagerError> {
     match operation {
-        #[cfg(windows)]
-        "input-open" | "input-frame" | "input-close" | "input-rejoin" => {
-            input_share::remote(registry, paths, peer, operation, payload, bytes).await
-        }
         "info" | "ping" => {
             let runtime = registry.inner.lock().await;
             Ok(json!(Peer {
@@ -1604,8 +1477,7 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     // 禁止旧明文接口回退，避免配对密钥和附件再次暴露。
-    let endpoint = if registry.input_only { INPUT_ENDPOINT } else { "/api/native/secure" };
-    if request.method() != Method::POST || request.uri().path() != endpoint {
+    if request.method() != Method::POST || request.uri().path() != "/api/native/secure" {
         return Ok(api_error(
             StatusCode::UPGRADE_REQUIRED,
             "设备快传已启用加密，请更新双方软件并重新配对。",
@@ -1630,7 +1502,6 @@ where
     let scope = header("x-lan-scope");
     let pairing_id = header("x-lan-pairing");
     if !is_native_id(&sender)
-        || sender.starts_with(INPUT_PREFIX) != registry.input_only
         || sender.len() > 80
         || !sender.chars().all(|character| {
             character.is_ascii_alphanumeric() || character == '-' || character == '_'
@@ -1709,8 +1580,7 @@ where
     };
     let aad = auth.aad();
     // 文件大包单独排队并按帧限速，短消息和心跳无需等待文件许可。
-    let bulk = !registry.input_only
-        && request
+    let bulk = request
             .body()
             .size_hint()
             .upper()
@@ -1773,9 +1643,6 @@ where
             "pairing" => {
                 operation == "pair-status" && metadata["payload"]["requestId"] == pairing_id
             }
-            "paired" if registry.input_only => matches!(operation.as_str(),
-                "ping" | "device-removed" | "input-open" | "input-frame" | "input-close" | "input-rejoin"
-            ),
             "paired" => matches!(
                 operation.as_str(),
                 "ping"
@@ -1805,20 +1672,8 @@ where
         let mut peer_changed = false;
         if scope == "paired" {
             peer.last_seen_at = now_millis();
-            // 通过已认证的心跳同步实际监听端口，已有配对可跟随端口变更。
-            if registry.input_only && operation == "ping" {
-                if let Some(port) = metadata["payload"]["listenPort"]
-                    .as_u64()
-                    .and_then(|value| u16::try_from(value).ok())
-                    .filter(|port| is_input_port(*port))
-                {
-                    peer.port = port;
-                }
-            }
             peer_origin(&peer)?;
-            if !operation.starts_with("input-") {
-                peer_changed = refresh_peer(registry, paths, &peer, &auth.secret).await?;
-            }
+            peer_changed = refresh_peer(registry, paths, &peer, &auth.secret).await?;
         }
         if peer_changed {
             if let Some(app) = app {
@@ -2349,352 +2204,6 @@ async fn deliver_to_peer(
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
-    #[test]
-    fn input_share_accepts_paired_devices_and_preserves_frame_order() {
-        tauri::async_runtime::block_on(async {
-            let registry = LanShareServerRegistry::for_input_share();
-            let paths = crate::core::paths::resolve_app_paths(&std::env::temp_dir().join(create_id()));
-            let peer = Peer {
-                id: "native-input-sender".into(),
-                name: "控制电脑".into(),
-                ip: "127.0.0.1".into(),
-                port: DEFAULT_PORT,
-                ..Peer::default()
-            };
-            let auth = TransportAuth {
-                sender: peer.id.clone(),
-                receiver: "native-input-receiver".into(),
-                secret: "paired-test-secret".into(),
-                pairing_id: String::new(),
-            };
-            let existing_peer = Peer {
-                id: "native-input-existing".into(),
-                ..peer.clone()
-            };
-            {
-                let mut runtime = registry.inner.lock().await;
-                runtime.handle = Some(tauri::async_runtime::spawn(futures_util::future::pending::<()>()));
-                runtime.native.config.id = auth.receiver.clone();
-                runtime.native.config.peers.push(TrustedPeer {
-                    peer: peer.clone(),
-                    secret: auth.secret.clone(),
-                    secure: true,
-                });
-            }
-            let id = uuid::Uuid::new_v4();
-            let open = || json!({"id":id,"edge":"right","clipboard":true,"clipboardImages":true});
-            let invoke = |op, payload| {
-                let registry = &registry;
-                let paths = &paths;
-                let auth = &auth;
-                async move {
-                    let packet = encrypted_test_packet(auth, op, payload);
-                    let request = encrypted_test_request(auth, &packet);
-                    let response = handle_secure_request(
-                        request, registry, paths, None, "127.0.0.1:9000".parse().unwrap(),
-                    ).await.unwrap();
-                    decoded_test_response(response, auth, &packet).await
-                }
-            };
-            assert!(input_share::remote(
-                &registry, &paths, &existing_peer, "input-open", open(), Bytes::new(),
-            ).await.is_err());
-            assert_eq!(invoke("input-open", open()).await.0, StatusCode::OK);
-            assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
-            remember(
-                &registry,
-                &paths,
-                TrustedPeer {
-                    peer: existing_peer.clone(),
-                    secret: "existing-test-secret".into(),
-                    secure: true,
-                },
-            )
-            .await
-            .unwrap();
-            {
-                let mut runtime = registry.inner.lock().await;
-                runtime.native.config.input_preference = Some(InputPreference {
-                    peer_id: existing_peer.id.clone(),
-                    role: InputRole::Source,
-                    edge: InputEdge::Right,
-                });
-            }
-            remember(
-                &registry,
-                &paths,
-                TrustedPeer {
-                    peer: peer.clone(),
-                    secret: auth.secret.clone(),
-                    secure: true,
-                },
-            )
-            .await
-            .unwrap();
-            {
-                let mut runtime = registry.inner.lock().await;
-                // 按实际启动路径序列化和恢复设备配置。
-                let bytes = tokio::fs::read(registry.config_file(&paths)).await.unwrap();
-                let mut saved: Value = serde_json::from_slice(&bytes).unwrap();
-                // 旧版关闭剪贴板的设置仍可读取，新连接按统一规则协商。
-                saved["input_preference"]["clipboard"] = json!(false);
-                saved["input_receivers"] = json!({(peer.id.clone()): false});
-                runtime.native.config = serde_json::from_value(saved).unwrap();
-                let preference = runtime.native.config.input_preference.as_ref().unwrap();
-                assert_eq!(preference.peer_id, existing_peer.id);
-                assert!(preference.role == InputRole::Source);
-            }
-
-            // 发起方收到确认后走同一个保存入口，反向首次连接也能直接通过。
-            let initiator = LanShareServerRegistry::for_input_share();
-            let initiator_paths =
-                crate::core::paths::resolve_app_paths(&std::env::temp_dir().join(create_id()));
-            let receiver = Peer {
-                id: auth.receiver.clone(),
-                ..peer.clone()
-            };
-            {
-                let mut runtime = initiator.inner.lock().await;
-                runtime.handle = Some(tauri::async_runtime::spawn(futures_util::future::pending::<()>()));
-                runtime.native.config.id = auth.sender.clone();
-            }
-            remember(
-                &initiator,
-                &initiator_paths,
-                TrustedPeer {
-                    peer: receiver.clone(),
-                    secret: auth.secret.clone(),
-                    secure: true,
-                },
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                input_share::remote(&initiator, &initiator_paths, &receiver, "input-open", open(), Bytes::new())
-                    .await
-                    .unwrap()["clipboard"],
-                true
-            );
-            {
-                let mut runtime = initiator.inner.lock().await;
-                runtime.native.stop();
-                runtime.handle.take().unwrap().abort();
-            }
-
-            let (status, response) = invoke("input-open", open()).await;
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(response["data"]["clipboard"], true);
-            assert_eq!(response["data"]["clipboardImages"], true);
-            let image_frame = json!({
-                "id":id, "sequence":1, "events":[], "clipboardImage":true, "clipboardActive":false
-            });
-            for invalid in [Bytes::new(), Bytes::from_static(b"invalid-png")] {
-                assert!(input_share::remote(&registry, &paths, &peer, "input-frame", image_frame.clone(), invalid)
-                    .await
-                    .is_err());
-            }
-            let frame = |sequence, clipboard| json!({"id":id,"sequence":sequence,"events":[],"clipboard":clipboard});
-            assert_eq!(invoke("input-frame", frame(2, Value::Null)).await.0, StatusCode::BAD_REQUEST);
-            assert_eq!(invoke("input-frame", frame(1, json!("含有\0的文本"))).await.0, StatusCode::BAD_REQUEST);
-            assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::OK);
-            assert_eq!(invoke("input-frame", frame(1, Value::Null)).await.0, StatusCode::BAD_REQUEST);
-            let topology = json!({
-                "hostId": peer.id,
-                "twoRows": false,
-                "slots": [peer.id, auth.receiver, existing_peer.id, ""],
-                "names": {
-                    (peer.id.clone()): peer.name,
-                    (auth.receiver.clone()): "第二台电脑",
-                    (existing_peer.id.clone()): "第三台电脑"
-                },
-                "connectedIds": [peer.id, auth.receiver, existing_peer.id],
-                "activeId": auth.receiver
-            });
-            let mut spoofed = topology.clone();
-            spoofed["hostId"] = json!(existing_peer.id);
-            assert_eq!(
-                invoke(
-                    "input-frame",
-                    json!({"id":id,"sequence":2,"events":[],"topology":spoofed}),
-                ).await.0,
-                StatusCode::BAD_REQUEST
-            );
-            assert_eq!(
-                invoke(
-                    "input-frame",
-                    json!({"id":id,"sequence":2,"events":[],"edge":"top","topology":topology}),
-                ).await.0,
-                StatusCode::OK
-            );
-            let status = input_share::action(&registry, &paths, json!({"action":"status"})).await.unwrap();
-            assert_eq!(status["edge"], "bottom");
-            assert_eq!(status["sharedLayout"], topology);
-            // 验证图片帧通过加密入口。非活动连接不接触系统剪贴板。
-            let mut png = Vec::new();
-            image::ImageEncoder::write_image(
-                image::codecs::png::PngEncoder::new(&mut png),
-                &[17, 34, 51, 255],
-                1,
-                1,
-                image::ExtendedColorType::Rgba8,
-            )
-            .unwrap();
-            let packed = transport::pack(
-                &json!({"operation":"input-frame","sentAt":now_millis(),"payload":{
-                    "id":id,"sequence":3,"events":[],"clipboardImage":true,"clipboardActive":false
-                }}),
-                png,
-            )
-            .unwrap();
-            let packet = transport::encrypt(&auth.secret, &auth.aad(), &packed).unwrap();
-            let response = handle_secure_request(
-                encrypted_test_request(&auth, &packet),
-                &registry,
-                &paths,
-                None,
-                "127.0.0.1:9000".parse().unwrap(),
-            )
-            .await
-            .unwrap();
-            let (status, response) = decoded_test_response(response, &auth, &packet).await;
-            assert_eq!(status, StatusCode::OK);
-            assert!(response["data"]["clipboard"].is_null());
-            assert!(response["data"]["clipboardPng"].is_null());
-            assert_eq!(invoke("input-close", json!({"id":id})).await.0, StatusCode::OK);
-            let legacy_id = uuid::Uuid::new_v4();
-            let (status, response) =
-                invoke("input-open", json!({"id":legacy_id,"edge":"right","clipboard":false})).await;
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(response["data"]["clipboard"], false);
-            assert_eq!(response["data"]["clipboardImages"], false);
-            assert_eq!(
-                invoke(
-                    "input-frame",
-                    json!({"id":legacy_id,"sequence":1,"events":[],"clipboard":"未协商的文本"}),
-                ).await.0,
-                StatusCode::BAD_REQUEST
-            );
-            let next_port = *INPUT_ALTERNATE_PORTS.start();
-            assert_eq!(invoke("ping", json!({"listenPort":next_port})).await.0, StatusCode::OK);
-            let leave_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let leave_port = leave_listener.local_addr().unwrap().port();
-            {
-                let mut runtime = registry.inner.lock().await;
-                let trusted = runtime.native.config.peers.iter_mut()
-                    .find(|trusted| trusted.peer.id == peer.id).unwrap();
-                assert_eq!(trusted.peer.port, next_port);
-                trusted.peer.port = leave_port;
-            }
-            let leave_auth = TransportAuth {
-                sender: auth.receiver.clone(),
-                receiver: auth.sender.clone(),
-                secret: auth.secret.clone(),
-                pairing_id: String::new(),
-            };
-            let closing_registry = registry.clone();
-            let closing_paths = paths.clone();
-            let closing_peer = peer.clone();
-            let leave_host = tauri::async_runtime::spawn(async move {
-                let (stream, _) = leave_listener.accept().await.unwrap();
-                hyper::server::conn::http1::Builder::new()
-                    .keep_alive(false)
-                    .serve_connection(
-                        hyper_util::rt::TokioIo::new(stream),
-                        hyper::service::service_fn(move |request: Request<hyper::body::Incoming>| {
-                            let auth = leave_auth.clone();
-                            let registry = closing_registry.clone();
-                            let paths = closing_paths.clone();
-                            let peer = closing_peer.clone();
-                            async move {
-                                let ciphertext = request.into_body().collect().await.unwrap().to_bytes();
-                                let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&ciphertext[..12]);
-                                let (metadata, _) = transport::unpack(
-                                    transport::decrypt(&auth.secret, &auth.aad(), &ciphertext).unwrap(),
-                                ).unwrap();
-                                assert_eq!(metadata["operation"], "input-close");
-                                assert_eq!(metadata["payload"]["id"], json!(legacy_id));
-                                // 主设备确认前，接收端仍确认在途帧，但不再处理其内容。
-                                let response = input_share::remote(
-                                    &registry, &paths, &peer, "input-frame",
-                                    json!({"id":legacy_id}), Bytes::new(),
-                                ).await.unwrap();
-                                assert_eq!(response, json!({}));
-                                let response = transport::encrypt(
-                                    &auth.secret,
-                                    &format!("{}|response|{nonce}", auth.aad()),
-                                    &serde_json::to_vec(&lan_share_response(json!({}))).unwrap(),
-                                ).unwrap();
-                                Ok::<_, Infallible>(Response::builder()
-                                    .header("x-lan-version", transport::VERSION)
-                                    .body(Full::new(Bytes::from(response)))
-                                    .unwrap())
-                            }
-                        }),
-                    )
-                    .await
-                    .unwrap();
-            });
-            input_share::action(&registry, &paths, json!({"action":"stop"}))
-                .await
-                .unwrap();
-            leave_host.await.unwrap();
-            assert_eq!(
-                invoke(
-                    "input-frame",
-                    json!({"id":legacy_id,"sequence":1,"events":[]}),
-                ).await.0,
-                StatusCode::BAD_REQUEST
-            );
-            let reopened_id = uuid::Uuid::new_v4();
-            assert_eq!(
-                invoke("input-open", json!({"id":reopened_id,"edge":"right"})).await.0,
-                StatusCode::OK
-            );
-            assert_eq!(
-                invoke("input-close", json!({"id":reopened_id})).await.0,
-                StatusCode::OK
-            );
-            // 分组连接只读取布局，离线时也能保存自动连接。
-            registry.inner.lock().await.native.nearby.remove(&peer.id);
-            input_share::action(
-                &registry,
-                &paths,
-                json!({"action":"save-layout","layout":{
-                    "twoRows":false,"slots":["local",peer.id,existing_peer.id,""]
-                }}),
-            )
-            .await
-            .unwrap();
-            input_share::action(&registry, &paths, json!({"action":"start"}))
-                .await
-                .unwrap();
-            input_share::action(
-                &registry,
-                &paths,
-                json!({"action":"unpair","peerId":existing_peer.id}),
-            )
-            .await
-            .unwrap();
-            let status = input_share::action(&registry, &paths, json!({"action":"status"}))
-                .await
-                .unwrap();
-            assert_eq!(status["automatic"]["peerId"], peer.id);
-            assert_eq!(status["automatic"]["role"], "source");
-            assert_eq!(status["paused"], false);
-            let saved: Config = serde_json::from_slice(
-                &tokio::fs::read(registry.config_file(&paths)).await.unwrap(),
-            ).unwrap();
-            assert!(saved.input_preference.is_some_and(|pref| pref.role == InputRole::Source));
-            let mut runtime = registry.inner.lock().await;
-            assert!(runtime.native.authenticate(&existing_peer.id).is_none());
-            assert!(runtime.native.authenticate(&peer.id).is_some());
-            assert!(runtime.native.config.input_preference.is_some());
-            runtime.native.stop();
-            runtime.handle.take().unwrap().abort();
-        });
-    }
-
     #[test]
     fn hidden_nodes_reject_discovery_but_keep_authenticated_peers_and_persist_settings() {
         tauri::async_runtime::block_on(async {
@@ -2918,7 +2427,7 @@ mod tests {
     fn encrypted_test_request(auth: &TransportAuth, packet: &[u8]) -> Request<Full<Bytes>> {
         Request::builder()
             .method(Method::POST)
-            .uri(if auth.sender.starts_with(INPUT_PREFIX) { INPUT_ENDPOINT } else { "/api/native/secure" })
+            .uri("/api/native/secure")
             .header("x-lan-version", transport::VERSION)
             .header("x-lan-sender", &auth.sender)
             .header("x-lan-receiver", &auth.receiver)

@@ -3,7 +3,6 @@ import {
   Compass,
   GitBranchIcon,
   Images,
-  Keyboard,
   MessagesSquare,
   Plug,
   ServerCog,
@@ -12,7 +11,15 @@ import {
 } from "lucide-vue-next"
 import simoAvatarUrl from "../../../extensions/simo/simo-avatar.png?url"
 
-const pluginThemes = ["blue", "orange", "green", "sky", "purple", "violet", "rose"]
+const pluginThemes = [
+  "blue",
+  "orange",
+  "green",
+  "sky",
+  "purple",
+  "violet",
+  "rose"
+]
 
 const generatedGradients = [
   ["#38bdf8", "#2563eb"],
@@ -125,15 +132,6 @@ export function getToolItems({
       meta: "手动扫描",
       icon: Share2,
       theme: "violet"
-    },
-    {
-      id: "input-share",
-      label: "键鼠共享",
-      summary:
-        "在已配对的 Windows 电脑之间共享键盘和鼠标，从屏幕边缘切换控制。",
-      meta: "局域网 / Windows",
-      icon: Keyboard,
-      theme: "blue"
     }
   ]
 
