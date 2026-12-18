@@ -90,7 +90,7 @@ pub(super) async fn open_pairing(chrome: &Path, profile: &str, ticket: String, s
     let address = listener.local_addr()?;
     let extension = target.extension_id();
     let name = target.name();
-    let path = match target { Target::Simo => "/browser-guide", Target::Zhishu => "/zhishu" };
+    let path = match target { Target::Simo => "/browser-guide" };
     let html = format!(r#"<!doctype html><meta charset="utf-8"><title>连接{name}</title>
         <p id="result">正在连接{name}…</p><script>
         const result = document.getElementById('result')

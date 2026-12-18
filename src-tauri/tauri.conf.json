@@ -25,10 +25,15 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "useLocalToolsDir": true,
     "createUpdaterArtifacts": true,
-    "icon": ["../build/icon.png", "../build/icon.ico"],
+    "icon": [
+      "../build/icon.png",
+      "../build/icon.ico"
+    ],
     "resources": {
       "../assets/workspace-embedding": "assets/workspace-embedding",
       "../assets/assistant-skills": "assets/assistant-skills",
@@ -37,8 +42,7 @@
       "node/translation-agent.cjs": "node/translation-agent.cjs",
       "node/assistant": "node/assistant",
       "../extensions/simo": "browser-extension",
-      "resources/simo-browser-control": "assets/simo-browser-control",
-      "../extensions/zhishu": "zhishu-extension"
+      "resources/simo-browser-control": "assets/simo-browser-control"
     },
     "windows": {
       "nsis": {

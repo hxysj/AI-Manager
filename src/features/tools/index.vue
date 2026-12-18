@@ -94,8 +94,7 @@
       class="tools-view-detail-page"
       :class="{
         'tools-view-mcp': activeTool === 'web-mcp',
-        'tools-view-simo': activeTool === 'browser-guide',
-        'tools-view-zhishu': activeTool === 'zhishu'
+        'tools-view-simo': activeTool === 'browser-guide'
       }"
     >
       <header class="tools-view-detail-head">
@@ -277,7 +276,6 @@
         :runtime-models="runtimeModels"
         :note-request="noteRequest"
       />
-      <Zhishu v-else-if="activeTool === 'zhishu'" />
       <MultiProtocolGateway
         v-else-if="activeTool === 'multi-protocol-gateway'"
         ref="gatewayRef"
@@ -332,9 +330,6 @@ import PluginHost from "@/features/tools/components/PluginHost.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 
-const Zhishu = defineAsyncComponent(
-  () => import("@/features/tools/zhishu/index.vue")
-)
 // 速记工作区按需加载，助手仅复用轻量速记入口。
 const QuickNotes = defineAsyncComponent(
   () => import("@/features/quick-notes/index.vue")
@@ -1064,34 +1059,6 @@ onMounted(() => {
 @keyframes tools-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-.tools-view-detail-page.tools-view-zhishu {
-  --workspace-control-height: 32px;
-
-  .tools-view-detail-head {
-    margin-bottom: 0;
-    padding-bottom: 0;
-
-    .tools-view-detail-nav {
-      font-size: calc(var(--font-size-base) + 3px);
-    }
-
-    .tools-view-theme,
-    .tools-view-open-main {
-      height: var(--workspace-control-height);
-    }
-
-    .tools-view-theme {
-      width: var(--workspace-control-height);
-      flex-basis: var(--workspace-control-height);
-    }
-
-    .tools-view-open-main {
-      justify-content: center;
-      line-height: 1;
-    }
   }
 }
 

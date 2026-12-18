@@ -86,6 +86,10 @@ pub fn cleanup_extracted_plugin_legacy_data(paths: &AppPaths) -> Result<(), Mana
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+    let zhishu_storage = Path::new(&paths.storage_dir).join("zhishu-browser");
+    if zhishu_storage.is_dir() {
+        let _ = std::fs::remove_dir_all(&zhishu_storage);
+    }
     Ok(())
 }
 

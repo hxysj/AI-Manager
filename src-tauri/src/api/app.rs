@@ -529,9 +529,7 @@ pub fn show_main_panel(
 fn tool_window_title(app: &tauri::AppHandle, tool_id: &str) -> Result<String, ManagerError> {
     match tool_id {
         "assistant" => Ok("NOVA".into()),
-        "image-workbench" => Ok("图片工作台".into()),
         "quick-notes" => Ok("速记便签".into()),
-        "zhishu" => Ok("智枢".into()),
         "multi-protocol-gateway" => Ok("多协议反代".into()),
         "browser-guide" => Ok("SIMO".into()),
         "web-mcp" => Ok("网页端 MCP".into()),

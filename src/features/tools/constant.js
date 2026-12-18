@@ -1,7 +1,6 @@
 import {
   Blocks,
   Compass,
-  MessagesSquare,
   Plug,
   ServerCog,
   StickyNote
@@ -62,14 +61,6 @@ export function getToolItems({
   plugins = []
 } = {}) {
   const items = [
-    {
-      id: "zhishu",
-      label: "智枢",
-      summary: "通过浏览器扩展向多个 AI 网页并行提问、对比回答和追问。",
-      meta: "多 AI / 网页问答",
-      icon: MessagesSquare,
-      theme: "blue"
-    },
     {
       id: "quick-notes",
       label: "速记便签",
