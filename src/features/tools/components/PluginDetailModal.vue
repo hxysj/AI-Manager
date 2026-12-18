@@ -66,14 +66,30 @@
           {{ detail.description }}
         </p>
 
+        <section
+          v-if="detail.changelog"
+          class="plugin-detail-section"
+          :class="{ 'is-update': hasUpdate }"
+        >
+          <h3 class="plugin-detail-section-title">
+            <span>
+              {{
+                hasUpdate ? `${detail.catalogVersion} 更新日志` : "版本更新日志"
+              }}
+            </span>
+            <span v-if="hasUpdate" class="plugin-detail-section-count">
+              新版本
+            </span>
+          </h3>
+          <div class="plugin-changelog">{{ detail.changelog }}</div>
+        </section>
+
+        <!-- 下载控件只负责进行中的进度与暂停/取消/重试；安装与更新入口统一放在底部操作区。 -->
         <PluginDownloadControls
-          v-if="
-            downloadState || (!detail.canInstallLocal && detail.downloadUrl)
-          "
+          v-if="downloadState"
           :plugin-name="detail.name"
           :state="downloadState"
           :installed="detail.installed"
-          :can-start="!detail.canInstallLocal && Boolean(detail.downloadUrl)"
           :pending="pending"
           block
           @start="$emit('install-remote')"
@@ -204,7 +220,7 @@
       </div>
 
       <footer
-        v-if="detail.installed || detail.canInstallLocal"
+        v-if="detail.installed || detail.canInstallLocal || canInstallRemote"
         class="plugin-detail-actions"
       >
         <div class="plugin-detail-actions-left">
@@ -256,9 +272,24 @@
             </span>
           </button>
 
+          <!-- 只有未安装或仓库版本号变化时，才在底部提供安装/更新入口。 -->
+          <button
+            v-if="canInstallRemote && (!detail.installed || hasUpdate)"
+            class="plugin-btn is-primary"
+            type="button"
+            :disabled="locked"
+            @click="$emit('install-remote')"
+          >
+            <Download :size="15" />
+            <span>
+              {{ hasUpdate ? `更新到 v${detail.catalogVersion}` : "安装插件" }}
+            </span>
+          </button>
+
           <button
             v-if="detail.installed && detail.enabled"
-            class="plugin-btn is-primary"
+            class="plugin-btn"
+            :class="{ 'is-primary': !canInstallRemote || !hasUpdate }"
             type="button"
             @click="$emit('open-plugin')"
           >
@@ -322,6 +353,11 @@ const hasUpdate = computed(() =>
     props.detail.installedVersion &&
     props.detail.catalogVersion !== props.detail.installedVersion
   )
+)
+
+// 仅远程目录且带下载地址时可发起下载；本地目录走底部的本地安装按钮。
+const canInstallRemote = computed(() =>
+  Boolean(!props.detail.canInstallLocal && props.detail.downloadUrl)
 )
 
 const permissionMeta = {
@@ -613,6 +649,30 @@ function handleClearDevUrl() {
             color: var(--color-text-muted);
             font-size: var(--font-size-xs);
           }
+        }
+
+        &.is-update {
+          .plugin-detail-section-count {
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+
+          .plugin-changelog {
+            border-color: var(--color-primary);
+          }
+        }
+
+        .plugin-changelog {
+          margin: 0;
+          padding: 12px 14px;
+          border: 1px solid var(--color-line);
+          border-radius: 10px;
+          background: var(--color-panel-soft);
+          color: var(--color-text);
+          font-size: var(--font-size-sm);
+          line-height: 1.7;
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
         }
 
         .plugin-meta-grid {

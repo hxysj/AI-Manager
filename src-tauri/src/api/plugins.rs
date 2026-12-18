@@ -234,6 +234,8 @@ struct CatalogPluginItem {
     #[serde(default)]
     release_tag: String,
     #[serde(default)]
+    changelog: String,
+    #[serde(default)]
     download: String,
     #[serde(default)]
     sha256: String,
@@ -1078,6 +1080,7 @@ fn fetch_local_catalog(
                 "minAppVersion": item.min_app_version,
                 "permissions": item.permissions,
                 "releaseTag": tag,
+                "changelog": item.changelog,
                 "downloadUrl": download_url,
                 "sha256": item.sha256,
                 "size": local_size,
@@ -1277,6 +1280,12 @@ async fn fetch_remote_releases_catalog(registry: &PluginRegistry) -> Result<Valu
                 "permissions": permissions,
                 "releaseTag": release.tag_name,
                 "publishedAt": release.published_at.unwrap_or_default(),
+                "changelog": catalog_item
+                    .as_ref()
+                    .map(|c| c.changelog.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| release.body.clone().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+                    .unwrap_or_default(),
                 "downloadUrl": zip.browser_download_url,
                 "size": zip.size,
                 "sha256": sha256,
@@ -1431,6 +1440,7 @@ async fn fetch_published_catalog_index(
             "minAppVersion": item.min_app_version,
             "permissions": item.permissions,
             "releaseTag": tag,
+            "changelog": item.changelog,
             "downloadUrl": url,
             "size": size,
             "sha256": item.sha256,
@@ -2427,7 +2437,7 @@ fn text_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
 
 #[cfg(test)]
 mod backup_tests {
-    use super::{InstalledPlugin, PluginManifest};
+    use super::{CatalogFile, CatalogPluginItem, InstalledPlugin, PluginManifest};
     use serde_json::json;
 
     #[test]
@@ -2448,5 +2458,25 @@ mod backup_tests {
             "apiVersion": 1
         })).unwrap();
         assert!(!installed.backup);
+    }
+
+    #[test]
+    fn catalog_changelog_is_parsed_and_optional() {
+        let catalog: CatalogFile = serde_json::from_value(json!({
+            "repository": "monkey-thief-plugin-catalog",
+            "plugins": [
+                {"id": "simo", "name": "SIMO", "version": "0.1.0", "apiVersion": 1,
+                 "changelog": "- 迁入 SIMO 独立插件\n- 接入统一备份协议"},
+                {"id": "legacy", "name": "旧条目", "version": "1.0.0", "apiVersion": 1}
+            ]
+        })).unwrap();
+        assert_eq!(catalog.plugins.len(), 2);
+        assert!(catalog.plugins[0].changelog.contains("统一备份协议"));
+        assert_eq!(catalog.plugins[1].changelog, "");
+
+        let item: CatalogPluginItem = serde_json::from_value(json!({
+            "id": "simo", "name": "SIMO", "version": "0.1.0", "apiVersion": 1
+        })).unwrap();
+        assert_eq!(item.changelog, "");
     }
 }

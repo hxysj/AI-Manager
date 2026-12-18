@@ -880,6 +880,7 @@ const activeDetail = computed(() => {
       installedItem?.minAppVersion || catalogItem?.minAppVersion || "",
     permissions: installedItem?.permissions || catalogItem?.permissions || [],
     releaseTag: catalogItem?.releaseTag || "",
+    changelog: catalogItem?.changelog || "",
     downloadUrl: catalogItem?.downloadUrl || "",
     sha256: catalogItem?.sha256 || "",
     size: catalogItem?.size,
