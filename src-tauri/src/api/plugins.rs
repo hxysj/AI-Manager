@@ -112,6 +112,8 @@ pub struct InstalledPlugin {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub backend: Option<PluginBackendConfig>,
+    #[serde(default)]
+    pub backup: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -197,6 +199,8 @@ struct PluginManifest {
     permissions: Vec<String>,
     #[serde(default)]
     backend: Option<PluginBackendConfig>,
+    #[serde(default)]
+    backup: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -369,6 +373,131 @@ pub(crate) async fn start_background(app:&AppHandle,root:&Path){
  }
 }
 
+pub(crate) async fn collect_backup_data(
+    app: &AppHandle,
+    root: &Path,
+) -> (Vec<Value>, Vec<Value>) {
+    let installed = {
+        let _guard = lock_registry();
+        read_registry(root).installed
+    };
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+
+    for plugin in installed.into_iter().filter(|plugin| plugin.enabled && plugin.backup) {
+        let result = async {
+            let backend = plugin.backend.as_ref()
+                .filter(|backend| !backend.command.trim().is_empty())
+                .ok_or_else(|| ManagerError::System("插件未配置后端程序".into()))?;
+            if !plugin.permissions.iter().any(|permission| permission == "backend.process") {
+                return Err(ManagerError::System("插件未声明 backend.process 权限".into()));
+            }
+            let manifest = super::plugin_sidecar::call(
+                app, root, &plugin.id, &plugin.version, &backend.command,
+                "backup.manifest", json!({}), Value::Null,
+                plugin.permissions.iter().any(|permission| permission == "system.notifications"),
+            ).await?;
+            if manifest.get("supported").and_then(Value::as_bool) != Some(true) {
+                return Err(ManagerError::System("插件未实现备份协议".into()));
+            }
+            let format_version = manifest.get("formatVersion").and_then(Value::as_u64).unwrap_or(1);
+            if format_version == 0 {
+                return Err(ManagerError::System("插件备份格式版本无效".into()));
+            }
+            let data = super::plugin_sidecar::call(
+                app, root, &plugin.id, &plugin.version, &backend.command,
+                "backup.export", json!({ "formatVersion": format_version }), Value::Null,
+                plugin.permissions.iter().any(|permission| permission == "system.notifications"),
+            ).await?;
+            if serde_json::to_vec(&data)?.len() > 256 * 1024 * 1024 {
+                return Err(ManagerError::System("插件备份数据超过 256 MiB 限制".into()));
+            }
+            Ok::<_, ManagerError>(json!({
+                "pluginId": plugin.id,
+                "pluginName": plugin.name,
+                "pluginVersion": plugin.version,
+                "formatVersion": format_version,
+                "manifest": manifest,
+                "data": data
+            }))
+        }.await;
+
+        match result {
+            Ok(entry) => entries.push(entry),
+            Err(error) => errors.push(json!({ "pluginId": plugin.id, "pluginName": plugin.name, "message": error.to_string() })),
+        }
+    }
+    (entries, errors)
+}
+
+pub(crate) async fn validate_backup_data(
+    app: &AppHandle,
+    root: &Path,
+    entry: &Value,
+) -> Result<Value, ManagerError> {
+    let plugin_id = entry.get("pluginId").and_then(Value::as_str).unwrap_or("");
+    let plugin = {
+        let _guard = lock_registry();
+        read_registry(root).installed.into_iter()
+            .find(|plugin| plugin.id == plugin_id && plugin.enabled && plugin.backup)
+    };
+    let Some(plugin) = plugin else {
+        return Ok(json!({ "available": false, "compatible": false, "message": "插件未安装或已禁用" }));
+    };
+    let backend = plugin.backend.as_ref()
+        .filter(|backend| !backend.command.trim().is_empty())
+        .ok_or_else(|| ManagerError::System("插件未配置后端程序".into()))?;
+    if !plugin.permissions.iter().any(|permission| permission == "backend.process") {
+        return Err(ManagerError::System("插件未声明 backend.process 权限".into()));
+    }
+    let mut request = entry.clone();
+    request.as_object_mut().map(|object| { object.remove("pluginName"); });
+    super::plugin_sidecar::call(
+        app, root, &plugin.id, &plugin.version, &backend.command,
+        "backup.validate", request, Value::Null,
+        plugin.permissions.iter().any(|permission| permission == "system.notifications"),
+    ).await
+}
+
+pub(crate) async fn restore_backup_data(
+    app: &AppHandle,
+    root: &Path,
+    entries: &[Value],
+    choices: &serde_json::Map<String, Value>,
+) -> Result<(), ManagerError> {
+    for entry in entries {
+        let plugin_id = entry.get("pluginId").and_then(Value::as_str).unwrap_or("");
+        if plugin_id.is_empty() || choices.get(&format!("plugin:{plugin_id}")) == Some(&json!("skip")) {
+            continue;
+        }
+        let validation = validate_backup_data(app, root, entry).await?;
+        if validation.get("available").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        if validation.get("compatible").and_then(Value::as_bool) != Some(true) {
+            return Err(ManagerError::System(format!(
+                "插件 {plugin_id} 无法恢复备份数据：{}",
+                validation.get("message").and_then(Value::as_str).unwrap_or("备份格式不兼容")
+            )));
+        }
+        let plugin = {
+            let _guard = lock_registry();
+            read_registry(root).installed.into_iter()
+                .find(|plugin| plugin.id == plugin_id && plugin.enabled && plugin.backup)
+        }.ok_or_else(|| ManagerError::System(format!("插件 {plugin_id} 已不可用")))?;
+        let backend = plugin.backend.as_ref()
+            .filter(|backend| !backend.command.trim().is_empty())
+            .ok_or_else(|| ManagerError::System(format!("插件 {plugin_id} 未配置后端程序")))?;
+        let mut request = entry.clone();
+        request.as_object_mut().map(|object| { object.remove("pluginName"); });
+        super::plugin_sidecar::call(
+            app, root, &plugin.id, &plugin.version, &backend.command,
+            "backup.restore", request, Value::Null,
+            plugin.permissions.iter().any(|permission| permission == "system.notifications"),
+        ).await?;
+    }
+    Ok(())
+}
 pub(crate) fn has_permission(root:&Path,id:&str,permission:&str)->bool{
  let _guard=lock_registry();
  read_registry(root).installed.into_iter().any(|p|p.enabled&&p.id==id&&p.permissions.iter().any(|s|s==permission))
@@ -495,6 +624,7 @@ fn serialize_installed(plugin: &InstalledPlugin) -> Value {
         "permissions": plugin.permissions,
         "backend": plugin.backend,
         "hasBackend": plugin.backend.is_some(),
+        "backup": plugin.backup,
         "enabled": plugin.enabled,
         "source": plugin.source,
         "devUrl": dev_url,
@@ -2181,6 +2311,7 @@ fn upsert_installed_plugin(
         min_app_version: manifest.min_app_version,
         permissions: manifest.permissions,
         backend: manifest.backend,
+        backup: manifest.backup,
         enabled,
         source: source.to_string(),
         dev_url,
@@ -2292,4 +2423,30 @@ fn text_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body.as_bytes().to_vec())
         .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::{InstalledPlugin, PluginManifest};
+    use serde_json::json;
+
+    #[test]
+    fn backup_capability_defaults_off_for_existing_plugin_manifests() {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "id": "legacy-plugin",
+            "name": "旧插件",
+            "version": "1.0.0",
+            "apiVersion": 1
+        })).unwrap();
+        assert!(!manifest.backup);
+
+        let installed: InstalledPlugin = serde_json::from_value(json!({
+            "id": "legacy-plugin",
+            "name": "旧插件",
+            "description": "",
+            "version": "1.0.0",
+            "apiVersion": 1
+        })).unwrap();
+        assert!(!installed.backup);
+    }
 }

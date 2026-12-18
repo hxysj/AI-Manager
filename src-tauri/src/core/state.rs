@@ -47,14 +47,6 @@ pub struct AppState {
     cloud_preview: Mutex<Option<(String, CancellationToken)>>,
 }
 
-fn simo_skill_bundle(workspace_root: &Path, resource_dir: &Path) -> PathBuf {
-    if cfg!(debug_assertions) {
-        workspace_root.join("src-tauri/resources/simo-browser-control")
-    } else {
-        resource_dir.join("assets/simo-browser-control")
-    }
-}
-
 impl AppState {
     pub(crate) async fn plugin_cli_paths(&self) -> Value {
         let manager = self.manager.lock().await;
@@ -102,33 +94,6 @@ impl AppState {
             settings: manager.app_settings.agents.assistant.clone(),
             local_models: self.local_models.clone(),
         }
-    }
-
-    pub(crate) async fn install_simo_bundled_skill(
-        &self,
-        app: &AppHandle,
-    ) -> Result<Value, ManagerError> {
-        let mut manager = self.manager.lock().await;
-        let manager = &mut *manager;
-        let bundle = simo_skill_bundle(&manager.workspace_root, &manager.resource_dir);
-        let result = skills::import_simo_bundled_skill(
-            &manager.paths,
-            &mut manager.state,
-            &bundle,
-        )
-        .await?;
-        manager.emit_state_changed(app)?;
-        Ok(result)
-    }
-
-    pub(crate) async fn simo_bundled_skill_status(&self) -> Result<Value, ManagerError> {
-        let manager = self.manager.lock().await;
-        skills::simo_bundled_skill_status(&manager.paths, &manager.state)
-    }
-
-    pub(crate) async fn simo_skill_bundle(&self) -> PathBuf {
-        let manager = self.manager.lock().await;
-        simo_skill_bundle(&manager.workspace_root, &manager.resource_dir)
     }
 
     pub async fn sync_assistant(&self, app: AppHandle) {
@@ -223,8 +188,8 @@ impl AppState {
                 emit("comparing", downloaded, Some(downloaded));
                 let mut manager = self.manager.lock().await;
                 let manager = &mut *manager;
-                data::preview_cloud_backup_restore(
-                    &manager.paths, &manager.app_settings, &mut manager.data_backup_cache,
+                data::preview_cloud_backup_restore_with_app(
+                    Some(&app), &manager.paths, &manager.app_settings, &mut manager.data_backup_cache,
                     config, content,
                 ).await
             }),
@@ -254,19 +219,19 @@ impl AppState {
                 &app, &manager.paths, &manager.app_settings, &mut manager.data_backup_cache,
             ).await,
             "data:restore" => data::restore_data_backup(
-                &manager.paths, &mut manager.app_settings, &mut manager.state,
+                &app, &manager.paths, &mut manager.app_settings, &mut manager.state,
                 &mut manager.data_backup_cache, payload,
             ).await,
-            "data:local-backup-preview" => data::preview_local_backup_restore(
-                &manager.user_data_path, &manager.paths, &manager.app_settings,
+            "data:local-backup-preview" => data::preview_local_backup_restore_with_app(
+                Some(&app), &manager.user_data_path, &manager.paths, &manager.app_settings,
                 &mut manager.data_backup_cache, payload,
             ).await,
-            "data:local-backup-restore" => data::restore_local_backup(
-                &manager.user_data_path, &manager.paths, &mut manager.app_settings, &mut manager.state,
+            "data:local-backup-restore" => data::restore_local_backup_with_app(
+                Some(&app), &manager.user_data_path, &manager.paths, &mut manager.app_settings, &mut manager.state,
                 &mut manager.data_backup_cache, payload,
             ).await,
-            "data:cloud-pull" => data::pull_cloud_backup(
-                &manager.paths, &mut manager.app_settings, &mut manager.state,
+            "data:cloud-pull" => data::pull_cloud_backup_with_app(
+                Some(&app), &manager.paths, &mut manager.app_settings, &mut manager.state,
                 &mut manager.data_backup_cache, payload,
             ).await,
             _ => return Err(ManagerError::UnknownChannel(channel.into())),
@@ -295,8 +260,8 @@ impl AppState {
         if channel == "data:cloud-push" {
             let mut manager = self.manager.lock().await;
             let manager = &mut *manager;
-            return data::push_cloud_backup(
-                &manager.paths,
+            return data::push_cloud_backup_with_app(
+                Some(&app), &manager.paths,
                 &mut manager.app_settings,
                 &mut manager.state,
                 &mut manager.data_backup_cache,
@@ -470,6 +435,11 @@ impl AppState {
     }
 
     pub async fn create_local_backup_if_due(&self) -> Result<bool, ManagerError> {
+        self.create_local_backup_if_due_with_app(None).await
+    }
+
+    pub async fn create_local_backup_if_due_with_app(&self, app: Option<&AppHandle>) -> Result<bool, ManagerError> {
+        let app = app.cloned();
         let (user_data_path, paths, app_settings) = {
             let mut manager = self.manager.lock().await;
             let backup = &manager.app_settings.local_backup;
@@ -488,10 +458,8 @@ impl AppState {
         };
         let backup_data_path = paths.user_data_path.clone();
         let backup_result = tauri::async_runtime::spawn_blocking(move || {
-            tauri::async_runtime::block_on(data::create_local_backup_snapshot(
-                &user_data_path,
-                &paths,
-                &app_settings,
+            tauri::async_runtime::block_on(data::create_local_backup_snapshot_with_app(
+                app.as_ref(), &user_data_path, &paths, &app_settings,
             ))
         })
         .await
@@ -582,7 +550,7 @@ impl ManagerState {
         let user_data_path = PathBuf::from(&app_settings.data_path);
         migrate_tauri_app_data(&tauri_app_data_path, &user_data_path)?;
         let paths = resolve_app_paths(&user_data_path);
-        crate::core::database::cleanup_extracted_plugin_legacy_data(&paths)?;
+        crate::core::plugin_legacy_cleanup::cleanup(&paths)?;
         crate::core::translation_store::initialize(&paths)?;
         crate::core::quick_notes_store::initialize(&paths)?;
         service_provider::recover(&paths)?;
@@ -850,7 +818,7 @@ impl ManagerState {
                     && self.data_backup_cache.begin_local_backup()
                 {
                     let backup_result = data::create_local_backup_if_due(
-                        &user_data_path,
+                        &app, &user_data_path,
                         &paths,
                         &mut self.app_settings,
                     )
@@ -960,7 +928,7 @@ impl ManagerState {
             "data:local-backups" => data::list_local_backups(&self.user_data_path).await,
             "data:local-backup-now" => {
                 data::create_local_backup_now(
-                    &self.user_data_path,
+                    &app, &self.user_data_path,
                     &self.paths,
                     &mut self.app_settings,
                     &mut self.state,

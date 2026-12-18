@@ -1,6 +1,7 @@
 pub mod database;
 pub mod error;
 pub mod paths;
+pub mod plugin_legacy_cleanup;
 pub mod quick_notes_store;
 pub mod quick_notes_calendar_store;
 pub mod provider_key_usage;

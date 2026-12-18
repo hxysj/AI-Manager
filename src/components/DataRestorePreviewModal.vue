@@ -272,7 +272,7 @@
                   type="checkbox"
                   :value="item.key"
                   :aria-label="`恢复 ${item.name}`"
-                  :disabled="loading || item.status === 'local-only'"
+                  :disabled="loading || item.status === 'local-only' || item.restoreDisabled"
                 />
                 <button
                   class="restore-item-button"
@@ -283,7 +283,7 @@
                     item.name
                   }}</span>
                   <span class="restore-item-status">{{
-                    statusLabels[item.status]
+                    item.restoreDisabled ? "无法恢复" : statusLabels[item.status]
                   }}</span>
                   <ChevronRight :size="14" aria-hidden="true" />
                 </button>
@@ -432,7 +432,8 @@ const folderGroups = {
   prompts: "提示词与规则",
   profiles: "提示词与规则",
   "pets-disabled": "Codex 宠物",
-  "codex-pets": "Codex 宠物"
+  "codex-pets": "Codex 宠物",
+  plugins: "插件数据"
 }
 const groupedItems = computed(() =>
   items.value.map((item) => ({ item, trail: restoreGroupTrail(item) }))
@@ -472,7 +473,7 @@ const groupTree = computed(() => {
       }
       group.count++
       group.counts[item.status]++
-      if (item.status !== "local-only") group.selectable.push(item)
+      if (item.status !== "local-only" && !item.restoreDisabled) group.selectable.push(item)
       if (depth === trail.length - 1) group.direct.push(item)
       siblings = group.children
     })
@@ -512,7 +513,7 @@ const activeItem = computed(() =>
 const selectableItems = computed(() =>
   matchingItems.value
     .map(({ item }) => item)
-    .filter((item) => item.status !== "local-only")
+    .filter((item) => item.status !== "local-only" && !item.restoreDisabled)
 )
 const visibleSelectedCount = computed(
   () =>
@@ -570,6 +571,12 @@ const visibleCompareRows = computed(() =>
   showSame.value ? compareRows.value : changedRows.value
 )
 const differenceNote = computed(() => {
+  if (activeItem.value?.restoreDisabled) {
+    return {
+      title: "无法恢复",
+      text: activeItem.value.backupContent || "当前插件无法识别此备份数据。"
+    }
+  }
   switch (activeItem.value?.status) {
     case "added":
       return {
@@ -676,6 +683,7 @@ function formatCompareValue(field, value) {
 
 function selectItems(entries, checked) {
   for (const item of entries) {
+    if (item.restoreDisabled) continue
     if (checked) selectedKeys.value.add(item.key)
     else selectedKeys.value.delete(item.key)
   }

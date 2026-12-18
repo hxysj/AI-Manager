@@ -132,7 +132,7 @@ pub async fn export_data_backup(
     };
     let file_path = file_path_text(file_path)?;
 
-    tokio::fs::write(&file_path, create_data_backup(paths, app_settings).await?).await?;
+    tokio::fs::write(&file_path, create_data_backup_with_app(app, paths, app_settings).await?).await?;
 
     Ok(json!({
       "canceled": false,
@@ -175,11 +175,12 @@ pub async fn preview_data_backup_restore(
       "canceled": false,
       "restoreId": restore_id,
       "filePath": file_path,
-      "preview": preview_data_backup_restore_content(paths, app_settings, &content).await?
+      "preview": preview_data_backup_restore_content_with_app(Some(app), paths, app_settings, &content).await?
     }))
 }
 
 pub async fn restore_data_backup(
+    app: &AppHandle,
     paths: &AppPaths,
     app_settings: &mut AppSettings,
     state: &mut Value,
@@ -190,11 +191,8 @@ pub async fn restore_data_backup(
     let draft = cache.get_restore_backup_draft(&restore_id)?;
     let choices = payload.get("choices").cloned().unwrap_or_else(|| json!({}));
 
-    let refresh_skills = restore_data_backup_content(
-        paths,
-        app_settings,
-        &string_value(draft.get("content")),
-        &choices,
+    let refresh_skills = restore_data_backup_content_with_app(
+        Some(app), paths, app_settings, &string_value(draft.get("content")), &choices,
     )
     .await?;
     cache.delete_restore_backup_draft(&restore_id);
@@ -216,13 +214,14 @@ pub async fn list_local_backups(app_data_path: &Path) -> Result<Value, ManagerEr
 }
 
 pub async fn create_local_backup_now(
+    app: &AppHandle,
     app_data_path: &Path,
     paths: &AppPaths,
     app_settings: &mut AppSettings,
     state: &mut Value,
     cache: &mut DataBackupCache,
 ) -> Result<Value, ManagerError> {
-    let backup = create_local_backup(app_data_path, paths, app_settings, cache).await?;
+    let backup = create_local_backup(Some(app), app_data_path, paths, app_settings, cache).await?;
     *state = create_initial_state(paths, app_settings)?;
 
     Ok(json!({
@@ -234,6 +233,7 @@ pub async fn create_local_backup_now(
 }
 
 pub async fn create_local_backup_if_due(
+    app: &AppHandle,
     app_data_path: &Path,
     paths: &AppPaths,
     app_settings: &mut AppSettings,
@@ -249,11 +249,22 @@ pub async fn create_local_backup_if_due(
     }
 
     Ok(Some(
-        create_local_backup_inner(app_data_path, paths, app_settings).await?,
+        create_local_backup_inner(Some(app), app_data_path, paths, app_settings).await?,
     ))
 }
 
 pub async fn preview_local_backup_restore(
+    app_data_path: &Path,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+    cache: &mut DataBackupCache,
+    payload: Value,
+) -> Result<Value, ManagerError> {
+    preview_local_backup_restore_with_app(None, app_data_path, paths, app_settings, cache, payload).await
+}
+
+pub(crate) async fn preview_local_backup_restore_with_app(
+    app: Option<&AppHandle>,
     app_data_path: &Path,
     paths: &AppPaths,
     app_settings: &AppSettings,
@@ -276,7 +287,7 @@ pub async fn preview_local_backup_restore(
       "restoreId": restore_id,
       "fileName": file_path.file_name().map(|value| value.to_string_lossy().to_string()).unwrap_or_default(),
       "filePath": path_text(&file_path),
-      "preview": preview_data_backup_restore_content(paths, app_settings, &content).await?
+      "preview": preview_data_backup_restore_content_with_app(app, paths, app_settings, &content).await?
     }))
 }
 
@@ -288,15 +299,24 @@ pub async fn restore_local_backup(
     cache: &mut DataBackupCache,
     payload: Value,
 ) -> Result<Value, ManagerError> {
+    restore_local_backup_with_app(None, app_data_path, paths, app_settings, state, cache, payload).await
+}
+
+pub(crate) async fn restore_local_backup_with_app(
+    app: Option<&AppHandle>,
+    app_data_path: &Path,
+    paths: &AppPaths,
+    app_settings: &mut AppSettings,
+    state: &mut Value,
+    cache: &mut DataBackupCache,
+    payload: Value,
+) -> Result<Value, ManagerError> {
     let restore_id = string_value(payload.get("restoreId"));
     let draft = cache.get_restore_backup_draft(&restore_id)?;
     let choices = payload.get("choices").cloned().unwrap_or_else(|| json!({}));
 
-    let refresh_skills = restore_data_backup_content(
-        paths,
-        app_settings,
-        &string_value(draft.get("content")),
-        &choices,
+    let refresh_skills = restore_data_backup_content_with_app(
+        app, paths, app_settings, &string_value(draft.get("content")), &choices,
     )
     .await?;
     cache.delete_restore_backup_draft(&restore_id);
@@ -322,11 +342,22 @@ pub async fn push_cloud_backup(
     cache: &mut DataBackupCache,
     payload: Value,
 ) -> Result<Value, ManagerError> {
+    push_cloud_backup_with_app(None, paths, app_settings, state, cache, payload).await
+}
+
+pub(crate) async fn push_cloud_backup_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &mut AppSettings,
+    state: &mut Value,
+    cache: &mut DataBackupCache,
+    payload: Value,
+) -> Result<Value, ManagerError> {
     let cloud_sync = normalize_cloud_sync_settings(&payload);
     let client = reqwest::Client::new();
     let url = build_webdav_file_url(&cloud_sync)?;
     let collect_started = Instant::now();
-    let backup = collect_data_backup_payload(paths, app_settings, BackupScope::Cloud).await?;
+    let backup = collect_data_backup_payload_with_app(app, paths, app_settings, BackupScope::Cloud).await?;
     // 哈希与打包都在阻塞线程完成，避免在请求线程上处理大份备份。
     let (backup, data_hash) = tokio::task::spawn_blocking(move || {
         let mut hasher = Sha256::new();
@@ -410,9 +441,20 @@ pub(crate) async fn preview_cloud_backup_restore(
     cloud_sync: CloudSyncSettings,
     content: String,
 ) -> Result<Value, ManagerError> {
+    preview_cloud_backup_restore_with_app(None, paths, app_settings, cache, cloud_sync, content).await
+}
+
+pub(crate) async fn preview_cloud_backup_restore_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+    cache: &mut DataBackupCache,
+    cloud_sync: CloudSyncSettings,
+    content: String,
+) -> Result<Value, ManagerError> {
     let mut preview_settings = app_settings.clone();
     set_cloud_sync_settings(&mut preview_settings, cloud_sync.clone());
-    let preview = preview_data_backup_restore_content(paths, &preview_settings, &content).await?;
+    let preview = preview_data_backup_restore_content_with_app(app, paths, &preview_settings, &content).await?;
     let restore_id = cache.cache_restore_backup(
         content,
         json!({
@@ -445,6 +487,17 @@ pub async fn pull_cloud_backup(
     cache: &mut DataBackupCache,
     payload: Value,
 ) -> Result<Value, ManagerError> {
+    pull_cloud_backup_with_app(None, paths, app_settings, state, cache, payload).await
+}
+
+pub(crate) async fn pull_cloud_backup_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &mut AppSettings,
+    state: &mut Value,
+    cache: &mut DataBackupCache,
+    payload: Value,
+) -> Result<Value, ManagerError> {
     let restore_id = string_value(payload.get("restoreId"));
     let draft = cache.get_restore_backup_draft(&restore_id)?;
     let cloud_sync_payload = payload
@@ -457,11 +510,8 @@ pub async fn pull_cloud_backup(
 
     let mut restored_settings = app_settings.clone();
     set_cloud_sync_settings(&mut restored_settings, cloud_sync.clone());
-    let refresh_skills = restore_data_backup_content(
-        paths,
-        &mut restored_settings,
-        &string_value(draft.get("content")),
-        &choices,
+    let refresh_skills = restore_data_backup_content_with_app(
+        app, paths, &mut restored_settings, &string_value(draft.get("content")), &choices,
     )
     .await?;
     cloud_sync_settings_mut(&mut restored_settings, &cloud_sync.provider).last_updated_at = last_updated_at;
@@ -485,7 +535,15 @@ pub async fn create_data_backup(
     paths: &AppPaths,
     app_settings: &AppSettings,
 ) -> Result<String, ManagerError> {
-    create_scoped_data_backup(paths, app_settings, BackupScope::Local).await
+    create_scoped_data_backup_with_app(None, paths, app_settings, BackupScope::Local).await
+}
+
+async fn create_data_backup_with_app(
+    app: &AppHandle,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+) -> Result<String, ManagerError> {
+    create_scoped_data_backup_with_app(Some(app), paths, app_settings, BackupScope::Local).await
 }
 
 async fn create_scoped_data_backup(
@@ -493,7 +551,16 @@ async fn create_scoped_data_backup(
     app_settings: &AppSettings,
     scope: BackupScope,
 ) -> Result<String, ManagerError> {
-    seal_data_backup(collect_data_backup_payload(paths, app_settings, scope).await?, scope)
+    create_scoped_data_backup_with_app(None, paths, app_settings, scope).await
+}
+
+async fn create_scoped_data_backup_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+    scope: BackupScope,
+) -> Result<String, ManagerError> {
+    seal_data_backup(collect_data_backup_payload_with_app(app, paths, app_settings, scope).await?, scope)
 }
 
 async fn collect_data_backup_payload(
@@ -501,6 +568,16 @@ async fn collect_data_backup_payload(
     app_settings: &AppSettings,
     scope: BackupScope,
 ) -> Result<Value, ManagerError> {
+    collect_data_backup_payload_with_app(None, paths, app_settings, scope).await
+}
+
+async fn collect_data_backup_payload_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+    scope: BackupScope,
+) -> Result<Value, ManagerError> {
+    let plugin_root = PathBuf::from(&paths.user_data_path);
     let paths = paths.clone();
     // 一次任务完成数据库快照与工作区扫描，避免逐文件往返线程池。
     let mut payload = tokio::task::spawn_blocking(move || {
@@ -520,6 +597,15 @@ async fn collect_data_backup_payload(
     .await
     .map_err(|error| ManagerError::System(error.to_string()))??;
     payload["codexPetEntries"] = Value::Array(collect_codex_pet_entries(app_settings, scope).await?);
+    if let Some(app) = app {
+        let (plugin_backups, plugin_errors) = crate::api::plugins::collect_backup_data(
+            app, &plugin_root,
+        ).await;
+        payload["pluginBackups"] = Value::Array(plugin_backups);
+        if !plugin_errors.is_empty() {
+            payload["pluginBackupErrors"] = Value::Array(plugin_errors);
+        }
+    }
 
     if scope == BackupScope::Local {
         payload["appSettings"] = serialize_backup_app_settings(app_settings);
@@ -638,6 +724,15 @@ async fn preview_data_backup_restore_content(
     app_settings: &AppSettings,
     content: &str,
 ) -> Result<Value, ManagerError> {
+    preview_data_backup_restore_content_with_app(None, paths, app_settings, content).await
+}
+
+async fn preview_data_backup_restore_content_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+    content: &str,
+) -> Result<Value, ManagerError> {
     let backup = parse_backup(content)?;
     let (workspace_entries, codex_pet_entries) = prepare_pet_restore_entries(
         paths,
@@ -663,6 +758,7 @@ async fn preview_data_backup_restore_content(
     }
     append_app_settings_restore_preview(&mut preview, app_settings, &backup)?;
     append_codex_pets_restore_preview(&mut preview, app_settings, &codex_pet_entries).await?;
+    append_plugin_restore_preview(app, paths, &backup, &mut preview).await;
 
     preview["createdAt"] = json!(number_value(backup.get("createdAt"), 0));
     Ok(preview)
@@ -786,6 +882,62 @@ async fn append_codex_pets_restore_preview(
     Ok(())
 }
 
+async fn append_plugin_restore_preview(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    backup: &Value,
+    preview: &mut Value,
+) {
+    for entry in backup["pluginBackups"].as_array().cloned().unwrap_or_default() {
+        let plugin_id = string_value(entry.get("pluginId"));
+        let plugin_name = string_value(entry.get("pluginName"));
+        let name = if plugin_name.is_empty() { format!("插件 {plugin_id}") } else { plugin_name };
+        let validation = if let Some(app) = app {
+            crate::api::plugins::validate_backup_data(app, Path::new(&paths.user_data_path), &entry).await
+        } else {
+            Ok(json!({ "available": false, "compatible": false, "message": "当前流程未连接插件运行时" }))
+        };
+        let validation = match validation {
+            Ok(value) => value,
+            Err(error) => json!({ "available": true, "compatible": false, "message": error.to_string() }),
+        };
+        let available = validation.get("available").and_then(Value::as_bool) != Some(false);
+        let compatible = validation.get("compatible").and_then(Value::as_bool) == Some(true);
+        let message = validation.get("message").and_then(Value::as_str).unwrap_or("");
+        let backup_summary = validation.get("backupSummary").and_then(Value::as_str)
+            .unwrap_or("插件数据由插件自身管理，不在预览中展开。");
+        let item = json!({
+            "key": format!("plugin:{plugin_id}"),
+            "type": "插件数据",
+            "name": name,
+            "path": format!("plugins/{plugin_id}"),
+            "status": if compatible && validation.get("conflict").and_then(Value::as_bool) != Some(true) { "added" } else { "conflict" },
+            "restoreDisabled": !available || !compatible,
+            "currentContent": validation.get("currentSummary").and_then(Value::as_str).unwrap_or(message),
+            "backupContent": if message.is_empty() { backup_summary.to_string() } else { format!("{backup_summary}\n{message}") }
+        });
+        if compatible && validation.get("conflict").and_then(Value::as_bool) != Some(true) {
+            preview["added"].as_array_mut().unwrap().push(item);
+        } else {
+            preview["conflicts"].as_array_mut().unwrap().push(item);
+        }
+    }
+    for error in backup["pluginBackupErrors"].as_array().cloned().unwrap_or_default() {
+        let plugin_id = string_value(error.get("pluginId"));
+        preview["localOnly"].as_array_mut().unwrap().push(json!({
+            "key": format!("plugin:{plugin_id}"),
+            "type": "插件数据",
+            "name": string_value(error.get("pluginName")),
+            "path": format!("plugins/{plugin_id}"),
+            "status": "local-only",
+            "currentContent": "本机插件数据未能导出。",
+            "backupContent": string_value(error.get("message"))
+        }));
+    }
+    preview["addedCount"] = json!(preview["added"].as_array().map(Vec::len).unwrap_or_default());
+    preview["conflictCount"] = json!(preview["conflicts"].as_array().map(Vec::len).unwrap_or_default());
+}
+
 fn inspect_data_backup(content: &str) -> Result<Value, ManagerError> {
     let backup = parse_backup(content)?;
     let runtime_provider_keys =
@@ -862,6 +1014,26 @@ fn inspect_data_backup(content: &str) -> Result<Value, ManagerError> {
         ));
     }
 
+    for plugin in backup["pluginBackups"].as_array().cloned().unwrap_or_default() {
+        let plugin_id = string_value(plugin.get("pluginId"));
+        let name = string_value(plugin.get("pluginName"));
+        let display_name = if name.is_empty() { format!("插件 {plugin_id}") } else { name };
+        let path = format!("plugins/{plugin_id}");
+        entries.push(create_backup_view_entry(
+            &path,
+            &display_name,
+            format!("插件数据已封装保存；插件版本：{}；数据格式版本：{}。查看器不展开插件数据。\n",
+                string_value(plugin.get("pluginVersion")), number_value(plugin.get("formatVersion"), 1)),
+        ));
+    }
+    for error in backup["pluginBackupErrors"].as_array().cloned().unwrap_or_default() {
+        entries.push(create_backup_view_entry(
+            &format!("plugins/{}/backup-error", string_value(error.get("pluginId"))),
+            "插件备份未完成",
+            format!("{}：{}\n", string_value(error.get("pluginName")), string_value(error.get("message"))),
+        ));
+    }
+
     Ok(json!({
       "version": backup.get("version").cloned().unwrap_or(Value::Null),
       "createdAt": number_value(backup.get("createdAt"), 0),
@@ -878,9 +1050,41 @@ async fn restore_data_backup_content(
     content: &str,
     choices: &Value,
 ) -> Result<bool, ManagerError> {
+    restore_data_backup_content_with_app(None, paths, app_settings, content, choices).await
+}
+
+async fn restore_data_backup_content_with_app(
+    app: Option<&AppHandle>,
+    paths: &AppPaths,
+    app_settings: &mut AppSettings,
+    content: &str,
+    choices: &Value,
+) -> Result<bool, ManagerError> {
     let service_mode = crate::core::service_provider_store::active(paths)?;
     let backup = parse_backup(content)?;
     let choices = choices.as_object().cloned().unwrap_or_default();
+    let plugin_backups = backup["pluginBackups"].as_array().cloned().unwrap_or_default();
+    if !plugin_backups.is_empty() {
+        let app = app.ok_or_else(|| ManagerError::System("恢复插件备份需要插件运行时上下文".into()))?;
+        for entry in &plugin_backups {
+            let plugin_id = string_value(entry.get("pluginId"));
+            if choices.get(&format!("plugin:{plugin_id}")) == Some(&json!("skip")) {
+                continue;
+            }
+            let validation = crate::api::plugins::validate_backup_data(
+                app, Path::new(&paths.user_data_path), entry,
+            ).await?;
+            if validation.get("available").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            if validation.get("compatible").and_then(Value::as_bool) != Some(true) {
+                return Err(ManagerError::System(format!(
+                    "插件 {plugin_id} 无法恢复备份数据：{}",
+                    validation.get("message").and_then(Value::as_str).unwrap_or("备份格式不兼容")
+                )));
+            }
+        }
+    }
     let runtime_provider_keys = backup
         .get("runtimeProviderKeys")
         .and_then(Value::as_str)
@@ -957,6 +1161,11 @@ async fn restore_data_backup_content(
             choice_text(&choices, WEB_MCP_CHATGPT_CHOICE) == "backup",
             choice_text(&choices, WEB_MCP_GEMINI_CHOICE) == "backup",
         )?;
+    }
+    let plugin_backups = backup["pluginBackups"].as_array().cloned().unwrap_or_default();
+    if !plugin_backups.is_empty() {
+        let app = app.ok_or_else(|| ManagerError::System("恢复插件备份需要插件运行时上下文".into()))?;
+        crate::api::plugins::restore_backup_data(app, Path::new(&paths.user_data_path), &plugin_backups, &choices).await?;
     }
 
     Ok(refresh_skills)
@@ -1342,6 +1551,9 @@ fn parse_backup(content: &str) -> Result<Value, ManagerError> {
             .cloned()
             .unwrap_or_default()
     ));
+    backup["pluginBackups"] = json!(sanitize_plugin_backup_entries(
+        backup.get("pluginBackups").and_then(Value::as_array).cloned().unwrap_or_default()
+    )?);
 
     Ok(backup)
 }
@@ -1367,6 +1579,26 @@ fn sanitize_codex_pet_entries(entries: Vec<Value>) -> Vec<Value> {
         .into_iter()
         .filter(|entry| is_allowed_codex_pet_backup_entry(entry))
         .collect()
+}
+
+fn sanitize_plugin_backup_entries(entries: Vec<Value>) -> Result<Vec<Value>, ManagerError> {
+    let mut seen = HashSet::new();
+    let mut sanitized = Vec::new();
+    for entry in entries {
+        let plugin_id = string_value(entry.get("pluginId"));
+        let valid_id = !plugin_id.is_empty() && plugin_id.len() <= 64
+            && !plugin_id.starts_with('-')
+            && plugin_id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+        if !valid_id || !seen.insert(plugin_id.clone())
+            || number_value(entry.get("formatVersion"), 0) == 0
+            || entry.get("data").is_none()
+            || !entry.get("manifest").is_some_and(Value::is_object)
+        {
+            return Err(ManagerError::System("插件备份清单无效或包含重复插件".into()));
+        }
+        sanitized.push(entry);
+    }
+    Ok(sanitized)
 }
 
 fn strip_provider_enabled(entry: Value) -> Result<Value, ManagerError> {
@@ -2228,6 +2460,7 @@ fn is_js_truthy(value: &Value) -> bool {
 }
 
 async fn create_local_backup(
+    app: Option<&AppHandle>,
     app_data_path: &Path,
     paths: &AppPaths,
     app_settings: &mut AppSettings,
@@ -2239,17 +2472,18 @@ async fn create_local_backup(
         ));
     }
 
-    let result = create_local_backup_inner(app_data_path, paths, app_settings).await;
+    let result = create_local_backup_inner(app, app_data_path, paths, app_settings).await;
     cache.finish_local_backup();
     result
 }
 
 async fn create_local_backup_inner(
+    app: Option<&AppHandle>,
     app_data_path: &Path,
     paths: &AppPaths,
     app_settings: &mut AppSettings,
 ) -> Result<Value, ManagerError> {
-    let backup = create_local_backup_snapshot(app_data_path, paths, app_settings).await?;
+    let backup = create_local_backup_snapshot_with_app(app, app_data_path, paths, app_settings).await?;
     app_settings.local_backup.last_backup_at = number_value(backup.get("createdAt"), 0);
     write_json_file(
         Path::new(&app_settings.settings_file_path),
@@ -2260,6 +2494,15 @@ async fn create_local_backup_inner(
 }
 
 pub(crate) async fn create_local_backup_snapshot(
+    app_data_path: &Path,
+    paths: &AppPaths,
+    app_settings: &AppSettings,
+) -> Result<Value, ManagerError> {
+    create_local_backup_snapshot_with_app(None, app_data_path, paths, app_settings).await
+}
+
+pub(crate) async fn create_local_backup_snapshot_with_app(
+    app: Option<&AppHandle>,
     app_data_path: &Path,
     paths: &AppPaths,
     app_settings: &AppSettings,
@@ -2276,7 +2519,12 @@ pub(crate) async fn create_local_backup_snapshot(
     let file_path = backup_dir.join(&file_name);
 
     tokio::fs::create_dir_all(&backup_dir).await?;
-    tokio::fs::write(&file_path, create_data_backup(paths, app_settings).await?).await?;
+    let content = if let Some(app) = app {
+        create_data_backup_with_app(app, paths, app_settings).await?
+    } else {
+        create_data_backup(paths, app_settings).await?
+    };
+    tokio::fs::write(&file_path, content).await?;
     prune_local_backups(app_data_path, app_settings).await?;
 
     local_backup_file_payload(&file_path).await
@@ -4120,7 +4368,7 @@ mod tests {
         merge_json_backup_value, merge_provider_keys, prepare_pet_restore_entries,
         preview_data_backup_restore_content, redact_backup_app_settings,
         restore_backup_app_settings, restore_codex_pet_entries, restore_data_backup_content,
-        restore_directory_entries, sanitize_runtime_backup_entries, serialize_backup_app_settings,
+        restore_directory_entries, sanitize_plugin_backup_entries, sanitize_runtime_backup_entries, serialize_backup_app_settings,
         validate_backup_symlink_target, webdav_content_length, BackupScope,
     };
     use crate::api::runtime_provider;
@@ -6638,6 +6886,31 @@ mod tests {
         assert!(!inspected_text.contains("backup-secret"));
         assert!(!inspected_text.contains("backup-koofr-secret"));
         assert_eq!(inspected_text.matches("********").count(), 2);
+    }
+
+    #[test]
+    fn plugin_backup_entries_require_safe_unique_ids_and_format_versions() {
+        let entry = json!({
+            "pluginId": "git-tool",
+            "pluginName": "Git 管理",
+            "pluginVersion": "1.2.0",
+            "formatVersion": 1,
+            "manifest": {"supported": true, "formatVersion": 1},
+            "data": {"repositories": []}
+        });
+        assert_eq!(sanitize_plugin_backup_entries(vec![entry.clone()]).unwrap(), vec![entry.clone()]);
+
+        let mut duplicate = entry.clone();
+        duplicate["pluginName"] = json!("重复项");
+        assert!(sanitize_plugin_backup_entries(vec![entry.clone(), duplicate]).is_err());
+
+        let mut traversal = entry.clone();
+        traversal["pluginId"] = json!("../outside");
+        assert!(sanitize_plugin_backup_entries(vec![traversal]).is_err());
+
+        let mut missing_version = entry;
+        missing_version["formatVersion"] = json!(0);
+        assert!(sanitize_plugin_backup_entries(vec![missing_version]).is_err());
     }
 
     fn encoded_json_entry(path: &str, value: &serde_json::Value) -> serde_json::Value {

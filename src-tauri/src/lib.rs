@@ -12,9 +12,6 @@ use tauri::{
 };
 use tauri::{Emitter, Listener, Manager};
 
-#[cfg(windows)]
-pub use assistant::browser::run_browser_host;
-
 static CLOSE_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
@@ -346,7 +343,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 loop {
                     if let Some(state) = app_handle.try_state::<AppState>() {
-                        match state.create_local_backup_if_due().await {
+                        match state.create_local_backup_if_due_with_app(Some(&app_handle)).await {
                             Ok(true) => {
                                 if let Err(error) =
                                     app_handle.emit("state:changed", state.state_snapshot().await)

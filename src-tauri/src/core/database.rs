@@ -56,44 +56,6 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
            value TEXT NOT NULL
          );",
     )?;
-    let simo_storage = Path::new(&paths.storage_dir).join("browser-assistant");
-    if simo_storage.is_dir() {
-        let _ = std::fs::remove_dir_all(&simo_storage);
-    }
-    Ok(())
-}
-
-pub fn cleanup_extracted_plugin_legacy_data(paths: &AppPaths) -> Result<(), ManagerError> {
-    let connection = open(paths)?;
-    connection.execute_batch(
-        "DROP VIEW IF EXISTS image_outputs;
-         DROP TABLE IF EXISTS image_tasks;
-         DROP TABLE IF EXISTS image_tasks_legacy;
-         DROP TABLE IF EXISTS image_web_sessions;
-         DROP TABLE IF EXISTS image_web_sessions_legacy;
-         DROP TABLE IF EXISTS image_web_conversations;
-         DROP TABLE IF EXISTS image_outputs;
-         DROP TABLE IF EXISTS image_outputs_compact;
-         DROP TABLE IF EXISTS image_inputs;
-         DROP TABLE IF EXISTS image_inputs_compact;
-         DROP TABLE IF EXISTS image_assets;
-         DROP TABLE IF EXISTS image_prompt_templates;
-         DROP TABLE IF EXISTS image_prompt_templates_legacy;
-         DROP TABLE IF EXISTS image_prompt_categories;
-         DROP TABLE IF EXISTS image_prompt_categories_legacy;
-         DROP TABLE IF EXISTS image_prompt_catalog;",
-    )?;
-    let workspace_root = Path::new(&paths.workspace_root);
-    for dir_name in ["image-outputs", "image-inputs"] {
-        let dir = workspace_root.join(dir_name);
-        if dir.is_dir() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-    let zhishu_storage = Path::new(&paths.storage_dir).join("zhishu-browser");
-    if zhishu_storage.is_dir() {
-        let _ = std::fs::remove_dir_all(&zhishu_storage);
-    }
     Ok(())
 }
 

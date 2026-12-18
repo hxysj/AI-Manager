@@ -531,7 +531,6 @@ fn tool_window_title(app: &tauri::AppHandle, tool_id: &str) -> Result<String, Ma
         "assistant" => Ok("NOVA".into()),
         "quick-notes" => Ok("速记便签".into()),
         "multi-protocol-gateway" => Ok("多协议反代".into()),
-        "browser-guide" => Ok("SIMO".into()),
         "web-mcp" => Ok("网页端 MCP".into()),
         _ => super::plugins::enabled_name(app.state::<crate::core::state::AppState>().user_data_path(), tool_id)
             .ok_or_else(|| ManagerError::System("工具不存在或插件未启用".to_string())),
