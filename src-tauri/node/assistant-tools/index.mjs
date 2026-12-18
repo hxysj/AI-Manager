@@ -49,7 +49,23 @@ export function createTools(signal, nativeTool, disabled = [], workspaceMode = f
       },
       ...ui,
       ...appApi,
-      ...moduleTools
+      ...moduleTools,
+      {
+        id: "read_app_plugins",
+        description:
+          "列出当前已安装并启用、可供助手调用的插件及其能力。需要操作某个插件的能力时，先用本工具取得插件 id，再用 call_app_plugin 调用。",
+        inputSchema: z.object({})
+      },
+      {
+        id: "call_app_plugin",
+        description:
+          "调用已启用插件的后端能力，直接返回后台结果。pluginId 取自 read_app_plugins；method 为插件提供的方法名，可参考插件说明或先调用其 describe 方法；payload 为对象。插件未启用或未声明后端进程权限时调用失败。",
+        inputSchema: z.object({
+          pluginId: z.string().min(1).max(120),
+          method: z.string().min(1).max(120),
+          payload: z.record(z.unknown()).default({})
+        })
+      }
     ]
       .filter(
         (definition) =>

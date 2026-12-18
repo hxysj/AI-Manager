@@ -127,8 +127,8 @@ mod tests {
         for channel in ["app:open-tool-window", "quick-switch:show-main", "provider:key-value", "service-provider:file-backup", "settings:save", "assistant:send"] {
             assert!(lookup(&items, &modules(), "call_app_api", &json!({"channel":channel}), &json!([])).is_err());
         }
-        assert!(lookup(&items, &modules(), "app_ports", &json!({"action":"calendar-rule-delete"}), &json!([])).is_err());
-        assert!(lookup(&items, &modules(), "app_ports", &json!({"action":"list-ports"}), &json!(["call_app_api"])).is_err());
+        assert!(lookup(&items, &modules(), "app_json", &json!({"action":"calendar-rule-delete"}), &json!([])).is_err());
+        assert!(lookup(&items, &modules(), "app_json", &json!({"action":"list-ports"}), &json!(["call_app_api"])).is_err());
     }
 
     #[test]

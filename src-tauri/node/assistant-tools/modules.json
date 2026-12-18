@@ -47,12 +47,6 @@
     "description": "查看、同步和管理受管仓库",
     "module": "仓库管理"
   },
-  "images": {
-    "id": "app_images",
-    "name": "图片工作台",
-    "description": "生成、编辑、查询和管理图片任务",
-    "module": "图片工作台"
-  },
   "gateway": {
     "id": "app_gateway",
     "name": "多协议网关",
@@ -70,24 +64,6 @@
     "name": "截图贴图",
     "description": "查看截图历史和设置，处理已有截图",
     "module": "截图贴图"
-  },
-  "network": {
-    "id": "app_network",
-    "name": "网络质量",
-    "description": "执行应用内置网络质量检测并读取报告",
-    "module": "网络质量"
-  },
-  "ports": {
-    "id": "app_ports",
-    "name": "端口监控",
-    "description": "查询本机监听端口和进程",
-    "module": "端口监控"
-  },
-  "pets": {
-    "id": "app_pets",
-    "name": "Codex 桌宠",
-    "description": "查询、重命名和启停已安装的 Codex 桌宠",
-    "module": "Codex 桌宠"
   },
   "local-models": {
     "id": "app_local_models",

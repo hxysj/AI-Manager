@@ -72,6 +72,18 @@
     "module": "JSON"
   },
   {
+    "id": "read_app_plugins",
+    "name": "发现插件能力",
+    "description": "列出已启用、可供助手调用的插件及其能力。",
+    "module": "插件"
+  },
+  {
+    "id": "call_app_plugin",
+    "name": "调用插件能力",
+    "description": "调用已启用插件的后端能力并返回结果。",
+    "module": "插件"
+  },
+  {
     "id": "read_software_skills",
     "name": "读取软件 Skills",
     "description": "查看软件技能配置，按需读取 SKILL.md 正文。",

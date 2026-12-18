@@ -1825,7 +1825,7 @@ const Tools = loadComponent("src/features/tools/index.vue")
 const detailChanges = []
 let handledRequests = 0
 const tools = mount(Tools, {
-  toolRequest: { toolId: "web-mcp" },
+  toolRequest: { toolId: "quick-notes" },
   cliTargets: fixture().cliTargets,
   onDetailChange: (value) => detailChanges.push(value),
   onToolRequestHandled: () => {
@@ -1833,24 +1833,24 @@ const tools = mount(Tools, {
   }
 })
 await tick()
-assert.equal(tools.state.activeTool, "web-mcp")
+assert.equal(tools.state.activeTool, "quick-notes")
 assert.equal(detailChanges.at(-1), true)
 assert.equal(handledRequests, 1)
 tools.component.props.toolRequest = null
 await tick()
-assert.equal(tools.state.activeTool, "web-mcp")
+assert.equal(tools.state.activeTool, "quick-notes")
 tools.state.closeTool()
 await tick()
 tools.component.props.repos = [{ id: "new" }]
 await tick()
 assert.equal(tools.state.activeTool, "")
-tools.component.props.toolRequest = { toolId: "web-mcp" }
+tools.component.props.toolRequest = { toolId: "quick-notes" }
 await tick()
-assert.equal(tools.state.activeTool, "web-mcp")
+assert.equal(tools.state.activeTool, "quick-notes")
 assert.equal(handledRequests, 2)
 tools.component.props.toolRequest = { toolId: "missing" }
 await tick()
-assert.equal(tools.state.activeTool, "web-mcp")
+assert.equal(tools.state.activeTool, "quick-notes")
 tools.unmount()
 assert.deepEqual(tools.errors, [])
 assert.deepEqual(tools.warnings, [])
@@ -1894,7 +1894,9 @@ const createBootstrap = new Function(
   "withGlobalLoading",
   "refreshLocalBackups",
   "showErrorMessage",
-  `let unsubscribe = null\n${bootstrapSource}\nreturn { bootstrap, stop: () => unsubscribe?.() }`
+  "pluginApi",
+  "state",
+  `let unsubscribe = null\nconst syncPluginsState = () => {}\n${bootstrapSource}\nreturn { bootstrap, stop: () => unsubscribe?.() }`
 )
 const bootstrapCalls = []
 const snapshots = []
@@ -1925,7 +1927,9 @@ const initialized = createBootstrap(
   () => assert.fail("浮窗不应加载备份列表"),
   (error) => {
     throw error
-  }
+  },
+  { onChanged: () => () => {} },
+  { plugins: [] }
 )
 const initializing = initialized.bootstrap()
 await tick()
@@ -1970,7 +1974,9 @@ const mainInitialized = createBootstrap(
     }),
   (error) => {
     throw error
-  }
+  },
+  { onChanged: () => () => {} },
+  { plugins: [] }
 )
 const mainInitializing = mainInitialized.bootstrap().then(() => {
   mainBootstrapped = true

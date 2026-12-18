@@ -11,6 +11,7 @@ mod pet;
 mod json_editor;
 mod skills;
 mod app_api;
+mod plugin;
 pub(super) mod ui;
 
 pub(super) fn catalog() -> Value {
@@ -50,6 +51,8 @@ pub(super) fn execute<'a>(
         "open_app_window" => windows::execute(app, args, request["surface"].as_str()).await,
         "read_app_ui" | "interact_app_ui" => ui::execute(service, app, args, cancellation, request).await,
         "set_pet_action" => pet::execute(service, app, args).await,
+        "read_app_plugins" => plugin::execute(app, &json!({}), "list").await,
+        "call_app_plugin" => plugin::execute(app, args, "call").await,
         "read_json_editor" | "write_json_editor" => json_editor::execute(service, app, args, cancellation, request).await,
         "read_software_skills" | "read_assistant_skills" => skills::execute(app, args, request["name"].as_str().unwrap_or("")).await,
         "assistant_workspace_files" => {
