@@ -30,7 +30,6 @@
     "createUpdaterArtifacts": true,
     "icon": ["../build/icon.png", "../build/icon.ico"],
     "resources": {
-      "../assets/image-prompts/gpt-image-2-prompts.json": "assets/image-prompts/gpt-image-2-prompts.json",
       "../assets/workspace-embedding": "assets/workspace-embedding",
       "../assets/assistant-skills": "assets/assistant-skills",
       "../src/assets/ai-manager-logo.png": "assets/ai-manager-logo.png",

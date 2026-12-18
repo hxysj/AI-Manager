@@ -1,7 +1,6 @@
 import {
   Blocks,
   Compass,
-  Images,
   MessagesSquare,
   Plug,
   ServerCog,
@@ -78,14 +77,6 @@ export function getToolItems({
       meta: "便签 / 待办 / 工作留痕",
       icon: StickyNote,
       theme: "orange"
-    },
-    {
-      id: "image-workbench",
-      label: "图片工作台",
-      summary: "使用官方账号通过 Web 或 Codex 生成、编辑图片，管理与导出任务。",
-      meta: "文生图 / 图片编辑",
-      icon: Images,
-      theme: "sky"
     },
     {
       id: "multi-protocol-gateway",

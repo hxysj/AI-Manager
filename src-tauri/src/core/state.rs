@@ -1,5 +1,5 @@
 use crate::api::{
-    app, app_logs, assistant, claude_desktop, codex_account, data, google_account, image_workbench,
+    app, app_logs, assistant, claude_desktop, codex_account, data, google_account,
     local_models, multi_protocol_gateway, proxy, repos, rules,
     runtime_provider, service_provider, screenshot, sessions, settings, skills, system, translation, usage,
 };
@@ -392,153 +392,6 @@ impl AppState {
             manager.emit_state_changed(&app)?;
             return result;
         }
-        // 大型 JSON 词库展开和搜索在阻塞线程执行，不占用应用状态锁。
-        if channel.starts_with("tools:image-prompts-") {
-            let manager = self.manager.lock().await;
-            let paths = manager.paths.clone();
-            let seed_path = if cfg!(debug_assertions) {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../assets/image-prompts/gpt-image-2-prompts.json")
-            } else {
-                manager
-                    .resource_dir
-                    .join("assets/image-prompts/gpt-image-2-prompts.json")
-            };
-            drop(manager);
-            let channel = channel.to_string();
-            return tauri::async_runtime::spawn_blocking(move || {
-                crate::core::image_prompt_store::dispatch(
-                    &paths,
-                    &seed_path,
-                    &channel,
-                    payload.unwrap_or_else(|| json!({})),
-                )
-            })
-            .await
-            .map_err(|error| ManagerError::System(error.to_string()))?;
-        }
-        // 图片读取与导出只需路径快照，不占用整个应用的状态锁。
-        if matches!(
-            channel,
-            "tools:image-clear-results"
-                | "tools:image-history"
-                | "tools:image-list"
-                | "tools:image-wait"
-                | "tools:image-previews"
-                | "tools:image-detail"
-                | "tools:image-inputs"
-                | "tools:image-delete"
-                | "tools:image-cancel"
-                | "tools:image-export"
-                | "tools:image-task-export"
-                | "tools:image-task-import"
-                | "tools:image-web-conversations"
-        ) {
-            let paths = self.manager.lock().await.paths.clone();
-            let payload = payload.unwrap_or_else(|| json!({}));
-            return match channel {
-                "tools:image-history" => crate::core::image_store::history(&paths),
-                "tools:image-web-conversations" => {
-                    crate::core::image_store::list_web_conversations(&paths)
-                }
-                "tools:image-list" => tauri::async_runtime::spawn_blocking(move || {
-                    crate::core::image_store::list(&paths, &payload)
-                })
-                .await
-                .map_err(|error| ManagerError::System(error.to_string()))?,
-                "tools:image-wait" => image_workbench::wait_tasks(&paths, payload).await,
-                "tools:image-previews" => tauri::async_runtime::spawn_blocking(move || {
-                    crate::core::image_store::previews(
-                        &paths,
-                        &serde_json::from_value::<Vec<String>>(payload["ids"].clone())?,
-                    )
-                })
-                .await
-                .map_err(|error| ManagerError::System(error.to_string()))?,
-                "tools:image-detail" => {
-                    crate::core::image_store::detail(&paths, payload["id"].as_str().unwrap_or(""))
-                }
-                "tools:image-inputs" => {
-                    crate::core::image_store::inputs(&paths, payload["id"].as_str().unwrap_or(""))
-                }
-                "tools:image-clear-results" => crate::core::image_store::clear_results(
-                    &paths,
-                    &serde_json::from_value::<Vec<String>>(payload["ids"].clone())?,
-                ),
-                "tools:image-delete" => {
-                    let ids = serde_json::from_value::<Vec<String>>(payload["ids"].clone())?;
-                    let result = crate::core::image_store::delete(&paths, &ids)?;
-                    image_workbench::notify_deleted_tasks(&ids);
-                    Ok(result)
-                }
-                "tools:image-cancel" => {
-                    let ids = serde_json::from_value::<Vec<String>>(payload["ids"].clone())?;
-                    let recoverable = payload["recoverable"] == true;
-                    let result = crate::core::image_store::cancel(&paths, &ids, recoverable)?;
-                    for task in result["items"].as_array().unwrap() {
-                        image_workbench::publish_task(&app, task);
-                    }
-                    Ok(result)
-                }
-                "tools:image-task-export" => {
-                    image_workbench::export_task_bundle(&paths, payload).await
-                }
-                "tools:image-task-import" => {
-                    image_workbench::import_task_bundle(&paths, payload).await
-                }
-                _ => image_workbench::export(&app, &paths, payload).await,
-            };
-        }
-        if matches!(
-            channel,
-            "tools:image-task-cloud-push" | "tools:image-task-cloud-pull"
-        ) {
-            let manager = self.manager.lock().await;
-            let paths = manager.paths.clone();
-            let koofr_sync = manager.app_settings.koofr_sync.clone();
-            drop(manager);
-            let payload = payload.unwrap_or_else(|| json!({}));
-            return match channel {
-                "tools:image-task-cloud-push" => {
-                    image_workbench::push_task_bundle_to_koofr(&paths, &koofr_sync, payload).await
-                }
-                _ => {
-                    image_workbench::pull_task_bundle_from_koofr(&paths, &koofr_sync, payload).await
-                }
-            };
-        }
-        // 模型请求可能持续较久，快照后释放状态锁，让其他页面和设置保持可用。
-        if matches!(
-            channel,
-            "tools:image-models"
-                | "tools:image-quota"
-                | "tools:image-submit"
-                | "tools:image-submit-batch"
-                | "tools:image-resume"
-                | "tools:image-web-conversations-delete"
-        ) {
-            let manager = self.manager.lock().await;
-            let paths = manager.paths.clone();
-            let cli_targets = manager.state["cliTargets"].clone();
-            drop(manager);
-            let payload = payload.unwrap_or_else(|| json!({}));
-            return match channel {
-                "tools:image-submit" => {
-                    image_workbench::submit(&app, &paths, &cli_targets, payload).await
-                }
-                "tools:image-submit-batch" => {
-                    image_workbench::submit_batch(&app, &paths, &cli_targets, payload).await
-                }
-                "tools:image-resume" => {
-                    image_workbench::resume(&app, &paths, &cli_targets, payload).await
-                }
-                "tools:image-quota" => image_workbench::quota(&paths, &cli_targets, payload).await,
-                "tools:image-web-conversations-delete" => {
-                    image_workbench::delete_web_conversations(&paths, &cli_targets, payload).await
-                }
-                _ => image_workbench::models(&paths, payload).await,
-            };
-        }
         if channel == "screenshot:ocr" {
             let manager = self.manager.lock().await;
             let paths = manager.paths.clone();
@@ -729,10 +582,9 @@ impl ManagerState {
         let user_data_path = PathBuf::from(&app_settings.data_path);
         migrate_tauri_app_data(&tauri_app_data_path, &user_data_path)?;
         let paths = resolve_app_paths(&user_data_path);
+        crate::core::database::cleanup_extracted_plugin_legacy_data(&paths)?;
         crate::core::translation_store::initialize(&paths)?;
         crate::core::quick_notes_store::initialize(&paths)?;
-        crate::core::image_prompt_store::initialize(&paths)?;
-        crate::core::image_store::initialize(&paths)?;
         service_provider::recover(&paths)?;
         let state = create_initial_state(&paths, &app_settings)?;
         let workspace_root = translation::workspace_root_from_current_dir()?;
@@ -2133,7 +1985,6 @@ impl ManagerState {
             "system:save-file" => system::save_file(&app, payload),
             "system:open-path" => system::open_path(&app, payload),
             "system:open-external" => system::open_external(&app, payload),
-            "tools:image-accounts" => image_workbench::accounts(&self.paths),
             "tools:ai-request" => {
                 proxy::request_active_codex_provider(
                     &app,

@@ -12,7 +12,6 @@ pub mod google_account;
 pub(crate) mod google_gateway;
 pub(crate) mod google_protocol;
 pub(crate) mod google_session;
-pub mod image_workbench;
 pub mod llm_proxy;
 pub mod local_models;
 pub mod multi_protocol_gateway;

@@ -337,6 +337,7 @@ async function invokeHostMethod(method, payload) {
   if (method === "system.saveFile") {
     return systemApi.saveFile(payload)
   }
+  if (method === "system.selectFile") return systemApi.selectFile(payload)
   if (method === "system.selectFiles") return systemApi.selectFiles(payload)
   if (method === "system.selectDirectory")
     return systemApi.selectDirectory(payload)

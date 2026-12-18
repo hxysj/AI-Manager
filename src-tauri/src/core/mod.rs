@@ -1,7 +1,5 @@
 pub mod database;
 pub mod error;
-pub mod image_prompt_store;
-pub mod image_store;
 pub mod paths;
 pub mod quick_notes_store;
 pub mod quick_notes_calendar_store;

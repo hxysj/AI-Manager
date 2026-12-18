@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
@@ -29,7 +29,7 @@ type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 struct SidecarHandle {
     version: String,
     command_rel: String,
-    stdin: Mutex<ChildStdin>,
+    stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<PendingMap>>,
     next_id: AtomicU64,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
@@ -170,7 +170,7 @@ async fn ensure_process(
     let handle = Arc::new(SidecarHandle {
         version: version.to_string(),
         command_rel: command_rel.to_string(),
-        stdin: Mutex::new(stdin),
+        stdin: Arc::new(Mutex::new(stdin)),
         pending: pending.clone(),
         next_id: AtomicU64::new(1),
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
@@ -181,11 +181,12 @@ async fn ensure_process(
         map.insert(plugin_id.to_string(), handle.clone());
     }
 
-    // 读取插件后端 stdout 的 JSON-Lines 响应与主动事件
+    // 读取插件后端 stdout 的 JSON-Lines 响应、宿主反向调用与主动事件
     let stdout_plugin_id = plugin_id.to_string();
     let stdout_data_root=user_data_path.to_path_buf();
     let stdout_pending = pending.clone();
     let stdout_app = app.clone();
+    let stdout_stdin = handle.stdin.clone();
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -196,6 +197,40 @@ async fn ensure_process(
             let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
+            if let Some(host_call_id) = value.get("hostCallId").and_then(Value::as_u64) {
+                let method = value
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let call_payload = value.get("payload").cloned().unwrap_or(Value::Null);
+                let reply_stdin = stdout_stdin.clone();
+                let call_app = stdout_app.clone();
+                let call_root = stdout_data_root.clone();
+                let call_plugin_id = stdout_plugin_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = handle_sidecar_host_call(
+                        &call_app,
+                        &call_root,
+                        &call_plugin_id,
+                        &method,
+                        call_payload,
+                    )
+                    .await;
+                    let reply = match result {
+                        Ok(data) => json!({ "hostReplyId": host_call_id, "ok": true, "result": data }),
+                        Err(err) => json!({ "hostReplyId": host_call_id, "ok": false, "error": err.to_string() }),
+                    };
+                    if let Ok(text) = serde_json::to_string(&reply) {
+                        let line = format!("{text}\n");
+                        let mut stdin = reply_stdin.lock().await;
+                        let _ = stdin.write_all(line.as_bytes()).await;
+                        let _ = stdin.flush().await;
+                    }
+                });
+                continue;
+            }
             if let Some(id) = value.get("id").and_then(Value::as_u64) {
                 let tx = stdout_pending.lock().await.remove(&id);
                 if let Some(tx) = tx {
@@ -279,6 +314,50 @@ async fn ensure_process(
     });
 
     Ok(handle)
+}
+
+// 受控宿主反向调用：凭据仅在基座进程与已授权插件后端进程之间流转，不暴露给前端。
+async fn handle_sidecar_host_call(
+    app: &AppHandle,
+    user_data_path: &Path,
+    plugin_id: &str,
+    method: &str,
+    payload: Value,
+) -> Result<Value, ManagerError> {
+    match method {
+        "codex.accounts.list" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "codex.accounts") {
+                return Err(ManagerError::System("插件未声明权限：codex.accounts".into()));
+            }
+            let paths = crate::core::paths::resolve_app_paths(user_data_path);
+            super::codex_account::read_public_accounts(&paths)
+        }
+        "codex.accounts.auth" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "codex.accounts") {
+                return Err(ManagerError::System("插件未声明权限：codex.accounts".into()));
+            }
+            let account_id = payload
+                .get("accountId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if account_id.is_empty() {
+                return Err(ManagerError::System("缺少官方账号 ID".into()));
+            }
+            let paths = crate::core::paths::resolve_app_paths(user_data_path);
+            let cli_targets = app
+                .state::<crate::core::state::AppState>()
+                .plugin_cli_paths()
+                .await;
+            let cli_target = cli_targets
+                .as_array()
+                .and_then(|items| items.iter().find(|item| item["id"] == "codex"))
+                .cloned()
+                .unwrap_or_else(|| json!({ "id": "codex" }));
+            super::codex_account::get_proxy_auth(&paths, account_id, &cli_target).await
+        }
+        _ => Err(ManagerError::System(format!("不支持的宿主反向调用：{method}"))),
+    }
 }
 
 pub async fn call(

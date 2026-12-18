@@ -116,47 +116,6 @@
           </span>
         </nav>
         <div
-          v-if="activeTool === 'image-workbench'"
-          class="image-workbench-header-actions"
-        >
-          <div
-            class="image-generation-modes"
-            role="group"
-            aria-label="生图调用模式"
-          >
-            <button
-              v-for="mode in imageGenerationModes"
-              :key="mode.value"
-              class="image-generation-mode"
-              :class="{ active: imageGenerationMode === mode.value }"
-              type="button"
-              :aria-pressed="imageGenerationMode === mode.value"
-              @click="imageGenerationMode = mode.value"
-            >
-              {{ mode.label }}
-            </button>
-          </div>
-          <button
-            class="tools-view-icon-btn"
-            type="button"
-            title="刷新工作台"
-            aria-label="刷新工作台"
-            :disabled="
-              imageWorkbenchRef?.refreshing || imageWorkbenchRef?.loadingTasks
-            "
-            @click="imageWorkbenchRef?.refreshAll?.()"
-          >
-            <RefreshCw
-              :size="16"
-              :class="{
-                spinning:
-                  imageWorkbenchRef?.refreshing ||
-                  imageWorkbenchRef?.loadingTasks
-              }"
-            />
-          </button>
-        </div>
-        <div
           v-if="activeTool === 'multi-protocol-gateway'"
           class="tools-view-gateway-actions"
         >
@@ -333,11 +292,6 @@
         ref="browserGuideRef"
         @status-change="browserStatus = $event"
       />
-      <ImageWorkbench
-        v-else-if="activeTool === 'image-workbench'"
-        ref="imageWorkbenchRef"
-        v-model:generation-mode="imageGenerationMode"
-      />
 
       <WebMcpGuide v-if="activeTool === 'web-mcp'" ref="webMcpGuide" />
     </section>
@@ -398,11 +352,6 @@ const BrowserGuide = defineAsyncComponent(
   () => import("@/features/tools/browser-guide/index.vue")
 )
 
-// 图片工作台按需加载，进入工具后再读取任务和官方账号。
-const ImageWorkbench = defineAsyncComponent(
-  () => import("@/features/tools/imageWorkbench/index.vue")
-)
-
 const props = defineProps({
   standalone: {
     type: Boolean,
@@ -453,7 +402,6 @@ const emit = defineEmits([
 ])
 
 const activeTool = ref("")
-const imageWorkbenchRef = ref(null)
 const gatewayRef = ref(null)
 // 使用手册由 MCP 模块管理，工具栏只负责打开。
 const webMcpGuide = ref(null)
@@ -480,13 +428,6 @@ const isGatewayLoading = computed(() => {
 function refreshGateway() {
   gatewayRef.value?.load?.()
 }
-
-// 头部和工作台共享模式，历史任务回填时也同步切换。
-const imageGenerationMode = ref("web")
-const imageGenerationModes = [
-  { value: "web", label: "Web（网页额度）" },
-  { value: "codex", label: "Codex（API额度）" }
-]
 
 const pluginHostRef = ref(null)
 const pluginViewMode = ref("")
@@ -554,7 +495,6 @@ const noteRequest = ref(null)
 
 function openTool(toolId) {
   pluginViewMode.value = ""
-  if (toolId === "image-workbench") imageGenerationMode.value = "web"
   activeTool.value = toolId
 }
 
@@ -1053,46 +993,6 @@ onMounted(() => {
       }
     }
 
-    .image-workbench-header-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .image-generation-modes {
-      display: flex;
-      flex: none;
-      align-items: center;
-      gap: 4px;
-      padding: 3px;
-      border: 1px solid #bfdbfe;
-      border-radius: 9999px;
-      background: #ffffff;
-
-      .image-generation-mode {
-        height: 28px;
-        padding: 0 16px;
-        border: 0;
-        border-radius: 9999px;
-        color: #4b5563;
-        background: transparent;
-        cursor: pointer;
-        white-space: nowrap;
-        font-size: 13px;
-        font-weight: 500;
-        transition: all 0.2s ease;
-
-        &.active {
-          color: #ffffff;
-          background: #2563eb;
-          box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);
-        }
-
-        &:hover:not(.active) {
-          color: #1e293b;
-        }
-      }
-    }
   }
 
   .tools-view-theme {
