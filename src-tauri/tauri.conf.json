@@ -40,9 +40,7 @@
       "../src/assets/ai-manager-logo.png": "assets/ai-manager-logo.png",
       "../build/icon.png": "assets/icon.png",
       "node/translation-agent.cjs": "node/translation-agent.cjs",
-      "node/assistant": "node/assistant",
-      "../extensions/simo": "browser-extension",
-      "resources/simo-browser-control": "assets/simo-browser-control"
+      "node/assistant": "node/assistant"
     },
     "windows": {
       "nsis": {

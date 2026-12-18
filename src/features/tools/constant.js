@@ -1,11 +1,9 @@
 import {
   Blocks,
-  Compass,
   Plug,
   ServerCog,
   StickyNote
 } from "lucide-vue-next"
-import simoAvatarUrl from "../../../extensions/simo/simo-avatar.png?url"
 
 const pluginThemes = [
   "blue",
@@ -77,15 +75,6 @@ export function getToolItems({
       meta: "OpenAI / Claude / Gemini",
       icon: ServerCog,
       theme: "violet"
-    },
-    {
-      id: "browser-guide",
-      label: "SIMO",
-      summary: "在 Chrome 侧栏点选网页元素，调用已配置的模型问答和操作页面。",
-      meta: "Chrome 扩展",
-      icon: Compass,
-      iconUrl: simoAvatarUrl,
-      theme: "green"
     },
     {
       // 网页端 MCP 与模型反代分别管理，避免混用两种连接地址和凭据。

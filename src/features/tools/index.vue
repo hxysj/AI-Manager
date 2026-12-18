@@ -93,8 +93,7 @@
       v-else
       class="tools-view-detail-page"
       :class="{
-        'tools-view-mcp': activeTool === 'web-mcp',
-        'tools-view-simo': activeTool === 'browser-guide'
+        'tools-view-mcp': activeTool === 'web-mcp'
       }"
     >
       <header class="tools-view-detail-head">
@@ -134,48 +133,6 @@
             @click="refreshGateway"
           >
             <RefreshCw :size="15" :class="{ spinning: isGatewayLoading }" />
-          </button>
-        </div>
-        <div
-          v-if="activeTool === 'browser-guide'"
-          class="tools-view-simo-actions"
-        >
-          <button
-            class="tools-view-icon-btn tools-view-icon-btn--square"
-            type="button"
-            title="刷新配置与会话"
-            aria-label="刷新配置与会话"
-            :disabled="
-              browserStatus.refreshing || Boolean(browserStatus.working)
-            "
-            @click="browserGuideRef?.refreshAll()"
-          >
-            <RefreshCw
-              :size="16"
-              :class="{ spinning: browserStatus.refreshing }"
-            />
-          </button>
-          <button
-            v-if="browserStatus.available"
-            class="simo-service-button"
-            :class="{ start: !browserStatus.enabled }"
-            type="button"
-            :disabled="!browserStatus.loaded || Boolean(browserStatus.working)"
-            @click="browserGuideRef?.toggleService()"
-          >
-            <LoaderCircle
-              v-if="browserStatus.working === 'service'"
-              :size="14"
-              class="spinning"
-              aria-hidden="true"
-            />
-            <Square
-              v-else-if="browserStatus.enabled"
-              :size="12"
-              aria-hidden="true"
-            />
-            <Play v-else :size="13" aria-hidden="true" />
-            {{ browserStatus.enabled ? "停止服务" : "启动服务" }}
           </button>
         </div>
         <template v-if="activeTool === 'quick-notes'">
@@ -285,11 +242,6 @@
         @status-change="gatewayStatus = $event"
       />
       <WebMcp v-else-if="activeTool === 'web-mcp'" />
-      <BrowserGuide
-        v-else-if="activeTool === 'browser-guide'"
-        ref="browserGuideRef"
-        @status-change="browserStatus = $event"
-      />
 
       <WebMcpGuide v-if="activeTool === 'web-mcp'" ref="webMcpGuide" />
     </section>
@@ -342,9 +294,6 @@ const MultiProtocolGateway = defineAsyncComponent(
 // MCP 连接面板只在进入对应工具时加载。
 const WebMcp = defineAsyncComponent(
   () => import("@/features/tools/web-mcp/index.vue")
-)
-const BrowserGuide = defineAsyncComponent(
-  () => import("@/features/tools/browser-guide/index.vue")
 )
 
 const props = defineProps({
@@ -401,14 +350,6 @@ const gatewayRef = ref(null)
 // 使用手册由 MCP 模块管理，工具栏只负责打开。
 const webMcpGuide = ref(null)
 const gatewayStatus = ref({ enabled: false, loading: false, busy: false })
-const browserGuideRef = ref(null)
-const browserStatus = ref({
-  available: false,
-  enabled: false,
-  loaded: false,
-  working: "",
-  refreshing: false
-})
 
 const isGatewayActive = computed(() => {
   return Boolean(

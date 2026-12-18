@@ -56,6 +56,10 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
            value TEXT NOT NULL
          );",
     )?;
+    let simo_storage = Path::new(&paths.storage_dir).join("browser-assistant");
+    if simo_storage.is_dir() {
+        let _ = std::fs::remove_dir_all(&simo_storage);
+    }
     Ok(())
 }
 
