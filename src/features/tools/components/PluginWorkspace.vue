@@ -24,6 +24,116 @@
     />
 
     <BaseModal
+      v-if="showSourceSettings"
+      class="plugin-confirm-modal"
+      @close="showSourceSettings = false"
+    >
+      <template #header>
+        <div class="plugin-confirm-header">
+          <h2 class="plugin-confirm-title">插件仓库设置</h2>
+          <button
+            class="plugin-icon-btn"
+            type="button"
+            aria-label="关闭仓库设置"
+            @click="showSourceSettings = false"
+          >
+            <X :size="18" aria-hidden="true" />
+          </button>
+        </div>
+      </template>
+      <div class="plugin-confirm-body">
+        <p class="plugin-confirm-desc">
+          管理插件源地址。默认官方源为内置只读项，不可删除；可添加更多远程 JSON
+          地址或本地目录。
+        </p>
+
+        <div class="plugin-source-list">
+          <div
+            v-for="src in pluginSources"
+            :key="src.id"
+            class="plugin-source-row"
+            :class="{ 'is-active': activeSourceId === src.id }"
+          >
+            <div class="plugin-source-meta">
+              <span class="plugin-source-name">{{ src.name }}</span>
+              <span class="plugin-source-url">{{ src.url }}</span>
+            </div>
+            <div class="plugin-source-actions">
+              <button
+                class="plugin-btn"
+                type="button"
+                @click="selectPluginSource(src.id)"
+              >
+                <span>{{
+                  activeSourceId === src.id ? "当前源" : "设为当前"
+                }}</span>
+              </button>
+              <button
+                v-if="!src.builtin"
+                class="plugin-icon-btn"
+                type="button"
+                title="删除自定义源"
+                aria-label="删除自定义源"
+                @click="removePluginSource(src.id)"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="plugin-config-bar">
+          <input
+            v-model.trim="newSourceName"
+            class="plugin-input"
+            type="text"
+            placeholder="源名称（如：内网镜像）"
+          />
+          <input
+            v-model.trim="newSourceUrl"
+            class="plugin-input"
+            type="text"
+            placeholder="远程 catalog.json URL 或本地目录路径"
+          />
+          <button
+            class="plugin-btn"
+            type="button"
+            :disabled="configPending"
+            @click="pickNewSourceDir"
+          >
+            <FolderOpen :size="15" />
+            <span>浏览</span>
+          </button>
+          <button
+            class="plugin-btn is-primary"
+            type="button"
+            @click="addPluginSource"
+          >
+            <Plus :size="15" />
+            <span>添加</span>
+          </button>
+        </div>
+      </div>
+      <div class="plugin-confirm-footer">
+        <button
+          class="plugin-btn"
+          type="button"
+          @click="showSourceSettings = false"
+        >
+          <span>关闭</span>
+        </button>
+        <button
+          class="plugin-btn is-primary"
+          type="button"
+          :disabled="configPending"
+          @click="saveSourcesConfig"
+        >
+          <span>保存设置</span>
+        </button>
+      </div>
+    </BaseModal>
+
+    <BaseModal
       v-if="pendingUninstallPlugin"
       class="plugin-confirm-modal"
       @close="confirmUninstallId = ''"
@@ -103,52 +213,33 @@
       </div>
 
       <div class="plugin-head-actions">
-        <template v-if="mode === 'catalog'">
-          <div class="plugin-source-pills" role="group" aria-label="插件数据源">
-            <button
-              class="plugin-source-pill"
-              :class="{ 'is-active': catalogSource === 'local' }"
-              type="button"
-              :disabled="!localCatalogDir"
-              :title="localCatalogDir || '请先在仓库目录中设置本地路径'"
-              @click="loadCatalog('local')"
-            >
-              本地仓库
-            </button>
-            <button
-              class="plugin-source-pill"
-              :class="{ 'is-active': catalogSource === 'remote' }"
-              type="button"
-              @click="loadCatalog('remote')"
-            >
-              GitHub 远程
-            </button>
-          </div>
-          <button
-            class="plugin-btn"
-            :class="{ 'is-active-toggle': showCatalogConfig }"
-            type="button"
-            title="配置本地插件仓库目录"
-            @click="showCatalogConfig = !showCatalogConfig"
-          >
-            <FolderOpen :size="15" />
-            <span>仓库目录</span>
-          </button>
-          <button
-            class="plugin-icon-btn"
-            type="button"
-            title="刷新插件仓库"
-            aria-label="刷新插件仓库"
-            :disabled="catalogLoading"
-            @click="loadCatalog(catalogSource)"
-          >
-            <RefreshCw :size="15" :class="{ 'is-spinning': catalogLoading }" />
-          </button>
-        </template>
+        <button
+          v-if="mode === 'catalog'"
+          class="plugin-icon-btn"
+          type="button"
+          title="刷新插件仓库"
+          aria-label="刷新插件仓库"
+          :disabled="catalogLoading"
+          @click="loadCatalog(catalogSource)"
+        >
+          <RefreshCw :size="15" :class="{ 'is-spinning': catalogLoading }" />
+        </button>
 
         <button class="plugin-btn" type="button" @click="$emit('import-zip')">
           <FolderArchive :size="15" />
           <span>导入 ZIP</span>
+        </button>
+
+        <button
+          v-if="mode === 'catalog'"
+          class="plugin-btn"
+          type="button"
+          title="仓库设置"
+          aria-label="仓库设置"
+          @click="openSourceSettings"
+        >
+          <Settings :size="15" />
+          <span>设置</span>
         </button>
       </div>
     </header>
@@ -332,6 +423,7 @@
             @cancel-download="
               controlDownload(item.id, pluginApi.cancelDownload)
             "
+            @request-uninstall="confirmUninstallId = item.id"
           />
         </div>
       </template>
@@ -407,8 +499,10 @@ import {
   Download,
   FolderArchive,
   FolderOpen,
+  Plus,
   RefreshCw,
   Search,
+  Settings,
   SlidersHorizontal,
   Store,
   Trash2,
@@ -454,6 +548,166 @@ const pendingPlugins = reactive(new Set())
 const downloads = reactive(new Map())
 const downloadRevisions = new Map()
 const confirmUninstallId = ref("")
+const showSourceSettings = ref(false)
+const newSourceName = ref("")
+const newSourceUrl = ref("")
+const SOURCE_STORAGE_KEY = "mt.plugin.catalog.sources.v1"
+const DEFAULT_OFFICIAL_SOURCE = {
+  id: "official-github",
+  name: "官方仓库 (GitHub)",
+  url: props.config?.remoteCatalogUrl || "默认官方源（内置不可删除）",
+  kind: "remote",
+  builtin: true
+}
+
+function loadSavedSources() {
+  const list = [DEFAULT_OFFICIAL_SOURCE]
+  try {
+    const raw = globalThis.localStorage?.getItem(SOURCE_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item?.url || item.id === DEFAULT_OFFICIAL_SOURCE.id) continue
+        list.push({
+          id: String(item.id || `custom-${Date.now()}`),
+          name: String(item.name || "自定义源"),
+          url: String(item.url),
+          kind: item.kind === "local" ? "local" : "remote",
+          builtin: false
+        })
+      }
+    }
+  } catch {
+    // 忽略本地存储读取异常，回退到默认官方源
+  }
+  if (props.config?.localCatalogDir) {
+    const exists = list.some(
+      (s) => s.kind === "local" && s.url === props.config.localCatalogDir
+    )
+    if (!exists) {
+      list.push({
+        id: "local-catalog",
+        name: "本地插件仓库",
+        url: props.config.localCatalogDir,
+        kind: "local",
+        builtin: false
+      })
+    }
+  }
+  return list
+}
+
+const pluginSources = ref(loadSavedSources())
+const activeSourceId = ref(
+  props.config?.localCatalogDir
+    ? pluginSources.value.find((s) => s.kind === "local")?.id ||
+        DEFAULT_OFFICIAL_SOURCE.id
+    : DEFAULT_OFFICIAL_SOURCE.id
+)
+const activeSource = computed(
+  () =>
+    pluginSources.value.find((s) => s.id === activeSourceId.value) ||
+    DEFAULT_OFFICIAL_SOURCE
+)
+
+function persistSources() {
+  try {
+    const customOnly = pluginSources.value.filter((s) => !s.builtin)
+    globalThis.localStorage?.setItem(
+      SOURCE_STORAGE_KEY,
+      JSON.stringify(customOnly)
+    )
+  } catch {
+    // 忽略存储写入异常
+  }
+}
+
+function openSourceSettings() {
+  pluginSources.value = loadSavedSources()
+  if (!pluginSources.value.some((s) => s.id === activeSourceId.value)) {
+    activeSourceId.value = DEFAULT_OFFICIAL_SOURCE.id
+  }
+  showSourceSettings.value = true
+}
+
+function selectPluginSource(id) {
+  if (!pluginSources.value.some((s) => s.id === id)) return
+  activeSourceId.value = id
+}
+
+async function pickNewSourceDir() {
+  try {
+    const dir = await systemApi.selectDirectory({
+      title: "选择本地插件仓库目录",
+      defaultPath: localCatalogDir.value || undefined
+    })
+    if (dir) {
+      newSourceUrl.value = dir
+      if (!newSourceName.value) newSourceName.value = "本地插件仓库"
+    }
+  } catch (error) {
+    createMessage.error(error?.message || "选择目录失败")
+  }
+}
+
+function addPluginSource() {
+  const url = newSourceUrl.value.trim()
+  if (!url) {
+    createMessage.error("请输入远程 catalog.json 地址或本地目录路径")
+    return
+  }
+  const isRemote = /^https?:\/\//i.test(url)
+  const kind = isRemote ? "remote" : "local"
+  const name =
+    newSourceName.value.trim() || (isRemote ? "远程插件源" : "本地插件源")
+  if (pluginSources.value.some((s) => s.url === url)) {
+    createMessage.error("该插件地址已存在")
+    return
+  }
+  pluginSources.value.push({
+    id: `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    url,
+    kind,
+    builtin: false
+  })
+  newSourceName.value = ""
+  newSourceUrl.value = ""
+  persistSources()
+}
+
+function removePluginSource(id) {
+  const target = pluginSources.value.find((s) => s.id === id)
+  if (!target || target.builtin) return
+  pluginSources.value = pluginSources.value.filter((s) => s.id !== id)
+  if (activeSourceId.value === id) {
+    activeSourceId.value = DEFAULT_OFFICIAL_SOURCE.id
+  }
+  persistSources()
+}
+
+async function saveSourcesConfig() {
+  if (configPending.value) return
+  configPending.value = true
+  try {
+    persistSources()
+    const current = activeSource.value
+    const nextLocalDir =
+      current.kind === "local" ? current.url : localCatalogDir.value
+    localCatalogDir.value = nextLocalDir || ""
+    const res = await pluginApi.saveConfig({
+      localCatalogDir: nextLocalDir || ""
+    })
+    emit("changed", res)
+    showSourceSettings.value = false
+    createMessage.success(`已切换到插件源：${current.name}`)
+    await loadCatalog(current.kind)
+  } catch (error) {
+    createMessage.error(error?.message || "保存仓库设置失败")
+  } finally {
+    configPending.value = false
+  }
+}
 let catalogRequest = 0
 let unsubscribeProgress
 let unmounted = false
@@ -951,6 +1205,56 @@ onUnmounted(() => {
 
 <style scoped lang="less">
 .plugin-workspace {
+  .plugin-source-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 12px 0;
+  }
+
+  .plugin-source-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+    background: var(--color-panel-soft);
+
+    &.is-active {
+      border-color: var(--color-primary);
+      background: var(--color-panel);
+    }
+  }
+
+  .plugin-source-meta {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .plugin-source-name {
+    color: var(--color-text);
+    font-size: var(--font-size-sm);
+  }
+
+  .plugin-source-url {
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .plugin-source-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+  }
+
   display: flex;
   min-height: 0;
   flex: 1;

@@ -18,69 +18,62 @@
           <span class="plugin-card-name">{{ item.name }}</span>
           <span class="plugin-version-tag">v{{ item.version }}</span>
         </div>
-        <div class="plugin-card-status-row">
-          <template v-if="mode === 'catalog'">
-            <span v-if="hasUpdate" class="plugin-status-pill is-primary">
-              可更新 v{{ item.installedVersion }} → v{{ item.version }}
-            </span>
-            <span
-              v-else-if="item.installed"
-              class="plugin-status-pill is-success"
-            >
-              <span class="plugin-status-dot" />
-              已安装
-            </span>
-            <span v-else class="plugin-status-pill is-muted">未安装</span>
-          </template>
-          <template v-else>
-            <span
-              class="plugin-status-pill"
-              :class="item.enabled ? 'is-success' : 'is-muted'"
-            >
-              <span class="plugin-status-dot" />
-              {{ item.enabled ? "已启用" : "已禁用" }}
-            </span>
-            <span
-              v-if="isDev && item.devUrl"
-              class="plugin-status-pill is-primary"
-            >
-              开发模式
-            </span>
-          </template>
-        </div>
       </div>
 
-      <button
-        v-if="mode !== 'catalog'"
-        class="plugin-switch"
-        :class="{ 'is-checked': item.enabled }"
-        type="button"
-        role="switch"
-        :aria-checked="item.enabled"
-        :aria-label="`${item.enabled ? '禁用' : '启用'}${item.name}`"
-        :title="item.enabled ? '点击禁用插件' : '点击启用插件'"
-        :disabled="locked"
-        @click.stop="$emit('toggle-enabled')"
-      >
-        <span class="plugin-switch-thumb" />
-      </button>
+      <div class="plugin-card-top-right">
+        <template v-if="mode === 'catalog'">
+          <span v-if="hasUpdate" class="plugin-status-pill is-primary">
+            可更新 v{{ item.installedVersion }} → v{{ item.version }}
+          </span>
+          <span
+            v-else-if="item.installed"
+            class="plugin-status-pill is-success"
+          >
+            <span class="plugin-status-dot" />
+            已安装
+          </span>
+          <span v-else class="plugin-status-pill is-muted">未安装</span>
+        </template>
+        <template v-else>
+          <span
+            class="plugin-status-pill"
+            :class="item.enabled ? 'is-success' : 'is-muted'"
+          >
+            <span class="plugin-status-dot" />
+            {{ item.enabled ? "已启用" : "已禁用" }}
+          </span>
+          <span
+            v-if="isDev && item.devUrl"
+            class="plugin-status-pill is-primary"
+          >
+            开发模式
+          </span>
+        </template>
+
+        <button
+          v-if="mode !== 'catalog'"
+          class="plugin-switch"
+          :class="{ 'is-checked': item.enabled }"
+          type="button"
+          role="switch"
+          :aria-checked="item.enabled"
+          :aria-label="`${item.enabled ? '禁用' : '启用'}${item.name}`"
+          :title="item.enabled ? '点击禁用插件' : '点击启用插件'"
+          :disabled="locked"
+          @click.stop="$emit('toggle-enabled')"
+        >
+          <span class="plugin-switch-thumb" />
+        </button>
+      </div>
     </div>
 
     <p class="plugin-card-desc">
       {{ item.description || "暂无描述" }}
     </p>
 
-    <div class="plugin-card-tags">
+    <div v-if="tags.length" class="plugin-card-tags">
       <span v-for="tag in tags" :key="tag" class="plugin-tag-chip">
         {{ tag }}
-      </span>
-      <span
-        v-if="item.permissions?.length"
-        class="plugin-perm-summary"
-        :title="item.permissions.join(', ')"
-      >
-        <ShieldCheck :size="12" aria-hidden="true" />
-        <span>{{ item.permissions.length }} 项权限</span>
       </span>
     </div>
 
@@ -98,7 +91,17 @@
     />
 
     <footer class="plugin-card-footer">
-      <span class="plugin-card-id plugin-mono">{{ item.id }}</span>
+      <div class="plugin-card-footer-left">
+        <span
+          v-if="item.permissions?.length"
+          class="plugin-perm-summary"
+          :title="item.permissions.join(', ')"
+        >
+          <ShieldCheck :size="12" aria-hidden="true" />
+          <span>{{ item.permissions.length }} 项权限</span>
+        </span>
+        <span v-else class="plugin-card-id plugin-mono">{{ item.id }}</span>
+      </div>
       <div class="plugin-card-actions" @click.stop>
         <template v-if="mode === 'catalog'">
           <button
@@ -111,7 +114,21 @@
             <span>打开</span>
           </button>
           <button
-            v-if="catalogSource === 'local' && !item.downloadOnly"
+            v-if="item.installed"
+            class="plugin-card-btn is-danger"
+            type="button"
+            :disabled="locked"
+            @click="$emit('request-uninstall')"
+          >
+            <Trash2 :size="14" />
+            <span>删除</span>
+          </button>
+          <button
+            v-if="
+              catalogSource === 'local' &&
+              !item.downloadOnly &&
+              (!item.installed || hasUpdate)
+            "
             class="plugin-card-btn"
             :class="{ 'is-primary': !item.installed || hasUpdate }"
             type="button"
@@ -124,12 +141,12 @@
             @click="$emit('install-local')"
           >
             <Download :size="14" />
-            <span>
-              {{ !item.installed ? "本地安装" : hasUpdate ? "更新" : "重装" }}
-            </span>
+            <span>{{ !item.installed ? "本地安装" : "更新" }}</span>
           </button>
           <PluginDownloadControls
-            v-else-if="!downloadState && canStartRemote"
+            v-else-if="
+              !downloadState && canStartRemote && (!item.installed || hasUpdate)
+            "
             :plugin-name="item.name"
             :state="null"
             :installed="item.installed"
@@ -407,6 +424,28 @@ const tags = computed(() => {
     padding-top: 10px;
     border-top: 1px solid var(--color-line);
 
+    .plugin-card-footer-left {
+      display: flex;
+      min-width: 0;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .plugin-perm-summary {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border: 1px solid var(--color-line);
+      border-radius: 6px;
+      background: var(--color-panel-soft);
+      color: var(--color-text-soft);
+      font-size: var(--font-size-xs);
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
     .plugin-card-id {
       min-width: 0;
       overflow: hidden;
@@ -422,6 +461,13 @@ const tags = computed(() => {
       align-items: center;
       gap: 6px;
     }
+  }
+
+  .plugin-card-top-right {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
   }
 
   .plugin-status-pill {
