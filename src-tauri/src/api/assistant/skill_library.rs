@@ -1,6 +1,6 @@
-use super::AssistantContext;
+use super::{project_files as files, AssistantContext};
 use crate::{
-    api::{skills::parse_frontmatter, web_mcp::project_files as files},
+    api::skills::parse_frontmatter,
     core::error::ManagerError,
 };
 use serde_json::{json, Value};

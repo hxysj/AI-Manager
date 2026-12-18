@@ -12,6 +12,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod project_files;
 mod tools;
 mod skill_library;
 mod workspace;

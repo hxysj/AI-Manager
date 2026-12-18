@@ -43,7 +43,6 @@ pub struct AppState {
     assistant: assistant::AssistantService,
     assistant_sync: Mutex<()>,
     quick_notes: crate::api::quick_notes::QuickNotesService,
-    web_mcp: crate::api::web_mcp::WebMcp,
     cloud_preview: Mutex<Option<(String, CancellationToken)>>,
 }
 
@@ -68,15 +67,6 @@ impl AppState {
     pub async fn shutdown_assistant(&self) {
         let _guard = self.assistant_sync.lock().await;
         self.assistant.shutdown().await;
-    }
-
-    pub async fn restore_web_mcp(&self) {
-        let paths = self.manager.lock().await.paths.clone();
-        self.web_mcp.restore(&paths).await;
-    }
-
-    pub async fn shutdown_web_mcp(&self) {
-        self.web_mcp.shutdown().await;
     }
 
     pub async fn tick_quick_note_reminders(&self,app: &AppHandle) -> Result<(),ManagerError> {
@@ -120,7 +110,6 @@ impl AppState {
             assistant: assistant::AssistantService::default(),
             assistant_sync: Mutex::new(()),
             quick_notes: Default::default(),
-            web_mcp: Default::default(),
             cloud_preview: Mutex::new(None),
         }
     }
@@ -237,7 +226,6 @@ impl AppState {
             _ => return Err(ManagerError::UnknownChannel(channel.into())),
         };
         if restoring {
-            self.web_mcp.reconcile_chatgpt(&manager.paths).await?;
             if result.is_ok() {
                 runtime_provider::capture_key_bindings(&manager.paths)?;
                 app_logs::configure(manager.app_settings.system.log_enabled).await;
@@ -252,10 +240,6 @@ impl AppState {
         channel: &str,
         payload: Option<Value>,
     ) -> Result<Value, ManagerError> {
-        if let Some(action) = channel.strip_prefix("web-mcp:") {
-            let paths = self.manager.lock().await.paths.clone();
-            return self.web_mcp.dispatch(&paths, action, payload.unwrap_or(Value::Null)).await;
-        }
         // 上传独立进入备份流程，避开通用业务分发的深调用栈。
         if channel == "data:cloud-push" {
             let mut manager = self.manager.lock().await;

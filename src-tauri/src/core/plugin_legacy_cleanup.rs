@@ -32,7 +32,9 @@ pub fn cleanup(paths: &AppPaths) -> Result<(), ManagerError> {
          DROP TABLE IF EXISTS image_prompt_templates_legacy;
          DROP TABLE IF EXISTS image_prompt_categories;
          DROP TABLE IF EXISTS image_prompt_categories_legacy;
-         DROP TABLE IF EXISTS image_prompt_catalog;",
+         DROP TABLE IF EXISTS image_prompt_catalog;
+         DROP TABLE IF EXISTS web_mcp_goals;
+         DROP TABLE IF EXISTS web_mcp_memory;",
     )?;
     drop(connection);
 
@@ -41,7 +43,7 @@ pub fn cleanup(paths: &AppPaths) -> Result<(), ManagerError> {
         remove_legacy_dir(&workspace_root.join(dir_name))?;
     }
     let storage_dir = Path::new(&paths.storage_dir);
-    for dir_name in ["zhishu-browser", "browser-assistant"] {
+    for dir_name in ["zhishu-browser", "browser-assistant", "web-mcp"] {
         remove_legacy_dir(&storage_dir.join(dir_name))?;
     }
 
@@ -111,6 +113,8 @@ mod tests {
                 .execute_batch(&format!(
                     "CREATE TABLE image_tasks(id TEXT PRIMARY KEY);
                      CREATE TABLE image_inputs(id TEXT PRIMARY KEY);
+                     CREATE TABLE web_mcp_goals(id TEXT PRIMARY KEY);
+                     CREATE TABLE web_mcp_memory(id TEXT PRIMARY KEY);
                      {image_outputs_sql}"
                 ))
                 .unwrap();
@@ -121,7 +125,7 @@ mod tests {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("legacy.json"), "{}").unwrap();
             }
-            for dir_name in ["zhishu-browser", "browser-assistant"] {
+            for dir_name in ["zhishu-browser", "browser-assistant", "web-mcp"] {
                 let dir = Path::new(&paths.storage_dir).join(dir_name);
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("legacy.json"), "{}").unwrap();
@@ -140,7 +144,7 @@ mod tests {
             let connection = open(&paths).unwrap();
             let legacy_objects = connection
                 .query_row(
-                    "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('image_tasks', 'image_inputs', 'image_outputs')",
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('image_tasks', 'image_inputs', 'image_outputs', 'web_mcp_goals', 'web_mcp_memory')",
                     [],
                     |row| row.get::<_, i64>(0),
                 )
@@ -150,7 +154,7 @@ mod tests {
             for dir_name in ["image-outputs", "image-inputs", "lan-share", "git-tool"] {
                 assert!(!Path::new(&paths.workspace_root).join(dir_name).exists());
             }
-            for dir_name in ["zhishu-browser", "browser-assistant"] {
+            for dir_name in ["zhishu-browser", "browser-assistant", "web-mcp"] {
                 assert!(!Path::new(&paths.storage_dir).join(dir_name).exists());
             }
             for suffix in ["", "-wal", "-shm", "-journal"] {

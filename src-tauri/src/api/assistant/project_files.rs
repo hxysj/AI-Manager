@@ -1,4 +1,4 @@
-use super::{error, ManagerError};
+use crate::core::error::ManagerError;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -6,7 +6,11 @@ use std::{
 };
 
 mod write;
-pub(in crate::api) use write::{create_directory, delete_text, move_entry, write_text};
+pub(in crate::api) use write::{create_directory, move_entry, write_text};
+
+fn error(message: impl Into<String>) -> ManagerError {
+    ManagerError::System(message.into())
+}
 
 pub(in crate::api) fn relative(value: &str) -> Result<PathBuf, ManagerError> {
     if value.len() > 1024 {

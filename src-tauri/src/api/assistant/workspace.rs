@@ -1,4 +1,4 @@
-use crate::api::web_mcp::project_files as files;
+use super::project_files as files;
 use crate::core::{error::ManagerError, paths::AppPaths};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{params, Connection, TransactionBehavior};

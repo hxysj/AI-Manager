@@ -75,9 +75,6 @@
     <section
       v-else
       class="tools-view-detail-page"
-      :class="{
-        'tools-view-mcp': activeTool === 'web-mcp'
-      }"
     >
       <header class="tools-view-detail-head">
         <nav class="tools-view-detail-nav" aria-label="工具导航">
@@ -167,16 +164,6 @@
           <RefreshCw :size="16" />
         </button>
         <button
-          v-if="activeTool === 'web-mcp'"
-          class="tools-view-theme tools-view-mcp-manual"
-          type="button"
-          aria-haspopup="dialog"
-          @click="webMcpGuide.open()"
-        >
-          <BookOpen :size="16" aria-hidden="true" />
-          使用手册
-        </button>
-        <button
           v-if="standalone"
           class="tools-view-open-main"
           type="button"
@@ -224,9 +211,6 @@
         :service-providers="serviceProviders"
         @status-change="gatewayStatus = $event"
       />
-      <WebMcp v-else-if="activeTool === 'web-mcp'" />
-
-      <WebMcpGuide v-if="activeTool === 'web-mcp'" ref="webMcpGuide" />
     </section>
   </section>
 </template>
@@ -243,7 +227,6 @@ import {
 import {
   ArrowLeft,
   Blocks,
-  BookOpen,
   SlidersHorizontal,
   LoaderCircle,
   Moon,
@@ -261,7 +244,6 @@ import { createMessage } from "@/utils/message"
 import { getToolItems } from "@/features/tools/constant"
 import PluginHost from "@/features/tools/components/PluginHost.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
-import WebMcpGuide from "@/features/tools/web-mcp/components/WebMcpGuide.vue"
 
 // 速记工作区按需加载，助手仅复用轻量速记入口。
 const QuickNotes = defineAsyncComponent(
@@ -271,10 +253,6 @@ const notesRef = ref(null)
 
 const MultiProtocolGateway = defineAsyncComponent(
   () => import("@/features/tools/multiProtocolGateway/index.vue")
-)
-// MCP 连接面板只在进入对应工具时加载。
-const WebMcp = defineAsyncComponent(
-  () => import("@/features/tools/web-mcp/index.vue")
 )
 
 const props = defineProps({
@@ -329,7 +307,6 @@ const emit = defineEmits([
 const activeTool = ref("")
 const gatewayRef = ref(null)
 // 使用手册由 MCP 模块管理，工具栏只负责打开。
-const webMcpGuide = ref(null)
 const gatewayStatus = ref({ enabled: false, loading: false, busy: false })
 
 const isGatewayActive = computed(() => {
