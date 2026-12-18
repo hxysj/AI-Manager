@@ -19,14 +19,6 @@
           <button
             class="tools-view-plugin-btn"
             type="button"
-            @click="pluginViewMode = 'catalog'"
-          >
-            <Store :size="15" aria-hidden="true" />
-            <span>插件仓库</span>
-          </button>
-          <button
-            class="tools-view-plugin-btn"
-            type="button"
             @click="pluginViewMode = 'manage'"
           >
             <SlidersHorizontal :size="15" aria-hidden="true" />
@@ -37,15 +29,6 @@
             >
               {{ pluginRegistry.installed.length }}
             </span>
-          </button>
-          <button
-            class="tools-view-plugin-btn"
-            type="button"
-            :disabled="importingPlugin"
-            @click="importPluginZip"
-          >
-            <FolderArchive :size="15" aria-hidden="true" />
-            <span>导入插件</span>
           </button>
         </div>
       </header>
@@ -261,9 +244,7 @@ import {
   ArrowLeft,
   Blocks,
   BookOpen,
-  FolderArchive,
   SlidersHorizontal,
-  Store,
   LoaderCircle,
   Moon,
   PanelsTopLeft,
@@ -928,7 +909,6 @@ onMounted(() => {
         border-radius: 8px;
       }
     }
-
   }
 
   .tools-view-theme {
