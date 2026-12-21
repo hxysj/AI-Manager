@@ -380,7 +380,7 @@
                 ? isDev
                   ? "暂无包含 ZIP 安装包的已发布插件，也可以配置本地插件仓库或直接导入 ZIP。"
                   : "暂无包含 ZIP 安装包的已发布插件，也可以直接导入 ZIP。"
-                : "可在上方「仓库目录」中设置本地插件仓库目录，或切换到「GitHub 远程」。"
+                : "可在上方「仓库目录」中设置本地插件仓库目录，或切换到「远程仓库」。"
             }}
           </p>
           <div
@@ -402,7 +402,7 @@
               type="button"
               @click="loadCatalog('remote')"
             >
-              <span>切换 GitHub 远程</span>
+              <span>切换远程仓库</span>
             </button>
           </div>
         </div>
@@ -522,6 +522,7 @@ import {
 import { pluginApi, systemApi } from "@/api"
 import BaseModal from "@/components/BaseModal.vue"
 import { getPluginLogoUrl } from "@/features/tools/constant"
+import { isNewerVersion } from "@/features/tools/version"
 import { createMessage } from "@/utils/message"
 import PluginCard from "./PluginCard.vue"
 import PluginDetailModal from "./PluginDetailModal.vue"
@@ -567,8 +568,8 @@ const newSourceName = ref("")
 const newSourceUrl = ref("")
 const SOURCE_STORAGE_KEY = "mt.plugin.catalog.sources.v1"
 const DEFAULT_OFFICIAL_SOURCE = {
-  id: "official-github",
-  name: "官方仓库 (GitHub)",
+  id: "official-cloudflare",
+  name: "官方仓库 (Cloudflare)",
   url: props.config?.remoteCatalogUrl || "默认官方源（内置不可删除）",
   kind: "remote",
   builtin: true
@@ -797,7 +798,7 @@ function hasUpdate(item) {
     item?.installed &&
     item?.version &&
     item?.installedVersion &&
-    item.version !== item.installedVersion
+    isNewerVersion(item.version, item.installedVersion)
   )
 }
 
@@ -905,6 +906,9 @@ const activeDetail = computed(() => {
     permissions: installedItem?.permissions || catalogItem?.permissions || [],
     releaseTag: catalogItem?.releaseTag || "",
     changelog: catalogItem?.changelog || "",
+    changelogHistory: Array.isArray(catalogItem?.changelogHistory)
+      ? catalogItem.changelogHistory
+      : [],
     downloadUrl: catalogItem?.downloadUrl || "",
     sha256: catalogItem?.sha256 || "",
     size: catalogItem?.size,

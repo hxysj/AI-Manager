@@ -15,6 +15,12 @@
           <div class="plugin-detail-title-row">
             <h2 class="plugin-detail-title">{{ detail.name }}</h2>
             <span
+              v-if="currentVersion && !hasUpdate"
+              class="plugin-version-pill"
+            >
+              v{{ currentVersion }}
+            </span>
+            <span
               v-if="detail.installed"
               class="plugin-status-pill"
               :class="detail.enabled ? 'is-success' : 'is-muted'"
@@ -26,21 +32,6 @@
             <span v-if="hasUpdate" class="plugin-status-pill is-primary">
               v{{ detail.installedVersion }} → v{{ detail.catalogVersion }}
             </span>
-          </div>
-          <div class="plugin-detail-subrow">
-            <span class="plugin-mono">{{ detail.id }}</span>
-            <span class="plugin-sep" aria-hidden="true">·</span>
-            <span>v{{ detail.version }}</span>
-            <template v-if="detail.tags?.length">
-              <span class="plugin-sep" aria-hidden="true">·</span>
-              <span
-                v-for="tag in detail.tags"
-                :key="tag"
-                class="plugin-tag-pill"
-              >
-                {{ tag }}
-              </span>
-            </template>
           </div>
         </div>
         <button
@@ -55,32 +46,55 @@
     </template>
 
     <div class="plugin-detail-panel">
-      <div class="plugin-detail-body">
-        <p v-if="detail.description" class="plugin-detail-desc">
-          {{ detail.description }}
-        </p>
-
-        <section
-          v-if="detail.changelog"
-          class="plugin-detail-section"
-          :class="{ 'is-update': hasUpdate }"
+      <nav class="plugin-detail-tabs" role="tablist" aria-label="插件详情视图">
+        <button
+          class="plugin-detail-tab"
+          :class="{ 'is-active': activeTab === 'overview' }"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'overview'"
+          @click="activeTab = 'overview'"
         >
-          <h3 class="plugin-detail-section-title">
-            <span>
-              {{
-                hasUpdate ? `${detail.catalogVersion} 更新日志` : "版本更新日志"
-              }}
-            </span>
-            <span v-if="hasUpdate" class="plugin-detail-section-count">
-              新版本
-            </span>
-          </h3>
-          <div class="plugin-changelog">{{ detail.changelog }}</div>
-        </section>
+          <span>概览</span>
+        </button>
+        <button
+          class="plugin-detail-tab"
+          :class="{ 'is-active': activeTab === 'permissions' }"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'permissions'"
+          @click="activeTab = 'permissions'"
+        >
+          <span>权限与安全</span>
+          <span
+            class="plugin-detail-tab-count"
+            :class="{ 'is-warning': hasElevatedPermission }"
+          >
+            {{ detail.permissions.length }}
+          </span>
+        </button>
+        <button
+          v-if="changelogEntries.length"
+          class="plugin-detail-tab"
+          :class="{ 'is-active': activeTab === 'changelog' }"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'changelog'"
+          @click="activeTab = 'changelog'"
+        >
+          <span>更新日志</span>
+          <span
+            class="plugin-detail-tab-count"
+            :class="{ 'is-update': hasUpdate }"
+          >
+            {{ changelogEntries.length }}
+          </span>
+        </button>
+      </nav>
 
-        <!-- 下载控件只负责进行中的进度与暂停/取消/重试；安装与更新入口统一放在底部操作区。 -->
+      <!-- 下载控件固定在滚动区上方，切换标签页时仍可随时查看进度与操作。 -->
+      <div v-if="downloadState" class="plugin-detail-download">
         <PluginDownloadControls
-          v-if="downloadState"
           :plugin-name="detail.name"
           :state="downloadState"
           :installed="detail.installed"
@@ -90,56 +104,104 @@
           @pause="$emit('pause-download')"
           @cancel="$emit('cancel-download')"
         />
+      </div>
 
-        <section class="plugin-detail-section">
-          <h3 class="plugin-detail-section-title">基本信息</h3>
-          <dl class="plugin-meta-grid">
-            <div class="plugin-meta-cell">
-              <dt>插件 ID</dt>
-              <dd class="plugin-mono">{{ detail.id }}</dd>
+      <div class="plugin-detail-body">
+        <template v-if="activeTab === 'overview'">
+          <section
+            v-if="latestChangelog"
+            class="plugin-detail-section"
+            :class="{ 'is-update': hasUpdate }"
+          >
+            <div class="plugin-detail-section-head">
+              <h3 class="plugin-detail-section-title">
+                <span>{{ hasUpdate ? "新版本内容" : "最近更新" }}</span>
+                <span class="plugin-changelog-badge">
+                  v{{ latestChangelog.version }}
+                </span>
+              </h3>
+              <button
+                v-if="changelogEntries.length > 1"
+                class="plugin-link-btn"
+                type="button"
+                @click="activeTab = 'changelog'"
+              >
+                <span>查看全部 {{ changelogEntries.length }} 个版本</span>
+                <ChevronRight :size="14" aria-hidden="true" />
+              </button>
             </div>
-            <div class="plugin-meta-cell">
-              <dt>仓库版本</dt>
-              <dd>v{{ detail.catalogVersion || detail.version }}</dd>
+            <div class="plugin-latest-card">
+              <ul class="plugin-changelog-list">
+                <li
+                  v-for="(item, idx) in latestChangelog.items"
+                  :key="idx"
+                  class="plugin-changelog-item"
+                >
+                  <span class="plugin-changelog-bullet" aria-hidden="true" />
+                  <span class="plugin-changelog-text">
+                    <template v-for="(seg, segIdx) in item" :key="segIdx">
+                      <code v-if="seg.code" class="plugin-inline-code">{{
+                        seg.text
+                      }}</code>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </span>
+                </li>
+              </ul>
             </div>
-            <div class="plugin-meta-cell">
-              <dt>已安装版本</dt>
-              <dd>
-                {{
-                  detail.installed ? `v${detail.installedVersion}` : "未安装"
-                }}
-              </dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>安装来源</dt>
-              <dd>{{ formatSourceLabel(detail.source) }}</dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>宿主 API 版本</dt>
-              <dd>v{{ detail.apiVersion || 1 }}</dd>
-            </div>
-            <div class="plugin-meta-cell">
-              <dt>最低应用版本</dt>
-              <dd>{{ detail.minAppVersion || "无要求" }}</dd>
-            </div>
-            <div v-if="detail.releaseTag" class="plugin-meta-cell">
-              <dt>发布标签</dt>
-              <dd class="plugin-mono">{{ detail.releaseTag }}</dd>
-            </div>
-            <div v-if="detail.installedAt" class="plugin-meta-cell">
-              <dt>安装时间</dt>
-              <dd>{{ formatInstalledAt(detail.installedAt) }}</dd>
-            </div>
-          </dl>
-        </section>
+          </section>
 
-        <section class="plugin-detail-section">
-          <h3 class="plugin-detail-section-title">
-            <span>权限与安全</span>
-            <span class="plugin-detail-section-count">
-              {{ detail.permissions.length }}
-            </span>
-          </h3>
+          <section class="plugin-detail-section">
+            <h3 class="plugin-detail-section-title">基本信息</h3>
+            <dl class="plugin-meta-grid">
+              <div v-if="detail.description" class="plugin-meta-cell is-full">
+                <dt>插件简介</dt>
+                <dd class="plugin-meta-desc">{{ detail.description }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>插件 ID</dt>
+                <dd class="plugin-mono">{{ detail.id }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>仓库版本</dt>
+                <dd>v{{ detail.catalogVersion || detail.version }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>已安装版本</dt>
+                <dd>
+                  {{
+                    detail.installed ? `v${detail.installedVersion}` : "未安装"
+                  }}
+                </dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>安装来源</dt>
+                <dd>{{ formatSourceLabel(detail.source) }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>宿主 API 版本</dt>
+                <dd>v{{ detail.apiVersion || 1 }}</dd>
+              </div>
+              <div class="plugin-meta-cell">
+                <dt>最低应用版本</dt>
+                <dd>{{ detail.minAppVersion || "无要求" }}</dd>
+              </div>
+              <div v-if="detail.releaseTag" class="plugin-meta-cell">
+                <dt>发布标签</dt>
+                <dd class="plugin-mono">{{ detail.releaseTag }}</dd>
+              </div>
+              <div v-if="detail.installedAt" class="plugin-meta-cell">
+                <dt>安装时间</dt>
+                <dd>{{ formatInstalledAt(detail.installedAt) }}</dd>
+              </div>
+            </dl>
+          </section>
+        </template>
+
+        <section
+          v-else-if="activeTab === 'permissions'"
+          class="plugin-detail-section"
+        >
           <div v-if="detail.permissions.length" class="plugin-perm-list">
             <div
               v-for="perm in detail.permissions"
@@ -171,6 +233,52 @@
           </p>
         </section>
 
+        <section v-else class="plugin-changelog-timeline">
+          <article
+            v-for="entry in changelogEntries"
+            :key="entry.version"
+            class="plugin-timeline-item"
+          >
+            <div class="plugin-timeline-axis" aria-hidden="true">
+              <span
+                class="plugin-timeline-dot"
+                :class="{ 'is-latest': entry.isLatest }"
+              />
+              <span class="plugin-timeline-line" />
+            </div>
+            <div class="plugin-timeline-card">
+              <header class="plugin-changelog-version">
+                <span class="plugin-mono">v{{ entry.version }}</span>
+                <span v-if="entry.isLatest" class="plugin-changelog-badge">
+                  最新
+                </span>
+                <span
+                  v-if="entry.isInstalled"
+                  class="plugin-changelog-badge is-current"
+                >
+                  当前版本
+                </span>
+              </header>
+              <ul class="plugin-changelog-list">
+                <li
+                  v-for="(item, idx) in entry.items"
+                  :key="idx"
+                  class="plugin-changelog-item"
+                >
+                  <span class="plugin-changelog-bullet" aria-hidden="true" />
+                  <span class="plugin-changelog-text">
+                    <template v-for="(seg, segIdx) in item" :key="segIdx">
+                      <code v-if="seg.code" class="plugin-inline-code">{{
+                        seg.text
+                      }}</code>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </article>
+        </section>
       </div>
 
       <footer
@@ -180,7 +288,7 @@
         <div class="plugin-detail-actions-left">
           <button
             v-if="detail.installed"
-            class="plugin-btn is-danger"
+            class="plugin-btn is-danger-ghost"
             type="button"
             :disabled="locked"
             @click="$emit('request-uninstall')"
@@ -198,6 +306,7 @@
             :disabled="locked"
             @click="$emit('toggle-enabled')"
           >
+            <Power :size="15" />
             <span>{{ detail.enabled ? "禁用" : "启用" }}</span>
           </button>
 
@@ -257,11 +366,13 @@
 </template>
 
 <script setup>
-import { computed } from "vue"
+import { computed, ref, watch } from "vue"
 import {
   Blocks,
+  ChevronRight,
   Download,
   ExternalLink,
+  Power,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -269,6 +380,7 @@ import {
 } from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
 import PluginDownloadControls from "./PluginDownloadControls.vue"
+import { isNewerVersion, compareVersions } from "@/features/tools/version"
 
 const props = defineProps({
   detail: { type: Object, required: true },
@@ -289,14 +401,95 @@ const emit = defineEmits([
   "request-uninstall"
 ])
 
+const activeTab = ref("overview")
+
+watch(
+  () => props.detail.id,
+  () => {
+    activeTab.value = "overview"
+  }
+)
+
+const currentVersion = computed(() =>
+  props.detail.installed
+    ? props.detail.installedVersion || props.detail.version || ""
+    : props.detail.catalogVersion || props.detail.version || ""
+)
+
+const hasElevatedPermission = computed(
+  () =>
+    Array.isArray(props.detail.permissions) &&
+    props.detail.permissions.includes("backend.process")
+)
+
 const hasUpdate = computed(() =>
   Boolean(
     props.detail.installed &&
     props.detail.catalogVersion &&
     props.detail.installedVersion &&
-    props.detail.catalogVersion !== props.detail.installedVersion
+    isNewerVersion(props.detail.catalogVersion, props.detail.installedVersion)
   )
 )
+
+// 将更新日志按行拆分并解析反引号行内代码，避免直接显示原始 Markdown 符号。
+function parseChangelogNotes(notes) {
+  return String(notes || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.replace(/^[-*•]\s+/, ""))
+    .map((line) => {
+      const segments = []
+      const parts = line.split(/(`[^`]+`)/g)
+      for (const part of parts) {
+        if (!part) continue
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          segments.push({ text: part.slice(1, -1), code: true })
+        } else {
+          segments.push({ text: part, code: false })
+        }
+      }
+      return segments.length ? segments : [{ text: line, code: false }]
+    })
+}
+
+// 展示每个版本的更新日志（按版本号从新到旧）；旧目录缺少 changelogHistory 时退回单条 changelog。
+const changelogEntries = computed(() => {
+  const latestVersion =
+    props.detail.catalogVersion || props.detail.version || ""
+  const installedVersion = props.detail.installed
+    ? props.detail.installedVersion || ""
+    : ""
+  const history = Array.isArray(props.detail.changelogHistory)
+    ? props.detail.changelogHistory.filter(
+        (entry) => entry && String(entry.notes || "").trim()
+      )
+    : []
+  const list = history.length
+    ? history
+        .map((entry) => ({
+          version: String(entry.version || "").trim() || latestVersion,
+          notes: String(entry.notes)
+        }))
+        .sort((a, b) => compareVersions(b.version, a.version))
+    : props.detail.changelog
+      ? [{ version: latestVersion, notes: props.detail.changelog }]
+      : []
+  return list.map((entry) => ({
+    ...entry,
+    items: parseChangelogNotes(entry.notes),
+    isLatest:
+      Boolean(entry.version) &&
+      Boolean(latestVersion) &&
+      compareVersions(entry.version, latestVersion) === 0,
+    isInstalled:
+      Boolean(entry.version) &&
+      Boolean(installedVersion) &&
+      compareVersions(entry.version, installedVersion) === 0
+  }))
+})
+
+const latestChangelog = computed(() => changelogEntries.value[0] || null)
 
 // 仅远程目录且带下载地址时可发起下载；本地目录走底部的本地安装按钮。
 const canInstallRemote = computed(() =>
@@ -399,7 +592,7 @@ function formatInstalledAt(timestamp) {
   }
 
   :deep(.base-modal__header) {
-    padding: 18px 22px 16px;
+    padding: 16px 22px;
     border-bottom: 1px solid var(--color-line);
   }
 
@@ -411,7 +604,7 @@ function formatInstalledAt(timestamp) {
     display: flex;
     width: 100%;
     min-width: 0;
-    align-items: flex-start;
+    align-items: center;
     gap: 14px;
 
     .plugin-detail-icon {
@@ -439,7 +632,7 @@ function formatInstalledAt(timestamp) {
       min-width: 0;
       flex: 1;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
 
       .plugin-detail-title-row {
         display: flex;
@@ -453,26 +646,17 @@ function formatInstalledAt(timestamp) {
           font-size: var(--font-size-lg);
           line-height: 1.3;
         }
-      }
 
-      .plugin-detail-subrow {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
-
-        .plugin-sep {
-          color: var(--color-text-soft);
-        }
-
-        .plugin-tag-pill {
-          padding: 1px 7px;
+        .plugin-version-pill {
+          padding: 2px 8px;
           border: 1px solid var(--color-line);
           border-radius: 999px;
           background: var(--color-panel-soft);
           color: var(--color-text-muted);
+          font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+          font-size: var(--font-size-xs);
+          line-height: 1.4;
+          white-space: nowrap;
         }
       }
     }
@@ -551,26 +735,139 @@ function formatInstalledAt(timestamp) {
     flex-direction: column;
     overflow: hidden;
 
+    .plugin-detail-tabs {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+      padding: 0 22px;
+      border-bottom: 1px solid var(--color-line);
+      background: var(--color-panel);
+
+      .plugin-detail-tab {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 40px;
+        padding: 0 12px;
+        border: 0;
+        background: transparent;
+        color: var(--color-text-muted);
+        cursor: pointer;
+        font-size: var(--font-size-sm);
+        transition: color 0.15s ease;
+
+        &::after {
+          content: "";
+          position: absolute;
+          right: 8px;
+          bottom: 0;
+          left: 8px;
+          height: 2px;
+          border-radius: 2px 2px 0 0;
+          background: transparent;
+          transition: background-color 0.15s ease;
+        }
+
+        &:hover {
+          color: var(--color-text);
+        }
+
+        &.is-active {
+          color: var(--color-primary);
+
+          &::after {
+            background: var(--color-primary);
+          }
+
+          .plugin-detail-tab-count:not(.is-warning) {
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+        }
+
+        .plugin-detail-tab-count {
+          padding: 1px 7px;
+          border-radius: 999px;
+          background: var(--color-panel-soft);
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+          line-height: 1.35;
+
+          &.is-update {
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+
+          &.is-warning {
+            background: var(--color-warning-soft);
+            color: var(--color-warning);
+          }
+        }
+      }
+    }
+
+    .plugin-detail-download {
+      flex: none;
+      padding: 14px 22px 0;
+    }
+
     .plugin-detail-body {
       display: flex;
       min-height: 0;
       flex: 1;
       flex-direction: column;
       gap: 18px;
-      overflow: auto;
+      overflow-y: auto;
       padding: 18px 22px;
+      scrollbar-gutter: stable;
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-line-strong) transparent;
 
-      .plugin-detail-desc {
-        margin: 0;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-sm);
-        line-height: 1.65;
+      &::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+
+      &::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      &::-webkit-scrollbar-thumb {
+        border-radius: 999px;
+        background: var(--color-line-strong);
       }
 
       .plugin-detail-section {
         display: flex;
         flex-direction: column;
         gap: 10px;
+
+        .plugin-detail-section-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+
+          .plugin-link-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            padding: 3px 6px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--color-primary);
+            cursor: pointer;
+            font-size: var(--font-size-xs);
+            transition: background-color 0.15s ease;
+
+            &:hover {
+              background: var(--color-primary-soft);
+            }
+          }
+        }
 
         .plugin-detail-section-title {
           display: flex;
@@ -590,27 +887,17 @@ function formatInstalledAt(timestamp) {
         }
 
         &.is-update {
-          .plugin-detail-section-count {
+          .plugin-latest-card {
+            border-color: var(--color-info-line);
             background: var(--color-primary-soft);
-            color: var(--color-primary);
-          }
-
-          .plugin-changelog {
-            border-color: var(--color-primary);
           }
         }
 
-        .plugin-changelog {
-          margin: 0;
+        .plugin-latest-card {
           padding: 12px 14px;
           border: 1px solid var(--color-line);
           border-radius: 10px;
           background: var(--color-panel-soft);
-          color: var(--color-text);
-          font-size: var(--font-size-sm);
-          line-height: 1.7;
-          white-space: pre-wrap;
-          overflow-wrap: anywhere;
         }
 
         .plugin-meta-grid {
@@ -629,6 +916,12 @@ function formatInstalledAt(timestamp) {
             flex-direction: column;
             gap: 3px;
 
+            &.is-full {
+              grid-column: 1 / -1;
+              padding-bottom: 10px;
+              border-bottom: 1px solid var(--color-line);
+            }
+
             dt {
               color: var(--color-text-soft);
               font-size: var(--font-size-xs);
@@ -639,6 +932,10 @@ function formatInstalledAt(timestamp) {
               color: var(--color-text);
               font-size: var(--font-size-sm);
               overflow-wrap: anywhere;
+
+              &.plugin-meta-desc {
+                line-height: 1.6;
+              }
             }
           }
         }
@@ -718,6 +1015,137 @@ function formatInstalledAt(timestamp) {
           font-size: var(--font-size-sm);
         }
       }
+
+      .plugin-changelog-badge {
+        padding: 1px 8px;
+        border-radius: 999px;
+        background: var(--color-primary-soft);
+        color: var(--color-primary);
+        font-size: var(--font-size-xs);
+        line-height: 1.4;
+
+        &.is-current {
+          background: var(--color-success-soft);
+          color: var(--color-success);
+        }
+      }
+
+      .plugin-changelog-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+
+        .plugin-changelog-item {
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          color: var(--color-text);
+          font-size: var(--font-size-sm);
+          line-height: 1.65;
+
+          .plugin-changelog-bullet {
+            flex: none;
+            width: 5px;
+            height: 5px;
+            margin-top: 9px;
+            border-radius: 50%;
+            background: var(--color-text-soft);
+          }
+
+          .plugin-changelog-text {
+            min-width: 0;
+            flex: 1;
+            overflow-wrap: anywhere;
+
+            .plugin-inline-code {
+              padding: 1px 5px;
+              margin: 0 2px;
+              border: 1px solid var(--color-line);
+              border-radius: 4px;
+              background: var(--color-panel);
+              color: var(--color-text);
+              font-family:
+                ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+              font-size: var(--font-size-xs);
+            }
+          }
+        }
+      }
+
+      .plugin-changelog-timeline {
+        display: flex;
+        flex-direction: column;
+
+        .plugin-timeline-item {
+          display: flex;
+          gap: 14px;
+
+          &:last-child .plugin-timeline-axis .plugin-timeline-line {
+            display: none;
+          }
+
+          &:last-child .plugin-timeline-card {
+            margin-bottom: 0;
+          }
+
+          .plugin-timeline-axis {
+            display: flex;
+            flex: none;
+            width: 14px;
+            flex-direction: column;
+            align-items: center;
+            padding-top: 16px;
+
+            .plugin-timeline-dot {
+              flex: none;
+              width: 8px;
+              height: 8px;
+              border-radius: 50%;
+              background: var(--color-line-strong);
+
+              &.is-latest {
+                width: 10px;
+                height: 10px;
+                background: var(--color-primary);
+                box-shadow: 0 0 0 3px var(--color-primary-soft);
+              }
+            }
+
+            .plugin-timeline-line {
+              width: 1px;
+              flex: 1;
+              margin-top: 6px;
+              background: var(--color-line);
+            }
+          }
+
+          .plugin-timeline-card {
+            display: flex;
+            min-width: 0;
+            flex: 1;
+            flex-direction: column;
+            gap: 8px;
+            margin-bottom: 12px;
+            padding: 12px 14px;
+            border: 1px solid var(--color-line);
+            border-radius: 10px;
+            background: var(--color-panel-soft);
+
+            .plugin-changelog-version {
+              display: flex;
+              flex-wrap: wrap;
+              align-items: center;
+              gap: 8px;
+              color: var(--color-text);
+              font-size: var(--font-size-sm);
+              line-height: 1.4;
+            }
+          }
+        }
+      }
     }
 
     .plugin-detail-actions {
@@ -775,7 +1203,9 @@ function formatInstalledAt(timestamp) {
       }
     }
 
-    &.is-danger {
+    &.is-danger-ghost {
+      border-color: transparent;
+      background: transparent;
       color: var(--color-danger);
 
       &:hover:not(:disabled) {

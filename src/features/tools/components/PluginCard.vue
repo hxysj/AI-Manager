@@ -91,8 +91,10 @@
           class="plugin-perm-summary"
           :title="item.permissions.join(', ')"
         >
-          <ShieldCheck :size="12" aria-hidden="true" />
-          <span>{{ item.permissions.length }} 项权限</span>
+          <ShieldCheck :size="13" class="plugin-perm-icon" aria-hidden="true" />
+          <span class="plugin-perm-text"
+            >{{ item.permissions.length }} 项权限</span
+          >
         </span>
         <span v-else class="plugin-card-id plugin-mono">{{ item.id }}</span>
       </div>
@@ -422,21 +424,32 @@ const tags = computed(() => {
       min-width: 0;
       align-items: center;
       gap: 6px;
-    }
 
-    .plugin-perm-summary {
-      display: inline-flex;
-      flex: none;
-      align-items: center;
-      gap: 4px;
-      padding: 2px 8px;
-      border: 1px solid var(--color-line);
-      border-radius: 6px;
-      background: var(--color-panel-soft);
-      color: var(--color-text-soft);
-      font-size: var(--font-size-xs);
-      line-height: 1.4;
-      white-space: nowrap;
+      .plugin-perm-summary {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        height: 24px;
+        padding: 0 8px;
+        border: 1px solid var(--color-line);
+        border-radius: 6px;
+        background: var(--color-panel-soft);
+        color: var(--color-text-soft);
+        font-size: var(--font-size-xs);
+        line-height: 1;
+        white-space: nowrap;
+
+        .plugin-perm-icon {
+          display: block;
+          flex: none;
+        }
+
+        .plugin-perm-text {
+          line-height: 1;
+        }
+      }
     }
 
     .plugin-card-id {

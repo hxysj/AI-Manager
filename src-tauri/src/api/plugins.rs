@@ -1,7 +1,6 @@
 use crate::core::error::ManagerError;
-use futures_util::future::join_all;
 use futures_util::{stream, StreamExt, TryStreamExt};
-use reqwest::header::{HeaderMap, ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, RANGE, RETRY_AFTER};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::StatusCode as ReqwestStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,7 +9,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::http::{header, Response, StatusCode};
@@ -20,13 +18,9 @@ use tokio::sync::watch;
 use url::Url;
 use zip::ZipArchive;
 
-const DEFAULT_REPOSITORY: &str = "hxysj/monkey-thief-plugin-catalog";
+const DEFAULT_CATALOG_URL: &str = "https://monkey-thief-plugins.pages.dev/catalog.json";
 const SUPPORTED_API_VERSION: u64 = 1;
 const MAX_PLUGIN_ZIP_BYTES: usize = 64 * 1024 * 1024;
-const API_GITHUB_HOST: &str = "api.github.com";
-const GITHUB_HOST: &str = "github.com";
-const RAW_GITHUB_HOST: &str = "raw.githubusercontent.com";
-static GITHUB_RELEASES_RETRY_AT: AtomicU64 = AtomicU64::new(0);
 const SIGNAL_RUNNING: u8 = 0;
 const SIGNAL_PAUSE: u8 = 1;
 const SIGNAL_CANCEL: u8 = 2;
@@ -53,7 +47,7 @@ impl Default for PluginRegistry {
 }
 
 fn default_catalog_url() -> String {
-    format!("https://{API_GITHUB_HOST}/repos/{DEFAULT_REPOSITORY}/releases")
+    DEFAULT_CATALOG_URL.to_string()
 }
 
 fn build_plugin_asset_url(plugin_id: &str, version: &str, rel: &str) -> String {
@@ -207,9 +201,19 @@ struct PluginManifest {
 #[serde(rename_all = "camelCase")]
 struct CatalogFile {
     #[serde(default)]
+    #[allow(dead_code)]
     repository: String,
     #[serde(default)]
     plugins: Vec<CatalogPluginItem>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogChangelogEntry {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    notes: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -236,32 +240,11 @@ struct CatalogPluginItem {
     #[serde(default)]
     changelog: String,
     #[serde(default)]
+    changelog_history: Vec<CatalogChangelogEntry>,
+    #[serde(default)]
     download: String,
     #[serde(default)]
     sha256: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    published_at: Option<String>,
-    #[serde(default)]
-    assets: Vec<GitHubAsset>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct GitHubAsset {
-    name: String,
-    browser_download_url: String,
-    #[serde(default)]
-    size: u64,
 }
 
 fn now_millis() -> u64 {
@@ -535,16 +518,6 @@ fn is_valid_version(version: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
 }
 
-fn parse_release_tag(tag: &str) -> Option<(String, String)> {
-    let rest = tag.strip_prefix("plugins/")?;
-    let (plugin_id, ver_part) = rest.split_once("/v")?;
-    if is_valid_plugin_id(plugin_id) && is_valid_version(ver_part) {
-        Some((plugin_id.to_string(), ver_part.to_string()))
-    } else {
-        None
-    }
-}
-
 fn semver_key(version: &str) -> (u64, u64, u64, bool, String) {
     let (core, pre) = match version.split_once('-') {
         Some((c, p)) => (c, p.to_string()),
@@ -558,42 +531,15 @@ fn semver_key(version: &str) -> (u64, u64, u64, bool, String) {
     (major, minor, patch, pre.is_empty(), pre)
 }
 
-fn resolve_github_repo(catalog_url: &str) -> String {
-    let trimmed = catalog_url.trim();
-    if trimmed.is_empty() {
-        return DEFAULT_REPOSITORY.to_string();
-    }
-    if let Ok(parsed) = Url::parse(trimmed) {
-        let segs: Vec<&str> = parsed
-            .path_segments()
-            .map(|s| s.filter(|p| !p.is_empty()).collect())
-            .unwrap_or_default();
-        if parsed.host_str() == Some(API_GITHUB_HOST)
-            && segs.len() >= 3
-            && segs[0] == "repos"
-        {
-            return format!("{}/{}", segs[1], segs[2]);
-        }
-        if segs.len() >= 2 {
-            return format!("{}/{}", segs[0], segs[1]);
-        }
-    }
-    if trimmed.contains('/') && !trimmed.contains("://") {
-        let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-        if parts.len() >= 2 {
-            return format!("{}/{}", parts[0], parts[1]);
-        }
-    }
-    DEFAULT_REPOSITORY.to_string()
-}
-
 fn read_registry(user_data_path: &Path) -> PluginRegistry {
     let path = registry_path(user_data_path);
     let Ok(text) = fs::read_to_string(&path) else {
         return PluginRegistry::default();
     };
     let mut reg: PluginRegistry = serde_json::from_str(&text).unwrap_or_default();
-    if reg.catalog_url.trim().is_empty() {
+    let url = reg.catalog_url.trim();
+    // 旧的 GitHub 目录地址已失效，读取时自动迁移到静态目录。
+    if url.is_empty() || url.contains("github.com") || url.contains("githubusercontent.com") {
         reg.catalog_url = default_catalog_url();
     }
     reg
@@ -1011,7 +957,7 @@ async fn fetch_catalog(user_data_path: &Path, payload: &Value) -> Result<Value, 
         return fetch_local_catalog(&registry, local_dir.as_ref());
     }
 
-    fetch_remote_releases_catalog(&registry).await
+    fetch_direct_catalog(&registry).await
 }
 
 fn fetch_local_catalog(
@@ -1026,11 +972,6 @@ fn fetch_local_catalog(
     })?;
     let catalog_file: CatalogFile = serde_json::from_str(&text)
         .map_err(|error| ManagerError::System(format!("本地 catalog.json 格式错误：{error}")))?;
-    let repo = if catalog_file.repository.contains('/') {
-        catalog_file.repository.clone()
-    } else {
-        DEFAULT_REPOSITORY.to_string()
-    };
 
     let plugins: Vec<Value> = catalog_file
         .plugins
@@ -1042,14 +983,7 @@ fn fetch_local_catalog(
             } else {
                 item.release_tag.clone()
             };
-            let download_url = if !item.download.is_empty() {
-                item.download.clone()
-            } else {
-                format!(
-                    "https://{GITHUB_HOST}/{repo}/releases/download/{tag}/monkey-thief-plugin-{}-{}.zip",
-                    item.id, item.version
-                )
-            };
+            let download_url = item.download.clone();
             let zip_path = find_local_plugin_zip(dir, &item.id, &item.version);
             let local_size = zip_path
                 .as_ref()
@@ -1081,6 +1015,11 @@ fn fetch_local_catalog(
                 "permissions": item.permissions,
                 "releaseTag": tag,
                 "changelog": item.changelog,
+                "changelogHistory": item
+                    .changelog_history
+                    .iter()
+                    .map(|entry| json!({ "version": entry.version, "notes": entry.notes }))
+                    .collect::<Vec<_>>(),
                 "downloadUrl": download_url,
                 "sha256": item.sha256,
                 "size": local_size,
@@ -1100,9 +1039,33 @@ fn fetch_local_catalog(
     }))
 }
 
-async fn fetch_remote_releases_catalog(registry: &PluginRegistry) -> Result<Value, ManagerError> {
-    let repo = resolve_github_repo(&registry.catalog_url);
-    let releases_url = format!("https://{API_GITHUB_HOST}/repos/{repo}/releases?per_page=100");
+fn resolve_catalog_download_url(item: &CatalogPluginItem, catalog_url: &str) -> String {
+    let download = item.download.trim();
+    let fallback = format!("monkey-thief-plugin-{}-{}.zip", item.id, item.version);
+    let candidate = if download.is_empty() {
+        fallback.as_str()
+    } else {
+        download
+    };
+    if let Ok(parsed) = Url::parse(candidate) {
+        if matches!(parsed.scheme(), "http" | "https") {
+            return candidate.to_string();
+        }
+    }
+    if let Ok(base) = Url::parse(catalog_url) {
+        if let Ok(joined) = base.join(candidate) {
+            if matches!(joined.scheme(), "http" | "https") {
+                return joined.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// 从静态托管的 catalog.json 读取插件目录（如 Cloudflare Pages）。
+/// 下载地址与校验值直接取自 catalog 条目，不依赖 GitHub Releases API。
+async fn fetch_direct_catalog(registry: &PluginRegistry) -> Result<Value, ManagerError> {
+    let catalog_url = registry.catalog_url.trim().to_string();
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
@@ -1110,376 +1073,122 @@ async fn fetch_remote_releases_catalog(registry: &PluginRegistry) -> Result<Valu
         .build()
         .map_err(|error| ManagerError::System(format!("创建网络客户端失败：{error}")))?;
 
-    let retry_at = GITHUB_RELEASES_RETRY_AT.load(Ordering::Relaxed);
-    if retry_at > now_millis() / 1000 {
-        return fetch_rate_limited_catalog(&client, registry, &repo, &releases_url, retry_at).await;
-    }
-
     let response = client
-        .get(&releases_url)
-        .header(ACCEPT, "application/vnd.github+json")
+        .get(&catalog_url)
         .send()
         .await
-        .map_err(|error| ManagerError::System(format!("查询 GitHub Releases 失败：{error}")))?;
-
+        .map_err(|error| ManagerError::System(format!("查询远程插件目录失败：{error}")))?;
     if !response.status().is_success() {
-        let status = response.status();
-        if matches!(status, ReqwestStatus::FORBIDDEN | ReqwestStatus::TOO_MANY_REQUESTS) {
-            let headers = response.headers().clone();
-            let body = response.json::<Value>().await.unwrap_or(Value::Null);
-            let message = body.get("message").and_then(Value::as_str).unwrap_or_default();
-            if let Some(retry_at) = github_rate_limit_retry_at(status, &headers, message, now_millis() / 1000) {
-                GITHUB_RELEASES_RETRY_AT.fetch_max(retry_at, Ordering::Relaxed);
-                return fetch_rate_limited_catalog(&client, registry, &repo, &releases_url, retry_at)
-                    .await;
-            }
-        }
         return Err(ManagerError::System(format!(
-            "查询 GitHub Releases 失败，服务返回 {status}。"
+            "查询远程插件目录失败，服务返回 {}。",
+            response.status()
         )));
     }
-
-    let releases: Vec<GitHubRelease> = response
+    let catalog: CatalogFile = response
         .json()
         .await
-        .map_err(|error| ManagerError::System(format!("解析 GitHub Releases 失败：{error}")))?;
+        .map_err(|error| ManagerError::System(format!("解析远程 catalog.json 失败：{error}")))?;
 
-    // 按 plugin_id 聚合，仅保留包含有效 ZIP 资产的最新版本 Release
-    let mut latest_by_plugin: HashMap<String, (String, GitHubRelease, GitHubAsset)> =
-        HashMap::new();
-    for release in releases {
-        if release.draft {
-            continue;
-        }
-        let Some((plugin_id, version)) = parse_release_tag(&release.tag_name) else {
-            continue;
-        };
-        let expected_zip = format!("monkey-thief-plugin-{plugin_id}-{version}.zip");
-        let zip_asset = release
-            .assets
-            .iter()
-            .find(|a| a.name == expected_zip)
-            .or_else(|| release.assets.iter().find(|a| a.name.ends_with(".zip")))
-            .cloned();
-        let Some(zip_asset) = zip_asset else {
-            continue;
-        };
-
-        let should_replace = match latest_by_plugin.get(&plugin_id) {
-            Some((existing_ver, _, _)) => semver_key(&version) > semver_key(existing_ver),
-            None => true,
-        };
-        if should_replace {
-            latest_by_plugin.insert(plugin_id, (version, release, zip_asset));
-        }
-    }
-
-    let mut items: Vec<(String, String, GitHubRelease, GitHubAsset)> = latest_by_plugin
+    let mut candidates: Vec<(CatalogPluginItem, String, String)> = catalog
+        .plugins
         .into_iter()
-        .map(|(id, (ver, rel, zip))| (id, ver, rel, zip))
-        .collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-
-    // 并发拉取各 Release 附带的 catalog.json / .sha256 资产，补全中文名称、权限与校验值
-    let enriched = join_all(items.into_iter().map(|(plugin_id, version, release, zip)| {
-        let client = client.clone();
-        async move {
-            let catalog_asset = release
-                .assets
-                .iter()
-                .find(|a| a.name == "catalog.json")
-                .map(|a| a.browser_download_url.clone());
-            let sha_asset = release
-                .assets
-                .iter()
-                .find(|a| a.name == format!("{}.sha256", zip.name) || a.name.ends_with(".sha256"))
-                .map(|a| a.browser_download_url.clone());
-
-            let catalog_item = if let Some(url) = catalog_asset {
-                fetch_release_catalog_item(&client, &url, &plugin_id).await
+        .filter(|item| is_valid_plugin_id(&item.id) && is_valid_version(&item.version))
+        .map(|item| {
+            let tag = if item.release_tag.is_empty() {
+                format!("plugins/{}/v{}", item.id, item.version)
             } else {
-                None
+                item.release_tag.clone()
             };
+            let url = resolve_catalog_download_url(&item, &catalog_url);
+            (item, tag, url)
+        })
+        .filter(|(_, _, url)| !url.is_empty())
+        .collect();
+    candidates.sort_by_cached_key(|(item, _, _)| {
+        (
+            item.id.clone(),
+            std::cmp::Reverse(semver_key(&item.version)),
+        )
+    });
+    candidates.dedup_by(|a, b| a.0.id == b.0.id);
 
-            let mut sha256 = catalog_item
-                .as_ref()
-                .map(|c| c.sha256.clone())
-                .unwrap_or_default();
-            if sha256.is_empty() {
-                if let Some(url) = sha_asset {
-                    sha256 = fetch_release_sha256(&client, &url).await.unwrap_or_default();
+    let verified: Vec<Option<(CatalogPluginItem, String, String, u64)>> =
+        stream::iter(candidates)
+            .map(|(item, tag, url)| {
+                let client = client.clone();
+                async move {
+                    let response = client.head(&url).send().await.map_err(|error| {
+                        ManagerError::System(format!("校验插件下载地址失败：{error}"))
+                    })?;
+                    if matches!(
+                        response.status(),
+                        ReqwestStatus::NOT_FOUND | ReqwestStatus::GONE
+                    ) {
+                        return Ok::<Option<(CatalogPluginItem, String, String, u64)>, ManagerError>(
+                            None,
+                        );
+                    }
+                    let response = response.error_for_status().map_err(|error| {
+                        ManagerError::System(format!("校验插件下载地址失败：{error}"))
+                    })?;
+                    let size = response
+                        .headers()
+                        .get(CONTENT_LENGTH)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or_default();
+                    Ok(Some((item, tag, url, size)))
                 }
-            }
+            })
+            .buffer_unordered(6)
+            .try_collect::<Vec<_>>()
+            .await?;
 
-            (plugin_id, version, release, zip, catalog_item, sha256)
-        }
-    }))
-    .await;
-
-    let plugins: Vec<Value> = enriched
+    let plugins: Vec<Value> = verified
         .into_iter()
-        .map(|(plugin_id, version, release, zip, catalog_item, sha256)| {
-            let installed = registry.installed.iter().find(|p| p.id == plugin_id);
-            let name = catalog_item
-                .as_ref()
-                .map(|c| c.name.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| release.name.clone().filter(|s| !s.trim().is_empty()))
-                .unwrap_or_else(|| plugin_id.clone());
-            let description = catalog_item
-                .as_ref()
-                .map(|c| c.description.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    release
-                        .body
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.lines().next().unwrap_or("").trim().to_string())
-                })
-                .unwrap_or_default();
-            let api_version = catalog_item
-                .as_ref()
-                .map(|c| c.api_version)
-                .unwrap_or(SUPPORTED_API_VERSION);
-            let min_app_version = catalog_item
-                .as_ref()
-                .map(|c| c.min_app_version.clone())
-                .unwrap_or_default();
-            let permissions = catalog_item
-                .as_ref()
-                .map(|c| c.permissions.clone())
-                .unwrap_or_default();
-
-            let icon = catalog_item
-                .as_ref()
-                .map(|c| c.icon.clone())
-                .unwrap_or_default();
-            let theme = catalog_item
-                .as_ref()
-                .map(|c| c.theme.clone())
-                .unwrap_or_default();
-            let icon_url = catalog_item
-                .as_ref()
-                .map(|c| c.icon_data_url.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| installed.map(resolve_installed_icon_url).filter(|s| !s.is_empty()))
-                .unwrap_or_default();
-
+        .flatten()
+        .map(|(item, tag, url, size)| {
+            let installed = registry.installed.iter().find(|plugin| plugin.id == item.id);
+            let icon_url = if !item.icon_data_url.is_empty() {
+                item.icon_data_url.clone()
+            } else {
+                installed.map(resolve_installed_icon_url).unwrap_or_default()
+            };
             json!({
-                "id": plugin_id,
-                "name": name,
-                "description": description,
-                "version": version,
-                "icon": icon,
+                "id": item.id,
+                "name": item.name,
+                "description": item.description,
+                "version": item.version,
+                "icon": item.icon,
                 "iconUrl": icon_url,
-                "theme": theme,
-                "apiVersion": api_version,
-                "minAppVersion": min_app_version,
-                "permissions": permissions,
-                "releaseTag": release.tag_name,
-                "publishedAt": release.published_at.unwrap_or_default(),
-                "changelog": catalog_item
-                    .as_ref()
-                    .map(|c| c.changelog.clone())
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| release.body.clone().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
-                    .unwrap_or_default(),
-                "downloadUrl": zip.browser_download_url,
-                "size": zip.size,
-                "sha256": sha256,
+                "theme": item.theme,
+                "apiVersion": item.api_version,
+                "minAppVersion": item.min_app_version,
+                "permissions": item.permissions,
+                "releaseTag": tag,
+                "changelog": item.changelog,
+                "changelogHistory": item
+                    .changelog_history
+                    .iter()
+                    .map(|entry| json!({ "version": entry.version, "notes": entry.notes }))
+                    .collect::<Vec<_>>(),
+                "downloadUrl": url,
+                "size": size,
+                "sha256": item.sha256,
                 "localReady": false,
                 "installed": installed.is_some(),
-                "installedVersion": installed.map(|p| p.version.clone()).unwrap_or_default(),
-                "enabled": installed.map(|p| p.enabled).unwrap_or(false)
+                "installedVersion": installed.map(|plugin| plugin.version.as_str()).unwrap_or_default(),
+                "enabled": installed.is_some_and(|plugin| plugin.enabled)
             })
         })
         .collect();
 
     Ok(json!({
         "source": "remote",
-        "repository": repo,
-        "catalogUrl": releases_url,
+        "catalogUrl": catalog_url,
         "localCatalogDir": registry.local_catalog_dir,
         "plugins": plugins
     }))
-}
-
-fn github_rate_limit_retry_at(
-    status: ReqwestStatus,
-    headers: &HeaderMap,
-    message: &str,
-    now: u64,
-) -> Option<u64> {
-    let header_number = |name: &str| {
-        headers.get(name).and_then(|value| value.to_str().ok())?.parse::<u64>().ok()
-    };
-    let retry_after = header_number(RETRY_AFTER.as_str());
-    let exhausted = header_number("x-ratelimit-remaining") == Some(0);
-    let rate_limited = match status {
-        ReqwestStatus::TOO_MANY_REQUESTS => true,
-        ReqwestStatus::FORBIDDEN => {
-            exhausted || retry_after.is_some() || message.to_ascii_lowercase().contains("rate limit")
-        }
-        _ => false,
-    };
-    if !rate_limited {
-        return None;
-    }
-    if let Some(seconds) = retry_after {
-        return Some(now.saturating_add(seconds.max(1)));
-    }
-    if exhausted {
-        if let Some(reset) = header_number("x-ratelimit-reset").filter(|reset| *reset > now) {
-            return Some(reset);
-        }
-    }
-    Some(now + 60)
-}
-
-async fn fetch_rate_limited_catalog(
-    client: &reqwest::Client,
-    registry: &PluginRegistry,
-    repo: &str,
-    releases_url: &str,
-    retry_at: u64,
-) -> Result<Value, ManagerError> {
-    let index_url = format!("https://{RAW_GITHUB_HOST}/{repo}/HEAD/catalog.json");
-    let asset_base = format!("https://{GITHUB_HOST}/{repo}/releases/download");
-    let plugins = fetch_published_catalog_index(client, registry, &index_url, &asset_base)
-        .await
-        .map_err(|error| {
-            let wait = retry_at.saturating_sub(now_millis() / 1000).div_ceil(60).max(1);
-            ManagerError::System(format!(
-                "GitHub Releases API 请求受限，备用插件目录暂不可用（{error}）。请约 {wait} 分钟后刷新。"
-            ))
-        })?;
-    Ok(json!({
-        "source": "remote",
-        "repository": repo,
-        "catalogUrl": releases_url,
-        "localCatalogDir": registry.local_catalog_dir,
-        "notice": "GitHub API 请求受限，正在显示公开目录中已确认发布的插件。",
-        "plugins": plugins
-    }))
-}
-
-async fn fetch_published_catalog_index(
-    client: &reqwest::Client,
-    registry: &PluginRegistry,
-    index_url: &str,
-    asset_base: &str,
-) -> Result<Vec<Value>, reqwest::Error> {
-    let catalog = client
-        .get(index_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<CatalogFile>()
-        .await?;
-    let candidates = catalog.plugins.into_iter().filter_map(|item| {
-        if !is_valid_plugin_id(&item.id) || !is_valid_version(&item.version) {
-            return None;
-        }
-        let tag = format!("plugins/{}/v{}", item.id, item.version);
-        if !item.release_tag.is_empty() && item.release_tag != tag {
-            return None;
-        }
-        let base = format!("{asset_base}/{tag}/");
-        let url = if item.download.strip_prefix(&base).is_some_and(|filename| {
-            filename.ends_with(".zip") && !filename.contains(['/', '\\', '%', '?', '#'])
-        }) {
-            item.download.clone()
-        } else {
-            format!("{base}monkey-thief-plugin-{}-{}.zip", item.id, item.version)
-        };
-        Some((item, tag, url))
-    });
-    let verified: Vec<_> = stream::iter(candidates)
-        .map(|(item, tag, url)| async move {
-            let response = client.head(&url).send().await?;
-            if matches!(response.status(), ReqwestStatus::NOT_FOUND | ReqwestStatus::GONE) {
-                return Ok(None);
-            }
-            let response = response.error_for_status()?;
-            if response.status() != ReqwestStatus::OK {
-                return Ok(None);
-            }
-            let size = response.headers().get(CONTENT_LENGTH)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or_default();
-            Ok(Some((item, tag, url, size)))
-        })
-        .buffer_unordered(6)
-        .try_collect()
-        .await?;
-
-    let mut verified: Vec<_> = verified.into_iter().flatten().collect();
-    verified.sort_by_cached_key(|(item, _, _, _)| {
-        (item.id.clone(), std::cmp::Reverse(semver_key(&item.version)))
-    });
-    verified.dedup_by(|a, b| a.0.id == b.0.id);
-    Ok(verified.into_iter().map(|(item, tag, url, size)| {
-        let installed = registry.installed.iter().find(|plugin| plugin.id == item.id);
-        let icon_url = if !item.icon_data_url.is_empty() {
-            item.icon_data_url.clone()
-        } else {
-            installed.map(resolve_installed_icon_url).unwrap_or_default()
-        };
-        json!({
-            "id": item.id,
-            "name": item.name,
-            "description": item.description,
-            "version": item.version,
-            "icon": item.icon,
-            "iconUrl": icon_url,
-            "theme": item.theme,
-            "apiVersion": item.api_version,
-            "minAppVersion": item.min_app_version,
-            "permissions": item.permissions,
-            "releaseTag": tag,
-            "changelog": item.changelog,
-            "downloadUrl": url,
-            "size": size,
-            "sha256": item.sha256,
-            "localReady": false,
-            "installed": installed.is_some(),
-            "installedVersion": installed.map(|plugin| plugin.version.as_str()).unwrap_or_default(),
-            "enabled": installed.is_some_and(|plugin| plugin.enabled)
-        })
-    }).collect())
-}
-
-async fn fetch_release_catalog_item(
-    client: &reqwest::Client,
-    url: &str,
-    plugin_id: &str,
-) -> Option<CatalogPluginItem> {
-    let resp = client.get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let catalog: CatalogFile = resp.json().await.ok()?;
-    catalog
-        .plugins
-        .into_iter()
-        .find(|item| item.id == plugin_id)
-}
-
-async fn fetch_release_sha256(client: &reqwest::Client, url: &str) -> Option<String> {
-    let resp = client.get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let text = resp.text().await.ok()?;
-    let token = text.trim().split_whitespace().next()?;
-    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(token.to_ascii_lowercase())
-    } else {
-        None
-    }
 }
 
 fn find_local_plugin_zip(catalog_dir: &Path, plugin_id: &str, version: &str) -> Option<PathBuf> {
@@ -2466,17 +2175,70 @@ mod backup_tests {
             "repository": "monkey-thief-plugin-catalog",
             "plugins": [
                 {"id": "simo", "name": "SIMO", "version": "0.1.0", "apiVersion": 1,
-                 "changelog": "- 迁入 SIMO 独立插件\n- 接入统一备份协议"},
+                 "changelog": "- 迁入 SIMO 独立插件\n- 接入统一备份协议",
+                 "changelogHistory": [
+                     {"version": "0.1.0", "notes": "- 迁入 SIMO 独立插件\n- 接入统一备份协议"},
+                     {"version": "0.0.9", "notes": "- 初始版本"}
+                 ]},
                 {"id": "legacy", "name": "旧条目", "version": "1.0.0", "apiVersion": 1}
             ]
         })).unwrap();
         assert_eq!(catalog.plugins.len(), 2);
         assert!(catalog.plugins[0].changelog.contains("统一备份协议"));
+        assert_eq!(catalog.plugins[0].changelog_history.len(), 2);
+        assert_eq!(catalog.plugins[0].changelog_history[1].version, "0.0.9");
+        assert_eq!(
+            catalog.plugins[0].changelog_history[1].notes,
+            "- 初始版本"
+        );
         assert_eq!(catalog.plugins[1].changelog, "");
+        assert!(catalog.plugins[1].changelog_history.is_empty());
 
         let item: CatalogPluginItem = serde_json::from_value(json!({
             "id": "simo", "name": "SIMO", "version": "0.1.0", "apiVersion": 1
         })).unwrap();
         assert_eq!(item.changelog, "");
+    }
+
+    #[test]
+    fn default_catalog_url_points_to_static_catalog() {
+        assert_eq!(
+            super::default_catalog_url(),
+            "https://monkey-thief-plugins.pages.dev/catalog.json"
+        );
+    }
+
+    #[test]
+    fn direct_catalog_prefers_item_download_url() {
+        let item: CatalogPluginItem = serde_json::from_value(json!({
+            "id": "simo",
+            "name": "SIMO",
+            "version": "0.1.0",
+            "apiVersion": 1,
+            "download": "https://monkey-thief-plugins.pages.dev/monkey-thief-plugin-simo-0.1.0.zip"
+        }))
+        .unwrap();
+        assert_eq!(
+            super::resolve_catalog_download_url(
+                &item,
+                "https://monkey-thief-plugins.pages.dev/catalog.json"
+            ),
+            "https://monkey-thief-plugins.pages.dev/monkey-thief-plugin-simo-0.1.0.zip"
+        );
+
+        let relative: CatalogPluginItem = serde_json::from_value(json!({
+            "id": "simo",
+            "name": "SIMO",
+            "version": "0.1.0",
+            "apiVersion": 1
+        }))
+        .unwrap();
+        assert_eq!(
+            super::resolve_catalog_download_url(
+                &relative,
+                "https://monkey-thief-plugins.pages.dev/catalog.json"
+            ),
+            "https://monkey-thief-plugins.pages.dev/monkey-thief-plugin-simo-0.1.0.zip"
+        );
     }
 }
