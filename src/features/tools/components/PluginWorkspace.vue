@@ -183,7 +183,7 @@
       <div class="plugin-head-left">
         <button class="plugin-back-btn" type="button" @click="$emit('back')">
           <ArrowLeft :size="15" aria-hidden="true" />
-          <span>工具中心</span>
+          <span class="plugin-back-label">工具中心</span>
         </button>
         <span class="plugin-head-divider" aria-hidden="true" />
         <nav class="plugin-mode-tabs" aria-label="插件中心视图">
@@ -194,9 +194,11 @@
             @click="$emit('switch-mode', 'catalog')"
           >
             <Store :size="15" aria-hidden="true" />
-            <span>插件仓库</span>
+            <span class="plugin-tab-label">插件仓库</span>
             <span v-if="catalogEntries.length" class="plugin-tab-badge">
-              {{ catalogEntries.length }}
+              <span class="plugin-tab-badge__text">{{
+                catalogEntries.length
+              }}</span>
             </span>
           </button>
           <button
@@ -206,8 +208,10 @@
             @click="$emit('switch-mode', 'manage')"
           >
             <SlidersHorizontal :size="15" aria-hidden="true" />
-            <span>已安装</span>
-            <span class="plugin-tab-badge">{{ installed.length }}</span>
+            <span class="plugin-tab-label">已安装</span>
+            <span class="plugin-tab-badge">
+              <span class="plugin-tab-badge__text">{{ installed.length }}</span>
+            </span>
           </button>
         </nav>
       </div>
@@ -936,6 +940,14 @@ function openDetail(pluginId) {
   confirmUninstallId.value = ""
 }
 
+function requestUninstall(pluginId) {
+  selectedPluginId.value = ""
+  confirmUninstallId.value = pluginId
+}
+
+// 供工具中心右键菜单直接定位到指定插件的详情或删除确认。
+defineExpose({ openDetail, requestUninstall })
+
 function closeDetail() {
   selectedPluginId.value = ""
   confirmUninstallId.value = ""
@@ -1291,6 +1303,7 @@ onUnmounted(() => {
         color: var(--color-text-muted);
         cursor: pointer;
         font-size: var(--font-size-sm);
+        line-height: 1;
         white-space: nowrap;
         transition:
           border-color 0.15s ease,
@@ -1301,6 +1314,15 @@ onUnmounted(() => {
           border-color: var(--color-line);
           background: var(--color-panel-soft);
           color: var(--color-text);
+        }
+
+        // 中文字形在行盒内偏上，轻微下移让文字与左侧箭头图标视觉居中对齐。
+        .plugin-back-label {
+          position: relative;
+          top: 1px;
+          display: inline-flex;
+          align-items: center;
+          line-height: 1;
         }
       }
 
@@ -1323,6 +1345,7 @@ onUnmounted(() => {
           display: inline-flex;
           height: 30px;
           align-items: center;
+          justify-content: center;
           gap: 6px;
           padding: 0 12px;
           border: 1px solid transparent;
@@ -1331,6 +1354,7 @@ onUnmounted(() => {
           color: var(--color-text-muted);
           cursor: pointer;
           font-size: var(--font-size-sm);
+          line-height: 1;
           white-space: nowrap;
           transition:
             border-color 0.15s ease,
@@ -1341,12 +1365,40 @@ onUnmounted(() => {
             color: var(--color-text);
           }
 
+          > svg {
+            display: block;
+            flex: none;
+          }
+
+          // 中文字形在行盒内偏上，轻微下移让文字与图标视觉居中对齐。
+          .plugin-tab-label {
+            position: relative;
+            top: 1px;
+            display: inline-flex;
+            align-items: center;
+            line-height: 1;
+          }
+
           .plugin-tab-badge {
+            display: inline-flex;
+            height: 18px;
+            align-items: center;
+            justify-content: center;
             padding: 0 6px;
             border-radius: 999px;
             background: var(--color-panel);
             color: var(--color-text-soft);
             font-size: var(--font-size-xs);
+            line-height: 1;
+
+            // 数字字形在行盒内偏上，轻微下移让计数在胶囊内视觉居中。
+            .plugin-tab-badge__text {
+              position: relative;
+              top: 1px;
+              display: inline-flex;
+              align-items: center;
+              line-height: 1;
+            }
           }
 
           &.is-active {

@@ -9,6 +9,7 @@
       :src="frameSrc"
       :title="plugin?.name || '插件'"
       sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups"
+      allow="clipboard-read; clipboard-write"
       @load="handleFrameLoad"
     />
   </section>
@@ -501,9 +502,8 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  background: var(--color-panel);
+  // 插件页面自带卡片边框与圆角，宿主不再额外描边，避免外框与插件边框叠成两层。
+  background: transparent;
 
   .plugin-host-frame {
     width: 100%;

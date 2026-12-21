@@ -2,6 +2,7 @@
   <section :class="['tools-view', `tools-view--${themeMode}`]">
     <PluginWorkspace
       v-if="!activeTool && pluginViewMode"
+      ref="pluginWorkspaceRef"
       :mode="pluginViewMode"
       :installed="pluginRegistry.installed"
       :config="pluginRegistry.config"
@@ -19,7 +20,7 @@
           <button
             class="tools-view-plugin-btn"
             type="button"
-            @click="pluginViewMode = 'manage'"
+            @click="pluginViewMode = 'catalog'"
           >
             <SlidersHorizontal :size="15" aria-hidden="true" />
             <span>管理插件</span>
@@ -41,6 +42,7 @@
           :class="`tools-view-tool--${tool.theme}`"
           type="button"
           @click="openTool(tool.id)"
+          @contextmenu.prevent="openToolContextMenu($event, tool)"
         >
           <span class="tools-view-tool-icon">
             <img
@@ -72,10 +74,7 @@
       </div>
     </section>
 
-    <section
-      v-else
-      class="tools-view-detail-page"
-    >
+    <section v-else class="tools-view-detail-page">
       <header class="tools-view-detail-head">
         <nav class="tools-view-detail-nav" aria-label="工具导航">
           <template v-if="!standalone">
@@ -212,6 +211,58 @@
         @status-change="gatewayStatus = $event"
       />
     </section>
+
+    <Teleport to="body">
+      <div
+        v-if="toolMenu"
+        ref="toolMenuRef"
+        class="tool-context-menu"
+        role="menu"
+        :aria-label="`${toolMenu.tool.label} 操作菜单`"
+        :style="{ left: `${toolMenu.x}px`, top: `${toolMenu.y}px` }"
+        @contextmenu.prevent
+      >
+        <button
+          class="tool-context-menu__item"
+          type="button"
+          role="menuitem"
+          @click="runToolMenuAction('open')"
+        >
+          <Play :size="14" aria-hidden="true" />
+          <span>打开</span>
+        </button>
+        <template v-if="toolMenu.tool.isPlugin">
+          <button
+            class="tool-context-menu__item"
+            type="button"
+            role="menuitem"
+            @click="runToolMenuAction('detail')"
+          >
+            <Info :size="14" aria-hidden="true" />
+            <span>插件详情</span>
+          </button>
+          <button
+            class="tool-context-menu__item"
+            type="button"
+            role="menuitem"
+            @click="runToolMenuAction('disable')"
+          >
+            <PowerOff :size="14" aria-hidden="true" />
+            <span>禁用插件</span>
+          </button>
+          <div class="tool-context-menu__divider" role="separator" />
+          <button
+            class="tool-context-menu__item is-danger"
+            type="button"
+            role="menuitem"
+            @click="runToolMenuAction('uninstall')"
+          >
+            <Trash2 :size="14" aria-hidden="true" />
+            <span>删除插件</span>
+          </button>
+        </template>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -219,6 +270,7 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -232,12 +284,15 @@ import {
   Moon,
   PanelsTopLeft,
   Play,
+  Info,
+  PowerOff,
   RefreshCw,
   Search,
   ListFilter,
   MoreHorizontal,
   Sun,
-  Square
+  Square,
+  Trash2
 } from "lucide-vue-next"
 import { pluginApi, systemApi } from "@/api"
 import { createMessage } from "@/utils/message"
@@ -324,8 +379,12 @@ function refreshGateway() {
 }
 
 const pluginHostRef = ref(null)
+const pluginWorkspaceRef = ref(null)
 const pluginViewMode = ref("")
 const importingPlugin = ref(false)
+const toolMenu = ref(null)
+const toolMenuRef = ref(null)
+const toolActionPending = ref("")
 const pluginRegistry = ref({
   config: { catalogUrl: "", localCatalogDir: "" },
   installed: []
@@ -388,8 +447,101 @@ async function importPluginZip() {
 const noteRequest = ref(null)
 
 function openTool(toolId) {
+  closeToolMenu()
   pluginViewMode.value = ""
   activeTool.value = toolId
+}
+
+function clampToolMenu() {
+  const el = toolMenuRef.value
+  const menu = toolMenu.value
+  if (!el || !menu) return
+  const pad = 8
+  const maxX = Math.max(pad, window.innerWidth - el.offsetWidth - pad)
+  const maxY = Math.max(pad, window.innerHeight - el.offsetHeight - pad)
+  toolMenu.value = {
+    ...menu,
+    x: Math.min(Math.max(pad, menu.x), maxX),
+    y: Math.min(Math.max(pad, menu.y), maxY)
+  }
+}
+
+function openToolContextMenu(event, tool) {
+  const anchor = event.currentTarget?.getBoundingClientRect?.()
+  const keyboardOpen = event.clientX === 0 && event.clientY === 0
+  toolMenu.value = {
+    x: keyboardOpen && anchor ? anchor.left + 24 : event.clientX,
+    y: keyboardOpen && anchor ? anchor.top + 24 : event.clientY,
+    tool
+  }
+  nextTick(() => {
+    clampToolMenu()
+    toolMenuRef.value?.querySelector("button")?.focus({ preventScroll: true })
+  })
+}
+
+function closeToolMenu() {
+  if (toolMenu.value) toolMenu.value = null
+}
+
+function handleDocumentClick(event) {
+  if (!toolMenu.value) return
+  if (toolMenuRef.value?.contains(event.target)) return
+  closeToolMenu()
+}
+
+function handleDocumentContextMenu(event) {
+  if (!toolMenu.value) return
+  if (toolMenuRef.value?.contains(event.target)) return
+  if (
+    event.target instanceof Element &&
+    event.target.closest(".tools-view-tool")
+  ) {
+    return
+  }
+  closeToolMenu()
+}
+
+function handleDocumentKeydown(event) {
+  if (event.key === "Escape" && toolMenu.value) closeToolMenu()
+}
+
+// 复用插件工作区既有详情与删除确认流程，避免在工具列表重复实现。
+async function openPluginWorkspace(action, pluginId) {
+  activeTool.value = ""
+  pluginViewMode.value = "manage"
+  await nextTick()
+  const workspace = pluginWorkspaceRef.value
+  if (!workspace) return
+  if (action === "detail") workspace.openDetail?.(pluginId)
+  else if (action === "uninstall") workspace.requestUninstall?.(pluginId)
+}
+
+async function disablePluginTool(tool) {
+  if (toolActionPending.value) return
+  toolActionPending.value = tool.id
+  try {
+    const res = await pluginApi.setEnabled({
+      pluginId: tool.id,
+      enabled: false
+    })
+    applyPluginRegistry(res)
+    createMessage.success(`插件「${tool.label}」已禁用`)
+  } catch (error) {
+    createMessage.error(error?.message || "禁用插件失败")
+  } finally {
+    toolActionPending.value = ""
+  }
+}
+
+function runToolMenuAction(action) {
+  const tool = toolMenu.value?.tool
+  closeToolMenu()
+  if (!tool) return
+  if (action === "open") openTool(tool.id)
+  else if (action === "detail") openPluginWorkspace("detail", tool.id)
+  else if (action === "uninstall") openPluginWorkspace("uninstall", tool.id)
+  else if (action === "disable") disablePluginTool(tool)
 }
 
 function closeTool() {
@@ -421,12 +573,24 @@ watch(
 let unsubscribePlugins = null
 onBeforeUnmount(() => {
   unsubscribePlugins?.()
+  window.removeEventListener("click", handleDocumentClick)
+  window.removeEventListener("contextmenu", handleDocumentContextMenu)
+  window.removeEventListener("keydown", handleDocumentKeydown)
+  window.removeEventListener("resize", closeToolMenu)
+  window.removeEventListener("blur", closeToolMenu)
+  window.removeEventListener("scroll", closeToolMenu, true)
   emit("detail-change", false)
 })
 // 独立窗口等工具视图挂载完成后再显示，避免初始化时闪出工具列表。
 onMounted(() => {
   unsubscribePlugins = pluginApi.onChanged(applyPluginRegistry)
   loadPlugins()
+  window.addEventListener("click", handleDocumentClick)
+  window.addEventListener("contextmenu", handleDocumentContextMenu)
+  window.addEventListener("keydown", handleDocumentKeydown)
+  window.addEventListener("resize", closeToolMenu)
+  window.addEventListener("blur", closeToolMenu)
+  window.addEventListener("scroll", closeToolMenu, true)
   if (props.standalone) emit("ready")
 })
 </script>
@@ -821,7 +985,9 @@ onMounted(() => {
       flex: 1;
       align-items: center;
       gap: 12px;
-      font-size: var(--font-size-base);
+      // 15px 在 0.8 的 WebView 缩放下正好落到整数设备像素（12px），
+      // 避免中文字形因分数度量在行盒内偏上。
+      font-size: 15px;
       line-height: 20px;
 
       .tools-view-back {
@@ -840,6 +1006,12 @@ onMounted(() => {
         &:hover {
           color: var(--color-primary);
         }
+
+        // 中文字形在行盒内略偏上，下移 1px 与左侧箭头图标视觉居中对齐。
+        > span {
+          position: relative;
+          top: 1px;
+        }
       }
 
       .tools-view-header-divider {
@@ -850,6 +1022,9 @@ onMounted(() => {
       }
 
       .tools-view-detail-name {
+        // 与返回按钮文字同处一条视觉中线。
+        position: relative;
+        top: 1px;
         min-width: 0;
         overflow: hidden;
         color: var(--color-text);
@@ -1053,6 +1228,81 @@ onMounted(() => {
       gap: 0;
       font-size: 0;
     }
+  }
+}
+
+.tool-context-menu {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  min-width: 172px;
+  max-width: 240px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-panel);
+  font-size: var(--font-size-sm);
+  line-height: 1;
+
+  &__item {
+    display: flex;
+    width: 100%;
+    height: 32px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--color-text);
+    cursor: pointer;
+    font-size: var(--font-size-sm);
+    line-height: 1;
+    text-align: left;
+    white-space: nowrap;
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease;
+
+    svg {
+      display: block;
+      flex: none;
+      color: var(--color-text-muted);
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+      outline: none;
+
+      svg {
+        color: currentColor;
+      }
+    }
+
+    &.is-danger {
+      color: var(--color-danger);
+
+      svg {
+        color: currentColor;
+      }
+
+      &:hover,
+      &:focus-visible {
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+      }
+    }
+  }
+
+  &__divider {
+    height: 1px;
+    margin: 3px 4px;
+    background: var(--color-line);
   }
 }
 </style>

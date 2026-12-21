@@ -332,6 +332,32 @@ async fn handle_sidecar_host_call(
             let paths = crate::core::paths::resolve_app_paths(user_data_path);
             super::codex_account::read_public_accounts(&paths)
         }
+        "ai.catalog" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "ai.context") {
+                return Err(ManagerError::System("插件未声明权限：ai.context".into()));
+            }
+            let paths = crate::core::paths::resolve_app_paths(user_data_path);
+            let service_mode = crate::core::service_provider_store::active(&paths)?;
+
+            if service_mode {
+                let mut catalog =
+                    crate::core::service_provider_store::public_catalog(&paths)?;
+                catalog["routingMode"] = json!("service");
+                catalog["localModels"] = json!([]);
+                catalog["skills"] = json!([]);
+                Ok(catalog)
+            } else {
+                Ok(json!({
+                    "providers": crate::api::runtime_provider::read_public_providers(&paths)?,
+                    "codexAccounts": super::codex_account::read_public_accounts(&paths)?,
+                    "routingMode": "legacy",
+                    "localModels": [],
+                    "skills": [],
+                    "runtimeModels": crate::core::provider_store::read_models(&paths)?,
+                    "runtimeProfiles": crate::api::runtime_provider::read_public_profiles(&paths)?
+                }))
+            }
+        }
         "codex.accounts.auth" => {
             if !super::plugins::has_permission(user_data_path, plugin_id, "codex.accounts") {
                 return Err(ManagerError::System("插件未声明权限：codex.accounts".into()));
