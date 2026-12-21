@@ -3193,7 +3193,6 @@ async function showBackup(id) {
         &.provider-tab-active {
           background: var(--color-panel);
           color: var(--color-text);
-          box-shadow: 0 1px 5px rgba(15, 23, 42, 0.08);
         }
       }
     }
@@ -3281,7 +3280,6 @@ async function showBackup(id) {
       border: 1px solid var(--color-line);
       border-radius: 12px;
       background: var(--color-panel);
-      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.04);
       .agent-avatar {
         display: grid;
         flex: none;
@@ -3693,19 +3691,15 @@ async function showBackup(id) {
       border: 1px solid var(--color-line);
       border-radius: 12px;
       background: var(--color-panel);
-      box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
       transition:
         border-color 0.18s ease,
-        background 0.18s ease,
-        box-shadow 0.18s ease;
+        background 0.18s ease;
       &:hover {
         border-color: var(--color-info-line);
-        box-shadow: 0 10px 24px rgba(15, 23, 42, 0.1);
       }
       &.provider-card-disabled {
         border-color: var(--color-line-strong);
         background: var(--color-panel-soft);
-        box-shadow: none;
         opacity: 0.72;
       }
       &.provider-card-error {

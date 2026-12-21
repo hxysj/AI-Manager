@@ -1162,7 +1162,7 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 12px;
     padding-bottom: 10px;
-    border-bottom: 1px solid var(--color-line-strong);
+    border-bottom: 1px solid var(--color-line);
 
     .rules-view-title {
       display: flex;
@@ -1255,7 +1255,7 @@ onBeforeUnmount(() => {
     gap: 6px;
     height: 36px;
     padding: 0 12px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -1299,7 +1299,7 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 12px;
     padding: 10px 14px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel);
 
@@ -1341,7 +1341,7 @@ onBeforeUnmount(() => {
         gap: 5px;
         height: 30px;
         padding: 0 10px;
-        border: 1px solid var(--color-line-strong);
+        border: 1px solid var(--color-line);
         border-radius: 7px;
         background: var(--color-panel);
         color: var(--color-text-muted);
@@ -1399,7 +1399,7 @@ onBeforeUnmount(() => {
     flex: 1;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel);
 
@@ -1611,7 +1611,7 @@ onBeforeUnmount(() => {
           .rule-row-action-btn {
             height: 32px;
             padding: 0 12px;
-            border: 1px solid var(--color-line-strong);
+            border: 1px solid var(--color-line);
             border-radius: 7px;
             background: var(--color-panel);
             color: var(--color-text);
@@ -1693,7 +1693,7 @@ onBeforeUnmount(() => {
             .rule-row-confirm-btn {
               height: 30px;
               padding: 0 10px;
-              border: 1px solid var(--color-line-strong);
+              border: 1px solid var(--color-line);
               border-radius: 6px;
               background: var(--color-panel);
               color: var(--color-text-muted);
@@ -1787,7 +1787,7 @@ onBeforeUnmount(() => {
         .rules-field-control,
         .rules-field-textarea {
           min-width: 0;
-          border: 1px solid var(--color-line-strong);
+          border: 1px solid var(--color-line);
           border-radius: 8px;
           background: var(--color-panel);
           color: var(--color-text);
@@ -1852,7 +1852,7 @@ onBeforeUnmount(() => {
     .rules-diff-editor {
       height: 540px;
       overflow: hidden;
-      border: 1px solid var(--color-line-strong);
+      border: 1px solid var(--color-line);
       border-radius: 8px;
     }
 

@@ -997,7 +997,7 @@ function formatUsageItems(items, type) {
     flex: none;
     min-height: 180px;
     place-items: center;
-    border: 1px dashed var(--color-line-strong);
+    border: 1px dashed var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);

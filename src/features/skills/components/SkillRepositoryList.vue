@@ -946,7 +946,7 @@ function formatRepositorySkillAction(skill) {
     align-items: center;
     justify-content: center;
     gap: 8px;
-    border: 1px dashed var(--color-line-strong);
+    border: 1px dashed var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);

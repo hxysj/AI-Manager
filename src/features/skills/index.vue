@@ -1941,7 +1941,7 @@ function installRepositorySkill(skill) {
     justify-content: space-between;
     gap: 10px;
     padding-bottom: 10px;
-    border-bottom: 1px solid var(--color-line-strong);
+    border-bottom: 1px solid var(--color-line);
   }
 
   .skills-view-title {
@@ -1954,7 +1954,7 @@ function installRepositorySkill(skill) {
 
   .skills-view-title-summary {
     padding: 2px 8px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 999px;
     background: var(--color-panel-soft);
     color: var(--color-text);
@@ -2016,7 +2016,7 @@ function installRepositorySkill(skill) {
     gap: 5px;
     height: 32px;
     padding: 0 10px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -2036,7 +2036,7 @@ function installRepositorySkill(skill) {
     height: 32px;
     flex: none;
     place-items: center;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -2174,7 +2174,7 @@ function installRepositorySkill(skill) {
     flex-direction: column;
     gap: 10px;
     padding: 12px 14px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel);
   }
@@ -2193,7 +2193,7 @@ function installRepositorySkill(skill) {
     align-items: center;
     gap: 8px;
     padding: 0 10px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);
@@ -2279,7 +2279,7 @@ function installRepositorySkill(skill) {
     gap: 6px;
     height: 28px;
     padding: 0 11px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 999px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -2334,7 +2334,7 @@ function installRepositorySkill(skill) {
     height: 36px;
     min-width: 0;
     padding: 0 10px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -2366,7 +2366,7 @@ function installRepositorySkill(skill) {
     justify-content: center;
     height: 36px;
     padding: 0 11px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -2466,7 +2466,7 @@ function installRepositorySkill(skill) {
     flex: 1;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel);
   }
@@ -2478,7 +2478,7 @@ function installRepositorySkill(skill) {
     justify-content: space-between;
     gap: 12px;
     padding: 9px 16px;
-    border-bottom: 1px solid var(--color-line-strong);
+    border-bottom: 1px solid var(--color-line);
     background: var(--color-panel);
   }
 
@@ -2559,7 +2559,7 @@ function installRepositorySkill(skill) {
     align-items: center;
     justify-content: center;
     gap: 8px;
-    border: 1px dashed var(--color-line-strong);
+    border: 1px dashed var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);
@@ -2789,7 +2789,7 @@ function installRepositorySkill(skill) {
     width: 18px;
     height: 18px;
     place-items: center;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 50%;
     background: var(--color-panel);
     color: #ffffff;
@@ -2882,7 +2882,7 @@ function installRepositorySkill(skill) {
     display: flex;
     min-height: 0;
     flex-direction: column;
-    border-right: 1px solid var(--color-line-strong);
+    border-right: 1px solid var(--color-line);
     background: var(--color-panel-soft);
     overflow: hidden;
   }
@@ -2893,7 +2893,7 @@ function installRepositorySkill(skill) {
     flex-direction: column;
     gap: 6px;
     padding: 12px;
-    border-bottom: 1px solid var(--color-line-strong);
+    border-bottom: 1px solid var(--color-line);
     background: var(--color-panel-soft);
   }
 
@@ -2918,7 +2918,7 @@ function installRepositorySkill(skill) {
   .skills-view-group-create-field .skills-view-dialog-control {
     width: 100%;
     height: 34px;
-    border-color: var(--color-line-strong);
+    border-color: var(--color-line);
     background: var(--color-panel);
     font-size: var(--font-size-sm);
   }
@@ -3113,7 +3113,7 @@ function installRepositorySkill(skill) {
   .skills-view-group-confirm-button {
     height: 26px;
     padding: 0 9px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 6px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -3144,7 +3144,7 @@ function installRepositorySkill(skill) {
     justify-content: space-between;
     gap: 12px;
     padding: 13px 16px;
-    border-bottom: 1px solid var(--color-line-strong);
+    border-bottom: 1px solid var(--color-line);
     background: var(--color-panel);
   }
 
@@ -3168,7 +3168,7 @@ function installRepositorySkill(skill) {
   .skills-view-group-detail-count {
     flex: none;
     padding: 2px 8px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 999px;
     background: var(--color-panel-soft);
     color: var(--color-text);
@@ -3189,7 +3189,7 @@ function installRepositorySkill(skill) {
     align-items: center;
     gap: 5px;
     padding: 0 9px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 6px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -3225,7 +3225,7 @@ function installRepositorySkill(skill) {
     flex: none;
     align-items: center;
     padding: 2px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
   }
@@ -3354,7 +3354,7 @@ function installRepositorySkill(skill) {
     justify-content: space-between;
     gap: 12px;
     padding: 11px 16px;
-    border-top: 1px solid var(--color-line-strong);
+    border-top: 1px solid var(--color-line);
     background: var(--color-panel-soft);
   }
 
@@ -3428,7 +3428,7 @@ function installRepositorySkill(skill) {
     gap: 5px;
     height: 34px;
     padding: 0 14px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -3488,7 +3488,7 @@ function installRepositorySkill(skill) {
 
     .skills-view-group-sidebar {
       border-right: 0;
-      border-bottom: 1px solid var(--color-line-strong);
+      border-bottom: 1px solid var(--color-line);
     }
 
     .skills-view-group-member-bar {

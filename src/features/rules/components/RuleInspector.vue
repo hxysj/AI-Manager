@@ -461,7 +461,7 @@ async function copyText(key, value) {
     width: min(640px, 100%);
     flex-direction: column;
     overflow: hidden;
-    border-left: 1px solid var(--color-line-strong);
+    border-left: 1px solid var(--color-line);
     background: var(--color-panel);
     box-shadow: var(--shadow-panel);
 
@@ -557,7 +557,7 @@ async function copyText(key, value) {
         flex: none;
         padding: 0;
         place-items: center;
-        border: 1px solid var(--color-line-strong);
+        border: 1px solid var(--color-line);
         border-radius: 7px;
         background: var(--color-panel);
         color: var(--color-text-muted);
@@ -604,7 +604,7 @@ async function copyText(key, value) {
             gap: 6px;
             height: 32px;
             padding: 0 9px;
-            border: 1px solid var(--color-line-strong);
+            border: 1px solid var(--color-line);
             border-radius: 999px;
             background: var(--color-panel);
             color: var(--color-text-muted);
@@ -867,7 +867,7 @@ async function copyText(key, value) {
       gap: 5px;
       height: 36px;
       padding: 0 11px;
-      border: 1px solid var(--color-line-strong);
+      border: 1px solid var(--color-line);
       border-radius: 7px;
       background: var(--color-panel);
       color: var(--color-text);

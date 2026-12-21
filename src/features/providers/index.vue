@@ -5106,7 +5106,6 @@ watch(
   &__cli-tab--active {
     background: var(--color-panel);
     color: var(--color-text);
-    box-shadow: 0 1px 5px rgba(15, 23, 42, 0.08);
   }
 
   &__toolbar-actions {
@@ -5265,7 +5264,6 @@ watch(
   &-proxy-tab-active {
     background: var(--color-panel);
     color: var(--color-text);
-    box-shadow: 0 1px 5px rgba(15, 23, 42, 0.08);
   }
 
   &__icon-button {
@@ -5344,14 +5342,12 @@ watch(
     transition:
       border-color 0.18s ease,
       background 0.18s ease,
-      color 0.18s ease,
-      box-shadow 0.18s ease;
+      color 0.18s ease;
 
     &:hover {
       border-color: var(--color-line-strong);
       background: var(--color-panel-soft);
       color: var(--color-text);
-      box-shadow: 0 2px 7px rgba(15, 23, 42, 0.06);
     }
 
     .providers-disabled-filter-label {
@@ -5364,7 +5360,6 @@ watch(
     border-color: var(--color-warning-line);
     background: var(--color-warning-soft);
     color: var(--color-warning);
-    box-shadow: none;
   }
 
   @media (width < 1100px) {
@@ -5426,11 +5421,9 @@ watch(
     border: 1px solid var(--color-line);
     border-radius: 12px;
     background: var(--color-panel);
-    box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
     transition:
       border-color 0.18s ease,
       background 0.18s ease,
-      box-shadow 0.18s ease,
       transform 0.18s ease;
   }
 
@@ -5443,22 +5436,18 @@ watch(
   &__account-card--active {
     border-color: var(--color-info-line);
     background: var(--color-primary-soft);
-    box-shadow:
-      0 8px 22px rgba(22, 130, 255, 0.12),
-      inset 4px 0 0 var(--color-primary-solid);
+    box-shadow: inset 4px 0 0 var(--color-primary-solid);
   }
 
   &__account-card--error {
     border-color: var(--color-line);
     background: var(--color-danger-soft);
-    box-shadow: 0 8px 22px rgba(180, 35, 24, 0.1);
   }
 
   &__provider-card--disabled,
   &__account-card--disabled {
     border-color: var(--color-line-strong);
     background: var(--color-panel-soft);
-    box-shadow: none;
     opacity: 0.72;
   }
 
@@ -5466,7 +5455,6 @@ watch(
   &__account-card:hover {
     border-color: var(--color-info-line);
     background: var(--color-panel-soft);
-    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.1);
     transform: translateY(-2px);
   }
 
@@ -5474,9 +5462,7 @@ watch(
   &__account-card--active:hover {
     border-color: var(--color-info-line);
     background: var(--color-primary-soft);
-    box-shadow:
-      0 12px 26px rgba(22, 130, 255, 0.16),
-      inset 4px 0 0 var(--color-primary-solid);
+    box-shadow: inset 4px 0 0 var(--color-primary-solid);
   }
 
   &__provider-card--runtime-warning,
@@ -5487,14 +5473,12 @@ watch(
   &__account-card--error:hover {
     border-color: var(--color-line);
     background: var(--color-danger-soft);
-    box-shadow: 0 12px 26px rgba(180, 35, 24, 0.14);
   }
 
   &__provider-card--disabled:hover,
   &__account-card--disabled:hover {
     border-color: var(--color-line-strong);
     background: var(--color-panel-soft);
-    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
     transform: translateY(-1px);
   }
 
@@ -5513,7 +5497,6 @@ watch(
     ):hover {
     border-color: var(--color-line);
     background: var(--color-panel);
-    box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
   }
 
   &__provider-card--refreshing::after,
@@ -5748,9 +5731,7 @@ watch(
     --quota-icon-bg: #eaf5ff;
 
     border-color: var(--color-info-line);
-    box-shadow:
-      0 8px 18px rgba(22, 130, 255, 0.14),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.86);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.86);
   }
 
   &__account-quota--loading::after {
@@ -6862,7 +6843,6 @@ watch(
         background: var(--color-panel);
         color: var(--color-primary);
         font-size: var(--font-size-base);
-        box-shadow: 0 10px 24px rgba(31, 52, 78, 0.1);
       }
     }
 
@@ -7146,7 +7126,6 @@ watch(
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
-    box-shadow: 0 8px 22px rgba(31, 52, 78, 0.05);
   }
 
   .providers-view-usage-row-main,

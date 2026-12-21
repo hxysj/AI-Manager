@@ -887,7 +887,7 @@ function formatSkillFileType(file) {
     gap: 6px;
     height: 30px;
     padding: 0 11px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 999px;
     background: var(--color-panel-soft);
     color: var(--color-text-muted);

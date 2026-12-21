@@ -286,7 +286,7 @@ function toFileUrl(value) {
     width: 40px;
     height: 40px;
     place-items: center;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel-soft);
     color: var(--color-text);
@@ -373,7 +373,7 @@ function toFileUrl(value) {
   }
 
   .skill-card-status-not-installed {
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     background: var(--color-panel-soft);
     color: var(--color-text-muted);
   }
@@ -386,7 +386,7 @@ function toFileUrl(value) {
   }
 
   .skill-card-status-disabled {
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     background: var(--color-panel-soft);
     color: var(--color-text-muted);
     font-weight: 500;
@@ -444,7 +444,7 @@ function toFileUrl(value) {
     gap: 6px;
     height: 28px;
     padding: 0 10px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 999px;
     background: var(--color-panel);
     color: var(--color-text-muted);
@@ -507,7 +507,7 @@ function toFileUrl(value) {
   }
 
   .skill-card-target-pill-not-installed {
-    border-color: var(--color-line-strong);
+    border-color: var(--color-line);
     background: var(--color-panel-soft);
     color: var(--color-text-muted);
 
@@ -542,7 +542,7 @@ function toFileUrl(value) {
     align-items: center;
     gap: 6px;
     padding-left: 8px;
-    border-left: 1px solid var(--color-line-strong);
+    border-left: 1px solid var(--color-line);
   }
 
   .skill-card-tool-btn {
@@ -550,7 +550,7 @@ function toFileUrl(value) {
     width: 30px;
     height: 30px;
     place-items: center;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text);

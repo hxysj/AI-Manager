@@ -1184,7 +1184,7 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 12px;
     padding-bottom: 10px;
-    border-bottom: 1px solid var(--color-line-strong);
+    border-bottom: 1px solid var(--color-line);
 
     .sessions-view-title {
       display: flex;
@@ -1202,7 +1202,7 @@ onBeforeUnmount(() => {
 
       .sessions-view-summary {
         padding: 2px 9px;
-        border: 1px solid var(--color-line-strong);
+        border: 1px solid var(--color-line);
         border-radius: 999px;
         background: var(--color-panel);
         color: var(--color-text-muted);
@@ -1243,7 +1243,7 @@ onBeforeUnmount(() => {
     gap: 6px;
     height: 36px;
     padding: 0 12px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text);
@@ -1292,7 +1292,7 @@ onBeforeUnmount(() => {
     flex: none;
     padding: 0;
     place-items: center;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);
@@ -1321,7 +1321,7 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: 10px;
     padding: 12px 14px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel);
 
@@ -1341,7 +1341,7 @@ onBeforeUnmount(() => {
           align-items: center;
           gap: 7px;
           padding: 0 10px;
-          border: 1px solid var(--color-line-strong);
+          border: 1px solid var(--color-line);
           border-radius: 8px;
           background: var(--color-panel);
           color: var(--color-text);
@@ -1379,7 +1379,7 @@ onBeforeUnmount(() => {
           max-height: 360px;
           flex-direction: column;
           overflow: hidden;
-          border: 1px solid var(--color-line-strong);
+          border: 1px solid var(--color-line);
           border-radius: 10px;
           background: var(--color-panel);
           box-shadow: var(--shadow-panel);
@@ -1550,7 +1550,7 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 8px;
     padding: 0 12px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);
@@ -1609,7 +1609,7 @@ onBeforeUnmount(() => {
     gap: 5px;
     height: 38px;
     padding: 0 12px;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);
@@ -1630,7 +1630,7 @@ onBeforeUnmount(() => {
     flex: 1;
     flex-direction: column;
     overflow: hidden;
-    border: 1px solid var(--color-line-strong);
+    border: 1px solid var(--color-line);
     border-radius: 10px;
     background: var(--color-panel);
 
@@ -1805,7 +1805,7 @@ onBeforeUnmount(() => {
             .session-row-confirm-btn {
               height: 30px;
               padding: 0 10px;
-              border: 1px solid var(--color-line-strong);
+              border: 1px solid var(--color-line);
               border-radius: 6px;
               background: var(--color-panel);
               color: var(--color-text-muted);
@@ -1965,7 +1965,7 @@ onBeforeUnmount(() => {
         min-width: 130px;
         max-width: 180px;
         padding: 0 10px;
-        border: 1px solid var(--color-line-strong);
+        border: 1px solid var(--color-line);
         border-radius: 8px;
         background: var(--color-panel);
         color: var(--color-text);
@@ -1983,7 +1983,7 @@ onBeforeUnmount(() => {
       align-items: center;
       justify-content: center;
       gap: 8px;
-      border: 1px dashed var(--color-line-strong);
+      border: 1px dashed var(--color-line);
       border-radius: 10px;
       color: var(--color-text-muted);
       font-size: var(--font-size-base);

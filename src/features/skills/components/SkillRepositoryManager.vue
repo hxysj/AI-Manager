@@ -542,7 +542,7 @@ async function openRepository(repository) {
     justify-content: center;
     gap: 8px;
     margin: 10px;
-    border: 1px dashed var(--color-line-strong);
+    border: 1px dashed var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text-muted);

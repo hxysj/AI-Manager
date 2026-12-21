@@ -872,7 +872,7 @@ onBeforeUnmount(() => {
     width: min(760px, 100%);
     flex-direction: column;
     overflow: hidden;
-    border-left: 1px solid var(--color-line-strong);
+    border-left: 1px solid var(--color-line);
     background: var(--color-panel);
     box-shadow: var(--shadow-panel);
 
@@ -967,7 +967,7 @@ onBeforeUnmount(() => {
         flex: none;
         padding: 0;
         place-items: center;
-        border: 1px solid var(--color-line-strong);
+        border: 1px solid var(--color-line);
         border-radius: 8px;
         background: var(--color-panel);
         color: var(--color-text-muted);
@@ -1109,7 +1109,7 @@ onBeforeUnmount(() => {
               align-items: center;
               gap: 6px;
               padding: 0 10px;
-              border: 1px solid var(--color-line-strong);
+              border: 1px solid var(--color-line);
               border-radius: 8px;
               background: var(--color-panel);
               color: var(--color-text-muted);
@@ -1227,7 +1227,7 @@ onBeforeUnmount(() => {
 
               &.is-assistant {
                 .session-chat-avatar {
-                  border-color: var(--color-line-strong);
+                  border-color: var(--color-line);
                   background: var(--color-panel-soft);
                   color: var(--color-primary);
                 }
@@ -1683,7 +1683,7 @@ onBeforeUnmount(() => {
       gap: 6px;
       height: 34px;
       padding: 0 12px;
-      border: 1px solid var(--color-line-strong);
+      border: 1px solid var(--color-line);
       border-radius: 7px;
       background: var(--color-panel);
       color: var(--color-text);

@@ -762,7 +762,7 @@ defineExpose({
   border: 1px solid var(--color-line);
   border-radius: 12px;
   background: var(--color-panel-soft);
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
+  box-shadow: none;
 
   &-summary {
     display: flex;
@@ -948,7 +948,7 @@ defineExpose({
   &-pool-item-disabled:hover {
     border-color: var(--color-line-strong);
     background: var(--color-panel-soft);
-    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+    box-shadow: none;
   }
 
   &-avatar {
@@ -1242,7 +1242,7 @@ defineExpose({
     border-radius: 8px;
     background: var(--color-panel);
     cursor: pointer;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    box-shadow: none;
   }
 
   &-log-item-error {
