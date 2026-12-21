@@ -685,8 +685,10 @@ onMounted(() => {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px 20px;
   overflow-y: auto;
-  padding-right: 4px;
-  padding-bottom: 8px;
+  // 悬浮时卡片上移 2px 并带外扩阴影，滚动容器需预留空间避免被上沿/两侧裁切；
+  // 用负外边距抵消内边距，卡片与头部间距及列宽保持原样。
+  margin: -14px -4px 0 -2px;
+  padding: 14px 8px 14px 2px;
 }
 
 .tools-view-tool {
@@ -946,7 +948,9 @@ onMounted(() => {
     display: flex;
     flex: none;
     height: 44px;
-    padding-bottom: 12px;
+    // 头部含 1px 下边框；底部留白 6px 时内容区 37px，可完整容纳 34px 按钮，
+    // 避免按钮居中后上溢被页面 overflow:hidden 裁掉顶部边框与圆角。
+    padding-bottom: 6px;
     padding-inline: 12px;
     margin-bottom: 12px;
     align-items: center;

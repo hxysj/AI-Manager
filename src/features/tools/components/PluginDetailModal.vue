@@ -26,12 +26,6 @@
             <span v-if="hasUpdate" class="plugin-status-pill is-primary">
               v{{ detail.installedVersion }} → v{{ detail.catalogVersion }}
             </span>
-            <span
-              v-if="isDev && detail.devUrl"
-              class="plugin-status-pill is-primary"
-            >
-              开发模式
-            </span>
           </div>
           <div class="plugin-detail-subrow">
             <span class="plugin-mono">{{ detail.id }}</span>
@@ -177,46 +171,6 @@
           </p>
         </section>
 
-        <section v-if="isDev && detail.installed" class="plugin-detail-section">
-          <h3 class="plugin-detail-section-title">运行与开发调试</h3>
-          <div class="plugin-runtime-box">
-            <div class="plugin-runtime-row">
-              <span class="plugin-runtime-label">本地入口</span>
-              <span class="plugin-runtime-value plugin-mono">
-                {{ detail.entryUrl || "—" }}
-              </span>
-            </div>
-            <div class="plugin-dev-editor">
-              <label for="plugin-detail-dev-url" class="plugin-runtime-label">
-                开发地址
-              </label>
-              <input
-                id="plugin-detail-dev-url"
-                v-model.trim="localDevUrl"
-                class="plugin-input"
-                type="text"
-                placeholder="输入本机 Vite 调试地址（留空则使用已安装包）"
-              />
-              <button
-                class="plugin-btn is-primary"
-                type="button"
-                :disabled="locked"
-                @click="$emit('save-dev-url', localDevUrl)"
-              >
-                应用
-              </button>
-              <button
-                v-if="detail.devUrl"
-                class="plugin-btn"
-                type="button"
-                :disabled="locked"
-                @click="handleClearDevUrl"
-              >
-                恢复安装包
-              </button>
-            </div>
-          </div>
-        </section>
       </div>
 
       <footer
@@ -303,7 +257,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from "vue"
+import { computed } from "vue"
 import {
   Blocks,
   Download,
@@ -321,8 +275,7 @@ const props = defineProps({
   logoUrl: { type: String, default: "" },
   downloadState: { type: Object, default: null },
   pending: { type: Boolean, default: false },
-  locked: { type: Boolean, default: false },
-  isDev: { type: Boolean, default: false }
+  locked: { type: Boolean, default: false }
 })
 
 const emit = defineEmits([
@@ -333,18 +286,8 @@ const emit = defineEmits([
   "pause-download",
   "cancel-download",
   "toggle-enabled",
-  "save-dev-url",
   "request-uninstall"
 ])
-
-const localDevUrl = ref(props.detail.devUrl || "")
-
-watch(
-  () => [props.detail.id, props.detail.devUrl],
-  ([, devUrl]) => {
-    localDevUrl.value = devUrl || ""
-  }
-)
 
 const hasUpdate = computed(() =>
   Boolean(
@@ -446,11 +389,6 @@ function formatInstalledAt(timestamp) {
   const date = new Date(Number(timestamp || 0))
   if (Number.isNaN(date.getTime())) return "—"
   return date.toLocaleString("zh-CN")
-}
-
-function handleClearDevUrl() {
-  localDevUrl.value = ""
-  emit("save-dev-url", "")
 }
 </script>
 
@@ -778,61 +716,6 @@ function handleClearDevUrl() {
           border-radius: 10px;
           color: var(--color-text-muted);
           font-size: var(--font-size-sm);
-        }
-
-        .plugin-runtime-box {
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          padding: 14px 16px;
-          border: 1px solid var(--color-line);
-          border-radius: 10px;
-          background: var(--color-panel-soft);
-
-          .plugin-runtime-row {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-
-            .plugin-runtime-value {
-              min-width: 0;
-              flex: 1;
-              color: var(--color-text);
-              font-size: var(--font-size-sm);
-              overflow-wrap: anywhere;
-            }
-          }
-
-          .plugin-dev-editor {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-          }
-
-          .plugin-runtime-label {
-            width: 64px;
-            flex: none;
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-          }
-
-          .plugin-input {
-            min-width: 0;
-            flex: 1;
-            height: 34px;
-            padding: 0 10px;
-            border: 1px solid var(--color-line-strong);
-            border-radius: 8px;
-            background: var(--color-panel);
-            color: var(--color-text);
-            font: inherit;
-            font-size: var(--font-size-sm);
-            outline: none;
-
-            &:focus {
-              border-color: var(--color-primary);
-            }
-          }
         }
       }
     }

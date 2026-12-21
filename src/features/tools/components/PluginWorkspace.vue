@@ -7,7 +7,6 @@
       :download-state="downloads.get(activeDetail.id)"
       :pending="pendingPlugins.has(activeDetail.id)"
       :locked="pluginLocked(activeDetail.id)"
-      :is-dev="isDev"
       @close="closeDetail"
       @open-plugin="openInstalledPlugin(activeDetail.id)"
       @install-local="installLocal(activeDetail)"
@@ -19,7 +18,6 @@
         controlDownload(activeDetail.id, pluginApi.cancelDownload)
       "
       @toggle-enabled="toggleEnabled(activeDetail)"
-      @save-dev-url="saveDevUrl(activeDetail.id, $event)"
       @request-uninstall="confirmUninstallId = activeDetail.id"
     />
 
@@ -44,7 +42,7 @@
       <div class="plugin-confirm-body">
         <p class="plugin-confirm-desc">
           管理插件源地址。默认官方源为内置只读项，不可删除；可添加更多远程 JSON
-          地址或本地目录。
+          地址{{ isDev ? "或本地目录" : "" }}。
         </p>
 
         <div class="plugin-source-list">
@@ -93,9 +91,14 @@
             v-model.trim="newSourceUrl"
             class="plugin-input"
             type="text"
-            placeholder="远程 catalog.json URL 或本地目录路径"
+            :placeholder="
+              isDev
+                ? '远程 catalog.json URL 或本地目录路径'
+                : '远程 catalog.json URL'
+            "
           />
           <button
+            v-if="isDev"
             class="plugin-btn"
             type="button"
             :disabled="configPending"
@@ -249,7 +252,7 @@
     </header>
 
     <div
-      v-if="mode === 'catalog' && showCatalogConfig"
+      v-if="isDev && mode === 'catalog' && showCatalogConfig"
       class="plugin-config-bar"
     >
       <span class="plugin-config-label">本地仓库目录</span>
@@ -374,12 +377,18 @@
           <p class="plugin-empty-desc">
             {{
               catalogSource === "remote"
-                ? "暂无包含 ZIP 安装包的已发布插件，也可以配置本地插件仓库或直接导入 ZIP。"
+                ? isDev
+                  ? "暂无包含 ZIP 安装包的已发布插件，也可以配置本地插件仓库或直接导入 ZIP。"
+                  : "暂无包含 ZIP 安装包的已发布插件，也可以直接导入 ZIP。"
                 : "可在上方「仓库目录」中设置本地插件仓库目录，或切换到「GitHub 远程」。"
             }}
           </p>
-          <div class="plugin-empty-actions">
+          <div
+            v-if="isDev || catalogSource !== 'remote'"
+            class="plugin-empty-actions"
+          >
             <button
+              v-if="isDev"
               class="plugin-btn"
               type="button"
               @click="showCatalogConfig = true"
@@ -418,7 +427,6 @@
             :download-state="downloads.get(item.id)"
             :pending="pendingPlugins.has(item.id)"
             :locked="pluginLocked(item.id)"
-            :is-dev="isDev"
             @open-detail="openDetail(item.id)"
             @open-plugin="$emit('open-plugin', item.id)"
             @install-local="installLocal(item)"
@@ -478,7 +486,6 @@
             :download-state="downloads.get(item.id)"
             :pending="pendingPlugins.has(item.id)"
             :locked="pluginLocked(item.id)"
-            :is-dev="isDev"
             @open-detail="openDetail(item.id)"
             @open-plugin="$emit('open-plugin', item.id)"
             @install-remote="installRemote(item)"
@@ -535,14 +542,17 @@ const emit = defineEmits([
 
 const isDev = import.meta.env.DEV
 const selectedPluginId = ref("")
-const localCatalogDir = ref(props.config?.localCatalogDir || "")
+// 本地目录仅用于本地开发调试，生产构建中不读取、不展示。
+const localCatalogDir = ref(isDev ? props.config?.localCatalogDir || "" : "")
 // 目录配置默认折叠，避免未配置本地仓库时占用首屏空间。
 const showCatalogConfig = ref(false)
 const catalogQuery = ref("")
 const catalogFilter = ref("all")
 const manageQuery = ref("")
 const manageFilter = ref("all")
-const catalogSource = ref(props.config?.localCatalogDir ? "local" : "remote")
+const catalogSource = ref(
+  isDev && props.config?.localCatalogDir ? "local" : "remote"
+)
 const catalogPlugins = ref([])
 const catalogLoading = ref(false)
 const catalogError = ref("")
@@ -572,6 +582,7 @@ function loadSavedSources() {
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
         if (!item?.url || item.id === DEFAULT_OFFICIAL_SOURCE.id) continue
+        if (!isDev && item.kind === "local") continue
         list.push({
           id: String(item.id || `custom-${Date.now()}`),
           name: String(item.name || "自定义源"),
@@ -584,7 +595,7 @@ function loadSavedSources() {
   } catch {
     // 忽略本地存储读取异常，回退到默认官方源
   }
-  if (props.config?.localCatalogDir) {
+  if (isDev && props.config?.localCatalogDir) {
     const exists = list.some(
       (s) => s.kind === "local" && s.url === props.config.localCatalogDir
     )
@@ -603,7 +614,7 @@ function loadSavedSources() {
 
 const pluginSources = ref(loadSavedSources())
 const activeSourceId = ref(
-  props.config?.localCatalogDir
+  isDev && props.config?.localCatalogDir
     ? pluginSources.value.find((s) => s.kind === "local")?.id ||
         DEFAULT_OFFICIAL_SOURCE.id
     : DEFAULT_OFFICIAL_SOURCE.id
@@ -640,6 +651,7 @@ function selectPluginSource(id) {
 }
 
 async function pickNewSourceDir() {
+  if (!isDev) return
   try {
     const dir = await systemApi.selectDirectory({
       title: "选择本地插件仓库目录",
@@ -657,10 +669,18 @@ async function pickNewSourceDir() {
 function addPluginSource() {
   const url = newSourceUrl.value.trim()
   if (!url) {
-    createMessage.error("请输入远程 catalog.json 地址或本地目录路径")
+    createMessage.error(
+      isDev
+        ? "请输入远程 catalog.json 地址或本地目录路径"
+        : "请输入远程 catalog.json 地址"
+    )
     return
   }
   const isRemote = /^https?:\/\//i.test(url)
+  if (!isRemote && !isDev) {
+    createMessage.error("请输入 http(s) 开头的远程 catalog.json 地址")
+    return
+  }
   const kind = isRemote ? "remote" : "local"
   const name =
     newSourceName.value.trim() || (isRemote ? "远程插件源" : "本地插件源")
@@ -696,16 +716,16 @@ async function saveSourcesConfig() {
   try {
     persistSources()
     const current = activeSource.value
-    const nextLocalDir =
-      current.kind === "local" ? current.url : localCatalogDir.value
-    localCatalogDir.value = nextLocalDir || ""
+    const useLocal = isDev && current.kind === "local"
+    const nextLocalDir = useLocal ? current.url : ""
+    localCatalogDir.value = nextLocalDir
     const res = await pluginApi.saveConfig({
-      localCatalogDir: nextLocalDir || ""
+      localCatalogDir: nextLocalDir
     })
     emit("changed", res)
     showSourceSettings.value = false
     createMessage.success(`已切换到插件源：${current.name}`)
-    await loadCatalog(current.kind)
+    await loadCatalog(useLocal ? "local" : "remote")
   } catch (error) {
     createMessage.error(error?.message || "保存仓库设置失败")
   } finally {
@@ -890,6 +910,7 @@ const activeDetail = computed(() => {
     size: catalogItem?.size,
     localReady: Boolean(catalogItem?.localReady),
     canInstallLocal: Boolean(
+      isDev &&
       catalogItem &&
       !catalogItem.downloadOnly &&
       catalogSource.value === "local"
@@ -897,8 +918,6 @@ const activeDetail = computed(() => {
     installed: Boolean(installedItem),
     enabled: Boolean(installedItem?.enabled),
     source: installedItem?.source || (catalogItem ? catalogSource.value : ""),
-    devUrl: installedItem?.devUrl || "",
-    entryUrl: installedItem?.entryUrl || "",
     installedAt: installedItem?.installedAt || 0
   }
 })
@@ -921,7 +940,7 @@ watch(
   (next) => {
     closeDetail()
     if (next === "catalog" && !catalogPlugins.value.length) {
-      loadCatalog(localCatalogDir.value ? "local" : "remote")
+      loadCatalog(isDev && localCatalogDir.value ? "local" : "remote")
     }
   }
 )
@@ -929,6 +948,7 @@ watch(
 watch(
   () => props.config?.localCatalogDir,
   (next) => {
+    if (!isDev) return
     if (typeof next === "string" && next !== localCatalogDir.value) {
       localCatalogDir.value = next
     }
@@ -968,6 +988,7 @@ function handleDetailKeydown(event) {
 }
 
 async function pickLocalCatalogDir() {
+  if (!isDev) return
   try {
     const dir = await systemApi.selectDirectory({
       title: "选择 monkey-thief-plugin-catalog 目录",
@@ -983,7 +1004,7 @@ async function pickLocalCatalogDir() {
 }
 
 async function saveConfig() {
-  if (configPending.value) return
+  if (!isDev || configPending.value) return
   configPending.value = true
   try {
     const res = await pluginApi.saveConfig({
@@ -1005,10 +1026,11 @@ async function loadCatalog(source = "auto") {
   catalogLoading.value = true
   catalogError.value = ""
   catalogNotice.value = ""
+  const actualSource = !isDev && source === "local" ? "remote" : source
   try {
     const res = await pluginApi.catalog({
-      source,
-      localCatalogDir: localCatalogDir.value || undefined
+      source: actualSource,
+      localCatalogDir: isDev ? localCatalogDir.value || undefined : undefined
     })
     if (requestId !== catalogRequest) return
     catalogSource.value = res.source || source
@@ -1064,7 +1086,7 @@ function handleDownloadProgress(state) {
 }
 
 async function installLocal(item) {
-  if (pluginLocked(item.id)) return
+  if (!isDev || pluginLocked(item.id)) return
   pendingPlugins.add(item.id)
   try {
     const res = await pluginApi.installLocal({
@@ -1142,20 +1164,6 @@ async function toggleEnabled(item) {
   }
 }
 
-async function saveDevUrl(pluginId, devUrl) {
-  if (pluginLocked(pluginId)) return
-  pendingPlugins.add(pluginId)
-  try {
-    const res = await pluginApi.setDevUrl({ pluginId, devUrl })
-    emit("changed", res)
-    createMessage.success(devUrl ? "已启用本地开发地址" : "已恢复使用已安装包")
-  } catch (error) {
-    createMessage.error(error?.message || "保存开发地址失败")
-  } finally {
-    pendingPlugins.delete(pluginId)
-  }
-}
-
 async function uninstallPlugin(pluginId) {
   if (pluginLocked(pluginId)) return
   pendingPlugins.add(pluginId)
@@ -1205,7 +1213,7 @@ onMounted(() => {
   window.addEventListener("keydown", handleDetailKeydown)
   observeDownloads()
   if (props.mode === "catalog") {
-    loadCatalog(localCatalogDir.value ? "local" : "remote")
+    loadCatalog(isDev && localCatalogDir.value ? "local" : "remote")
   }
 })
 

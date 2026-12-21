@@ -42,12 +42,6 @@
             <span class="plugin-status-dot" />
             {{ item.enabled ? "已启用" : "已禁用" }}
           </span>
-          <span
-            v-if="isDev && item.devUrl"
-            class="plugin-status-pill is-primary"
-          >
-            开发模式
-          </span>
         </template>
 
         <button
@@ -206,8 +200,7 @@ const props = defineProps({
   hasUpdate: { type: Boolean, default: false },
   downloadState: { type: Object, default: null },
   pending: { type: Boolean, default: false },
-  locked: { type: Boolean, default: false },
-  isDev: { type: Boolean, default: false }
+  locked: { type: Boolean, default: false }
 })
 
 defineEmits([

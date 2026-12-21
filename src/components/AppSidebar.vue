@@ -339,6 +339,11 @@ defineEmits([
     display: inline-flex;
     height: 20px;
     align-items: center;
+    // 全局字体栈以拉丁字体 Bahnschrift 打头，中文回退字形与其基线度量不一致，
+    // 0.8 缩放下文字墨迹会整体偏高约 2px；显式指定中文字体使文字与图标居中对齐。
+    font-family:
+      "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
+      sans-serif;
     font-size: var(--font-size-base);
     line-height: 1;
     padding-top: 1px;

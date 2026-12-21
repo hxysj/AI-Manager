@@ -57,10 +57,6 @@ let unsubscribeFileDrop = null
 let fileDropReady = null
 
 const frameSrc = computed(() => {
-  const devUrl = import.meta.env.DEV
-    ? String(props.plugin?.devUrl || "").trim()
-    : ""
-  if (devUrl) return devUrl
   const entryUrl = String(props.plugin?.entryUrl || "").trim()
   if (!entryUrl) return ""
   // 同版本号重装时带上 installedAt，避免 WebView2 命中旧版 index.html 缓存。

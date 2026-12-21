@@ -1,8 +1,4 @@
-import {
-  Blocks,
-  ServerCog,
-  StickyNote
-} from "lucide-vue-next"
+import { Blocks, ServerCog, StickyNote } from "lucide-vue-next"
 
 const pluginThemes = [
   "blue",
@@ -77,7 +73,7 @@ export function getToolItems({
     }
   ]
 
-// 合并已安装且启用的插件，工具中心、悬浮窗和系统设置共用同一列表。
+  // 合并已安装且启用的插件，工具中心、悬浮窗和系统设置共用同一列表。
   const existingIds = new Set(items.map((item) => item.id))
   for (const plugin of plugins || []) {
     if (!plugin || !plugin.enabled || !plugin.id) continue
@@ -89,12 +85,9 @@ export function getToolItems({
           .filter(Boolean)
           .slice(0, 2)
       : []
-    const versionText =
-      import.meta.env.DEV && plugin.devUrl
-        ? "开发中"
-        : plugin.version
-          ? `v${String(plugin.version).replace(/^v/i, "")}`
-          : ""
+    const versionText = plugin.version
+      ? `v${String(plugin.version).replace(/^v/i, "")}`
+      : ""
     items.push({
       id: plugin.id,
       label: plugin.name || plugin.id,
