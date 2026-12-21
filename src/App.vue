@@ -2481,13 +2481,11 @@ onBeforeUnmount(() => {
 
 <style scoped lang="less">
 .tool-window {
-  width: 125vw;
-  height: 125vh;
+  width: 100vw;
+  height: 100vh;
   padding: 14px;
   overflow: hidden;
   background: var(--color-page);
-  transform: scale(0.8);
-  transform-origin: left top;
   &.assistant-tool-window {
     padding: 0;
   }
@@ -2519,11 +2517,9 @@ onBeforeUnmount(() => {
 .app-shell {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  width: 125vw;
-  height: 125vh;
+  width: 100vw;
+  height: 100vh;
   min-height: 0;
-  transform: scale(0.8);
-  transform-origin: left top;
 
   &__main {
     display: flex;

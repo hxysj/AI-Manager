@@ -598,6 +598,7 @@ pub(crate) fn prepare_tool_window(app: &tauri::AppHandle, tool_id: &str, show: b
         .visible(false)
         .build()
         .map_err(|error| ManagerError::System(error.to_string()))?;
+    apply_workspace_zoom(&window);
 
     // 多个工具错开摆放，保留原生标题栏、缩放、最小化和单独关闭能力。
     let count = app
@@ -919,6 +920,15 @@ pub fn show_assistant_reply(
     Ok(visible)
 }
 
+// 主面板与独立工具窗口统一使用原生 WebView 缩放，避免 CSS transform scale 导致 iframe 与弹窗文字降采样发虚。
+const WORKSPACE_WEBVIEW_ZOOM: f64 = 0.8;
+
+pub(crate) fn apply_workspace_zoom(window: &WebviewWindow) {
+    if let Err(error) = window.set_zoom(WORKSPACE_WEBVIEW_ZOOM) {
+        eprintln!("设置窗口缩放失败（{}）：{error}", window.label());
+    }
+}
+
 fn create_main_window(
     app: &tauri::AppHandle,
     tool_id: Option<&str>,
@@ -933,6 +943,7 @@ fn create_main_window(
         .background_color(Color(255, 255, 255, 255))
         .build()
         .map_err(|error| ManagerError::System(error.to_string()))?;
+    apply_workspace_zoom(&window);
 
     Ok(window)
 }
