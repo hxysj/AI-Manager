@@ -603,7 +603,7 @@ fn model_catalog(paths: &AppPaths, assistant: bool) -> Result<Value, ManagerErro
             && row["hasCredential"] == 1
             && (assistant || row["authorized"] == 1);
         if row["kind"] != "codex_account" {
-            providers.push(json!({"id":row["id"],"name":row["name"],"icon":row["icon"],"cli":"codex","enabled":available,
+            providers.push(json!({"id":row["id"],"name":row["name"],"icon":row["icon"],"cli":"codex","enabled":available,"hasApiKey":row["hasCredential"] == 1,
                 "type":if row["kind"]=="google_account"{"google-account"}else{"openai"},
                 "runtimeConfig":{"mainModel":names.first(),"modelList":names},"serviceManaged":true}));
         } else {

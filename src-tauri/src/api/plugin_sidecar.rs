@@ -341,7 +341,7 @@ async fn handle_sidecar_host_call(
 
             if service_mode {
                 let mut catalog =
-                    crate::core::service_provider_store::public_catalog(&paths)?;
+                    crate::core::service_provider_store::assistant_catalog(&paths)?;
                 catalog["routingMode"] = json!("service");
                 catalog["localModels"] = json!([]);
                 catalog["skills"] = json!([]);

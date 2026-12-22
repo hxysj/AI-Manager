@@ -190,9 +190,7 @@
         ref="pluginHostRef"
         :plugin="activePlugin"
         :theme-mode="themeMode"
-        :providers="providers"
-        :runtime-models="runtimeModels"
-        :runtime-profiles="runtimeProfiles"
+        :assistant-catalog="assistantCatalog"
       />
       <QuickNotes
         v-else-if="activeTool === 'quick-notes'"
@@ -211,6 +209,14 @@
         @status-change="gatewayStatus = $event"
       />
     </section>
+
+    <PluginUninstallModal
+      v-if="pendingUninstallTool"
+      :plugin-name="pendingUninstallTool.label"
+      :pending="toolActionPending === pendingUninstallTool.id"
+      @close="pendingUninstallTool = null"
+      @confirm="confirmUninstallPluginTool"
+    />
 
     <Teleport to="body">
       <div
@@ -298,6 +304,7 @@ import { pluginApi, systemApi } from "@/api"
 import { createMessage } from "@/utils/message"
 import { getToolItems } from "@/features/tools/constant"
 import PluginHost from "@/features/tools/components/PluginHost.vue"
+import PluginUninstallModal from "@/features/tools/components/PluginUninstallModal.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 
 // 速记工作区按需加载，助手仅复用轻量速记入口。
@@ -332,6 +339,7 @@ const props = defineProps({
     default: () => []
   },
   serviceProviders: { type: Object, default: () => ({}) },
+  assistantCatalog: { type: Object, default: null },
   codexAccounts: {
     type: Array,
     default: () => []
@@ -385,6 +393,7 @@ const importingPlugin = ref(false)
 const toolMenu = ref(null)
 const toolMenuRef = ref(null)
 const toolActionPending = ref("")
+const pendingUninstallTool = ref(null)
 const pluginRegistry = ref({
   config: { catalogUrl: "", localCatalogDir: "" },
   installed: []
@@ -506,7 +515,7 @@ function handleDocumentKeydown(event) {
   if (event.key === "Escape" && toolMenu.value) closeToolMenu()
 }
 
-// 复用插件工作区既有详情与删除确认流程，避免在工具列表重复实现。
+// 复用插件工作区既有详情弹窗，避免在工具列表重复实现。
 async function openPluginWorkspace(action, pluginId) {
   activeTool.value = ""
   pluginViewMode.value = "manage"
@@ -514,7 +523,6 @@ async function openPluginWorkspace(action, pluginId) {
   const workspace = pluginWorkspaceRef.value
   if (!workspace) return
   if (action === "detail") workspace.openDetail?.(pluginId)
-  else if (action === "uninstall") workspace.requestUninstall?.(pluginId)
 }
 
 async function disablePluginTool(tool) {
@@ -534,13 +542,30 @@ async function disablePluginTool(tool) {
   }
 }
 
+async function confirmUninstallPluginTool() {
+  const tool = pendingUninstallTool.value
+  if (!tool || toolActionPending.value) return
+  toolActionPending.value = tool.id
+  try {
+    const res = await pluginApi.uninstall({ pluginId: tool.id })
+    applyPluginRegistry(res)
+    if (activeTool.value === tool.id) activeTool.value = ""
+    pendingUninstallTool.value = null
+    createMessage.success(`插件「${tool.label}」已删除`)
+  } catch (error) {
+    createMessage.error(error?.message || "删除插件失败")
+  } finally {
+    toolActionPending.value = ""
+  }
+}
+
 function runToolMenuAction(action) {
   const tool = toolMenu.value?.tool
   closeToolMenu()
   if (!tool) return
   if (action === "open") openTool(tool.id)
   else if (action === "detail") openPluginWorkspace("detail", tool.id)
-  else if (action === "uninstall") openPluginWorkspace("uninstall", tool.id)
+  else if (action === "uninstall") pendingUninstallTool.value = tool
   else if (action === "disable") disablePluginTool(tool)
 }
 

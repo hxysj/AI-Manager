@@ -434,32 +434,125 @@ where
         ));
     }
 
+    let requested_provider = {
+        let primary = string_value(payload.get("providerId"));
+        if primary.is_empty() {
+            string_value(payload.get("targetId"))
+        } else {
+            primary
+        }
+    };
+
     if crate::core::service_provider_store::active(paths)? {
-        let catalog=crate::core::service_provider_store::public_catalog(paths)?;
-        let profile=catalog["runtimeProfiles"].as_array().and_then(|v|v.iter().find(|item|item["cli"]=="codex"))
-            .ok_or_else(||ManagerError::System("请先在配置中心为 Codex 应用服务商".into()))?;
-        let requested=payload["model"].as_str().filter(|v|!v.is_empty()).or(profile["model"].as_str()).unwrap_or("");
-        let target=prepare_service_target(paths,profile["providerId"].as_str().unwrap_or(""),requested,"responses",InternalAgent::Text)?;
-        let mut body=payload["body"].as_object().cloned().ok_or_else(||ManagerError::System("插件 AI 请求体无效".into()))?;
-        body.insert("stream".into(),json!(true));
-        let response=target.send_agent(Value::Object(body)).await?;
-        let status=response.status().as_u16();
+        let catalog = crate::core::service_provider_store::assistant_catalog(paths)?;
+        // 共享模式下按共享服务商目录解析，不绑定特定 CLI（如 Codex）的当前配置。
+        let first_available = catalog["providers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|item| {
+                if item["enabled"].as_bool() != Some(true) {
+                    return None;
+                }
+                let id = item["id"].as_str().filter(|v| !v.is_empty())?;
+                let model = item["runtimeConfig"]["mainModel"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| {
+                        item["runtimeConfig"]["modelList"]
+                            .as_array()
+                            .and_then(|list| list.first())
+                            .and_then(Value::as_str)
+                            .filter(|v| !v.is_empty())
+                    })
+                    .unwrap_or("");
+                Some((id.to_string(), model.to_string()))
+            })
+            .or_else(|| {
+                catalog["codexAccounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|item| {
+                        if item["disabled"].as_bool() == Some(true) {
+                            return None;
+                        }
+                        let id = item["serviceProviderId"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| item["id"].as_str().filter(|v| !v.is_empty()))?;
+                        let model = item["modelNames"]
+                            .as_array()
+                            .and_then(|list| list.first())
+                            .and_then(Value::as_str)
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or("");
+                        Some((id.to_string(), model.to_string()))
+                    })
+            });
+        let provider_id = if !requested_provider.is_empty() {
+            requested_provider
+        } else if let Some((id, _)) = &first_available {
+            id.clone()
+        } else {
+            return Err(ManagerError::System(
+                "请先在配置中心配置并启用共享服务商".into(),
+            ));
+        };
+        let requested = payload["model"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                first_available
+                    .as_ref()
+                    .filter(|(id, _)| id == &provider_id)
+                    .map(|(_, model)| model.clone())
+                    .filter(|v| !v.is_empty())
+            })
+            .unwrap_or_default();
+        if requested.is_empty() {
+            return Err(ManagerError::System("请先选择可用模型".into()));
+        }
+        let target = prepare_service_target(
+            paths,
+            &provider_id,
+            &requested,
+            "responses",
+            InternalAgent::Plugin,
+        )?;
+        let mut body = payload["body"]
+            .as_object()
+            .cloned()
+            .ok_or_else(|| ManagerError::System("插件 AI 请求体无效".into()))?;
+        body.insert("stream".into(), json!(true));
+        let response = target.send_agent(Value::Object(body)).await?;
+        let status = response.status().as_u16();
         emit(json!({"requestId":request_id,"type":"start","status":status,"headers":{"content-type":response.headers().get("content-type").and_then(|v|v.to_str().ok())}}))?;
-        let mut stream=response.bytes_stream();
-        while let Some(bytes)=stream.next().await {
-            let bytes=bytes.map_err(|e|ManagerError::System(e.to_string()))?;
+        let mut stream = response.bytes_stream();
+        while let Some(bytes) = stream.next().await {
+            let bytes = bytes.map_err(|e| ManagerError::System(e.to_string()))?;
             emit(json!({"requestId":request_id,"type":"chunk","data":BASE64_STANDARD.encode(bytes)}))?;
         }
         emit(json!({"requestId":request_id,"type":"done"}))?;
         return Ok(json!({"requestId":request_id,"status":status,"streamed":true}));
     }
 
-    let _request=crate::core::service_provider_store::legacy_request(paths)?;
+    let _request = crate::core::service_provider_store::legacy_request(paths)?;
     let profile = provider_store::read_profiles(paths)?
         .into_iter()
-        .find(|item| item.get("cli").and_then(Value::as_str) == Some("codex"))
-        .ok_or_else(|| ManagerError::System("请先配置 Codex Runtime Profile".to_string()))?;
-    let provider_id = string_value(profile.get("providerId"));
+        .find(|item| item.get("cli").and_then(Value::as_str) == Some("codex"));
+    let profile_provider_id = profile
+        .as_ref()
+        .map(|item| string_value(item.get("providerId")))
+        .unwrap_or_default();
+    let provider_id = if !requested_provider.is_empty() {
+        requested_provider
+    } else if !profile_provider_id.is_empty() {
+        profile_provider_id.clone()
+    } else {
+        return Err(ManagerError::System("请先配置 Codex Runtime Profile".to_string()));
+    };
     let target = get_target(paths, "codex", &json!({}), &provider_id)?;
     let provider = target
         .provider
@@ -471,7 +564,14 @@ where
         .cloned()
         .ok_or_else(|| ManagerError::System("插件 AI 请求体无效".to_string()))?;
     let requested_model = string_value(payload.get("model"));
-    let profile_model = string_value(profile.get("model"));
+    let profile_model = if provider_id == profile_provider_id {
+        profile
+            .as_ref()
+            .map(|item| string_value(item.get("model")))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let active_model = if profile_model.is_empty() {
         target.model.clone()
     } else {

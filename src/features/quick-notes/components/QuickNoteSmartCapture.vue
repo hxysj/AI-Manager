@@ -2,7 +2,6 @@
   <BaseModal
     v-show="open"
     class="smart-record-modal"
-    :class="{ 'smart-record-drawer': drawer }"
     role="dialog"
     aria-modal="true"
     aria-label="智能记录"
@@ -122,7 +121,7 @@
           </div>
         </section>
 
-        <section v-if="!drawer || busy || preview" class="smart-result-pane">
+        <section class="smart-result-pane">
           <div class="smart-pane-head">
             <div class="smart-pane-title">
               <Sparkles :size="15" class="smart-pane-icon" />
@@ -426,7 +425,7 @@
       </p>
 
       <footer class="smart-footer">
-        <span v-if="!drawer" class="smart-footer-tip">
+        <span class="smart-footer-tip">
           确认保存后写入优化结果，原始内容同步存档可随时回看。
         </span>
         <div class="smart-footer-actions">
@@ -515,7 +514,6 @@ import {
 
 const props = defineProps({
   open: Boolean,
-  drawer: Boolean, // 日历快捷入口使用右侧抽屉。
   applyOnly: Boolean,
   preserveWorkTracking: Boolean,
   editorNoteId: { type: String, default: "" },
@@ -1525,74 +1523,6 @@ onBeforeUnmount(() => {
           background: var(--color-primary);
           color: #ffffff;
         }
-      }
-    }
-  }
-  &.smart-record-drawer {
-    display: flex;
-    justify-content: flex-end;
-    padding: 0;
-    :deep(> .base-modal__panel) {
-      width: min(500px, calc(100vw - 24px));
-      height: 100%;
-      max-height: 100%;
-      border-radius: 0;
-      border-top: 0;
-      border-right: 0;
-      border-bottom: 0;
-    }
-    .smart-record {
-      .smart-body {
-        flex-direction: column;
-        overflow-y: auto;
-        &::-webkit-scrollbar {
-          width: 6px;
-          height: 6px;
-        }
-        &::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        &::-webkit-scrollbar-thumb {
-          border-radius: 999px;
-          background: transparent;
-        }
-        &:hover::-webkit-scrollbar-thumb {
-          background: color-mix(
-            in srgb,
-            var(--color-line-strong) 85%,
-            transparent
-          );
-        }
-        &::-webkit-scrollbar-thumb:hover {
-          background: var(--color-text-soft);
-        }
-        .smart-source-pane {
-          flex: none;
-          border-right: 0;
-          border-bottom: 1px solid var(--color-line);
-          .smart-textarea {
-            flex: none;
-            height: 140px;
-            min-height: 110px;
-            resize: vertical;
-          }
-        }
-        .smart-result-pane {
-          flex: none;
-          overflow: visible;
-          .smart-result-scroll {
-            overflow: visible;
-            padding-right: 0;
-            .smart-card {
-              .smart-grid {
-                grid-template-columns: 1fr;
-              }
-            }
-          }
-        }
-      }
-      .smart-footer {
-        flex-wrap: wrap;
       }
     }
   }

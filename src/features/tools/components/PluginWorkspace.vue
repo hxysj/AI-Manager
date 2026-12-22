@@ -136,51 +136,13 @@
       </div>
     </BaseModal>
 
-    <BaseModal
+    <PluginUninstallModal
       v-if="pendingUninstallPlugin"
-      class="plugin-confirm-modal"
+      :plugin-name="pendingUninstallPlugin.name"
+      :pending="pluginLocked(pendingUninstallPlugin.id)"
       @close="confirmUninstallId = ''"
-    >
-      <template #header>
-        <div class="plugin-confirm-header">
-          <h2 class="plugin-confirm-title">确认删除插件</h2>
-          <button
-            class="plugin-icon-btn"
-            type="button"
-            aria-label="关闭确认弹窗"
-            @click="confirmUninstallId = ''"
-          >
-            <X :size="18" aria-hidden="true" />
-          </button>
-        </div>
-      </template>
-      <div class="plugin-confirm-body">
-        <p class="plugin-confirm-desc">
-          确定要删除插件「{{
-            pendingUninstallPlugin.name
-          }}」吗？删除后将一并移除该插件的本地安装包和私有存储数据，且无法恢复。
-        </p>
-      </div>
-      <div class="plugin-confirm-footer">
-        <button
-          class="plugin-btn"
-          type="button"
-          :disabled="pluginLocked(pendingUninstallPlugin.id)"
-          @click="confirmUninstallId = ''"
-        >
-          <span>取消</span>
-        </button>
-        <button
-          class="plugin-btn is-danger-solid"
-          type="button"
-          :disabled="pluginLocked(pendingUninstallPlugin.id)"
-          @click="uninstallPlugin(pendingUninstallPlugin.id)"
-        >
-          <Trash2 :size="15" />
-          <span>确认删除</span>
-        </button>
-      </div>
-    </BaseModal>
+      @confirm="uninstallPlugin(pendingUninstallPlugin.id)"
+    />
 
     <header class="plugin-head">
       <div class="plugin-head-left">
@@ -526,6 +488,7 @@ import { isNewerVersion } from "@/features/tools/version"
 import { createMessage } from "@/utils/message"
 import PluginCard from "./PluginCard.vue"
 import PluginDetailModal from "./PluginDetailModal.vue"
+import PluginUninstallModal from "./PluginUninstallModal.vue"
 
 const props = defineProps({
   mode: { type: String, default: "catalog" },
@@ -964,13 +927,8 @@ function openDetail(pluginId) {
   confirmUninstallId.value = ""
 }
 
-function requestUninstall(pluginId) {
-  selectedPluginId.value = ""
-  confirmUninstallId.value = pluginId
-}
-
-// 供工具中心右键菜单直接定位到指定插件的详情或删除确认。
-defineExpose({ openDetail, requestUninstall })
+// 供工具中心右键菜单直接定位到指定插件的详情弹窗。
+defineExpose({ openDetail })
 
 function closeDetail() {
   selectedPluginId.value = ""

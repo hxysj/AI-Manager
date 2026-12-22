@@ -20,6 +20,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { listen } from "@tauri-apps/api/event"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { assistantApi, pluginApi, systemApi, toolboxApi } from "@/api"
+import { sharedModelSources } from "@/features/assistant/model-options"
 import { createMessage } from "@/utils/message"
 
 const props = defineProps({
@@ -31,17 +32,9 @@ const props = defineProps({
     type: String,
     default: "light"
   },
-  providers: {
-    type: Array,
-    default: () => []
-  },
-  runtimeModels: {
-    type: Array,
-    default: () => []
-  },
-  runtimeProfiles: {
-    type: Array,
-    default: () => []
+  assistantCatalog: {
+    type: Object,
+    default: null
   }
 })
 
@@ -136,34 +129,30 @@ function syncThemeToPlugin() {
 }
 
 function buildAiContext() {
-  const codexProfile = (props.runtimeProfiles || []).find(
-    (item) => item.cli === "codex"
-  )
-  const provider = (props.providers || []).find(
-    (item) => item.id === codexProfile?.providerId
-  )
-  const models = []
-  const seen = new Set()
-  const rawModels = [
-    codexProfile?.model,
-    provider?.runtimeConfig?.mainModel,
-    ...(props.runtimeModels || [])
-      .filter((item) => item.providerId === provider?.id)
-      .map((item) => item.name || item.id)
-  ]
-  for (const model of rawModels) {
-    const value = String(model || "").trim()
-    if (!value || seen.has(value)) continue
-    seen.add(value)
-    models.push(value)
-  }
+  // 仅基于共享服务商目录构建插件 AI 上下文，不依赖特定 CLI Profile。
+  const sourceList = props.assistantCatalog
+    ? sharedModelSources(props.assistantCatalog)
+        .filter((item) => item.models.length > 0)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          enabled: true,
+          hasApiKey: true,
+          defaultModel: item.models[0] || "",
+          models: item.models
+        }))
+    : []
+  const defaultProvider = sourceList[0] || null
+
   return {
-    providerId: provider?.id || "",
-    providerName: provider?.name || "",
-    enabled: provider ? provider.enabled !== false : false,
-    hasApiKey: Boolean(provider?.hasApiKey),
-    defaultModel: models[0] || "",
-    models
+    mode: "service",
+    providerId: defaultProvider?.id || "",
+    providerName: defaultProvider?.name || "",
+    enabled: Boolean(defaultProvider),
+    hasApiKey: Boolean(defaultProvider),
+    defaultModel: defaultProvider?.defaultModel || "",
+    models: defaultProvider ? [...defaultProvider.models] : [],
+    providers: sourceList
   }
 }
 
@@ -374,6 +363,7 @@ async function invokeHostMethod(method, payload) {
     try {
       return await toolboxApi.requestPluginAi({
         requestId,
+        providerId: payload?.providerId,
         endpoint: payload?.endpoint || "/responses",
         method: payload?.method || "POST",
         model: payload?.model,
@@ -467,11 +457,7 @@ watch(
 )
 
 watch(
-  [
-    () => props.providers,
-    () => props.runtimeModels,
-    () => props.runtimeProfiles
-  ],
+  () => props.assistantCatalog,
   () => syncAiContextToPlugin(),
   { deep: true }
 )

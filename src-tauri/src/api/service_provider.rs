@@ -1536,12 +1536,13 @@ pub(crate) enum InternalAgent {
     Nova,
     Simo,
     Text,
+    Plugin,
 }
 
 impl InternalAgent {
     pub(crate) fn agent_type(self) -> &'static str {
         match self {
-            Self::Nova | Self::Simo => "assistant",
+            Self::Nova | Self::Simo | Self::Plugin => "assistant",
             Self::Text => "codex",
         }
     }
@@ -1582,6 +1583,7 @@ pub(crate) fn internal_session(
         InternalAgent::Nova => "NOVA",
         InternalAgent::Simo => "SIMO",
         InternalAgent::Text => "内置文本 Agent",
+        InternalAgent::Plugin => "插件 AI",
     };
     tx.execute("INSERT INTO service_agent_instances(id,agent_type,name,config_path,client_protocol,provider_id,model_id,status,sync_status,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,'active','synced',?8,?8)",params![instance,agent,name,
