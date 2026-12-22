@@ -41,7 +41,7 @@
               :aria-pressed="displayCurrency === 'USD'"
               @click="displayCurrency = 'USD'"
             >
-              $ 美元
+              <span class="usage-currency-label">$ 美元</span>
             </button>
             <button
               type="button"
@@ -49,12 +49,12 @@
               :aria-pressed="displayCurrency === 'CNY'"
               @click="displayCurrency = 'CNY'"
             >
-              ￥ 人民币
+              <span class="usage-currency-label">￥ 人民币</span>
             </button>
           </div>
           <button type="button" @click="openPricingDialog">
             <Settings :size="15" />
-            模型费用
+            <span class="usage-action-label">模型费用</span>
           </button>
           <button
             class="usage-view__report-button"
@@ -63,7 +63,9 @@
             @click="exportUsageReport"
           >
             <Download :size="15" />
-            {{ reportExporting ? "导出中..." : "导出长图" }}
+            <span class="usage-action-label">{{
+              reportExporting ? "导出中..." : "导出长图"
+            }}</span>
           </button>
           <button
             class="usage-view__primary-button"
@@ -72,7 +74,9 @@
             @click="syncUsage"
           >
             <RefreshCw :size="15" />
-            {{ serviceMode ? "刷新用量" : "同步日志" }}
+            <span class="usage-action-label">{{
+              serviceMode ? "刷新用量" : "同步日志"
+            }}</span>
           </button>
         </div>
       </header>
@@ -280,6 +284,7 @@
               <Search :size="14" aria-hidden="true" />
               <input
                 v-model.trim="logSearch"
+                class="usage-log-search-input"
                 type="text"
                 placeholder="搜索模型 / Provider / 接口…"
                 aria-label="搜索当前页请求日志"
@@ -300,7 +305,7 @@
               @click="exportUsageLogsCsv"
             >
               <Download :size="15" />
-              导出 CSV
+              <span class="usage-section-action-label">导出 CSV</span>
             </button>
           </div>
         </div>
@@ -469,7 +474,6 @@
         <section class="usage-view__dialog">
           <header class="usage-view__dialog-header">
             <div>
-              <p class="usage-view__eyebrow">Model Pricing</p>
               <h2>模型费用设置</h2>
             </div>
             <button type="button" @click="closePricingDialog">
@@ -479,7 +483,7 @@
 
           <section class="usage-view__pricing-toolbar">
             <label class="usage-view__field">
-              <span>人民币汇率</span>
+              <span class="usage-pricing-label">人民币汇率</span>
               <input
                 v-model.number="pricingDraft.exchangeRate"
                 min="0"
@@ -488,7 +492,7 @@
               />
             </label>
             <label class="usage-view__field">
-              <span>搜索模型</span>
+              <span class="usage-pricing-label">搜索模型</span>
               <input
                 v-model.trim="pricingSearch"
                 type="text"
@@ -496,7 +500,7 @@
               />
             </label>
             <label class="usage-view__field">
-              <span>类型筛选</span>
+              <span class="usage-pricing-label">类型筛选</span>
               <select v-model="pricingCategoryFilter">
                 <option value="all">全部类型</option>
                 <option
@@ -510,7 +514,7 @@
             </label>
             <div class="usage-view__pricing-toolbar-actions">
               <label class="usage-view__pricing-export">
-                <span>导出格式</span>
+                <span class="usage-pricing-label">导出格式</span>
                 <select v-model="pricingExportFormat">
                   <option value="json">JSON</option>
                   <option value="csv">CSV</option>
@@ -3442,6 +3446,25 @@ function formatSessionLabel(item) {
     opacity: 0.56;
   }
 
+  .usage-action-label,
+  .usage-currency-label,
+  .usage-section-action-label {
+    position: relative;
+    line-height: 1;
+  }
+
+  .usage-action-label {
+    top: 1.25px;
+  }
+
+  .usage-currency-label {
+    top: 2.5px;
+  }
+
+  .usage-section-action-label {
+    top: 1.5px;
+  }
+
   &__filters {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3663,7 +3686,9 @@ function formatSessionLabel(item) {
         background: var(--color-panel);
       }
 
-      input {
+      .usage-log-search-input {
+        position: relative;
+        top: 2.5px;
         flex: 1;
         min-width: 0;
         border: 0;
@@ -3894,7 +3919,8 @@ function formatSessionLabel(item) {
 
   &__dialog {
     display: flex;
-    width: 1040px;
+    width: 1120px;
+    max-width: calc(100vw - 32px);
     max-height: min(680px, calc(100dvh - 32px));
     flex-direction: column;
     gap: 14px;
@@ -3949,6 +3975,7 @@ function formatSessionLabel(item) {
     color: var(--color-primary);
     cursor: pointer;
     font-size: var(--font-size-sm);
+    white-space: nowrap;
   }
 
   &__dialog-header button,
@@ -3959,6 +3986,7 @@ function formatSessionLabel(item) {
   }
 
   &__pricing-toolbar {
+    flex-wrap: wrap;
     padding: 12px;
     border: 1px solid var(--color-line);
     border-radius: 8px;
@@ -3966,21 +3994,31 @@ function formatSessionLabel(item) {
   }
 
   &__pricing-toolbar .usage-view__field {
-    width: 180px;
+    flex: 1 1 140px;
+    width: auto;
+    max-width: 180px;
+  }
+
+  .usage-pricing-label {
+    white-space: nowrap;
   }
 
   &__pricing-toolbar-actions {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 8px;
+    white-space: nowrap;
   }
 
   &__pricing-export {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 6px;
     color: var(--color-text-muted);
     font-size: var(--font-size-sm);
+    white-space: nowrap;
   }
 
   &__pricing-export select {

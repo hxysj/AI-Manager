@@ -53,7 +53,7 @@ pub fn detail(paths: &AppPaths, key: &str) -> Result<Value, ManagerError> {
     let mut note = read_note(&c,key)?;
     note["reminders"] = json!(reminders(&c,key)?);
     note["history"] = json!(query(&c,"SELECT id,operation,actor,created_at AS createdAt,before_json AS beforeJson,after_json AS afterJson FROM quick_note_revisions WHERE note_id=?1 ORDER BY created_at DESC,rowid DESC LIMIT 100",&[&key])?);
-    note["captures"] = json!(query(&c,"SELECT id,source_json AS sourceJson,source_text AS sourceText,captured_at AS capturedAt,status,error,model_json AS modelJson FROM quick_note_captures WHERE note_id=?1 ORDER BY captured_at DESC",&[&key])?);
+    note["captures"] = json!(query(&c,"SELECT id,source_json AS sourceJson,source_text AS sourceText,captured_at AS capturedAt,status,error,model_json AS modelJson,result_json AS resultJson FROM quick_note_captures WHERE note_id=?1 OR (status<>'dismissed' AND json_extract(source_json,'$.editorNoteId')=?1) ORDER BY captured_at DESC",&[&key])?);
     Ok(note)
 }
 
@@ -78,7 +78,7 @@ pub fn list(paths: &AppPaths, filters: &Value) -> Result<Value,ManagerError> {
     let plans = query(&c,"SELECT id,note_id AS noteId,task_id AS taskId,next_fire_at AS nextFireAt,enabled,schedule_json AS scheduleJson,revision FROM quick_note_reminders ORDER BY next_fire_at",&[])?;
     let events = query(&c,"SELECT e.id,e.note_id AS noteId,e.reminder_id AS reminderId,e.scheduled_at AS scheduledAt,e.status,e.error,e.read_at AS readAt,n.title,n.lifecycle
         FROM quick_note_reminder_events e JOIN quick_notes n ON n.id=e.note_id WHERE n.lifecycle<>'trash' ORDER BY scheduled_at DESC LIMIT 200",&[])?;
-    let captures = query(&c,"SELECT id,note_id AS noteId,source_json AS sourceJson,source_text AS sourceText,captured_at AS capturedAt,status,error FROM quick_note_captures WHERE status<>'completed' ORDER BY captured_at DESC LIMIT 50",&[])?;
+    let captures = query(&c,"SELECT id,note_id AS noteId,source_json AS sourceJson,source_text AS sourceText,captured_at AS capturedAt,status,error FROM quick_note_captures WHERE status NOT IN ('completed','dismissed') ORDER BY captured_at DESC LIMIT 50",&[])?;
     Ok(json!({"notes":notes,"folders":folders,"reminders":plans,"events":events,"captures":captures,"calendarRules":crate::core::quick_notes_calendar_store::list_in(&c)?,"hasMore":notes.len()==limit as usize,"offset":offset,"limit":limit}))
 }
 
@@ -280,6 +280,15 @@ pub fn save(paths: &AppPaths, input: &Value, actor: &str) -> Result<Value,Manage
     let mut c=open(paths)?;
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let note=save_in(&tx,input,actor)?;
+    // 编辑器应用草稿后，只有正式保存成功才将对应捕获归入便签来源。
+    if let Some(captures)=input["appliedCaptureIds"].as_array() {
+        for capture in captures {
+            let key=capture.as_str().ok_or_else(||fail("AI 草稿标识无效"))?;
+            if tx.execute("UPDATE quick_note_captures SET note_id=?2,status='completed' WHERE id=?1 AND status='preview' AND note_id IS NULL AND json_extract(source_json,'$.type')='tool-preview' AND COALESCE(json_extract(source_json,'$.editorNoteId'),?2)=?2",params![key,text(&note,"id")])?!=1 {
+                return Err(fail("AI 草稿已处理或不属于当前便签，请重新打开草稿"));
+            }
+        }
+    }
     tx.commit()?;
     Ok(note)
 }
@@ -513,10 +522,11 @@ pub fn dispatch(paths: &AppPaths,action: &str,input: &Value) -> Result<Value,Man
         "capture-save"=>{
             let capture=capture_state(paths,text(input,"id"))?;
             if capture["status"]!="preview"{return Err(fail("请先完成 AI 分析，再确认保存"));}
+            if !text(&capture["source"],"editorNoteId").is_empty(){return Err(fail("请在原便签中确认并保存 AI 草稿"));}
             complete_capture(paths,text(&capture,"id"),&input["note"])
         },
         "capture-state"=>capture_state(paths,text(input,"requestId")),
-        "capture-discard"=>{let c=open(paths)?;c.execute("UPDATE quick_note_captures SET status='dismissed' WHERE id=?1 AND status<>'running'",[text(input,"id")])?;Ok(json!({"ok":true}))},
+        "capture-discard"=>{let c=open(paths)?;c.execute("UPDATE quick_note_captures SET status='dismissed' WHERE id=?1 AND status NOT IN ('running','completed')",[text(input,"id")])?;Ok(json!({"ok":true}))},
         "task-update"=>{
             let mut note=detail(paths,text(input,"id"))?;
             note["revision"]=input["revision"].clone();

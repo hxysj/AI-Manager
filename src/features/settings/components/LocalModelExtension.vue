@@ -508,13 +508,19 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 7px 11px;
+    // 上下内边距总量保持 14px，整体高度不变；文字下移居中，图标反向补偿。
+    padding: 8.5px 11px 5.5px;
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text);
     font-size: 13px;
     cursor: pointer;
+
+    :deep(.lucide) {
+      position: relative;
+      top: -1.5px;
+    }
 
     &:hover {
       background: var(--color-panel-soft);

@@ -3188,6 +3188,10 @@ async function showBackup(id) {
         background: transparent;
         color: var(--color-text-muted);
         font: inherit;
+        font-family:
+          "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+          "Noto Sans SC", sans-serif;
+        line-height: 1;
         cursor: pointer;
         white-space: nowrap;
         &.provider-tab-active {
@@ -3749,14 +3753,23 @@ async function showBackup(id) {
             white-space: nowrap;
           }
           .provider-tag {
+            display: inline-flex;
             flex: none;
-            padding: 1px 8px;
+            box-sizing: border-box;
+            height: 21px;
+            align-items: center;
+            justify-content: center;
+            padding: 0 8px 1px;
             border: 1px solid var(--color-success-line);
             border-radius: 999px;
             background: var(--color-success-soft);
             color: var(--color-success);
+            font-family:
+              "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+              "Noto Sans SC", sans-serif;
             font-size: var(--font-size-xs);
-            line-height: 1.4;
+            line-height: 1;
+            white-space: nowrap;
             &.provider-gpt-tag,
             &.provider-plan-tag {
               border-color: var(--color-primary-solid);

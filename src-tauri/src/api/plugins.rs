@@ -1062,7 +1062,7 @@ fn resolve_catalog_download_url(item: &CatalogPluginItem, catalog_url: &str) -> 
     String::new()
 }
 
-/// 从静态托管的 catalog.json 读取插件目录（如 Cloudflare Pages）。
+/// 从静态托管的 catalog.json 读取插件目录。
 /// 下载地址与校验值直接取自 catalog 条目，不依赖 GitHub Releases API。
 async fn fetch_direct_catalog(registry: &PluginRegistry) -> Result<Value, ManagerError> {
     let catalog_url = registry.catalog_url.trim().to_string();

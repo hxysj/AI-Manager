@@ -1192,7 +1192,8 @@ onBeforeUnmount(() => {
           align-items: center;
           gap: 6px;
           height: 34px;
-          padding: 0 12px;
+          // 中文在 0.8 缩放下字形墨迹比行盒中心偏上约 2px；将文字下移居中，图标与计数徽标反向补偿。
+          padding: 5px 12px 0;
           border: 1px solid transparent;
           border-radius: 6px;
           background: transparent;
@@ -1222,19 +1223,28 @@ onBeforeUnmount(() => {
           }
 
           .rules-view-tab-icon {
+            position: relative;
+            top: -2.5px;
             width: 16px;
             height: 16px;
             flex: none;
           }
 
           .rules-view-tab-badge {
-            padding: 0 6px;
+            position: relative;
+            top: -2.5px;
+            display: inline-flex;
+            box-sizing: border-box;
+            height: 18px;
+            align-items: center;
+            justify-content: center;
+            padding: 2.5px 6px 0;
             border-radius: 999px;
             background: var(--color-panel-soft);
             color: var(--color-text-muted);
             font-size: var(--font-size-xs);
             font-variant-numeric: tabular-nums;
-            line-height: 18px;
+            line-height: 1;
           }
         }
       }
@@ -1254,7 +1264,8 @@ onBeforeUnmount(() => {
     justify-content: center;
     gap: 6px;
     height: 36px;
-    padding: 0 12px;
+    // 将文字下移到视觉居中位置（高度不变），图标反向补偿。
+    padding: 5px 12px 0;
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
@@ -1266,6 +1277,11 @@ onBeforeUnmount(() => {
       border-color 0.15s ease,
       background-color 0.15s ease,
       color 0.15s ease;
+
+    :deep(.lucide) {
+      position: relative;
+      top: -2.5px;
+    }
 
     &:hover:not(:disabled) {
       border-color: var(--color-primary);
@@ -1609,8 +1625,12 @@ onBeforeUnmount(() => {
           }
 
           .rule-row-action-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             height: 32px;
-            padding: 0 12px;
+            // 将文字下移到视觉居中位置（高度不变）。
+            padding: 5px 12px 0;
             border: 1px solid var(--color-line);
             border-radius: 7px;
             background: var(--color-panel);
@@ -1691,8 +1711,12 @@ onBeforeUnmount(() => {
             gap: 6px;
 
             .rule-row-confirm-btn {
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
               height: 30px;
-              padding: 0 10px;
+              // 将文字下移到视觉居中位置（高度不变）。
+              padding: 5.5px 10px 0;
               border: 1px solid var(--color-line);
               border-radius: 6px;
               background: var(--color-panel);

@@ -72,7 +72,7 @@ export const quickNotesApi={onChanged:async fn=>{handlers.add(fn);return()=>hand
    captures:state.captures.filter(c=>c.status!=='completed')
   })
  }
- if(action==='detail')return {...structuredClone(state.notes.find(n=>n.id===p.id)),reminders:structuredClone(state.reminders.filter(r=>r.noteId===p.id)),history:[...(historyByNote.get(p.id)||[]),{id:'rev',operation:'create',actor:'user',createdAt:time,after:{content:'原始内容'}}],captures:[]}
+ if(action==='detail')return {...structuredClone(state.notes.find(n=>n.id===p.id)),reminders:structuredClone(state.reminders.filter(r=>r.noteId===p.id)),history:[...(historyByNote.get(p.id)||[]),{id:'rev',operation:'create',actor:'user',createdAt:time,after:{content:'原始内容'}}],captures:structuredClone(state.captures.filter(c=>c.noteId===p.id||(c.source?.editorNoteId===p.id&&c.status!=='dismissed')))}
  if(action==='save'){
   const old=state.notes.find(n=>n.id===p.id)
   const {progressNote,appendReminder,...fields}=p
@@ -83,6 +83,7 @@ export const quickNotesApi={onChanged:async fn=>{handlers.add(fn);return()=>hand
    historyByNote.set(note.id,[entry,...(historyByNote.get(note.id)||[])])
   }
   if(old)Object.assign(old,note);else state.notes.push(note)
+  for(const id of p.appliedCaptureIds||[]){const capture=state.captures.find(c=>c.id===id);if(capture)Object.assign(capture,{status:'completed',noteId:note.id})}
   if(appendReminder)state.reminders.push({id:crypto.randomUUID(),noteId:note.id,enabled:true,nextFireAt:appendReminder.at,schedule:{...appendReminder,repeat:'once'}})
   if(Array.isArray(p.reminders))state.reminders=[...state.reminders.filter(r=>r.noteId!==note.id),...p.reminders.map(r=>({...r,id:r.id||crypto.randomUUID(),noteId:note.id}))]
   changed()
@@ -111,12 +112,13 @@ export const quickNotesApi={onChanged:async fn=>{handlers.add(fn);return()=>hand
   return {ok:true}
  }
  if(action==='capture'){globalThis.lastCapture=p;return {id:'capture',requestId:p.requestId,status:'running'}}
- if(action==='capture-save'){const n={...p.note,id:crypto.randomUUID(),revision:1,createdAt:Date.now(),updatedAt:Date.now(),groupId:p.note.groupId||'inbox',categoryId:p.note.categoryId||'uncategorized',lifecycle:'active'};state.notes.push(n);state.reminders.push(...(p.note.reminders||[]).map(r=>({...r,id:r.id||crypto.randomUUID(),noteId:n.id})));changed();return structuredClone(n)}
- if(action==='capture-state'){if(globalThis.deferCaptureState)await new Promise(resolve=>{globalThis.releaseCaptureState=resolve});return {id:'capture',requestId:p.requestId,status:'preview',result:{title:'修复分值同步问题',content:'修复登录页与预约页分值不同步的问题，补充回归验证。',type:'worklog',groupId:'project',categoryId:'debugging',tags:['分值同步','回归测试'],tasks:[{id:'ai-task',title:'补充回归测试',status:'pending',dueDate:null}],worklog:{},workTracking:{status:'planned',progress:null},reminders:globalThis.aiReminderAt?[{taskId:'ai-task',enabled:true,nextFireAt:globalThis.aiReminderAt,schedule:{at:globalThis.aiReminderAt,repeat:'once'}}]:[]}}}
+ if(action==='capture-save'){const n={...p.note,id:crypto.randomUUID(),revision:1,createdAt:Date.now(),updatedAt:Date.now(),groupId:p.note.groupId||'inbox',categoryId:p.note.categoryId||'uncategorized',lifecycle:'active'};state.notes.push(n);const capture=state.captures.find(c=>c.id===p.id);if(capture)Object.assign(capture,{status:'completed',noteId:n.id});state.reminders.push(...(p.note.reminders||[]).map(r=>({...r,id:r.id||crypto.randomUUID(),noteId:n.id})));changed();return structuredClone(n)}
+ if(action==='capture-state'){if(globalThis.deferCaptureState)await new Promise(resolve=>{globalThis.releaseCaptureState=resolve});const stored=state.captures.find(c=>c.id===p.requestId||c.requestId===p.requestId);if(stored)return structuredClone(stored);return {id:'capture',requestId:p.requestId,status:'preview',result:{title:'修复分值同步问题',content:'修复登录页与预约页分值不同步的问题，补充回归验证。',type:'worklog',groupId:'project',categoryId:'debugging',tags:['分值同步','回归测试'],tasks:[{id:'ai-task',title:'补充回归测试',status:'pending',dueDate:null}],worklog:{},workTracking:{status:'planned',progress:null},reminders:globalThis.aiReminderAt?[{taskId:'ai-task',enabled:true,nextFireAt:globalThis.aiReminderAt,schedule:{at:globalThis.aiReminderAt,repeat:'once'}}]:[]}}}
  if(action==='organize'){state.folders.push({...p,id:crypto.randomUUID()});changed();return {id:'folder'}}
  return {ok:true}
 }}
 export const settingsApi={saveSettings:async()=>{calls.push({action:'settings:save'});throw Error('任务模型选择不应改写助手配置')}}
+export const assistantApi={registerModel:async()=>{}}
 export const request=async(channel,p)=>{
  if(channel==='usage:stats'){
   calls.push({action:channel,p})
@@ -183,6 +185,44 @@ createApp({
   :h(Notes,{ref:notes,noteRequest:request.value,providers:[],codexAccounts:[],runtimeModels:[]})
 }).mount('#app')
 async function test(){
+ if(__NOTES_SCENE__==='capture-review'){
+  const draft=(id,editorNoteId)=>({id,requestId:id,status:'preview',sourceText:'原始输入 '+id,source:{type:'tool-preview',...(editorNoteId?{editorNoteId}:{})},result:{title:'AI 草稿 '+id,content:'AI 修改正文 '+id,type:'note',groupId:'inbox',categoryId:'uncategorized',tags:['AI'],tasks:[],reminders:[]}})
+  state.captures.push(draft('confirm'),draft('discard'),draft('linked','idea'))
+  toNotes();await settle();await settle()
+  const pending=id=>[...document.querySelectorAll('.notes-pending-item')].find(n=>n.textContent.includes('原始输入 '+id))
+  const visible=()=>[...document.querySelectorAll('.smart-record-modal')].find(n=>n.getClientRects().length)
+  const count=state.notes.length
+  button('查看草稿',pending('confirm')).click();await settle()
+  let modal=visible()
+  assert(modal.querySelector('.smart-textarea').value==='原始输入 confirm','未恢复原始输入')
+  assert(modal.querySelector('.smart-preview-textarea').value==='AI 修改正文 confirm','未恢复已生成的 AI 正文')
+  assert(!calls.some(c=>c.action==='capture'),'恢复草稿重新调用了模型')
+  button('稍后确认',modal).click();await settle()
+  assert(pending('confirm')&&state.notes.length===count,'稍后确认不应保存或废弃草稿')
+  button('查看草稿',pending('confirm')).click();await settle()
+  modal=visible();set(modal.querySelector('.smart-preview-textarea'),'人工更正正文')
+  button('确认并保存',modal).click();await settle()
+  assert(state.notes.length===count+1&&state.notes.some(n=>n.content==='人工更正正文')&&!pending('confirm'),'确认未保存修改后的同一草稿')
+  button('查看草稿',pending('discard')).click();await settle()
+  button('废弃草稿',visible()).click();await settle()
+  assert(!pending('discard')&&state.notes.length===count+1,'废弃草稿写入了正式便签或未退出待确认列表')
+  button('查看草稿',pending('linked')).click();await settle()
+  modal=visible()
+  assert(button('应用到便签',modal),'已有便签草稿没有返回原便签')
+  button('稍后确认',modal).click();await settle()
+  const historyTab=[...document.querySelectorAll('button')].find(n=>n.textContent.includes('记录与来源'))
+  assert(historyTab,'没有记录与来源入口');historyTab.click();await settle()
+  button('查看草稿',document.querySelector('.note-editor-inline')||document).click();await settle()
+  modal=visible()
+  assert(modal.querySelector('.smart-preview-textarea').value==='AI 修改正文 linked','记录与来源无法恢复 AI 草稿')
+  button('应用到便签',modal).click();await settle()
+  assert(state.captures.find(c=>c.id==='linked').status==='preview','编辑器应用草稿时提前将其删除')
+  button('保存修改').click();await settle()
+  assert(state.notes.length===count+1&&state.notes.find(n=>n.id==='idea').content==='AI 修改正文 linked','保存草稿没有更新原便签')
+  assert(state.captures.find(c=>c.id==='linked').status==='completed','保存后未关闭待确认草稿')
+  document.getElementById('result').textContent='PASS: 便签布局重构 · AI 草稿恢复、编辑、保存、废弃及原便签关联'
+  return
+ }
  for(let i=0;i<30&&!document.querySelector('.calendar-day');i++)await pause()
  assert(document.querySelectorAll('.calendar-day').length===42,'默认月视图没有显示六周')
  assert(!document.querySelector('.notes-header')&&!document.querySelector('.notes-filters'),'日历不应有列表头部')

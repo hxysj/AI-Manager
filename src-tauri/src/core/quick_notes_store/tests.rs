@@ -399,3 +399,30 @@ fn ai_preview_validates_without_writing_and_confirmation_preserves_source() {
     dispatch(&f.paths,"capture-discard",&json!({"id":dismissed["id"]})).unwrap();
     assert!(dispatch(&f.paths,"capture-save",&json!({"id":dismissed["id"],"note":{"content":"不应保存"}})).is_err());
 }
+
+#[test]
+fn existing_note_ai_draft_can_be_reviewed_and_saved_without_duplicate_note() {
+    let f=Fixture::new();
+    let note=save(&f.paths,&json!({"content":"原始便签"}),"user").unwrap();
+    let note_id=text(&note,"id");
+    let capture=capture(&f.paths,&json!({"requestId":"editor-preview","text":"原始便签","source":{"type":"tool-preview","editorNoteId":note_id}}),&json!({})).unwrap();
+    let key=text(&capture,"id");
+    let draft=json!({"title":"AI 标题","content":"AI 整理后的正文"});
+    preview_capture(&f.paths,key,&draft).unwrap();
+    let detail_before=detail(&f.paths,note_id).unwrap();
+    assert_eq!(detail_before["captures"][0]["id"],key);
+    assert_eq!(detail_before["captures"][0]["result"],draft);
+    assert_eq!(detail_before["content"],"原始便签");
+    assert!(dispatch(&f.paths,"capture-save",&json!({"id":key,"note":draft})).is_err());
+    // 错误的便签 ID 或失效草稿必须回滚整个保存事务。
+    assert!(save(&f.paths,&json!({"content":"不应创建","appliedCaptureIds":[key]}),"user").is_err());
+    assert_eq!(list(&f.paths,&json!({})).unwrap()["notes"].as_array().unwrap().len(),1);
+    assert_eq!(capture_state(&f.paths,key).unwrap()["status"],"preview");
+    let updated=save(&f.paths,&json!({"id":note_id,"revision":note["revision"],"content":"人工校正的 AI 正文","appliedCaptureIds":[key]}),"user").unwrap();
+    assert_eq!(updated["content"],"人工校正的 AI 正文");
+    assert_eq!(capture_state(&f.paths,key).unwrap()["status"],"completed");
+    assert_eq!(detail(&f.paths,note_id).unwrap()["captures"][0]["result"],draft);
+    assert!(list(&f.paths,&json!({})).unwrap()["captures"].as_array().unwrap().is_empty());
+    dispatch(&f.paths,"capture-discard",&json!({"id":key})).unwrap();
+    assert_eq!(capture_state(&f.paths,key).unwrap()["status"],"completed");
+}

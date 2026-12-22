@@ -1295,13 +1295,19 @@ watch(
     align-items: center;
     gap: 6px;
     height: 30px;
-    padding: 0 12px;
+    // 中文在 0.8 缩放下字形墨迹略高于行盒中心，用非对称内边距视觉居中并补偿图标位置。
+    padding: 4px 12px 0;
     border: 0;
     border-radius: 6px;
     background: transparent;
     color: var(--color-text-muted);
     cursor: pointer;
     font-size: var(--font-size-sm);
+
+    :deep(.lucide) {
+      position: relative;
+      top: -2px;
+    }
   }
 
   &__tab--active {
@@ -1327,7 +1333,14 @@ watch(
   }
 
   &__check-update {
-    padding: 0 12px;
+    // 与 .settings-view__tab 同理，微调文字垂直位置并抵消图标的偏移。
+    padding: 3px 12px 0;
+
+    :deep(.lucide) {
+      position: relative;
+      top: -1.5px;
+    }
+
     .text {
       font-size: var(--font-size-sm);
       line-height: 14px;
@@ -1707,7 +1720,8 @@ watch(
               display: inline-flex;
               align-items: center;
               gap: 6px;
-              padding: 6px 10px;
+              // 上下内边距总量保持 12px，整体高度不变；微调文字垂直位置使中文与图标视觉居中。
+              padding: 7px 10px 5px;
               border: 1px solid var(--color-line);
               border-radius: 8px;
               background: var(--color-panel);
@@ -1718,6 +1732,11 @@ watch(
               transition:
                 background 0.15s ease,
                 border-color 0.15s ease;
+
+              :deep(.lucide) {
+                position: relative;
+                top: -1px;
+              }
 
               &:not(:disabled):hover {
                 background: var(--color-panel-soft);

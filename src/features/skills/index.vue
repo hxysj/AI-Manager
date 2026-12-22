@@ -1996,6 +1996,8 @@ function installRepositorySkill(skill) {
   }
 
   .skills-view-badge {
+    position: relative;
+    top: -2px;
     padding: 0 5px;
     border-radius: 999px;
     background: color-mix(
@@ -2015,7 +2017,8 @@ function installRepositorySkill(skill) {
     justify-content: center;
     gap: 5px;
     height: 32px;
-    padding: 0 10px;
+    // 高度固定，通过上内边距把内容整体下移 2px 使中文墨迹居中；图标与徽标再用 top 反向补偿。
+    padding: 4px 10px 0;
     border: 1px solid var(--color-line);
     border-radius: 7px;
     background: var(--color-panel);
@@ -2024,6 +2027,12 @@ function installRepositorySkill(skill) {
     font-size: var(--font-size-sm);
     font-weight: 500;
     white-space: nowrap;
+
+    :deep(svg) {
+      position: relative;
+      top: -2px;
+    }
+
     transition:
       border-color 0.15s ease,
       background-color 0.15s ease,

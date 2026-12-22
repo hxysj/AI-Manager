@@ -910,7 +910,8 @@ onMounted(() => {
 .tools-view-tool-version {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
+  // 上下内边距总量保持 4px；文字下移到视觉居中位置。
+  padding: 4px 7px 0;
   border-radius: 6px;
   background: var(--color-panel-soft);
   color: var(--color-text-muted);
@@ -923,7 +924,8 @@ onMounted(() => {
   flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 2px 9px;
+  // 上下内边距总量保持 4px；文字下移到视觉居中位置。
+  padding: 4px 9px 0;
   border-radius: 6px;
   background: var(--tool-bg);
   color: var(--tool-color);

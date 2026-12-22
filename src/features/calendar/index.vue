@@ -29,11 +29,15 @@
         :codex-accounts="codexAccounts"
         :runtime-models="runtimeModels"
         @close="smartCaptureOpen = false"
+        @saved="handleSmartSaved"
       />
       <QuickNoteEditor
         v-if="editing"
         :note="editing"
         :folders="folders"
+        :providers="providers"
+        :codex-accounts="codexAccounts"
+        :runtime-models="runtimeModels"
         @close="editing = null"
         @saved="editing = null"
       />
@@ -115,6 +119,13 @@ async function openNotePanel({ id, occurredOn, smart }) {
   } catch (error) {
     if (!disposed && request === notePanelRequest)
       notePanelError.value = error.message || String(error)
+  }
+}
+
+// 智能记录确认后若选择查看详情，直接在日历中打开便签抽屉。
+async function handleSmartSaved(saved, options) {
+  if (options?.openDetail && saved?.id) {
+    await openNotePanel({ id: saved.id })
   }
 }
 

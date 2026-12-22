@@ -569,7 +569,7 @@ const newSourceUrl = ref("")
 const SOURCE_STORAGE_KEY = "mt.plugin.catalog.sources.v1"
 const DEFAULT_OFFICIAL_SOURCE = {
   id: "official-cloudflare",
-  name: "官方仓库 (Cloudflare)",
+  name: "官方仓库",
   url: props.config?.remoteCatalogUrl || "默认官方源（内置不可删除）",
   kind: "remote",
   builtin: true

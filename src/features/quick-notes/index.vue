@@ -21,7 +21,11 @@
             :class="{ 'notes-nav-active': view === item.id && !groupId }"
             @click="selectView(item.id)"
           >
-            <component :is="item.icon" :size="19" /><span>{{ item.label }}</span
+            <component
+              :is="item.icon"
+              :size="16"
+              class="notes-nav-icon"
+            /><span>{{ item.label }}</span
             ><span
               v-if="item.id === 'reminders' && unread"
               class="notes-count"
@@ -57,456 +61,461 @@
           type="button"
           @click="selectGroup(folder.id)"
         >
-          <Folder :size="14" /><span>{{ folder.name }}</span>
+          <Folder :size="15" class="notes-nav-icon" /><span>{{
+            folder.name
+          }}</span>
         </button>
       </nav>
     </aside>
-    <main class="notes-main" :class="{ 'notes-main-detail': !!editing?.id }">
-      <QuickNoteEditor
-        v-if="editing?.id"
-        ref="noteEditor"
-        :key="editing.id"
-        inline
-        :note="editing"
-        :folders="state.folders"
-        @close="editing = null"
-        @saved="saved"
-      />
-      <template v-else>
-        <header class="notes-header">
-          <div class="notes-heading">
-            <h2 class="notes-title">{{ heading }}</h2>
-            <span v-if="view !== 'reminders'" class="notes-caption">
-              {{ filtered.length }} 条记录
-            </span>
+    <main class="notes-main">
+      <header class="notes-header">
+        <div class="notes-heading">
+          <h2 class="notes-title">{{ heading }}</h2>
+          <span v-if="view !== 'reminders'" class="notes-caption-pill">
+            {{ filtered.length }} 条记录
+          </span>
+        </div>
+        <div class="notes-header-actions">
+          <button class="notes-button" type="button" @click="organizer = true">
+            <Layers :size="14" />
+            <span>分类与分组</span>
+          </button>
+          <button
+            class="notes-button notes-accent"
+            type="button"
+            @click="openSmartCapture"
+          >
+            <Sparkles :size="14" />
+            <span>智能记录</span>
+          </button>
+          <button
+            class="notes-button notes-primary"
+            type="button"
+            @click="newNote"
+          >
+            <Plus :size="15" />
+            <span>新建便签</span>
+          </button>
+        </div>
+      </header>
+      <p v-if="error" class="notes-error" role="alert">
+        {{ error
+        }}<button class="notes-text" type="button" @click="error = ''">
+          收起
+        </button>
+      </p>
+      <section v-if="view === 'reminders'" class="notes-reminders">
+        <div class="notes-reminder-intro">
+          <Bell :size="18" /><span
+            >系统通知与应用内记录同步保存。应用完全退出时暂停通知，下次启动补发。</span
+          >
+        </div>
+        <article
+          v-for="event in state.events"
+          :key="event.id"
+          class="notes-event"
+          :class="{ 'notes-event-unread': !event.readAt }"
+        >
+          <Bell :size="17" />
+          <div class="notes-event-body">
+            <span>{{ event.title }}</span
+            ><span class="notes-caption"
+              >{{ formatDateTime(event.scheduledAt) }} ·
+              {{ eventLabels[event.status] || event.status }}</span
+            ><span v-if="event.error" class="notes-error">{{
+              event.error
+            }}</span>
           </div>
-          <div class="notes-header-actions">
+          <button
+            class="notes-button"
+            type="button"
+            @click="edit({ id: event.noteId })"
+          >
+            查看</button
+          ><button
+            v-if="!event.readAt"
+            class="notes-text"
+            type="button"
+            @click="reminderAction(event, 'read')"
+          >
+            已读</button
+          ><select
+            v-if="event.status !== 'cancelled'"
+            class="notes-select"
+            aria-label="稍后提醒"
+            @change="snooze(event, $event)"
+          >
+            <option value="">稍后提醒</option>
+            <option
+              v-for="minutes in [5, 10, 30, 60]"
+              :key="minutes"
+              :value="minutes"
+            >
+              {{ minutes }} 分钟后
+            </option></select
+          ><button
+            v-if="eventTask(event)"
+            class="notes-text"
+            type="button"
+            @click="completeEvent(event)"
+          >
+            完成任务
+          </button>
+        </article>
+        <div v-if="!state.events.length" class="notes-empty">
+          <Bell :size="30" /><span>还没有提醒记录</span
+          ><span class="notes-caption"
+            >为便签或待办设置时间，到点后会在这里留下记录。</span
+          >
+        </div>
+      </section>
+      <template v-else>
+        <div v-if="filtersVisible" class="notes-filters">
+          <div class="notes-toolbar">
+            <label class="notes-search">
+              <Search :size="15" />
+              <input
+                ref="searchInput"
+                v-model="search"
+                aria-label="搜索便签"
+                placeholder="搜索标题、正文、标签或原始记录…"
+                @input="scheduleLoad"
+              />
+              <button
+                v-if="search"
+                class="notes-search-clear"
+                type="button"
+                aria-label="清除搜索"
+                @click="clearSearch"
+              >
+                <X :size="14" />
+              </button>
+            </label>
+            <div class="notes-toolbar-actions">
+              <button
+                class="notes-button notes-filter-button"
+                :class="{
+                  'notes-filter-active': filterPanelOpen || activeFilterCount
+                }"
+                type="button"
+                :aria-expanded="filterPanelOpen"
+                aria-controls="notes-filter-panel"
+                @click="filterPanelOpen = !filterPanelOpen"
+              >
+                <ListFilter :size="15" />筛选
+                <span v-if="activeFilterCount" class="notes-filter-count">
+                  {{ activeFilterCount }}
+                </span>
+              </button>
+              <div class="notes-view-options">
+                <select
+                  v-model="groupBy"
+                  class="notes-select"
+                  aria-label="分组显示"
+                >
+                  <option value="none">不分组</option>
+                  <option value="groupId">按项目分组</option>
+                  <option value="categoryId">按分类</option>
+                  <option value="date">按日期</option>
+                  <option value="status">按任务状态</option>
+                </select>
+                <select
+                  v-model="display"
+                  class="notes-select"
+                  aria-label="显示方式"
+                >
+                  <option value="cards">便签卡片</option>
+                  <option value="list">紧凑列表</option>
+                  <option value="timeline">工作时间线</option>
+                </select>
+              </div>
+              <button
+                class="notes-icon"
+                type="button"
+                title="刷新便签"
+                aria-label="刷新便签"
+                @click="load"
+              >
+                <RefreshCw :size="15" />
+              </button>
+            </div>
+          </div>
+          <div
+            v-show="filterPanelOpen"
+            id="notes-filter-panel"
+            class="notes-filter-panel"
+          >
+            <label class="notes-filter-field">
+              分类
+              <select
+                v-model="categoryId"
+                class="notes-select"
+                aria-label="分类筛选"
+                @change="load"
+              >
+                <option value="">所有分类</option>
+                <option
+                  v-for="folder in categories"
+                  :key="folder.id"
+                  :value="folder.id"
+                >
+                  {{ folder.name }}
+                </option>
+              </select>
+            </label>
+            <label class="notes-filter-field">
+              记录类型
+              <select
+                v-model="typeFilter"
+                class="notes-select"
+                aria-label="记录类型"
+              >
+                <option value="">全部类型</option>
+                <option
+                  v-for="type in noteTypes"
+                  :key="type.id"
+                  :value="type.id"
+                >
+                  {{ type.label }}
+                </option>
+              </select>
+            </label>
+            <label v-if="view === 'worklog'" class="notes-filter-field">
+              工作状态
+              <select
+                v-model="workStatus"
+                class="notes-select"
+                aria-label="工作状态筛选"
+                @change="changeWorkStatus"
+              >
+                <option value="">所有工作状态</option>
+                <option
+                  v-for="state in workStates"
+                  :key="state.id"
+                  :value="state.id"
+                >
+                  {{ state.label }}
+                </option>
+                <option value="untracked">未跟踪</option>
+              </select>
+            </label>
+            <div class="notes-filter-field">
+              <span>事项日期</span>
+              <div class="notes-filter-range">
+                <input v-model="fromDate" type="date" aria-label="起始日期" />
+                <span>至</span>
+                <input v-model="toDate" type="date" aria-label="结束日期" />
+              </div>
+            </div>
             <button
-              class="notes-button"
+              v-if="activeFilterCount"
+              class="notes-text"
               type="button"
-              @click="organizer = true"
+              @click="resetFilters"
             >
-              <Layers :size="14" />分类与分组</button
-            ><button
-              class="notes-button"
-              type="button"
-              @click="openSmartCapture"
-            >
-              <Sparkles :size="14" />智能记录</button
-            ><button
-              class="notes-button notes-primary"
-              type="button"
-              @click="newNote"
-            >
-              <Plus :size="15" />新建便签
+              清除筛选
             </button>
           </div>
-        </header>
-        <p v-if="error" class="notes-error" role="alert">
-          {{ error
-          }}<button class="notes-text" type="button" @click="error = ''">
-            收起
-          </button>
-        </p>
-        <section v-if="view === 'reminders'" class="notes-reminders">
-          <div class="notes-reminder-intro">
-            <Bell :size="18" /><span
-              >系统通知与应用内记录同步保存。应用完全退出时暂停通知，下次启动补发。</span
+        </div>
+        <div v-if="selected.size" class="notes-bulk">
+          <span>已选 {{ selected.size }} 条</span
+          ><button class="notes-text" type="button" @click="selectAll">
+            选择当前视图</button
+          ><select
+            class="notes-select"
+            aria-label="批量移动分组"
+            @change="moveSelected($event)"
+          >
+            <option value="">移动到…</option>
+            <option
+              v-for="folder in groups"
+              :key="folder.id"
+              :value="folder.id"
             >
+              {{ folder.name }}
+            </option></select
+          ><button
+            class="notes-text"
+            type="button"
+            @click="exportNotes('markdown')"
+          >
+            <Download :size="14" />导出 Markdown</button
+          ><button
+            class="notes-text"
+            type="button"
+            @click="exportNotes('json')"
+          >
+            JSON</button
+          ><button
+            class="notes-text"
+            type="button"
+            :disabled="
+              !!startingSummary ||
+              [...selected].some((id) => summariesByNote.has(id))
+            "
+            @click="summary()"
+          >
+            生成工作小结</button
+          ><button class="notes-text" type="button" @click="classifySelected">
+            AI 补分类</button
+          ><button
+            class="notes-text"
+            type="button"
+            @click="
+              batchLifecycle(
+                view === 'trash' || view === 'archived' ? 'restore' : 'archive'
+              )
+            "
+          >
+            {{
+              view === "trash" || view === "archived" ? "恢复记录" : "归档"
+            }}</button
+          ><button
+            class="notes-text notes-danger"
+            type="button"
+            @click="batchLifecycle(view === 'trash' ? 'purge' : 'trash')"
+          >
+            {{ view === "trash" ? "彻底删除" : "删除" }}</button
+          ><button
+            class="notes-text"
+            type="button"
+            @click="selected = new Set()"
+          >
+            取消选择
+          </button>
+        </div>
+        <section v-if="visibleCaptures.length" class="notes-pending">
+          <div class="notes-section-title">
+            <Sparkles :size="14" />待整理 · 原文已保留
           </div>
           <article
-            v-for="event in state.events"
-            :key="event.id"
-            class="notes-event"
-            :class="{ 'notes-event-unread': !event.readAt }"
+            v-for="capture in visibleCaptures"
+            :key="capture.id"
+            class="notes-pending-item"
           >
-            <Bell :size="17" />
-            <div class="notes-event-body">
-              <span>{{ event.title }}</span
-              ><span class="notes-caption"
-                >{{ formatDateTime(event.scheduledAt) }} ·
-                {{ eventLabels[event.status] || event.status }}</span
-              ><span v-if="event.error" class="notes-error">{{
-                event.error
+            <div>
+              <span>{{
+                capture.source?.type === "summary"
+                  ? `工作小结 · ${capture.source.noteIds.length} 条便签`
+                  : capture.sourceText.slice(0, 70)
+              }}</span
+              ><span class="notes-caption">{{
+                capture.status === "running"
+                  ? capture.source?.type === "summary"
+                    ? "正在生成工作小结…"
+                    : "AI 正在整理…"
+                  : capture.status === "preview"
+                    ? "AI 已整理，查看草稿后决定保存或废弃"
+                    : capture.error
               }}</span>
             </div>
             <button
-              class="notes-button"
-              type="button"
-              @click="edit({ id: event.noteId })"
-            >
-              查看</button
-            ><button
-              v-if="!event.readAt"
+              v-if="capture.status === 'running'"
               class="notes-text"
               type="button"
-              @click="reminderAction(event, 'read')"
+              @click="cancelCapture(capture)"
             >
-              已读</button
-            ><select
-              v-if="event.status !== 'cancelled'"
-              class="notes-select"
-              aria-label="稍后提醒"
-              @change="snooze(event, $event)"
+              取消</button
+            ><button
+              v-else-if="capture.status === 'preview'"
+              class="notes-text"
+              type="button"
+              @click="reviewDraft(capture)"
             >
-              <option value="">稍后提醒</option>
-              <option
-                v-for="minutes in [5, 10, 30, 60]"
-                :key="minutes"
-                :value="minutes"
+              查看草稿</button
+            ><template v-else
+              ><button class="notes-text" type="button" @click="retry(capture)">
+                重试</button
+              ><button
+                v-if="capture.source?.type !== 'summary'"
+                class="notes-text"
+                type="button"
+                @click="recover(capture)"
               >
-                {{ minutes }} 分钟后
-              </option></select
-            ><button
-              v-if="eventTask(event)"
-              class="notes-text"
-              type="button"
-              @click="completeEvent(event)"
+                保存原文</button
+              ><button
+                class="notes-text"
+                type="button"
+                @click="dismiss(capture)"
+              >
+                忽略
+              </button></template
             >
-              完成任务
-            </button>
           </article>
-          <div v-if="!state.events.length" class="notes-empty">
-            <Bell :size="30" /><span>还没有提醒记录</span
-            ><span class="notes-caption"
-              >为便签或待办设置时间，到点后会在这里留下记录。</span
-            >
-          </div>
         </section>
-        <template v-else>
-          <div v-if="filtersVisible" class="notes-filters">
-            <div class="notes-toolbar">
-              <label class="notes-search">
-                <Search :size="16" />
-                <input
-                  ref="searchInput"
-                  v-model="search"
-                  aria-label="搜索便签"
-                  placeholder="搜索便签"
-                  @input="scheduleLoad"
-                />
-              </label>
-              <div class="notes-toolbar-actions">
-                <button
-                  class="notes-button notes-filter-button"
-                  :class="{
-                    'notes-filter-active': filterPanelOpen || activeFilterCount
-                  }"
-                  type="button"
-                  :aria-expanded="filterPanelOpen"
-                  aria-controls="notes-filter-panel"
-                  @click="filterPanelOpen = !filterPanelOpen"
-                >
-                  <ListFilter :size="15" />筛选
-                  <span v-if="activeFilterCount" class="notes-filter-count">
-                    {{ activeFilterCount }}
-                  </span>
-                </button>
-                <div class="notes-view-options">
-                  <select
-                    v-model="groupBy"
-                    class="notes-select"
-                    aria-label="分组显示"
-                  >
-                    <option value="none">不分组</option>
-                    <option value="groupId">按项目分组</option>
-                    <option value="categoryId">按分类</option>
-                    <option value="date">按日期</option>
-                    <option value="status">按任务状态</option>
-                  </select>
-                  <select
-                    v-model="display"
-                    class="notes-select"
-                    aria-label="显示方式"
-                  >
-                    <option value="cards">便签卡片</option>
-                    <option value="list">紧凑列表</option>
-                    <option value="timeline">工作时间线</option>
-                  </select>
-                </div>
-                <button
-                  class="notes-icon"
-                  type="button"
-                  title="刷新便签"
-                  aria-label="刷新便签"
-                  @click="load"
-                >
-                  <RefreshCw :size="15" />
-                </button>
-              </div>
-            </div>
-            <div
-              v-show="filterPanelOpen"
-              id="notes-filter-panel"
-              class="notes-filter-panel"
-            >
-              <label class="notes-filter-field">
-                分类
-                <select
-                  v-model="categoryId"
-                  class="notes-select"
-                  aria-label="分类筛选"
-                  @change="load"
-                >
-                  <option value="">所有分类</option>
-                  <option
-                    v-for="folder in categories"
-                    :key="folder.id"
-                    :value="folder.id"
-                  >
-                    {{ folder.name }}
-                  </option>
-                </select>
-              </label>
-              <label class="notes-filter-field">
-                记录类型
-                <select
-                  v-model="typeFilter"
-                  class="notes-select"
-                  aria-label="记录类型"
-                >
-                  <option value="">全部类型</option>
-                  <option
-                    v-for="type in noteTypes"
-                    :key="type.id"
-                    :value="type.id"
-                  >
-                    {{ type.label }}
-                  </option>
-                </select>
-              </label>
-              <label v-if="view === 'worklog'" class="notes-filter-field">
-                工作状态
-                <select
-                  v-model="workStatus"
-                  class="notes-select"
-                  aria-label="工作状态筛选"
-                  @change="changeWorkStatus"
-                >
-                  <option value="">所有工作状态</option>
-                  <option
-                    v-for="state in workStates"
-                    :key="state.id"
-                    :value="state.id"
-                  >
-                    {{ state.label }}
-                  </option>
-                  <option value="untracked">未跟踪</option>
-                </select>
-              </label>
-              <div class="notes-filter-field">
-                <span>事项日期</span>
-                <div class="notes-filter-range">
-                  <input v-model="fromDate" type="date" aria-label="起始日期" />
-                  <span>至</span>
-                  <input v-model="toDate" type="date" aria-label="结束日期" />
-                </div>
-              </div>
-              <button
-                v-if="activeFilterCount"
-                class="notes-text"
-                type="button"
-                @click="resetFilters"
-              >
-                清除筛选
-              </button>
-            </div>
-          </div>
-          <div v-if="selected.size" class="notes-bulk">
-            <span>已选 {{ selected.size }} 条</span
-            ><button class="notes-text" type="button" @click="selectAll">
-              选择当前视图</button
-            ><select
-              class="notes-select"
-              aria-label="批量移动分组"
-              @change="moveSelected($event)"
-            >
-              <option value="">移动到…</option>
-              <option
-                v-for="folder in groups"
-                :key="folder.id"
-                :value="folder.id"
-              >
-                {{ folder.name }}
-              </option></select
-            ><button
-              class="notes-text"
-              type="button"
-              @click="exportNotes('markdown')"
-            >
-              <Download :size="14" />导出 Markdown</button
-            ><button
-              class="notes-text"
-              type="button"
-              @click="exportNotes('json')"
-            >
-              JSON</button
-            ><button
-              class="notes-text"
-              type="button"
-              :disabled="
-                !!startingSummary ||
-                [...selected].some((id) => summariesByNote.has(id))
-              "
-              @click="summary()"
-            >
-              生成工作小结</button
-            ><button class="notes-text" type="button" @click="classifySelected">
-              AI 补分类</button
-            ><button
-              class="notes-text"
-              type="button"
-              @click="
-                batchLifecycle(
-                  view === 'trash' || view === 'archived'
-                    ? 'restore'
-                    : 'archive'
-                )
-              "
-            >
-              {{
-                view === "trash" || view === "archived" ? "恢复记录" : "归档"
-              }}</button
-            ><button
-              class="notes-text notes-danger"
-              type="button"
-              @click="batchLifecycle(view === 'trash' ? 'purge' : 'trash')"
-            >
-              {{ view === "trash" ? "彻底删除" : "删除" }}</button
-            ><button
-              class="notes-text"
-              type="button"
-              @click="selected = new Set()"
-            >
-              取消选择
-            </button>
-          </div>
-          <section v-if="visibleCaptures.length" class="notes-pending">
-            <div class="notes-section-title">
-              <Sparkles :size="14" />待整理 · 原文已保留
-            </div>
-            <article
-              v-for="capture in visibleCaptures"
-              :key="capture.id"
-              class="notes-pending-item"
-            >
-              <div>
-                <span>{{
-                  capture.source?.type === "summary"
-                    ? `工作小结 · ${capture.source.noteIds.length} 条便签`
-                    : capture.sourceText.slice(0, 70)
-                }}</span
-                ><span class="notes-caption">{{
-                  capture.status === "running"
-                    ? capture.source?.type === "summary"
-                      ? "正在生成工作小结…"
-                      : "AI 正在整理…"
-                    : capture.status === "preview"
-                      ? "AI 已整理，待确认保存"
-                      : capture.error
-                }}</span>
-              </div>
-              <button
-                v-if="capture.status === 'running'"
-                class="notes-text"
-                type="button"
-                @click="cancelCapture(capture)"
-              >
-                取消</button
-              ><template v-else
-                ><button
-                  class="notes-text"
-                  type="button"
-                  @click="retry(capture)"
-                >
-                  重试</button
-                ><button
-                  v-if="capture.source?.type !== 'summary'"
-                  class="notes-text"
-                  type="button"
-                  @click="recover(capture)"
-                >
-                  保存原文</button
-                ><button
-                  class="notes-text"
-                  type="button"
-                  @click="dismiss(capture)"
-                >
-                  忽略
-                </button></template
-              >
-            </article>
-          </section>
-          <div
-            class="notes-workspace"
-            :class="`notes-display-${display}`"
-            :aria-busy="loading"
+        <div
+          class="notes-workspace"
+          :class="`notes-display-${display}`"
+          :aria-busy="loading"
+        >
+          <section
+            v-for="section in sections"
+            :key="section.id"
+            class="notes-group"
           >
-            <section
-              v-for="section in sections"
-              :key="section.id"
-              class="notes-group"
-            >
-              <h3 v-if="section.title" class="notes-group-title">
-                {{ section.title }}<span>{{ section.items.length }}</span>
-              </h3>
-              <div class="notes-cards">
-                <QuickNoteCard
-                  v-for="note in section.items"
-                  :key="note.id"
-                  :note="note"
-                  :folders="state.folders"
-                  :next-reminder="nextReminder(note.id)"
-                  :selected="selected.has(note.id)"
-                  :summary-capture="summariesByNote.get(note.id)"
-                  @cancel-summary="cancelCapture"
-                  @open="edit"
-                  @reminder="openReminder"
-                  @select="toggleSelect"
-                  @pin="pin"
-                  @task="toggleTask"
-                />
-              </div>
-            </section>
-            <div v-if="!filtered.length && !loading" class="notes-empty">
-              <NotebookPen :size="34" /><span>{{
-                search || activeFilterCount
-                  ? "没有找到匹配的记录"
-                  : "从一条便签开始"
-              }}</span
-              ><span class="notes-caption"
-                >记住要做的事，也留下已经完成的事。</span
-              ><button class="notes-button" type="button" @click="newNote">
-                写一条便签
-              </button>
+            <h3 v-if="section.title" class="notes-group-title">
+              {{ section.title }}<span>{{ section.items.length }}</span>
+            </h3>
+            <div class="notes-cards">
+              <QuickNoteCard
+                v-for="note in section.items"
+                :key="note.id"
+                :note="note"
+                :folders="state.folders"
+                :next-reminder="nextReminder(note.id)"
+                :selected="selected.has(note.id)"
+                :summary-capture="summariesByNote.get(note.id)"
+                @cancel-summary="cancelCapture"
+                @open="edit"
+                @reminder="openReminder"
+                @select="toggleSelect"
+                @pin="pin"
+                @task="toggleTask"
+              />
             </div>
-            <button
-              v-if="state.hasMore"
-              class="notes-button notes-load"
-              type="button"
-              @click="loadMore"
-            >
-              加载更多
+          </section>
+          <div v-if="!filtered.length && !loading" class="notes-empty">
+            <NotebookPen :size="34" /><span>{{
+              search || activeFilterCount
+                ? "没有找到匹配的记录"
+                : "从一条便签开始"
+            }}</span
+            ><span class="notes-caption"
+              >记住要做的事，也留下已经完成的事。</span
+            ><button class="notes-button" type="button" @click="newNote">
+              写一条便签
             </button>
           </div>
-        </template>
+          <button
+            v-if="state.hasMore"
+            class="notes-button notes-load"
+            type="button"
+            @click="loadMore"
+          >
+            加载更多
+          </button>
+        </div>
       </template>
     </main>
     <QuickNoteSmartCapture
+      ref="smartCapture"
       :open="smartCaptureOpen"
       :folders="state.folders"
       :providers="providers"
       :codex-accounts="codexAccounts"
       :runtime-models="runtimeModels"
       @close="smartCaptureOpen = false"
-      @saved="load()"
+      @saved="handleSmartSaved"
     />
     <QuickNoteEditor
-      v-if="editing && !editing.id"
+      v-if="editing"
       ref="noteEditor"
       :key="editing.id || 'new'"
       :note="editing"
       :folders="state.folders"
+      :providers="providers"
+      :codex-accounts="codexAccounts"
+      :runtime-models="runtimeModels"
       @close="editing = null"
       @saved="saved"
     />
@@ -557,90 +566,210 @@
     </BaseModal>
     <BaseModal
       v-if="organizer"
+      class="notes-organizer-modal"
       title="分类与项目分组"
+      description="分类描述事情的性质，项目分组归属具体项目；配置识别别名可帮助 AI 自动匹配已有目录。"
       @close="organizer = false"
-      ><div class="notes-organizer">
-        <div class="notes-caption">
-          分类描述事情的性质，分组归属项目。别名帮助 AI 匹配已有目录。
-        </div>
-        <div class="notes-folder-list">
-          <button
-            v-for="folder in state.folders.filter(
-              (item) => !['inbox', 'uncategorized'].includes(item.id)
-            )"
-            :key="folder.id"
-            class="notes-folder-row"
-            type="button"
-            @click="
-              folderDraft = {
-                ...folder,
-                aliasesText: folder.aliases.join('，')
-              }
-            "
-          >
-            <Folder :size="14" /><span>{{ folder.name }}</span
-            ><span class="notes-caption"
-              >{{ folder.kind === "group" ? "项目分组" : "分类"
-              }}{{ folder.archived ? " · 已归档" : "" }}</span
-            >
-          </button>
-        </div>
-        <form class="notes-folder-form" @submit.prevent="saveFolder">
-          <select
-            v-model="folderDraft.kind"
-            class="notes-select"
-            :disabled="!!folderDraft.id"
-          >
-            <option value="group">项目分组</option>
-            <option value="category">分类</option></select
-          ><input
-            v-model="folderDraft.name"
-            placeholder="目录名称"
-            required
-          /><input
-            v-model="folderDraft.aliasesText"
-            placeholder="识别别名，逗号分隔"
-          /><label
-            ><input
-              v-model="folderDraft.archived"
-              type="checkbox"
-            />归档目录</label
-          ><select
-            v-if="folderDraft.id"
-            v-model="folderDraft.mergeInto"
-            class="notes-select"
-          >
-            <option value="">保留当前目录</option>
-            <option
-              v-for="folder in state.folders.filter(
-                (item) =>
-                  item.kind === folderDraft.kind && item.id !== folderDraft.id
-              )"
-              :key="folder.id"
-              :value="folder.id"
-            >
-              合并到 {{ folder.name }}
-            </option></select
-          ><button class="notes-button notes-primary">
-            {{ folderDraft.id ? "保存修改" : "创建目录" }}</button
-          ><button
-            class="notes-text"
-            type="button"
-            @click="
-              folderDraft = {
-                kind: 'group',
-                name: '',
-                aliasesText: '',
-                archived: false
-              }
-            "
-          >
-            新增
-          </button>
-        </form>
-        <p v-if="folderError" class="notes-error">{{ folderError }}</p>
-      </div></BaseModal
     >
+      <div class="notes-organizer">
+        <div class="notes-organizer-columns">
+          <section class="notes-organizer-list-pane">
+            <div class="notes-organizer-pane-head">
+              <div
+                class="notes-organizer-tabs"
+                role="tablist"
+                aria-label="目录类型筛选"
+              >
+                <button
+                  v-for="tab in organizerTabs"
+                  :key="tab.id"
+                  type="button"
+                  role="tab"
+                  class="notes-organizer-tab"
+                  :class="{ 'is-active': organizerTab === tab.id }"
+                  :aria-selected="organizerTab === tab.id"
+                  @click="organizerTab = tab.id"
+                >
+                  <span>{{ tab.label }}</span>
+                  <span class="notes-organizer-tab-count">{{ tab.count }}</span>
+                </button>
+              </div>
+              <button
+                class="notes-organizer-new-btn"
+                type="button"
+                @click="resetFolderDraft"
+              >
+                <Plus :size="13" />
+                <span>新建</span>
+              </button>
+            </div>
+
+            <div class="notes-organizer-list">
+              <button
+                v-for="folder in filteredOrganizerFolders"
+                :key="folder.id"
+                class="notes-folder-row"
+                :class="{
+                  'is-active': folderDraft.id === folder.id,
+                  'is-archived': folder.archived
+                }"
+                type="button"
+                @click="selectFolderDraft(folder)"
+              >
+                <span class="notes-folder-icon">
+                  <Folder v-if="folder.kind === 'group'" :size="15" />
+                  <Layers v-else :size="15" />
+                </span>
+                <div class="notes-folder-info">
+                  <div class="notes-folder-title-row">
+                    <span class="notes-folder-name">{{ folder.name }}</span>
+                    <span
+                      class="notes-folder-kind"
+                      :class="`is-${folder.kind}`"
+                    >
+                      {{ folder.kind === "group" ? "项目分组" : "分类" }}
+                    </span>
+                    <span v-if="folder.archived" class="notes-folder-archived">
+                      已归档
+                    </span>
+                  </div>
+                  <span
+                    v-if="folder.aliases?.length"
+                    class="notes-folder-aliases"
+                  >
+                    别名：{{ folder.aliases.join("、") }}
+                  </span>
+                </div>
+              </button>
+              <div
+                v-if="!filteredOrganizerFolders.length"
+                class="notes-organizer-empty"
+              >
+                当前分组下暂无自定义目录，可在右侧创建。
+              </div>
+            </div>
+          </section>
+
+          <form class="notes-folder-form" @submit.prevent="saveFolder">
+            <div class="notes-folder-form-head">
+              <span class="notes-folder-form-title">
+                {{ folderDraft.id ? "编辑目录" : "新建目录" }}
+              </span>
+              <button
+                v-if="folderDraft.id"
+                class="notes-text"
+                type="button"
+                @click="resetFolderDraft"
+              >
+                切换为新建
+              </button>
+            </div>
+
+            <div class="notes-folder-field">
+              <span class="notes-folder-label">目录类型</span>
+              <div class="notes-folder-segments" role="group">
+                <button
+                  type="button"
+                  class="notes-folder-segment"
+                  :class="{ 'is-active': folderDraft.kind === 'group' }"
+                  :disabled="!!folderDraft.id"
+                  @click="folderDraft.kind = 'group'"
+                >
+                  <Folder :size="13" />
+                  <span>项目分组</span>
+                </button>
+                <button
+                  type="button"
+                  class="notes-folder-segment"
+                  :class="{ 'is-active': folderDraft.kind === 'category' }"
+                  :disabled="!!folderDraft.id"
+                  @click="folderDraft.kind = 'category'"
+                >
+                  <Layers :size="13" />
+                  <span>分类</span>
+                </button>
+              </div>
+            </div>
+
+            <label class="notes-folder-field">
+              <span class="notes-folder-label">目录名称</span>
+              <input
+                v-model="folderDraft.name"
+                class="notes-folder-input"
+                placeholder="例如：AI Manager 或 问题排查"
+                maxlength="60"
+                required
+              />
+            </label>
+
+            <label class="notes-folder-field">
+              <span class="notes-folder-label">AI 识别别名（逗号分隔）</span>
+              <input
+                v-model="folderDraft.aliasesText"
+                class="notes-folder-input"
+                placeholder="例如：桌宠，管理器，monkey-thief"
+              />
+            </label>
+            <div v-if="draftAliases.length" class="notes-alias-pills">
+              <span
+                v-for="alias in draftAliases"
+                :key="alias"
+                class="notes-alias-pill"
+              >
+                {{ alias }}
+              </span>
+            </div>
+
+            <label v-if="folderDraft.id" class="notes-folder-field">
+              <span class="notes-folder-label">合并目录（可选）</span>
+              <select
+                v-model="folderDraft.mergeInto"
+                class="notes-folder-input"
+              >
+                <option value="">保留当前目录</option>
+                <option
+                  v-for="folder in state.folders.filter(
+                    (item) =>
+                      item.kind === folderDraft.kind &&
+                      item.id !== folderDraft.id
+                  )"
+                  :key="folder.id"
+                  :value="folder.id"
+                >
+                  合并到 {{ folder.name }}
+                </option>
+              </select>
+            </label>
+
+            <label class="notes-folder-check">
+              <input
+                v-model="folderDraft.archived"
+                class="notes-folder-checkbox"
+                type="checkbox"
+              />
+              <span>归档此目录（归档后不再参与新记录推荐）</span>
+            </label>
+
+            <p v-if="folderError" class="notes-organizer-error" role="alert">
+              {{ folderError }}
+            </p>
+
+            <div class="notes-folder-form-actions">
+              <button
+                class="notes-button"
+                type="button"
+                @click="organizer = false"
+              >
+                关闭
+              </button>
+              <button class="notes-button notes-primary" type="submit">
+                {{ folderDraft.id ? "保存修改" : "创建目录" }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </BaseModal>
     <BaseModal
       v-if="purgeConfirm"
       class="notes-purge-modal"
@@ -693,7 +822,8 @@ import {
   Settings2,
   Sparkles,
   StickyNote,
-  Trash2
+  Trash2,
+  X
 } from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
 import QuickNoteSmartCapture from "./components/QuickNoteSmartCapture.vue"
@@ -729,6 +859,7 @@ const searchInput = ref(null)
 const filtersVisible = ref(true)
 const filterPanelOpen = ref(false)
 const smartCaptureOpen = ref(false)
+const smartCapture = ref(null)
 const selected = ref(new Set())
 const startingSummary = ref(null)
 const loading = ref(false)
@@ -742,13 +873,65 @@ const reminderSaving = ref(false)
 const reminderError = ref("")
 let reminderTrigger
 const organizer = ref(false)
+const organizerTab = ref("all")
 const purgeConfirm = ref(false)
 const folderDraft = ref({
   kind: "group",
   name: "",
   aliasesText: "",
-  archived: false
+  archived: false,
+  mergeInto: ""
 })
+const editableFolders = computed(() =>
+  state.value.folders.filter(
+    (item) => !["inbox", "uncategorized"].includes(item.id)
+  )
+)
+const organizerTabs = computed(() => [
+  { id: "all", label: "全部", count: editableFolders.value.length },
+  {
+    id: "group",
+    label: "项目分组",
+    count: editableFolders.value.filter((item) => item.kind === "group").length
+  },
+  {
+    id: "category",
+    label: "分类",
+    count: editableFolders.value.filter((item) => item.kind === "category")
+      .length
+  }
+])
+const filteredOrganizerFolders = computed(() =>
+  organizerTab.value === "all"
+    ? editableFolders.value
+    : editableFolders.value.filter((item) => item.kind === organizerTab.value)
+)
+const draftAliases = computed(() => [
+  ...new Set(
+    folderDraft.value.aliasesText
+      .split(/[,，]+/)
+      .map((value) => value.trim())
+      .filter(Boolean)
+  )
+])
+function selectFolderDraft(folder) {
+  folderError.value = ""
+  folderDraft.value = {
+    ...folder,
+    aliasesText: (folder.aliases || []).join("，"),
+    mergeInto: ""
+  }
+}
+function resetFolderDraft() {
+  folderError.value = ""
+  folderDraft.value = {
+    kind: organizerTab.value === "category" ? "category" : "group",
+    name: "",
+    aliasesText: "",
+    archived: false,
+    mergeInto: ""
+  }
+}
 const views = [
   { id: "all", label: "全部记录", icon: StickyNote },
   { id: "inbox", label: "收件箱", icon: Mail },
@@ -980,6 +1163,10 @@ function scheduleLoad() {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(load, 200)
 }
+function clearSearch() {
+  search.value = ""
+  load()
+}
 function loadMore() {
   load(true)
 }
@@ -1026,6 +1213,25 @@ function newNote(occurredOn) {
 // 智能记录由本模块的预览组件处理，窗口关闭不取消后台分析。
 function openSmartCapture() {
   smartCaptureOpen.value = true
+}
+async function reviewDraft(capture) {
+  const noteId = capture.source?.editorNoteId
+  if (noteId) {
+    await edit({ id: noteId })
+    if (editing.value?.id !== noteId) return
+    await nextTick()
+    await noteEditor.value?.openCapture(capture.id)
+    return
+  }
+  smartCaptureOpen.value = true
+  await nextTick()
+  await smartCapture.value?.resumeCapture(capture.id)
+}
+async function handleSmartSaved(savedNote, options) {
+  await load()
+  if (options?.openDetail && savedNote?.id) {
+    await edit({ id: savedNote.id })
+  }
 }
 async function edit(note, reminder = false) {
   recoverCapture = null
@@ -1226,6 +1432,10 @@ async function classifySelected() {
   }
 }
 async function retry(capture) {
+  if (capture.source?.type === "tool-preview") {
+    await reviewDraft(capture)
+    return
+  }
   if (capture.source?.type === "summary") {
     if (await summary(capture.source.noteIds)) await dismiss(capture)
     return
@@ -1246,6 +1456,9 @@ async function retry(capture) {
   }
 }
 function recover(capture) {
+  if (capture.source?.editorNoteId) {
+    return reviewDraft(capture)
+  }
   recoverCapture = capture
   editing.value = { content: capture.sourceText }
 }
@@ -1377,80 +1590,130 @@ onBeforeUnmount(() => {
   height: 100%;
   overflow: hidden;
   color: var(--color-text);
-  font-size: 13px;
-  background: var(--color-panel);
-  padding: 8px 12px 16px;
+  font-size: var(--font-size-sm);
+  background: var(--color-page);
+  padding: 4px 2px 12px;
+
   .notes-button,
   .notes-icon,
   .notes-text {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
+    gap: 6px;
     flex: none;
-    padding: 9px 13px;
+    height: 36px;
+    padding: 0 12px;
     border: 1px solid var(--color-line);
-    border-radius: 10px;
+    border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
+    line-height: 1;
     cursor: pointer;
     white-space: nowrap;
     transition:
-      border-color 150ms,
-      background 150ms;
-    &:hover {
+      border-color 150ms ease,
+      background-color 150ms ease,
+      color 150ms ease;
+
+    :deep(.lucide) {
+      display: block;
+      flex: none;
+    }
+
+    &:hover:not(:disabled) {
       border-color: var(--color-primary);
+      background: var(--color-primary-soft);
       color: var(--color-primary);
     }
+
     &:disabled {
       opacity: 0.5;
-      cursor: default;
+      cursor: not-allowed;
     }
   }
+
+  .notes-accent {
+    border-color: var(--color-info-line);
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+    }
+  }
+
   .notes-primary {
-    background: linear-gradient(140deg, #3d7dbc, #245b96);
-    border-color: #3471ae;
-    color: white;
-    box-shadow: 0 3px 8px #22548a12;
-    &:hover {
-      color: white;
+    border-color: var(--color-primary-solid);
+    background: var(--color-primary-solid);
+    color: #ffffff;
+
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+      background: var(--color-primary);
+      color: #ffffff;
     }
   }
+
   .notes-icon {
-    padding: 8px;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    color: var(--color-text-muted);
   }
+
   .notes-text {
-    padding: 4px;
+    height: auto;
+    padding: 4px 6px;
     border: 0;
     background: transparent;
     color: var(--color-primary);
-    font-size: 12px;
+    font-size: var(--font-size-xs);
+
+    &:hover:not(:disabled) {
+      background: var(--color-primary-soft);
+    }
   }
+
   .notes-danger {
     color: var(--color-danger);
+
+    &:hover:not(:disabled) {
+      background: var(--color-danger-soft);
+      color: var(--color-danger);
+    }
   }
+
   .notes-quick-reminder {
     :deep(.base-modal__panel) {
       width: min(390px, calc(100vw - 48px));
     }
+
     :deep(.base-modal__header) {
       align-items: center;
       padding-bottom: 18px;
     }
+
     :deep(.base-modal__header p) {
       overflow-wrap: anywhere;
     }
+
     .notes-quick-reminder-form {
       display: flex;
       flex-direction: column;
       gap: 14px;
+
       .notes-reminder-time {
         display: flex;
         flex-direction: column;
         gap: 7px;
         color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+
         :deep(input) {
           padding: 9px 11px;
           border: 1px solid var(--color-line);
@@ -1458,12 +1721,16 @@ onBeforeUnmount(() => {
           background: var(--color-panel);
           color: var(--color-text);
           font: inherit;
+          font-size: var(--font-size-sm);
         }
       }
+
       .notes-reminder-error {
         margin: 0;
         color: var(--color-danger);
+        font-size: var(--font-size-xs);
       }
+
       .notes-quick-reminder-actions {
         display: flex;
         justify-content: flex-end;
@@ -1471,136 +1738,237 @@ onBeforeUnmount(() => {
       }
     }
   }
+
   .notes-purge-modal {
     :deep(.base-modal__panel) {
       width: min(460px, calc(100vw - 48px));
       border-radius: 12px;
     }
+
     :deep(.base-modal__header) {
       padding: 20px 24px 12px;
     }
+
     :deep(.base-modal__header h2) {
       font: inherit;
       font-size: var(--font-size-base);
     }
+
     .notes-purge-message {
       margin: 0 0 24px;
       color: var(--color-text-muted);
-      font-size: 13px;
-      line-height: 1.8;
+      font-size: var(--font-size-sm);
+      line-height: 1.75;
     }
+
     .notes-purge-actions {
       display: flex;
       justify-content: flex-end;
       gap: 10px;
+
       .notes-purge-confirm {
         border-color: var(--color-danger);
         background: var(--color-danger);
         color: var(--color-panel);
-        &:hover {
-          color: var(--color-panel);
+
+        &:hover:not(:disabled) {
           border-color: var(--color-danger);
+          color: var(--color-panel);
         }
       }
     }
   }
+
   .notes-caption {
     color: var(--color-text-muted);
-    font-size: 11px;
-    line-height: 1.7;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
   }
+
   .notes-select {
     min-width: 100px;
     max-width: 200px;
+    height: 36px;
+    padding: 0 10px;
     border: 1px solid var(--color-line);
-    border-radius: 10px;
-    padding: 9px 11px;
+    border-radius: 8px;
     background: var(--color-panel);
     color: var(--color-text);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease;
+
+    &:hover:not(:disabled) {
+      border-color: var(--color-primary);
+    }
   }
+
   .notes-sidebar {
     display: flex;
     flex-direction: column;
-    flex: 0 0 202px;
+    flex: 0 0 212px;
     min-height: 0;
-    gap: 14px;
+    gap: 12px;
     padding: 12px;
     border: 1px solid var(--color-line);
     border-radius: 12px;
-    overflow: auto;
+    background: var(--color-panel);
+    overflow-y: auto;
+
+    &::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background: transparent;
+    }
+
+    &:hover::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--color-line-strong) 85%, transparent);
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: var(--color-text-soft);
+    }
+
     .notes-nav-section {
-      padding-bottom: 14px;
+      padding-bottom: 12px;
       border-bottom: 1px solid var(--color-line);
+
       &:last-of-type {
+        padding-bottom: 0;
         border-bottom: 0;
       }
     }
+
     .notes-sidebar-heading {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 6px 13px 12px;
-      font-size: 13px;
+      gap: 8px;
+      padding: 4px 10px 8px;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+      line-height: 1;
+
+      :deep(.lucide) {
+        display: block;
+        flex: none;
+      }
+
+      .notes-icon {
+        width: 26px;
+        height: 26px;
+      }
     }
+
     .notes-nav {
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
+
       .notes-nav-item {
         display: flex;
         align-items: center;
-        gap: 12px;
-        min-height: 39px;
-        padding: 9px 13px;
+        gap: 10px;
+        min-height: 36px;
+        padding: 0 10px;
         border: 1px solid transparent;
-        border-radius: 10px;
+        border-radius: 8px;
         background: transparent;
         color: var(--color-text);
         text-align: left;
         font: inherit;
-        font-size: 13px;
+        font-size: var(--font-size-sm);
+        line-height: 1;
         cursor: pointer;
+        transition:
+          background-color 150ms ease,
+          border-color 150ms ease,
+          color 150ms ease;
+
+        .notes-nav-icon {
+          display: block;
+          flex: none;
+          color: var(--color-text-muted);
+        }
+
         &:hover {
           background: var(--color-panel-soft);
-        }
-        &.notes-nav-active {
           color: var(--color-primary);
-          background: color-mix(
-            in srgb,
-            var(--color-primary) 13%,
-            var(--color-panel)
-          );
+
+          .notes-nav-icon {
+            color: var(--color-primary);
+          }
         }
+
+        &.notes-nav-active {
+          border-color: var(--color-info-line);
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+
+          .notes-nav-icon {
+            color: var(--color-primary);
+          }
+        }
+
         .notes-count {
           margin-left: auto;
-          font-size: 10px;
-          border-radius: 20px;
+          padding: 2px 7px;
+          border-radius: 999px;
           background: var(--color-primary-soft);
-          padding: 2px 6px;
+          color: var(--color-primary);
+          font-size: var(--font-size-xs);
+          line-height: 1;
         }
       }
     }
   }
+
   .notes-main {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-width: 0;
     min-height: 0;
-    gap: 16px;
-    padding: 16px 18px;
+    gap: 14px;
+    padding: 16px 20px;
     border: 1px solid var(--color-line);
     border-radius: 12px;
-    overflow: auto;
-    &.notes-main-detail {
-      padding: 0;
-      border: 0;
-      border-radius: 0;
-      overflow: hidden;
+    background: var(--color-panel);
+    overflow-y: auto;
+
+    &::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
     }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background: transparent;
+    }
+
+    &:hover::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--color-line-strong) 85%, transparent);
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: var(--color-text-soft);
+    }
+
     .notes-header {
       display: flex;
       align-items: center;
@@ -1612,14 +1980,25 @@ onBeforeUnmount(() => {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 4px 8px;
-        line-height: 20px;
+        gap: 10px;
+
         .notes-title {
           margin: 0;
-          font-size: var(--font-size-lg);
+          color: var(--color-text);
+          font-size: var(--font-size-xl);
+          line-height: 1.25;
         }
-        .notes-caption {
-          line-height: inherit;
+
+        .notes-caption-pill {
+          display: inline-flex;
+          align-items: center;
+          height: 24px;
+          padding: 0 9px;
+          border: 1px solid var(--color-line);
+          border-radius: 999px;
+          background: var(--color-panel-soft);
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
           white-space: nowrap;
         }
       }
@@ -1628,47 +2007,56 @@ onBeforeUnmount(() => {
         display: flex;
         align-items: center;
         gap: 8px;
-        .notes-button {
-          min-height: 36px;
-          padding: 0 11px;
-          border-radius: 8px;
-          line-height: 20px;
-        }
       }
     }
+
     .notes-error {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       margin: 0;
+      padding: 9px 12px;
+      border: 1px solid var(--color-danger-line);
+      border-radius: 8px;
+      background: var(--color-danger-soft);
       color: var(--color-danger);
-      font-size: 12px;
+      font-size: var(--font-size-sm);
     }
+
     .notes-filters {
       display: flex;
       flex-direction: column;
       flex: none;
-      gap: 9px;
+      gap: 10px;
+      padding: 12px;
+      border: 1px solid var(--color-line);
+      border-radius: 10px;
+      background: var(--color-panel-soft);
+
       .notes-toolbar {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 9px;
+        gap: 8px;
+
         .notes-search {
           display: flex;
           align-items: center;
-          flex: 1 1 150px;
+          flex: 1 1 220px;
           min-width: 0;
-          min-height: 36px;
-          gap: 9px;
-          padding: 0 11px;
+          height: 36px;
+          gap: 8px;
+          padding: 0 10px;
           border: 1px solid var(--color-line);
           border-radius: 8px;
           color: var(--color-text-muted);
           background: var(--color-panel);
+
           &:focus-within {
             border-color: var(--color-primary);
           }
+
           :deep(input) {
             flex: 1;
             min-width: 0;
@@ -1676,54 +2064,83 @@ onBeforeUnmount(() => {
             border: 0;
             outline: 0;
             font: inherit;
-            font-size: 12px;
+            font-size: var(--font-size-sm);
             background: transparent;
             color: var(--color-text);
           }
+
+          .notes-search-clear {
+            display: inline-grid;
+            width: 22px;
+            height: 22px;
+            flex: none;
+            place-items: center;
+            padding: 0;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--color-text-soft);
+            cursor: pointer;
+
+            &:hover {
+              background: var(--color-panel-soft);
+              color: var(--color-text);
+            }
+          }
         }
+
         .notes-toolbar-actions {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
           gap: 8px;
-          .notes-filter-button,
-          .notes-icon {
-            height: 36px;
-            border-radius: 8px;
-          }
+
           .notes-filter-button {
             padding-inline: 10px;
+
             &.notes-filter-active {
-              border-color: var(--color-line-strong);
+              border-color: var(--color-info-line);
               background: var(--color-primary-soft);
               color: var(--color-primary);
             }
+
             .notes-filter-count {
               display: inline-grid;
               place-items: center;
-              min-width: 16px;
-              height: 16px;
-              padding: 0 4px;
-              border-radius: 8px;
+              min-width: 18px;
+              height: 18px;
+              padding: 0 5px;
+              border-radius: 999px;
               background: var(--color-panel);
-              font-size: 10px;
+              font-size: var(--font-size-xs);
             }
           }
+
           .notes-icon {
             width: 36px;
+            height: 36px;
           }
+
           .notes-view-options {
             display: flex;
-            min-height: 36px;
+            height: 36px;
             border: 1px solid var(--color-line);
             border-radius: 8px;
             background: var(--color-panel);
+
             .notes-select {
+              height: 100%;
               min-width: 0;
-              padding: 0 8px;
+              padding: 0 9px;
               border: 0;
               border-radius: 7px;
               background: transparent;
+
+              &:hover:not(:disabled) {
+                border-color: transparent;
+                background: var(--color-panel-soft);
+              }
+
               & + .notes-select {
                 border-left: 1px solid var(--color-line);
                 border-top-left-radius: 0;
@@ -1733,224 +2150,655 @@ onBeforeUnmount(() => {
           }
         }
       }
+
       .notes-filter-panel {
         display: flex;
         flex-wrap: wrap;
         align-items: flex-end;
         gap: 10px 12px;
-        padding: 11px 12px;
-        border: 1px solid var(--color-line);
-        border-radius: 9px;
-        background: var(--color-panel-soft);
+        padding-top: 10px;
+        border-top: 1px solid var(--color-line);
+
         .notes-filter-field {
           display: flex;
           flex-direction: column;
           gap: 5px;
           min-width: 0;
           color: var(--color-text-muted);
-          font-size: 11px;
+          font-size: var(--font-size-xs);
+
           .notes-select {
-            height: 33px;
+            height: 34px;
             padding: 0 9px;
-            border-radius: 7px;
+            border-radius: 8px;
+            font-size: var(--font-size-sm);
           }
+
           .notes-filter-range {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
             gap: 7px;
+
             :deep(input) {
-              width: 128px;
-              height: 33px;
+              width: 132px;
+              height: 34px;
               min-width: 0;
               padding: 0 8px;
               border: 1px solid var(--color-line);
-              border-radius: 7px;
+              border-radius: 8px;
               background: var(--color-panel);
               color: var(--color-text);
               font: inherit;
-              font-size: 12px;
+              font-size: var(--font-size-sm);
             }
           }
         }
+
         .notes-text {
-          min-height: 33px;
+          min-height: 34px;
           margin-left: auto;
         }
       }
     }
+
     .notes-bulk {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       padding: 8px 12px;
+      border: 1px solid var(--color-info-line);
+      border-radius: 10px;
       background: var(--color-primary-soft);
-      border-radius: 9px;
+      font-size: var(--font-size-sm);
     }
+
     .notes-pending {
       flex: none;
-      padding: 15px 17px;
+      padding: 12px 14px;
       border: 1px solid var(--color-warning-line);
-      border-radius: 12px;
-      background: linear-gradient(
-        115deg,
-        var(--color-warning-soft),
-        var(--color-panel)
-      );
+      border-radius: 10px;
+      background: var(--color-warning-soft);
+
       .notes-section-title {
         display: flex;
         gap: 8px;
         align-items: center;
         color: var(--color-warning);
-        font-size: 13px;
+        font-size: var(--font-size-sm);
       }
+
       .notes-pending-item {
         display: flex;
         align-items: center;
         gap: 12px;
-        padding-top: 12px;
+        padding-top: 10px;
+
         :deep(div) {
           flex: 1;
           min-width: 0;
           display: flex;
           flex-direction: column;
-          gap: 4px;
-          font-size: 12px;
+          gap: 3px;
+          font-size: var(--font-size-sm);
           overflow-wrap: anywhere;
         }
       }
     }
+
     .notes-workspace {
       display: flex;
       flex-direction: column;
-      gap: 20px;
+      gap: 18px;
+
       .notes-group {
         .notes-group-title {
           display: flex;
           align-items: center;
-          gap: 9px;
-          margin: 0 0 13px;
-          font-size: 13px;
+          gap: 8px;
+          margin: 0 0 12px;
+          color: var(--color-text);
+          font-size: var(--font-size-base);
+
           :deep(span) {
-            font-size: 10px;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: var(--color-panel-soft);
             color: var(--color-text-muted);
+            font-size: var(--font-size-xs);
           }
         }
+
         .notes-cards {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: flex-start;
-          gap: 16px;
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+          align-items: start;
+          gap: 14px;
         }
       }
+
       &.notes-display-list {
         .notes-group {
           .notes-cards {
+            display: flex;
             flex-direction: column;
+
             :deep(.quick-note-card) {
               width: 100%;
-              max-width: none;
-              flex: auto;
             }
+
             :deep(.note-card-body) {
               -webkit-line-clamp: 2;
             }
           }
         }
       }
+
       &.notes-display-timeline {
         .notes-group {
-          padding-left: 20px;
-          border-left: 1px solid var(--color-line-strong);
+          padding-left: 18px;
+          border-left: 2px solid var(--color-line);
         }
       }
+
       .notes-load {
         align-self: center;
         margin: 8px;
       }
     }
+
     .notes-empty {
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      min-height: 220px;
-      gap: 13px;
+      min-height: 240px;
+      gap: 12px;
+      border: 1px dashed var(--color-line-strong);
+      border-radius: 12px;
+      background: var(--color-panel-soft);
       color: var(--color-text-muted);
+      font-size: var(--font-size-base);
     }
+
     .notes-reminders {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+
       .notes-reminder-intro {
         display: flex;
         align-items: center;
         gap: 10px;
-        padding: 15px;
+        padding: 12px 14px;
+        border: 1px solid var(--color-info-line);
         border-radius: 10px;
         background: var(--color-primary-soft);
         color: var(--color-primary);
-        font-size: 12px;
+        font-size: var(--font-size-sm);
       }
+
       .notes-event {
         display: flex;
         align-items: center;
-        gap: 13px;
-        padding: 18px 10px;
-        border-bottom: 1px solid var(--color-line);
+        gap: 12px;
+        padding: 14px;
+        border: 1px solid var(--color-line);
+        border-radius: 10px;
+        background: var(--color-panel);
+
         &.notes-event-unread {
-          border-left: 2px solid var(--color-primary);
+          border-left: 3px solid var(--color-primary);
         }
+
         .notes-event-body {
           display: flex;
           flex-direction: column;
           flex: 1;
-          gap: 5px;
+          min-width: 0;
+          gap: 4px;
         }
       }
     }
   }
+
+  .notes-organizer-modal {
+    font-family:
+      "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
+      sans-serif;
+
+    :deep(.base-modal__panel) {
+      width: min(740px, calc(100vw - 48px));
+      border-radius: 14px;
+    }
+
+    :deep(.base-modal__header) {
+      padding: 18px 22px 14px;
+      border-bottom: 1px solid var(--color-line);
+    }
+
+    :deep(.base-modal__header h2) {
+      font-size: var(--font-size-lg);
+    }
+
+    :deep(.base-modal__header p) {
+      margin-top: 4px;
+      font-size: var(--font-size-xs);
+    }
+
+    :deep(.base-modal__content) {
+      padding: 18px 22px 20px;
+    }
+  }
+
   .notes-organizer {
     display: flex;
     flex-direction: column;
-    gap: 15px;
-    .notes-folder-list {
-      max-height: 260px;
-      overflow: auto;
-      .notes-folder-row {
+    gap: 14px;
+
+    .notes-organizer-columns {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .notes-organizer-list-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+
+      .notes-organizer-pane-head {
         display: flex;
         align-items: center;
-        gap: 9px;
-        width: 100%;
-        padding: 11px;
-        border: 0;
-        border-bottom: 1px solid var(--color-line);
-        background: transparent;
-        color: var(--color-text);
-        font: inherit;
-        text-align: left;
-        cursor: pointer;
-        .notes-caption {
-          margin-left: auto;
+        justify-content: space-between;
+        gap: 8px;
+
+        .notes-organizer-tabs {
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
+          padding: 3px;
+          border-radius: 8px;
+          background: var(--color-panel-soft);
+
+          .notes-organizer-tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            height: 28px;
+            padding: 0 9px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--color-text-muted);
+            font: inherit;
+            font-size: var(--font-size-xs);
+            line-height: 1;
+            cursor: pointer;
+            white-space: nowrap;
+            transition:
+              background-color 0.15s ease,
+              color 0.15s ease,
+              box-shadow 0.15s ease;
+
+            &:hover {
+              color: var(--color-text);
+            }
+
+            &.is-active {
+              background: var(--color-panel);
+              color: var(--color-primary);
+              box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+            }
+
+            .notes-organizer-tab-count {
+              color: var(--color-text-soft);
+              font-size: var(--font-size-xs);
+            }
+          }
+        }
+
+        .notes-organizer-new-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          height: 28px;
+          padding: 0 9px;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel);
+          color: var(--color-text-muted);
+          font: inherit;
+          font-size: var(--font-size-xs);
+          line-height: 1;
+          cursor: pointer;
+          white-space: nowrap;
+          transition:
+            border-color 0.15s ease,
+            background-color 0.15s ease,
+            color 0.15s ease;
+
+          :deep(.lucide) {
+            display: block;
+            flex: none;
+          }
+
+          &:hover {
+            border-color: var(--color-primary);
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+        }
+      }
+
+      .notes-organizer-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 360px;
+        padding-right: 4px;
+        overflow-y: auto;
+
+        &::-webkit-scrollbar {
+          width: 6px;
+          height: 6px;
+        }
+
+        &::-webkit-scrollbar-track {
+          background: transparent;
+        }
+
+        &::-webkit-scrollbar-thumb {
+          border-radius: 999px;
+          background: transparent;
+        }
+
+        &:hover::-webkit-scrollbar-thumb {
+          background: color-mix(
+            in srgb,
+            var(--color-line-strong) 85%,
+            transparent
+          );
+        }
+
+        &::-webkit-scrollbar-thumb:hover {
+          background: var(--color-text-soft);
+        }
+
+        .notes-folder-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          width: 100%;
+          padding: 10px 12px;
+          border: 1px solid var(--color-line);
+          border-radius: 9px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          font: inherit;
+          text-align: left;
+          cursor: pointer;
+          transition:
+            border-color 0.15s ease,
+            background-color 0.15s ease;
+
+          &:hover {
+            border-color: var(--color-line-strong);
+            background: var(--color-panel-soft);
+          }
+
+          &.is-active {
+            border-color: var(--color-primary);
+            background: var(--color-primary-soft);
+
+            .notes-folder-icon {
+              color: var(--color-primary);
+            }
+          }
+
+          &.is-archived {
+            opacity: 0.72;
+          }
+
+          .notes-folder-icon {
+            display: inline-grid;
+            width: 28px;
+            height: 28px;
+            flex: none;
+            place-items: center;
+            border-radius: 7px;
+            background: var(--color-panel-soft);
+            color: var(--color-text-muted);
+
+            :deep(.lucide) {
+              display: block;
+            }
+          }
+
+          .notes-folder-info {
+            display: flex;
+            flex: 1;
+            min-width: 0;
+            flex-direction: column;
+            gap: 4px;
+
+            .notes-folder-title-row {
+              display: flex;
+              align-items: center;
+              gap: 6px;
+              min-width: 0;
+
+              .notes-folder-name {
+                overflow: hidden;
+                color: var(--color-text);
+                font-size: var(--font-size-sm);
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+
+              .notes-folder-kind {
+                flex: none;
+                padding: 2px 7px;
+                border-radius: 999px;
+                background: var(--color-panel-soft);
+                color: var(--color-text-muted);
+                font-size: var(--font-size-xs);
+                line-height: 1;
+
+                &.is-group {
+                  background: var(--color-primary-soft);
+                  color: var(--color-primary);
+                }
+              }
+
+              .notes-folder-archived {
+                flex: none;
+                padding: 2px 7px;
+                border-radius: 999px;
+                background: var(--color-warning-soft);
+                color: var(--color-warning);
+                font-size: var(--font-size-xs);
+                line-height: 1;
+              }
+            }
+
+            .notes-folder-aliases {
+              overflow: hidden;
+              color: var(--color-text-muted);
+              font-size: var(--font-size-xs);
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+          }
+        }
+
+        .notes-organizer-empty {
+          padding: 28px 16px;
+          border: 1px dashed var(--color-line-strong);
+          border-radius: 10px;
+          background: var(--color-panel-soft);
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+          text-align: center;
         }
       }
     }
+
     .notes-folder-form {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px;
-      :deep(input:not([type="checkbox"])) {
-        flex: 1;
-        min-width: 0;
-        padding: 9px;
-        border: 1px solid var(--color-line);
-        border-radius: 7px;
-        color: var(--color-text);
-        background: var(--color-panel);
-        font: inherit;
+      min-width: 0;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px;
+      border: 1px solid var(--color-line);
+      border-radius: 12px;
+      background: var(--color-panel-soft);
+
+      .notes-folder-form-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+
+        .notes-folder-form-title {
+          color: var(--color-text);
+          font-size: var(--font-size-sm);
+        }
       }
-    }
-    .notes-error {
-      color: var(--color-danger);
+
+      .notes-folder-field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+
+        .notes-folder-label {
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+          line-height: 1;
+        }
+
+        .notes-folder-input {
+          width: 100%;
+          min-width: 0;
+          height: 36px;
+          padding: 0 10px;
+          border: 1px solid var(--color-line);
+          border-radius: 8px;
+          background: var(--color-panel);
+          color: var(--color-text);
+          font: inherit;
+          font-size: var(--font-size-sm);
+          transition: border-color 0.15s ease;
+
+          &:hover:not(:disabled) {
+            border-color: var(--color-line-strong);
+          }
+
+          &:focus {
+            border-color: var(--color-primary);
+            outline: none;
+          }
+        }
+
+        .notes-folder-segments {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 4px;
+          padding: 3px;
+          border: 1px solid var(--color-line);
+          border-radius: 9px;
+          background: var(--color-panel);
+
+          .notes-folder-segment {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            height: 30px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--color-text-muted);
+            font: inherit;
+            font-size: var(--font-size-xs);
+            line-height: 1;
+            cursor: pointer;
+            transition:
+              background-color 0.15s ease,
+              color 0.15s ease;
+
+            :deep(.lucide) {
+              display: block;
+              flex: none;
+            }
+
+            &:hover:not(:disabled) {
+              color: var(--color-text);
+            }
+
+            &.is-active {
+              background: var(--color-primary-soft);
+              color: var(--color-primary);
+            }
+
+            &:disabled {
+              opacity: 0.6;
+              cursor: not-allowed;
+            }
+          }
+        }
+      }
+
+      .notes-alias-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+
+        .notes-alias-pill {
+          padding: 2px 8px;
+          border: 1px solid var(--color-info-line);
+          border-radius: 999px;
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+          font-size: var(--font-size-xs);
+          line-height: 1.4;
+        }
+      }
+
+      .notes-folder-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+        cursor: pointer;
+
+        .notes-folder-checkbox {
+          margin: 0;
+          accent-color: var(--color-primary);
+        }
+      }
+
+      .notes-organizer-error {
+        margin: 0;
+        padding: 8px 10px;
+        border: 1px solid var(--color-danger-line);
+        border-radius: 8px;
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+        font-size: var(--font-size-xs);
+      }
+
+      .notes-folder-form-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding-top: 6px;
+        border-top: 1px solid var(--color-line);
+      }
     }
   }
 }

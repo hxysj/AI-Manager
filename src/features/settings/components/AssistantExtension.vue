@@ -502,13 +502,19 @@ watch(
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 10px;
+        // 上下内边距总量保持 12px，整体高度不变；文字下移居中，图标反向补偿。
+        padding: 8px 10px 4px;
         border: 1px solid var(--color-line);
         border-radius: 8px;
         background: var(--color-panel);
         color: var(--color-text);
         font-size: 13px;
         cursor: pointer;
+
+        :deep(.lucide) {
+          position: relative;
+          top: -2px;
+        }
 
         &:hover {
           background: var(--color-panel-soft);

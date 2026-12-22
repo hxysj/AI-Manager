@@ -854,6 +854,16 @@ onBeforeUnmount(() => {
       cursor: default;
     }
   }
+  .screenshot-button,
+  .screenshot-primary {
+    // 上下内边距总量保持 16px，按钮高度不变；文字下移居中，图标反向补偿。
+    padding: 10.5px 11px 5.5px;
+
+    :deep(.lucide) {
+      position: relative;
+      top: -2.5px;
+    }
+  }
   .actions-spacer {
     flex: 1;
   }
@@ -1122,13 +1132,19 @@ onBeforeUnmount(() => {
           align-items: center;
           gap: 5px;
           height: 29px;
-          padding: 4px 8px;
+          // 固定高度下只增加顶部内边距，将文字下移到视觉居中位置。
+          padding: 6.5px 8px 4px;
           border: 0;
           border-radius: 5px;
           background: transparent;
           color: var(--color-text-muted);
           cursor: pointer;
           font-size: var(--font-size-xs);
+
+          :deep(.lucide) {
+            position: relative;
+            top: -1.25px;
+          }
           &:hover {
             background: var(--color-primary-soft);
             color: var(--color-primary);

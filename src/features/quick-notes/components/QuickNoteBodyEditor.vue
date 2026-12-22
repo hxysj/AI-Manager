@@ -113,71 +113,135 @@ async function insert(before, after) {
 .note-body-editor {
   display: flex;
   flex-direction: column;
-  min-height: 220px;
+  min-height: 240px;
   border: 1px solid var(--color-line);
-  border-radius: 11px;
+  border-radius: 12px;
   background: var(--color-panel);
   overflow: hidden;
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+  &:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px var(--color-primary-soft);
+  }
   .body-toolbar {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--color-line);
-    background: var(--color-panel-soft);
+    background: var(--color-panel);
     .body-tool,
     .body-format {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
-      min-width: 27px;
-      height: 27px;
+      min-width: 28px;
+      height: 28px;
+      padding: 0 7px;
       border: 0;
-      border-radius: 5px;
-      color: var(--color-text);
+      border-radius: 6px;
+      color: var(--color-text-muted);
       background: transparent;
       font: inherit;
-      font-size: 12px;
+      font-size: var(--font-size-xs);
+      line-height: 1;
       cursor: pointer;
+      transition:
+        background-color 0.15s ease,
+        color 0.15s ease;
+      :deep(.lucide) {
+        display: block;
+        flex: none;
+      }
       &:hover {
         background: var(--color-primary-soft);
+        color: var(--color-primary);
       }
     }
     .body-preview {
       margin-left: auto;
+      padding: 0 10px;
+      border: 1px solid var(--color-line);
+      background: var(--color-panel-soft);
+      &[aria-pressed="true"] {
+        border-color: var(--color-info-line);
+        background: var(--color-primary-soft);
+        color: var(--color-primary);
+      }
     }
     .body-divider {
-      height: 15px;
+      height: 14px;
       border-left: 1px solid var(--color-line);
-      margin: 0 3px;
+      margin: 0 4px;
     }
   }
   .body-input {
     flex: 1;
     width: 100%;
-    min-height: 180px;
-    padding: 15px 17px;
+    min-height: 200px;
+    padding: 14px 16px;
     border: 0;
     outline: 0;
-    resize: vertical;
+    resize: none;
     color: var(--color-text);
     background: transparent;
     font: inherit;
-    font-size: 13px;
-    line-height: 1.9;
+    font-size: var(--font-size-sm);
+    line-height: 1.85;
     box-sizing: border-box;
+    &::placeholder {
+      color: var(--color-text-soft);
+    }
+    &::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    &::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background: transparent;
+    }
+    &:hover::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--color-line-strong) 85%, transparent);
+    }
+    &::-webkit-scrollbar-thumb:hover {
+      background: var(--color-text-soft);
+    }
   }
   .body-rendered {
     flex: 1;
-    padding: 15px 17px;
-    min-height: 175px;
+    padding: 14px 16px;
+    min-height: 200px;
     overflow: auto;
+    &::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    &::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background: transparent;
+    }
+    &:hover::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--color-line-strong) 85%, transparent);
+    }
+    &::-webkit-scrollbar-thumb:hover {
+      background: var(--color-text-soft);
+    }
   }
   .body-count {
-    padding: 0 13px 9px;
+    padding: 6px 14px;
+    border-top: 1px solid var(--color-line);
+    background: var(--color-panel-soft);
     color: var(--color-text-soft);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     text-align: right;
   }
 }

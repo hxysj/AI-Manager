@@ -395,7 +395,8 @@ onBeforeUnmount(() => {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          padding: 6px 14px;
+          // 上下内边距总量保持 12px，整体高度不变；文字下移居中，图标反向补偿。
+          padding: 8.5px 14px 3.5px;
           border: 1px solid var(--color-line);
           border-radius: 6px;
           background: transparent;
@@ -403,6 +404,11 @@ onBeforeUnmount(() => {
           font-size: 13px;
           cursor: pointer;
           transition: all 0.15s ease;
+
+          :deep(.lucide) {
+            position: relative;
+            top: -2.5px;
+          }
 
           &:hover {
             border-color: var(--color-line-strong);
@@ -422,7 +428,8 @@ onBeforeUnmount(() => {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 6px 14px;
+        // 同标签按钮，保持高度不变并将文字与图标视觉居中。
+        padding: 8.5px 14px 3.5px;
         border: 1px solid var(--color-line);
         border-radius: 6px;
         background: var(--color-panel);
@@ -430,6 +437,11 @@ onBeforeUnmount(() => {
         font-size: 13px;
         cursor: pointer;
         transition: all 0.15s ease;
+
+        :deep(.lucide) {
+          position: relative;
+          top: -2.5px;
+        }
 
         &:hover:not(:disabled) {
           background: var(--color-panel-soft);

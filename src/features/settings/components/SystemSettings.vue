@@ -482,7 +482,8 @@ async function saveSetting(key, value, toolId = "") {
           background: var(--color-panel);
 
           .system-settings-choice {
-            padding: 6px 10px;
+            // 上下内边距总量保持 12px；把中文文字下移到视觉居中位置。
+            padding: 9px 10px 3px;
             border: none;
             border-radius: 6px;
             background: transparent;
@@ -501,13 +502,19 @@ async function saveSetting(key, value, toolId = "") {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          padding: 7px 12px;
+          // 上下内边距总量保持 14px；文字下移居中，图标反向补偿。
+          padding: 9.5px 12px 4.5px;
           border: 1px solid var(--color-danger-line);
           border-radius: 8px;
           background: var(--color-danger-soft);
           color: var(--color-danger);
           font-size: 13px;
           cursor: pointer;
+
+          :deep(.lucide) {
+            position: relative;
+            top: -2.5px;
+          }
         }
       }
     }
