@@ -22,9 +22,11 @@
           @click="openRecycle"
         >
           <RotateCcw :size="15" />
-          回收站
+          <span class="sessions-btn-label">回收站</span>
           <span v-if="recycledSessions.length" class="sessions-btn-badge">
-            {{ recycledSessions.length }}
+            <span class="sessions-btn-badge-count">
+              {{ recycledSessions.length }}
+            </span>
           </span>
         </button>
         <button
@@ -34,7 +36,7 @@
           @click="handleRefresh"
         >
           <RefreshCw :size="15" />
-          刷新扫描
+          <span class="sessions-btn-label">刷新扫描</span>
         </button>
       </div>
     </header>
@@ -141,7 +143,7 @@
           @click="resetFilters"
         >
           <RotateCcw :size="14" />
-          重置
+          <span class="sessions-btn-label">重置</span>
         </button>
       </div>
 
@@ -156,7 +158,7 @@
             :aria-pressed="cliFilter === tab.id"
             @click="cliFilter = tab.id"
           >
-            <span>{{ tab.label }}</span>
+            <span class="sessions-cli-pill-label">{{ tab.label }}</span>
             <span class="sessions-cli-pill-count">{{ tab.count }}</span>
           </button>
         </div>
@@ -246,14 +248,14 @@
                   type="button"
                   @click="confirmingDeleteId = ''"
                 >
-                  取消
+                  <span class="sessions-btn-label">取消</span>
                 </button>
                 <button
                   class="session-row-confirm-btn is-danger"
                   type="button"
                   @click="confirmDeleteSession(session)"
                 >
-                  移入回收站
+                  <span class="sessions-btn-label">移入回收站</span>
                 </button>
               </div>
               <button
@@ -282,7 +284,7 @@
           type="button"
           @click="resetFilters"
         >
-          重置筛选条件
+          <span class="sessions-btn-label">重置筛选条件</span>
         </button>
       </div>
 
@@ -366,7 +368,7 @@
               @click="$emit('open-path', paths.sessionRecycleDir)"
             >
               <FolderOpen :size="15" />
-              打开目录
+              <span class="sessions-btn-label">打开目录</span>
             </button>
             <button
               class="sessions-icon-btn"
@@ -442,7 +444,7 @@
             @click="resetRecycleFilters"
           >
             <RotateCcw :size="14" />
-            重置
+            <span class="sessions-btn-label">重置</span>
           </button>
         </div>
 
@@ -494,14 +496,14 @@
                   type="button"
                   @click="confirmingPurgeId = ''"
                 >
-                  取消
+                  <span class="sessions-btn-label">取消</span>
                 </button>
                 <button
                   class="sessions-btn is-danger-solid"
                   type="button"
                   @click="confirmPurgeRecycledSession(session)"
                 >
-                  永久删除
+                  <span class="sessions-btn-label">永久删除</span>
                 </button>
               </template>
               <template v-else>
@@ -511,7 +513,7 @@
                   @click="restoreRecycledSession(session)"
                 >
                   <RotateCcw :size="14" />
-                  还原
+                  <span class="sessions-btn-label">还原</span>
                 </button>
                 <button
                   class="sessions-icon-btn is-danger"
@@ -1177,6 +1179,22 @@ onBeforeUnmount(() => {
   gap: 12px;
   overflow: hidden;
 
+  // 图标按盒子几何居中，文字按行盒居中时墨迹整体偏上（拉丁字体与中文字体偏移量还不一致）。
+  // 用 text-box 把文字行盒裁到「大写字高 ~ 基线」后再参与 flex 居中，图标、文字、计数才会真正同轴；
+  // 不支持 text-box 的旧内核会自动退回普通行盒居中，不影响布局。
+  .sessions-btn-label,
+  .sessions-btn-badge-count,
+  .sessions-project-trigger-label,
+  .sessions-cli-pill-label,
+  .sessions-cli-pill-count {
+    text-box: trim-both cap alphabetic;
+  }
+
+  // 会话标题是自由文本，中英混排时中文字形顶端高于大写字高，按字体文本度量裁切才能和图标同轴。
+  .session-row-title {
+    text-box: trim-both text alphabetic;
+  }
+
   .sessions-view-head {
     display: flex;
     flex: none;
@@ -1275,13 +1293,18 @@ onBeforeUnmount(() => {
     }
 
     .sessions-btn-badge {
+      display: inline-flex;
+      box-sizing: border-box;
+      height: 18px;
+      align-items: center;
+      justify-content: center;
       padding: 0 6px;
       border-radius: 999px;
       background: var(--color-primary-soft);
       color: var(--color-primary);
       font-size: var(--font-size-xs);
       font-variant-numeric: tabular-nums;
-      line-height: 18px;
+      line-height: 1;
     }
   }
 
@@ -1363,6 +1386,8 @@ onBeforeUnmount(() => {
           .sessions-project-trigger-label {
             min-width: 0;
             flex: 1;
+            // 裁到基线后行盒变矮，靠上下 padding 留出中文字形溢出墨迹的空间，避免被 overflow 裁掉。
+            padding: 4px 0;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
@@ -1715,6 +1740,8 @@ onBeforeUnmount(() => {
 
             .session-row-title {
               min-width: 0;
+              // 同上：text-box 裁切后行盒只剩大写字高，补上下 padding 防止字形被 overflow 裁掉。
+              padding: 5px 0;
               overflow: hidden;
               color: var(--color-text);
               font-size: var(--font-size-base);
@@ -1803,7 +1830,10 @@ onBeforeUnmount(() => {
             gap: 6px;
 
             .session-row-confirm-btn {
+              display: inline-flex;
               height: 30px;
+              align-items: center;
+              justify-content: center;
               padding: 0 10px;
               border: 1px solid var(--color-line);
               border-radius: 6px;

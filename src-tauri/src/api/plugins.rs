@@ -99,6 +99,8 @@ pub struct InstalledPlugin {
     pub icon: String,
     #[serde(default)]
     pub theme: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub api_version: u64,
     #[serde(default)]
     pub min_app_version: String,
@@ -186,6 +188,8 @@ struct PluginManifest {
     icon: String,
     #[serde(default)]
     theme: String,
+    #[serde(default)]
+    tags: Vec<String>,
     api_version: u64,
     #[serde(default)]
     min_app_version: String,
@@ -230,6 +234,8 @@ struct CatalogPluginItem {
     icon_data_url: String,
     #[serde(default)]
     theme: String,
+    #[serde(default)]
+    tags: Vec<String>,
     api_version: u64,
     #[serde(default)]
     min_app_version: String,
@@ -567,6 +573,7 @@ fn serialize_installed(plugin: &InstalledPlugin) -> Value {
         "icon": plugin.icon,
         "iconUrl": resolve_installed_icon_url(plugin),
         "theme": plugin.theme,
+        "tags": plugin.tags,
         "apiVersion": plugin.api_version,
         "minAppVersion": plugin.min_app_version,
         "permissions": plugin.permissions,
@@ -1010,6 +1017,7 @@ fn fetch_local_catalog(
                 "icon": item.icon,
                 "iconUrl": icon_url,
                 "theme": item.theme,
+                "tags": item.tags,
                 "apiVersion": item.api_version,
                 "minAppVersion": item.min_app_version,
                 "permissions": item.permissions,
@@ -1162,6 +1170,7 @@ async fn fetch_direct_catalog(registry: &PluginRegistry) -> Result<Value, Manage
                 "icon": item.icon,
                 "iconUrl": icon_url,
                 "theme": item.theme,
+                "tags": item.tags,
                 "apiVersion": item.api_version,
                 "minAppVersion": item.min_app_version,
                 "permissions": item.permissions,
@@ -2019,6 +2028,11 @@ fn upsert_installed_plugin(
     let existing = registry.installed.iter().find(|p| p.id == manifest.id);
     let enabled = existing.map(|p| p.enabled).unwrap_or(true);
     let dev_url = existing.map(|p| p.dev_url.clone()).unwrap_or_default();
+    let tags = if manifest.tags.is_empty() {
+        existing.map(|p| p.tags.clone()).unwrap_or_default()
+    } else {
+        manifest.tags.clone()
+    };
     let record = InstalledPlugin {
         id: manifest.id.clone(),
         name: manifest.name,
@@ -2026,6 +2040,7 @@ fn upsert_installed_plugin(
         version: manifest.version,
         icon: manifest.icon,
         theme: manifest.theme,
+        tags,
         api_version: manifest.api_version,
         min_app_version: manifest.min_app_version,
         permissions: manifest.permissions,
@@ -2158,6 +2173,7 @@ mod backup_tests {
             "apiVersion": 1
         })).unwrap();
         assert!(!manifest.backup);
+        assert!(manifest.tags.is_empty());
 
         let installed: InstalledPlugin = serde_json::from_value(json!({
             "id": "legacy-plugin",
@@ -2167,6 +2183,30 @@ mod backup_tests {
             "apiVersion": 1
         })).unwrap();
         assert!(!installed.backup);
+        assert!(installed.tags.is_empty());
+    }
+
+    #[test]
+    fn plugin_tags_are_parsed_for_manifest_and_catalog() {
+        let manifest: PluginManifest = serde_json::from_value(json!({
+            "id": "simo",
+            "name": "SIMO",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "tags": ["效率", "笔记"]
+        }))
+        .unwrap();
+        assert_eq!(manifest.tags, vec!["效率", "笔记"]);
+
+        let item: CatalogPluginItem = serde_json::from_value(json!({
+            "id": "simo",
+            "name": "SIMO",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "tags": ["效率"]
+        }))
+        .unwrap();
+        assert_eq!(item.tags, vec!["效率"]);
     }
 
     #[test]

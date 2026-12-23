@@ -7,6 +7,7 @@
       :download-state="downloads.get(activeDetail.id)"
       :pending="pendingPlugins.has(activeDetail.id)"
       :locked="pluginLocked(activeDetail.id)"
+      :update-ignored="activeDetailUpdateIgnored"
       @close="closeDetail"
       @open-plugin="openInstalledPlugin(activeDetail.id)"
       @install-local="installLocal(activeDetail)"
@@ -19,6 +20,7 @@
       "
       @toggle-enabled="toggleEnabled(activeDetail)"
       @request-uninstall="confirmUninstallId = activeDetail.id"
+      @toggle-ignore-update="emit('toggle-ignore-update', $event)"
     />
 
     <BaseModal
@@ -484,7 +486,7 @@ import {
 import { pluginApi, systemApi } from "@/api"
 import BaseModal from "@/components/BaseModal.vue"
 import { getPluginLogoUrl } from "@/features/tools/constant"
-import { isNewerVersion } from "@/features/tools/version"
+import { compareVersions, isNewerVersion } from "@/features/tools/version"
 import { createMessage } from "@/utils/message"
 import PluginCard from "./PluginCard.vue"
 import PluginDetailModal from "./PluginDetailModal.vue"
@@ -493,7 +495,9 @@ import PluginUninstallModal from "./PluginUninstallModal.vue"
 const props = defineProps({
   mode: { type: String, default: "catalog" },
   installed: { type: Array, default: () => [] },
-  config: { type: Object, default: () => ({}) }
+  config: { type: Object, default: () => ({}) },
+  initialCatalog: { type: Array, default: () => [] },
+  ignoredUpdates: { type: Object, default: () => ({}) }
 })
 
 const emit = defineEmits([
@@ -501,7 +505,9 @@ const emit = defineEmits([
   "changed",
   "open-plugin",
   "switch-mode",
-  "import-zip"
+  "import-zip",
+  "catalog-change",
+  "toggle-ignore-update"
 ])
 
 const isDev = import.meta.env.DEV
@@ -517,7 +523,7 @@ const manageFilter = ref("all")
 const catalogSource = ref(
   isDev && props.config?.localCatalogDir ? "local" : "remote"
 )
-const catalogPlugins = ref([])
+const catalogPlugins = ref([...props.initialCatalog])
 const catalogLoading = ref(false)
 const catalogError = ref("")
 const catalogNotice = ref("")
@@ -893,6 +899,16 @@ const activeDetailLogo = computed(() =>
   activeDetail.value ? getPluginLogoUrl(activeDetail.value) : ""
 )
 
+const activeDetailUpdateIgnored = computed(() => {
+  const detail = activeDetail.value
+  const ignored = detail ? props.ignoredUpdates[detail.id] : ""
+  return Boolean(
+    ignored &&
+    detail?.catalogVersion &&
+    compareVersions(detail.catalogVersion, ignored) <= 0
+  )
+})
+
 const pendingUninstallPlugin = computed(() => {
   const id = confirmUninstallId.value
   if (!id) return null
@@ -922,9 +938,21 @@ watch(
   }
 )
 
+watch(
+  () => props.initialCatalog,
+  (next) => {
+    if (!catalogPlugins.value.length && Array.isArray(next) && next.length) {
+      catalogPlugins.value = [...next]
+    }
+  }
+)
+
 function openDetail(pluginId) {
   selectedPluginId.value = pluginId
   confirmUninstallId.value = ""
+  if (!catalogPlugins.value.length && !catalogLoading.value) {
+    loadCatalog(isDev && localCatalogDir.value ? "local" : "remote")
+  }
 }
 
 // 供工具中心右键菜单直接定位到指定插件的详情弹窗。
@@ -998,6 +1026,7 @@ async function loadCatalog(source = "auto") {
     catalogSource.value = res.source || source
     catalogPlugins.value = res.plugins || []
     catalogNotice.value = res.notice || ""
+    emit("catalog-change", catalogPlugins.value)
   } catch (error) {
     if (requestId !== catalogRequest) return
     catalogPlugins.value = []

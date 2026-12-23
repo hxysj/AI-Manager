@@ -32,6 +32,12 @@
             <span v-if="hasUpdate" class="plugin-status-pill is-primary">
               v{{ detail.installedVersion }} → v{{ detail.catalogVersion }}
             </span>
+            <span
+              v-if="hasUpdate && updateIgnored"
+              class="plugin-status-pill is-muted"
+            >
+              已忽略此版本
+            </span>
           </div>
         </div>
         <button
@@ -296,6 +302,27 @@
             <Trash2 :size="15" />
             <span>删除插件</span>
           </button>
+          <button
+            v-if="hasUpdate"
+            class="plugin-btn"
+            type="button"
+            :disabled="locked"
+            :title="
+              updateIgnored
+                ? `恢复工具中心对 v${detail.catalogVersion} 的更新提示`
+                : `在工具中心隐藏 v${detail.catalogVersion} 的更新提示，后续新版本仍会提示`
+            "
+            @click="
+              $emit('toggle-ignore-update', {
+                pluginId: detail.id,
+                version: detail.catalogVersion
+              })
+            "
+          >
+            <BellOff v-if="!updateIgnored" :size="15" />
+            <Bell v-else :size="15" />
+            <span>{{ updateIgnored ? "取消忽略" : "忽略此版本" }}</span>
+          </button>
         </div>
 
         <div class="plugin-detail-actions-right">
@@ -368,6 +395,8 @@
 <script setup>
 import { computed, ref, watch } from "vue"
 import {
+  Bell,
+  BellOff,
   Blocks,
   ChevronRight,
   Download,
@@ -387,7 +416,8 @@ const props = defineProps({
   logoUrl: { type: String, default: "" },
   downloadState: { type: Object, default: null },
   pending: { type: Boolean, default: false },
-  locked: { type: Boolean, default: false }
+  locked: { type: Boolean, default: false },
+  updateIgnored: { type: Boolean, default: false }
 })
 
 const emit = defineEmits([
@@ -398,7 +428,8 @@ const emit = defineEmits([
   "pause-download",
   "cancel-download",
   "toggle-enabled",
-  "request-uninstall"
+  "request-uninstall",
+  "toggle-ignore-update"
 ])
 
 const activeTab = ref("overview")

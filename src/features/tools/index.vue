@@ -6,9 +6,13 @@
       :mode="pluginViewMode"
       :installed="pluginRegistry.installed"
       :config="pluginRegistry.config"
+      :initial-catalog="catalogPlugins"
+      :ignored-updates="ignoredUpdates"
       @back="pluginViewMode = ''"
       @switch-mode="pluginViewMode = $event"
       @changed="applyPluginRegistry"
+      @catalog-change="catalogPlugins = $event"
+      @toggle-ignore-update="toggleIgnoreUpdate"
       @open-plugin="openTool"
       @import-zip="importPluginZip"
     />
@@ -59,10 +63,24 @@
               <span data-emphasis class="tools-view-tool-name">{{
                 tool.label
               }}</span>
-              <span class="tools-view-tool-meta-group">
-                <span v-if="tool.version" class="tools-view-tool-version">{{
-                  tool.version
-                }}</span>
+              <span
+                v-if="tool.hasUpdate || tool.meta"
+                class="tools-view-tool-meta-group"
+              >
+                <span
+                  v-if="tool.hasUpdate"
+                  class="tools-view-tool-update"
+                  role="button"
+                  tabindex="0"
+                  title="点击查看更新详情或忽略提示"
+                  @click.stop="openPluginWorkspace('detail', tool.id)"
+                  @keydown.enter.stop.prevent="
+                    openPluginWorkspace('detail', tool.id)
+                  "
+                >
+                  <span class="tools-view-tool-update-dot" aria-hidden="true" />
+                  <span>可更新</span>
+                </span>
                 <span v-if="tool.meta" class="tools-view-tool-meta">{{
                   tool.meta
                 }}</span>
@@ -303,6 +321,7 @@ import {
 import { pluginApi, systemApi } from "@/api"
 import { createMessage } from "@/utils/message"
 import { getToolItems } from "@/features/tools/constant"
+import { compareVersions, isNewerVersion } from "@/features/tools/version"
 import PluginHost from "@/features/tools/components/PluginHost.vue"
 import PluginUninstallModal from "@/features/tools/components/PluginUninstallModal.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
@@ -394,10 +413,65 @@ const toolMenu = ref(null)
 const toolMenuRef = ref(null)
 const toolActionPending = ref("")
 const pendingUninstallTool = ref(null)
+const isDev = import.meta.env.DEV
+const IGNORED_UPDATES_STORAGE_KEY = "mt.plugin.ignored-updates.v1"
+
+function loadIgnoredUpdates() {
+  try {
+    const raw = globalThis.localStorage?.getItem(IGNORED_UPDATES_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : null
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+const catalogPlugins = ref([])
+const ignoredUpdates = ref(loadIgnoredUpdates())
 const pluginRegistry = ref({
   config: { catalogUrl: "", localCatalogDir: "" },
   installed: []
 })
+
+const catalogById = computed(
+  () => new Map(catalogPlugins.value.map((item) => [item.id, item]))
+)
+
+const installedById = computed(
+  () =>
+    new Map(
+      (pluginRegistry.value.installed || []).map((item) => [item.id, item])
+    )
+)
+
+function isUpdateIgnored(pluginId, version) {
+  const ignored = ignoredUpdates.value[pluginId]
+  return Boolean(ignored && version && compareVersions(version, ignored) <= 0)
+}
+
+// 按插件记录被忽略的目标版本号，后续发布更高版本时会重新提示。
+function toggleIgnoreUpdate({ pluginId, version }) {
+  if (!pluginId || !version) return
+  const next = { ...ignoredUpdates.value }
+  if (isUpdateIgnored(pluginId, version)) {
+    delete next[pluginId]
+    createMessage.success(`已恢复 v${version} 的更新提示`)
+  } else {
+    next[pluginId] = version
+    createMessage.success(`已忽略 v${version} 的更新提示`)
+  }
+  ignoredUpdates.value = next
+  try {
+    globalThis.localStorage?.setItem(
+      IGNORED_UPDATES_STORAGE_KEY,
+      JSON.stringify(next)
+    )
+  } catch {
+    // 忽略本地存储写入异常
+  }
+}
 
 const enabledPlugins = computed(() =>
   (pluginRegistry.value.installed || []).filter((item) => item.enabled)
@@ -413,6 +487,17 @@ const toolItems = computed(() =>
     cliTargets: props.cliTargets,
     repos: props.repos,
     plugins: pluginRegistry.value.installed
+  }).map((tool) => {
+    if (!tool.isPlugin) return tool
+    const installedItem = installedById.value.get(tool.id)
+    const catalogItem = catalogById.value.get(tool.id)
+    const hasUpdate = Boolean(
+      catalogItem?.version &&
+      installedItem?.version &&
+      isNewerVersion(catalogItem.version, installedItem.version) &&
+      !isUpdateIgnored(tool.id, catalogItem.version)
+    )
+    return { ...tool, hasUpdate }
   })
 )
 
@@ -428,9 +513,26 @@ function applyPluginRegistry(next) {
   }
 }
 
+async function loadCatalogSummary() {
+  if (!pluginRegistry.value.installed.length) return
+  const localDir = isDev
+    ? pluginRegistry.value.config?.localCatalogDir || ""
+    : ""
+  try {
+    const res = await pluginApi.catalog({
+      source: localDir ? "local" : "remote",
+      localCatalogDir: localDir || undefined
+    })
+    catalogPlugins.value = Array.isArray(res?.plugins) ? res.plugins : []
+  } catch {
+    // 后台检测插件更新失败时保持静默，不影响工具中心正常使用
+  }
+}
+
 async function loadPlugins() {
   try {
     applyPluginRegistry(await pluginApi.list())
+    loadCatalogSummary()
   } catch {
     // 浏览器预览环境无 Tauri 后端时保持空列表
   }
@@ -932,17 +1034,39 @@ onMounted(() => {
   gap: 6px;
 }
 
-.tools-view-tool-version {
+.tools-view-tool-update {
   display: inline-flex;
   align-items: center;
-  // 上下内边距总量保持 4px；文字下移到视觉居中位置。
-  padding: 4px 7px 0;
+  gap: 5px;
+  padding: 3px 8px 0;
+  border: 1px solid var(--color-primary);
   border-radius: 6px;
-  background: var(--color-panel-soft);
-  color: var(--color-text-muted);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
   font-size: 11px;
   line-height: 1.4;
-  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    background: var(--color-primary-solid);
+    color: #ffffff;
+
+    .tools-view-tool-update-dot {
+      background: #ffffff;
+    }
+  }
+
+  .tools-view-tool-update-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--color-primary);
+    transform: translateY(-1.5px);
+  }
 }
 
 .tools-view-tool-meta {

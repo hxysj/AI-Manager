@@ -20,9 +20,11 @@
               :name="cli.icon"
               :alt="`${cli.name} 图标`"
             />
-            <span>{{ cli.name }}</span>
+            <span class="rules-view-tab-label">{{ cli.name }}</span>
             <span class="rules-view-tab-badge">
-              {{ promptCountByCli(cli.id) }}
+              <span class="rules-view-tab-badge-count">
+                {{ promptCountByCli(cli.id) }}
+              </span>
             </span>
           </button>
         </div>
@@ -37,7 +39,7 @@
           @click="openImportDialog"
         >
           <Download :size="15" />
-          导入全局
+          <span class="rules-btn-label">导入全局</span>
         </button>
         <button
           class="rules-btn is-primary"
@@ -47,7 +49,7 @@
           @click="openCreatePrompt"
         >
           <Plus :size="15" />
-          新建规则
+          <span class="rules-btn-label">新建规则</span>
         </button>
       </div>
     </header>
@@ -69,7 +71,7 @@
           @click="emit('open-path', runtimePath)"
         >
           <FolderOpen :size="14" />
-          打开文件
+          <span class="rules-btn-label">打开文件</span>
         </button>
         <button
           v-if="!isCommonTab && isModifiedExternally && activePromptInScope"
@@ -84,7 +86,7 @@
           "
         >
           <GitCompareArrows :size="14" />
-          对比差异
+          <span class="rules-btn-label">对比差异</span>
         </button>
         <span
           v-if="!isCommonTab"
@@ -191,7 +193,7 @@
               :disabled="pending"
               @click="openCompareDialog({ prompt, cli: activeRuntimeCli })"
             >
-              对比差异
+              <span class="rules-btn-label">对比差异</span>
             </button>
 
             <button
@@ -202,7 +204,9 @@
               :disabled="pending || !activeRuntimeCli"
               @click="togglePrompt(prompt)"
             >
-              {{ isPromptEnabledOnRuntime(prompt) ? "取消启用" : "启用并同步" }}
+              <span class="rules-btn-label">
+                {{ isPromptEnabledOnRuntime(prompt) ? "取消启用" : "启用并同步" }}
+              </span>
             </button>
 
             <button
@@ -236,7 +240,7 @@
                 type="button"
                 @click="confirmingDeleteId = ''"
               >
-                取消
+                <span class="rules-btn-label">取消</span>
               </button>
               <button
                 class="rule-row-confirm-btn is-danger"
@@ -244,7 +248,7 @@
                 :disabled="pending"
                 @click="deletePrompt(prompt)"
               >
-                确认删除
+                <span class="rules-btn-label">确认删除</span>
               </button>
             </div>
             <button
@@ -274,7 +278,7 @@
             @click="openCreatePrompt"
           >
             <Plus :size="15" />
-            新建规则
+            <span class="rules-btn-label">新建规则</span>
           </button>
         </div>
       </div>
@@ -389,14 +393,14 @@
 
         <footer class="rules-modal-footer">
           <button class="rules-btn" type="button" @click="closeEditor">
-            取消
+            <span class="rules-btn-label">取消</span>
           </button>
           <button
             class="rules-btn is-primary"
             type="submit"
             :disabled="pending || !draft.name.trim()"
           >
-            保存规则
+            <span class="rules-btn-label">保存规则</span>
           </button>
         </footer>
       </form>
@@ -432,14 +436,14 @@
 
         <footer class="rules-modal-footer">
           <button class="rules-btn" type="button" @click="showImport = false">
-            取消
+            <span class="rules-btn-label">取消</span>
           </button>
           <button
             class="rules-btn is-primary"
             type="submit"
             :disabled="pending || !importDraft.name.trim()"
           >
-            导入规则
+            <span class="rules-btn-label">导入规则</span>
           </button>
         </footer>
       </form>
@@ -459,7 +463,7 @@
       <div ref="diffEditorRef" class="rules-diff-editor"></div>
       <footer class="rules-diff-footer">
         <button class="rules-btn" type="button" @click="closeDiffDialog">
-          取消
+          <span class="rules-btn-label">取消</span>
         </button>
         <button
           class="rules-btn"
@@ -467,11 +471,13 @@
           :disabled="pending || !canResolveDiff"
           @click="resolveDiff('runtime')"
         >
-          {{
-            diffMode === "import"
-              ? "使用全局版本覆盖管理器"
-              : "保留全局版本并导入管理器"
-          }}
+          <span class="rules-btn-label">
+            {{
+              diffMode === "import"
+                ? "使用全局版本覆盖管理器"
+                : "保留全局版本并导入管理器"
+            }}
+          </span>
         </button>
         <button
           class="rules-btn is-primary"
@@ -479,11 +485,13 @@
           :disabled="pending || !canResolveDiff"
           @click="resolveDiff('manager')"
         >
-          {{
-            diffMode === "import"
-              ? "保留管理器版本"
-              : "保留管理器版本并覆盖全局"
-          }}
+          <span class="rules-btn-label">
+            {{
+              diffMode === "import"
+                ? "保留管理器版本"
+                : "保留管理器版本并覆盖全局"
+            }}
+          </span>
         </button>
       </footer>
     </BaseModal>
@@ -1155,6 +1163,15 @@ onBeforeUnmount(() => {
   gap: 12px;
   overflow: hidden;
 
+  // 图标与计数徽标按盒子几何居中，而文字按行盒居中时墨迹整体偏上（拉丁字体与中文字体偏移量还不一致）。
+  // 用 text-box 把文字行盒裁到「大写字高 ~ 基线」后再参与 flex 居中，图标、文字、徽标才会真正同轴；
+  // 不支持 text-box 的旧内核会自动退回普通行盒居中，不影响布局。
+  .rules-btn-label,
+  .rules-view-tab-label,
+  .rules-view-tab-badge-count {
+    text-box: trim-both cap alphabetic;
+  }
+
   .rules-view-head {
     display: flex;
     flex: none;
@@ -1192,8 +1209,7 @@ onBeforeUnmount(() => {
           align-items: center;
           gap: 6px;
           height: 34px;
-          // 中文在 0.8 缩放下字形墨迹比行盒中心偏上约 2px；将文字下移居中，图标与计数徽标反向补偿。
-          padding: 5px 12px 0;
+          padding: 0 12px;
           border: 1px solid transparent;
           border-radius: 6px;
           background: transparent;
@@ -1223,22 +1239,18 @@ onBeforeUnmount(() => {
           }
 
           .rules-view-tab-icon {
-            position: relative;
-            top: -2.5px;
             width: 16px;
             height: 16px;
             flex: none;
           }
 
           .rules-view-tab-badge {
-            position: relative;
-            top: -2.5px;
             display: inline-flex;
             box-sizing: border-box;
             height: 18px;
             align-items: center;
             justify-content: center;
-            padding: 2.5px 6px 0;
+            padding: 0 6px;
             border-radius: 999px;
             background: var(--color-panel-soft);
             color: var(--color-text-muted);
@@ -1264,8 +1276,7 @@ onBeforeUnmount(() => {
     justify-content: center;
     gap: 6px;
     height: 36px;
-    // 将文字下移到视觉居中位置（高度不变），图标反向补偿。
-    padding: 5px 12px 0;
+    padding: 0 12px;
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
@@ -1277,11 +1288,6 @@ onBeforeUnmount(() => {
       border-color 0.15s ease,
       background-color 0.15s ease,
       color 0.15s ease;
-
-    :deep(.lucide) {
-      position: relative;
-      top: -2.5px;
-    }
 
     &:hover:not(:disabled) {
       border-color: var(--color-primary);
@@ -1629,8 +1635,7 @@ onBeforeUnmount(() => {
             align-items: center;
             justify-content: center;
             height: 32px;
-            // 将文字下移到视觉居中位置（高度不变）。
-            padding: 5px 12px 0;
+            padding: 0 12px;
             border: 1px solid var(--color-line);
             border-radius: 7px;
             background: var(--color-panel);
@@ -1715,8 +1720,7 @@ onBeforeUnmount(() => {
               align-items: center;
               justify-content: center;
               height: 30px;
-              // 将文字下移到视觉居中位置（高度不变）。
-              padding: 5.5px 10px 0;
+              padding: 0 10px;
               border: 1px solid var(--color-line);
               border-radius: 6px;
               background: var(--color-panel);

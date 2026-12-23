@@ -92,7 +92,7 @@ function loadComponent(path) {
   for (const style of descriptor.styles) styles.push({ path, style })
   const code = transformSync(
     `${script.content}\n${template.code}\n__component.render = render\nexport default __component`,
-    { format: "cjs" }
+    { format: "cjs", define: { "import.meta.env.DEV": "false" } }
   ).code.replace(/\bimport\(/g, "asyncImport(")
   const module = { exports: {} }
   const localRequire = (name) => {
@@ -126,8 +126,8 @@ function loadComponent(path) {
           cancel: api.cancel
         },
         pluginApi: {
-          list:async()=>({installed:[]}),
-          onChanged:()=>()=>{},
+          list: async () => ({ installed: [] }),
+          onChanged: () => () => {},
           onBadges: (callback) => {
             pluginBadgeListeners.add(callback)
             return () => pluginBadgeListeners.delete(callback)
@@ -148,6 +148,7 @@ function loadComponent(path) {
       name === "@/features/assistant/attachments" ||
       name === "@/utils/formatters" ||
       name === "@/features/tools/constant" ||
+      name === "@/features/tools/version" ||
       name === "@/constants/desktop-pets"
     ) {
       if (modules.has(name)) return modules.get(name)
@@ -296,7 +297,9 @@ function hostNode(type, text = "") {
   }
 }
 
+const teleportBody = hostNode("body")
 const renderer = vue.createRenderer({
+  querySelector: (selector) => (selector === "body" ? teleportBody : null),
   createElement: (type) => hostNode(type),
   createText: (text) => hostNode("#text", text),
   createComment: (text) => hostNode("#comment", text),
@@ -456,7 +459,9 @@ const nativeToolWindowRegistry = readFileSync(
 assert.ok(nativeToolWindowRegistry, "未找到独立窗口注册表")
 const nativeToolWindowTitles = Object.fromEntries(
   Array.from(
-    nativeToolWindowRegistry.matchAll(/^\s*"([\w-]+)" => Ok\("([^"]+)"(?:\.into\(\))?\),/gm),
+    nativeToolWindowRegistry.matchAll(
+      /^\s*"([\w-]+)" => Ok\("([^"]+)"(?:\.into\(\))?\),/gm
+    ),
     ([, id, title]) => [id, title]
   )
 )
@@ -478,7 +483,7 @@ assert.equal(findNodes(panel.root, "quick-switch-tool").length, 0)
 assert.equal(panel.state.centerPages.length, 3)
 assert.equal(panel.state.usageSummary.actualTokens, 25000)
 assertNoHoverTitles(findNodes(panel.root, "quick-switch-center")[0])
-pluginBadgeState = [{pluginId:"fixture-plugin",count:5}]
+pluginBadgeState = [{ pluginId: "fixture-plugin", count: 5 }]
 pluginBadgeListeners.forEach((callback) => callback(pluginBadgeState))
 await tick()
 assert.equal(findNodes(panel.root, "quick-switch-unread-badge").length, 1)
@@ -1851,6 +1856,35 @@ assert.equal(handledRequests, 2)
 tools.component.props.toolRequest = { toolId: "missing" }
 await tick()
 assert.equal(tools.state.activeTool, "quick-notes")
+
+// 工具中心卡片只提示更新状态，具体版本号留在插件详情。
+tools.state.closeTool()
+tools.state.applyPluginRegistry({
+  installed: [
+    { id: "git", name: "Git 管理", version: "0.1.2", enabled: true },
+    { id: "json", name: "JSON 智能解析", version: "0.1.0", enabled: true }
+  ]
+})
+tools.state.catalogPlugins = [
+  { id: "git", version: "0.1.2" },
+  { id: "json", version: "0.1.1" }
+]
+await tick()
+const toolCards = findNodes(tools.root, "tools-view-tool")
+assert.equal(toolCards.length, 4)
+for (const card of toolCards) {
+  assert.doesNotMatch(nodeText(card), /\bv\d+(?:\.\d+)+\b/)
+}
+const updates = findNodes(tools.root, "tools-view-tool-update")
+assert.deepEqual(updates.map(nodeText), ["可更新"])
+const jsonCard = toolCards.find((card) =>
+  nodeText(card).includes("JSON 智能解析")
+)
+assert.ok(jsonCard)
+assert.deepEqual(findNodes(jsonCard, "tools-view-tool-update"), updates)
+await updates[0].props.onClick({ stopPropagation() {} })
+assert.equal(tools.state.pluginViewMode, "manage")
+
 tools.unmount()
 assert.deepEqual(tools.errors, [])
 assert.deepEqual(tools.warnings, [])
