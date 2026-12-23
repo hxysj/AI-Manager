@@ -210,26 +210,18 @@ async function ensureAssistantEditorListener() {
   unsubscribeAssistantEditor = stop
 }
 
+function reportFileDropError(error) {
+  createMessage.error(`文件拖放监听失败：${error?.message || error}`)
+}
+
 async function ensureFileDropListener() {
   if (unsubscribeFileDrop || !props.plugin?.permissions?.includes("files.drop"))
     return
   if (fileDropReady) return fileDropReady
   fileDropReady = getCurrentWebview()
     .onDragDropEvent((event) => {
-      if (event.payload.type === "drop") {
-        const rect = iframeRef.value?.getBoundingClientRect()
-        const position = event.payload.position
-        const scale = window.devicePixelRatio || 1
-        if (
-          rect &&
-          position &&
-          (position.x / scale < rect.left ||
-            position.x / scale > rect.right ||
-            position.y / scale < rect.top ||
-            position.y / scale > rect.bottom)
-        )
-          return
-      }
+      // 原生 WebView 缩放（0.8）与 DPI 叠加会导致物理坐标与 CSS rect 偏移，
+      // 独立窗口及插件视图统一直接转发给具备 files.drop 权限的插件处理。
       postToPlugin({
         type: "mt:event",
         event: "host:drag-drop",
@@ -385,7 +377,7 @@ async function invokeHostMethod(method, payload) {
     return assistantApi.editorPending()
   }
   if (method === "backend.call") {
-    await ensureFileDropListener()
+    ensureFileDropListener().catch(reportFileDropError)
     await ensureBackendEventListener()
     return pluginApi.backendCall({
       pluginId: props.plugin.id,
@@ -412,7 +404,7 @@ async function handleWindowMessage(event) {
     syncAiContextToPlugin()
     ensureAssistantEditorListener().catch(() => {})
     ensureBackendEventListener().catch(() => {})
-    ensureFileDropListener().catch(() => {})
+    ensureFileDropListener().catch(reportFileDropError)
     return
   }
 
