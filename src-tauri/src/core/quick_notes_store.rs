@@ -1,4 +1,7 @@
-use crate::core::{database, error::ManagerError, paths::AppPaths, service_provider_store::query};
+use crate::core::{
+    database, error::ManagerError, paths::AppPaths, quick_notes_vault_store as vault,
+    service_provider_store::query,
+};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -43,15 +46,38 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
     Ok(())
 }
 
+fn read_note_row(c: &Connection, key: &str) -> Result<Option<(Value, bool, String, String)>, ManagerError> {
+    let row: Option<(String, i64, String, String)> = c.query_row(
+        "SELECT payload_json,encrypted,enc_nonce,enc_ciphertext FROM quick_notes WHERE id=?1",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).optional()?;
+    row.map(|(raw, encrypted, nonce, ciphertext)| {
+        Ok((serde_json::from_str(&raw)?, encrypted != 0, nonce, ciphertext))
+    }).transpose()
+}
+
 fn read_note(c: &Connection, key: &str) -> Result<Value, ManagerError> {
-    let raw: String = c.query_row("SELECT payload_json FROM quick_notes WHERE id=?1", [key], |r|r.get(0))
-        .optional()?.ok_or_else(||fail("便签不存在或已彻底删除"))?;
-    Ok(serde_json::from_str(&raw)?)
+    read_note_with_vault(c, key, None)
+}
+
+fn read_note_with_vault(c: &Connection, key: &str, vault_key: Option<&[u8; 32]>) -> Result<Value, ManagerError> {
+    let (mut note, encrypted, nonce, ciphertext) = read_note_row(c, key)?
+        .ok_or_else(||fail("便签不存在或已彻底删除"))?;
+    if encrypted {
+        let key = vault_key.ok_or_else(||fail("加密便签已锁定，请先解锁"))?;
+        vault::decrypt_note_fields(key, &nonce, &ciphertext, &mut note)?;
+    }
+    Ok(note)
 }
 
 pub fn detail(paths: &AppPaths, key: &str) -> Result<Value, ManagerError> {
+    detail_with_vault(paths, key, None)
+}
+
+pub fn detail_with_vault(paths: &AppPaths, key: &str, vault_key: Option<[u8; 32]>) -> Result<Value, ManagerError> {
     let c = open(paths)?;
-    let mut note = read_note(&c,key)?;
+    let mut note = read_note_with_vault(&c, key, vault_key.as_ref())?;
     note["reminders"] = json!(reminders(&c,key)?);
     note["history"] = json!(query(&c,"SELECT id,operation,actor,created_at AS createdAt,before_json AS beforeJson,after_json AS afterJson FROM quick_note_revisions WHERE note_id=?1 ORDER BY created_at DESC,rowid DESC LIMIT 100",&[&key])?);
     note["captures"] = json!(query(&c,"SELECT id,source_json AS sourceJson,source_text AS sourceText,captured_at AS capturedAt,status,error,model_json AS modelJson,result_json AS resultJson FROM quick_note_captures WHERE note_id=?1 OR (status<>'dismissed' AND json_extract(source_json,'$.editorNoteId')=?1) ORDER BY captured_at DESC",&[&key])?);
@@ -63,24 +89,66 @@ fn reminders(c: &Connection, key: &str) -> Result<Vec<Value>,ManagerError> {
 }
 
 pub fn list(paths: &AppPaths, filters: &Value) -> Result<Value,ManagerError> {
+    list_with_vault(paths, filters, None)
+}
+
+pub fn list_with_vault(paths: &AppPaths, filters: &Value, vault_key: Option<[u8; 32]>) -> Result<Value,ManagerError> {
     let c = open(paths)?;
-    let search = format!("%{}%",text(filters,"search").replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_"));
+    let search_raw = text(filters,"search").trim().to_lowercase();
+    let search_like = format!("%{}%",search_raw.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_"));
     let lifecycle = filters["lifecycle"].as_str().unwrap_or("active");
     let limit = filters["limit"].as_i64().unwrap_or(300).clamp(1,1000);
     let offset = filters["offset"].as_i64().unwrap_or(0).max(0);
-    let rows = query(&c,"SELECT payload_json AS payloadJson FROM quick_notes WHERE lifecycle=?1
+    let encrypted_only = filters["encryptedOnly"].as_bool().unwrap_or(false);
+    let folders = query(&c,"SELECT id,kind,name,aliases_json AS aliasesJson,sort_order AS sortOrder,archived FROM quick_note_folders ORDER BY sort_order,name",&[])?;
+    if encrypted_only {
+        let key = vault_key.ok_or_else(||fail("加密便签已锁定，请先解锁"))?;
+        let rows = query(&c,"SELECT payload_json AS payloadJson,enc_nonce,enc_ciphertext FROM quick_notes WHERE encrypted=1 AND lifecycle=?1
+            AND (?2='' OR group_id=?2) AND (?3='' OR category_id=?3) AND (?4='' OR note_type=?4)
+            ORDER BY pinned DESC,updated_at DESC,id LIMIT ?5 OFFSET ?6",
+            &[&lifecycle,&text(filters,"groupId"),&text(filters,"categoryId"),&text(filters,"type"),&limit,&offset])?;
+        let mut notes = Vec::new();
+        for row in rows {
+            let mut note = row["payload"].clone();
+            vault::decrypt_note_fields(&key, text(&row,"enc_nonce"), text(&row,"enc_ciphertext"), &mut note)?;
+            if !search_raw.is_empty() {
+                let haystack = [text(&note,"title"),text(&note,"content"),&note["tags"].to_string()]
+                    .join(" ").to_lowercase();
+                if !haystack.contains(&search_raw) { continue; }
+            }
+            notes.push(note);
+        }
+        return Ok(json!({"notes":notes,"folders":folders,"hasMore":notes.len()==limit as usize,"offset":offset,"limit":limit}));
+    }
+    let rows = query(&c,"SELECT payload_json AS payloadJson FROM quick_notes WHERE encrypted=0 AND lifecycle=?1
         AND (?2='' OR group_id=?2) AND (?3='' OR category_id=?3) AND (?4='' OR note_type=?4)
         AND (?5='%%' OR payload_json LIKE ?5 ESCAPE '\\' OR EXISTS(SELECT 1 FROM quick_note_captures cap WHERE cap.note_id=quick_notes.id AND cap.source_text LIKE ?5 ESCAPE '\\'))
         AND (?6='' OR (note_type='worklog' AND COALESCE(json_extract(payload_json,'$.workTracking.status'),'untracked')=?6))
         ORDER BY pinned DESC,updated_at DESC,id LIMIT ?7 OFFSET ?8",
-        &[&lifecycle,&text(filters,"groupId"),&text(filters,"categoryId"),&text(filters,"type"),&search,&text(filters,"workStatus"),&limit,&offset])?;
+        &[&lifecycle,&text(filters,"groupId"),&text(filters,"categoryId"),&text(filters,"type"),&search_like,&text(filters,"workStatus"),&limit,&offset])?;
     let notes = rows.into_iter().map(|r|r["payload"].clone()).collect::<Vec<_>>();
-    let folders = query(&c,"SELECT id,kind,name,aliases_json AS aliasesJson,sort_order AS sortOrder,archived FROM quick_note_folders ORDER BY sort_order,name",&[])?;
     let plans = query(&c,"SELECT id,note_id AS noteId,task_id AS taskId,next_fire_at AS nextFireAt,enabled,schedule_json AS scheduleJson,revision FROM quick_note_reminders ORDER BY next_fire_at",&[])?;
     let events = query(&c,"SELECT e.id,e.note_id AS noteId,e.reminder_id AS reminderId,e.scheduled_at AS scheduledAt,e.status,e.error,e.read_at AS readAt,n.title,n.lifecycle
-        FROM quick_note_reminder_events e JOIN quick_notes n ON n.id=e.note_id WHERE n.lifecycle<>'trash' ORDER BY scheduled_at DESC LIMIT 200",&[])?;
+        FROM quick_note_reminder_events e JOIN quick_notes n ON n.id=e.note_id WHERE n.lifecycle<>'trash' AND n.encrypted=0 ORDER BY scheduled_at DESC LIMIT 200",&[])?;
     let captures = query(&c,"SELECT id,note_id AS noteId,source_json AS sourceJson,source_text AS sourceText,captured_at AS capturedAt,status,error FROM quick_note_captures WHERE status NOT IN ('completed','dismissed') ORDER BY captured_at DESC LIMIT 50",&[])?;
     Ok(json!({"notes":notes,"folders":folders,"reminders":plans,"events":events,"captures":captures,"calendarRules":crate::core::quick_notes_calendar_store::list_in(&c)?,"hasMore":notes.len()==limit as usize,"offset":offset,"limit":limit}))
+}
+
+pub fn delete_with_vault(paths: &AppPaths, key: &str, vault_key: Option<[u8; 32]>) -> Result<Value,ManagerError> {
+    if vault_key.is_none() { return Err(fail("加密便签已锁定，请先解锁")); }
+    let c = open(paths)?;
+    let row: Option<(i64, String, String)> = c.query_row(
+        "SELECT encrypted,enc_nonce,enc_ciphertext FROM quick_notes WHERE id=?1", [key],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    let (encrypted, nonce, ciphertext) = row.ok_or_else(||fail("便签不存在或已彻底删除"))?;
+    if encrypted == 0 { return Err(fail("只能删除加密便签")); }
+    let mut probe = json!({});
+    vault::decrypt_note_fields(&vault_key.unwrap(), &nonce, &ciphertext, &mut probe)?;
+    if c.execute("DELETE FROM quick_notes WHERE id=?1 AND encrypted=1", [key])? != 1 {
+        return Err(fail("加密便签不存在或已彻底删除"));
+    }
+    Ok(json!({"id":key,"deleted":true}))
 }
 
 fn calendar_entries(paths: &AppPaths, input: &Value) -> Result<Value, ManagerError> {
@@ -96,7 +164,7 @@ fn calendar_entries(paths: &AppPaths, input: &Value) -> Result<Value, ManagerErr
     let c = open(paths)?;
     // 发生日、待办截止日和提醒分别匹配，便签的创建日期不限制后两者。
     let notes = query(&c, "SELECT payload_json AS payloadJson FROM quick_notes n
-        WHERE n.lifecycle = 'active' AND (
+        WHERE n.lifecycle = 'active' AND n.encrypted = 0 AND (
           (json_extract(n.payload_json,'$.occurredOn') >= ?1 AND json_extract(n.payload_json,'$.occurredOn') < ?2)
           OR (nullif(json_extract(n.payload_json,'$.occurredOn'),'') IS NULL AND n.created_at >= ?3 AND n.created_at < ?4)
           OR EXISTS (SELECT 1 FROM json_each(n.payload_json,'$.tasks') t
@@ -110,7 +178,7 @@ fn calendar_entries(paths: &AppPaths, input: &Value) -> Result<Value, ManagerErr
         )", &[&from, &until, &start_at, &end_at])?;
     let reminders = query(&c, "SELECT r.id,r.note_id AS noteId,r.enabled,r.next_fire_at AS nextFireAt
         FROM quick_note_reminders r JOIN quick_notes n ON n.id = r.note_id
-        WHERE n.lifecycle = 'active' AND r.enabled = 1 AND r.next_fire_at >= ?1 AND r.next_fire_at < ?2",
+        WHERE n.lifecycle = 'active' AND n.encrypted = 0 AND r.enabled = 1 AND r.next_fire_at >= ?1 AND r.next_fire_at < ?2",
         &[&start_at, &end_at])?;
     Ok(json!({
         "notes": notes.into_iter().map(|row| row["payload"].clone()).collect::<Vec<_>>(),
@@ -127,11 +195,28 @@ fn valid_date(value: &Value,field: &str) -> Result<(),ManagerError> {
 }
 
 // 仅在事务内写入便签、任务、修订和提醒，人工修改通过 revision 防止覆盖。
-pub fn save_in(c: &Connection, input: &Value, actor: &str) -> Result<Value,ManagerError> {
+pub fn save_in(c: &Connection, input: &Value, actor: &str, vault_key: Option<&[u8; 32]>) -> Result<Value,ManagerError> {
     if !input.is_object(){return Err(fail("便签必须是对象"));}
     let key = if text(input,"id").is_empty() { id() } else { text(input,"id").to_owned() };
-    let previous = c.query_row("SELECT payload_json FROM quick_notes WHERE id=?1",[&key],|r|r.get::<_,String>(0)).optional()?
-        .map(|s|serde_json::from_str::<Value>(&s)).transpose()?;
+    let existing = read_note_row(c, &key)?;
+    let mut previous_stored = None;
+    let mut was_encrypted = false;
+    let previous = match existing {
+        Some((mut note, encrypted, nonce, ciphertext)) => {
+            previous_stored = Some(note.to_string());
+            was_encrypted = encrypted;
+            if encrypted {
+                let vault_key = vault_key.ok_or_else(||fail("加密便签已锁定，请先解锁"))?;
+                vault::decrypt_note_fields(vault_key, &nonce, &ciphertext, &mut note)?;
+            }
+            Some(note)
+        }
+        None => None,
+    };
+    let encrypt_target = input.get("encrypted").and_then(Value::as_bool).unwrap_or(was_encrypted);
+    if encrypt_target && vault_key.is_none() && !vault::is_enabled(c)? {
+        return Err(fail("加密便签尚未开启，请先开启并设置密码"));
+    }
     if previous.as_ref().is_some_and(|p|p["revision"]!=input["revision"]) { return Err(fail("便签已在其他窗口更新，请重新打开后再保存")); }
     let append_reminder = input.get("appendReminder").filter(|_| actor == "user");
     if append_reminder.is_some() {
@@ -212,10 +297,26 @@ pub fn save_in(c: &Connection, input: &Value, actor: &str) -> Result<Value,Manag
     }
     note["updatedAt"]=json!(now());
     note["revision"]=json!(previous.as_ref().and_then(|p|p["revision"].as_i64()).unwrap_or(0)+1);
-    c.execute("INSERT INTO quick_notes(id,title,note_type,group_id,category_id,lifecycle,pinned,created_at,updated_at,revision,payload_json)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(id) DO UPDATE SET title=excluded.title,note_type=excluded.note_type,
-        group_id=excluded.group_id,category_id=excluded.category_id,lifecycle=excluded.lifecycle,pinned=excluded.pinned,updated_at=excluded.updated_at,revision=excluded.revision,payload_json=excluded.payload_json",
-        params![key,text(&note,"title"),text(&note,"type"),text(&note,"groupId"),text(&note,"categoryId"),text(&note,"lifecycle"),note["pinned"].as_bool().unwrap_or(false),note["createdAt"].as_i64(),note["updatedAt"].as_i64(),note["revision"].as_i64(),note.to_string()])?;
+    let (stored, enc_nonce, enc_ciphertext) = if encrypt_target {
+        note["encrypted"] = json!(true);
+        if let Some(vault_key) = vault_key {
+            let (nonce, ciphertext, sanitized) = vault::encrypt_note_fields(vault_key, &note)?;
+            (sanitized, nonce, ciphertext)
+        } else if vault::is_enabled(c)? {
+            // 加密便签功能已开启但当前已锁定时，允许直接加入加密分区，下次解锁时自动完成 AES-256-GCM 封存。
+            (note.clone(), String::new(), String::new())
+        } else {
+            return Err(fail("加密便签尚未开启，请先开启并设置密码"));
+        }
+    } else {
+        note["encrypted"] = json!(false);
+        (note.clone(), String::new(), String::new())
+    };
+    c.execute("INSERT INTO quick_notes(id,title,note_type,group_id,category_id,lifecycle,pinned,created_at,updated_at,revision,payload_json,encrypted,enc_nonce,enc_ciphertext)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) ON CONFLICT(id) DO UPDATE SET title=excluded.title,note_type=excluded.note_type,
+        group_id=excluded.group_id,category_id=excluded.category_id,lifecycle=excluded.lifecycle,pinned=excluded.pinned,updated_at=excluded.updated_at,revision=excluded.revision,payload_json=excluded.payload_json,
+        encrypted=excluded.encrypted,enc_nonce=excluded.enc_nonce,enc_ciphertext=excluded.enc_ciphertext",
+        params![key,if encrypt_target{vault::ENCRYPTED_TITLE_PLACEHOLDER}else{text(&note,"title")},text(&note,"type"),text(&note,"groupId"),text(&note,"categoryId"),text(&note,"lifecycle"),note["pinned"].as_bool().unwrap_or(false),note["createdAt"].as_i64(),note["updatedAt"].as_i64(),note["revision"].as_i64(),stored.to_string(),i64::from(encrypt_target),enc_nonce,enc_ciphertext])?;
     let operation = if previous.is_none() {
         "create"
     } else if tracking_changed || !progress_note.is_empty() {
@@ -223,12 +324,12 @@ pub fn save_in(c: &Connection, input: &Value, actor: &str) -> Result<Value,Manag
     } else {
         "update"
     };
-    let mut revision_after = note.clone();
+    let mut revision_after = stored.clone();
     if !progress_note.is_empty() {
         revision_after["progressNote"] = json!(progress_note);
     }
     c.execute("INSERT INTO quick_note_revisions(id,note_id,operation,actor,created_at,before_json,after_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![id(),key,operation,actor,note["updatedAt"].as_i64(),previous.unwrap_or(Value::Null).to_string(),revision_after.to_string()])?;
+        params![id(),key,operation,actor,note["updatedAt"].as_i64(),previous_stored.unwrap_or_else(||"null".into()),revision_after.to_string()])?;
     // 卡片请求只追加一条提醒，已有计划和通知记录保持原样。
     if let Some(reminder) = append_reminder {
         let at = reminder["at"].as_i64().ok_or_else(|| fail("请选择具体提醒时间"))?;
@@ -278,9 +379,13 @@ pub fn save_in(c: &Connection, input: &Value, actor: &str) -> Result<Value,Manag
 }
 
 pub fn save(paths: &AppPaths, input: &Value, actor: &str) -> Result<Value,ManagerError> {
+    save_with_vault(paths, input, actor, None)
+}
+
+pub fn save_with_vault(paths: &AppPaths, input: &Value, actor: &str, vault_key: Option<[u8; 32]>) -> Result<Value,ManagerError> {
     let mut c=open(paths)?;
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let note=save_in(&tx,input,actor)?;
+    let note=save_in(&tx,input,actor,vault_key.as_ref())?;
     // 编辑器应用草稿后，只有正式保存成功才将对应捕获归入便签来源。
     if let Some(captures)=input["appliedCaptureIds"].as_array() {
         for capture in captures {
@@ -344,8 +449,8 @@ pub fn organize(paths: &AppPaths,input: &Value) -> Result<Value,ManagerError> {
         if target==key || !tx.query_row("SELECT EXISTS(SELECT 1 FROM quick_note_folders WHERE id=?1 AND kind=?2)",params![target,kind],|r|r.get::<_,bool>(0))? {return Err(fail("合并目标目录无效"));}
         let field=if kind=="group"{"groupId"}else{"categoryId"};
         let column=if kind=="group"{"group_id"}else{"category_id"};
-        for row in query(&tx,&format!("SELECT payload_json AS payloadJson FROM quick_notes WHERE {column}=?1"),&[&key])? {
-            let mut note=row["payload"].clone(); note[field]=json!(target); save_in(&tx,&note,"user")?;
+        for row in query(&tx,&format!("SELECT payload_json AS payloadJson FROM quick_notes WHERE {column}=?1 AND encrypted=0"),&[&key])? {
+            let mut note=row["payload"].clone(); note[field]=json!(target); save_in(&tx,&note,"user",None)?;
         }
         tx.execute("DELETE FROM quick_note_folders WHERE id=?1 AND kind=?2",params![key,kind])?;
     } else {
@@ -410,7 +515,7 @@ pub fn preview_capture(paths: &AppPaths,key: &str,result: &Value) -> Result<Valu
     let status:String=tx.query_row("SELECT status FROM quick_note_captures WHERE id=?1",[key],|r|r.get(0))?;
     if status!="running"{return Err(fail("速记已取消或已处理，原文仍保留"));}
     let items=if let Some(parts)=result["notes"].as_array(){parts.clone()}else{vec![result.clone()]};
-    for mut item in items {resolve_ai_folders(&tx,&mut item)?;save_in(&tx,&item,"ai")?;}
+    for mut item in items {resolve_ai_folders(&tx,&mut item)?;save_in(&tx,&item,"ai",None)?;}
     tx.rollback()?;
     if c.execute("UPDATE quick_note_captures SET status='preview',result_json=?2 WHERE id=?1 AND status='running'",params![key,result.to_string()])?!=1{return Err(fail("速记已取消或已处理，原文仍保留"));}
     Ok(result.clone())
@@ -427,7 +532,7 @@ pub fn complete_capture(paths: &AppPaths,key: &str,result: &Value) -> Result<Val
         for (index,part) in parts.iter().enumerate() {
             let mut item=part.clone();item["capturedAt"]=capture["capturedAt"].clone();
             resolve_ai_folders(&tx,&mut item)?;
-            let note=save_in(&tx,&item,"ai")?;
+            let note=save_in(&tx,&item,"ai",None)?;
             if index>0 {
                 tx.execute("INSERT INTO quick_note_captures(id,request_id,note_id,source_text,source_json,captured_at,model_json,status,error,result_json)
                     SELECT ?1,?2,?3,source_text,json_set(source_json,'$.batchId',?4),captured_at,model_json,'completed','',?5 FROM quick_note_captures WHERE id=?4",
@@ -454,7 +559,7 @@ pub fn complete_capture(paths: &AppPaths,key: &str,result: &Value) -> Result<Val
         item.as_object_mut().unwrap().remove("reminders");
     }
     resolve_ai_folders(&tx,&mut item)?;
-    let note=save_in(&tx,&item,"ai")?;
+    let note=save_in(&tx,&item,"ai",None)?;
     tx.execute("UPDATE quick_note_captures SET note_id=?2,status='completed',result_json=?3 WHERE id=?1",params![key,text(&note,"id"),note.to_string()])?;
     tx.commit()?;
     Ok(note)
@@ -493,7 +598,7 @@ pub fn due_events(paths: &AppPaths,at: i64) -> Result<Vec<Value>,ManagerError> {
     let mut c=open(paths)?;
     let tx=c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for plan in query(&tx,"SELECT r.id,r.note_id AS noteId,r.task_id AS taskId,r.next_fire_at AS nextFireAt,r.schedule_json AS scheduleJson,n.payload_json AS noteJson
-        FROM quick_note_reminders r JOIN quick_notes n ON n.id=r.note_id WHERE r.enabled=1 AND r.next_fire_at<=?1 AND n.lifecycle='active'",&[&at])? {
+        FROM quick_note_reminders r JOIN quick_notes n ON n.id=r.note_id WHERE r.enabled=1 AND r.next_fire_at<=?1 AND n.lifecycle='active' AND n.encrypted=0",&[&at])? {
         let event=id();
         tx.execute("INSERT OR IGNORE INTO quick_note_reminder_events(id,reminder_id,note_id,scheduled_at,status,error) VALUES(?1,?2,?3,?4,'pending','')",params![event,text(&plan,"id"),text(&plan,"noteId"),plan["nextFireAt"].as_i64()])?;
         let count:i64=tx.query_row("SELECT count(*) FROM quick_note_reminder_events WHERE reminder_id=?1",[text(&plan,"id")],|r|r.get(0))?;
@@ -502,24 +607,28 @@ pub fn due_events(paths: &AppPaths,at: i64) -> Result<Vec<Value>,ManagerError> {
         if next.is_some() && !text(&plan,"taskId").is_empty() {
             let mut note=plan["note"].clone();
             if let Some(task)=note["tasks"].as_array_mut().and_then(|a|a.iter_mut().find(|t|t["id"]==plan["taskId"])) {
-                if task["status"]=="completed"{task["status"]=json!("pending");task["completedAt"]=Value::Null;save_in(&tx,&note,"reminder")?;}
+                if task["status"]=="completed"{task["status"]=json!("pending");task["completedAt"]=Value::Null;save_in(&tx,&note,"reminder",None)?;}
             }
         }
     }
     let events=query(&tx,"SELECT e.id,e.note_id AS noteId,e.reminder_id AS reminderId,e.scheduled_at AS scheduledAt,n.title,n.payload_json AS noteJson,r.schedule_json AS scheduleJson FROM quick_note_reminder_events e JOIN quick_notes n ON n.id=e.note_id LEFT JOIN quick_note_reminders r ON r.id=e.reminder_id
-        WHERE n.lifecycle='active' AND (e.status='pending' OR (e.status='snoozed' AND e.snoozed_until<=?1)) ORDER BY e.scheduled_at LIMIT 50",&[&at])?;
+        WHERE n.lifecycle='active' AND n.encrypted=0 AND (e.status='pending' OR (e.status='snoozed' AND e.snoozed_until<=?1)) ORDER BY e.scheduled_at LIMIT 50",&[&at])?;
     for event in &events {tx.execute("UPDATE quick_note_reminder_events SET status='delivering' WHERE id=?1",[text(event,"id")])?;}
     tx.commit()?;
     Ok(events)
 }
 
 pub fn dispatch(paths: &AppPaths,action: &str,input: &Value) -> Result<Value,ManagerError> {
+    dispatch_with_vault(paths, action, input, None)
+}
+
+pub fn dispatch_with_vault(paths: &AppPaths,action: &str,input: &Value,vault_key: Option<[u8; 32]>) -> Result<Value,ManagerError> {
     if action.starts_with("calendar-rule-"){return crate::core::quick_notes_calendar_store::dispatch(paths,action,input);}
     match action {
         "calendar-entries" => calendar_entries(paths, input),
-        "list"=>list(paths,input), "detail"=>detail(paths,text(input,"id")),
+        "list"=>list_with_vault(paths,input,vault_key), "detail"=>detail_with_vault(paths,text(input,"id"),vault_key),
         "folders"=>Ok(json!({"folders":query(&open(paths)?,"SELECT id,kind,name,aliases_json AS aliasesJson,sort_order AS sortOrder,archived FROM quick_note_folders WHERE (?1='' OR kind=?1) ORDER BY sort_order,name",&[&text(input,"kind")])?})),
-        "save"=>save(paths,input,"user"), "organize"=>organize(paths,input),
+        "save"=>save_with_vault(paths,input,"user",vault_key), "organize"=>organize(paths,input),
         "capture-save"=>{
             let capture=capture_state(paths,text(input,"id"))?;
             if capture["status"]!="preview"{return Err(fail("请先完成 AI 分析，再确认保存"));}
@@ -529,23 +638,28 @@ pub fn dispatch(paths: &AppPaths,action: &str,input: &Value) -> Result<Value,Man
         "capture-state"=>capture_state(paths,text(input,"requestId")),
         "capture-discard"=>{let c=open(paths)?;c.execute("UPDATE quick_note_captures SET status='dismissed' WHERE id=?1 AND status NOT IN ('running','completed')",[text(input,"id")])?;Ok(json!({"ok":true}))},
         "task-update"=>{
-            let mut note=detail(paths,text(input,"id"))?;
+            let mut note=detail_with_vault(paths,text(input,"id"),vault_key)?;
             note["revision"]=input["revision"].clone();
             let task=note["tasks"].as_array_mut().and_then(|a|a.iter_mut().find(|t|t["id"]==input["taskId"])).ok_or_else(||fail("待办不存在"))?;
             task["status"]=input["status"].clone();
             note.as_object_mut().unwrap().remove("reminders");
-            save(paths,&note,"user")
+            save_with_vault(paths,&note,"user",vault_key)
         },
         "archive"|"trash"|"restore"=>{
-            let mut note=detail(paths,text(input,"id"))?;
+            let mut note=detail_with_vault(paths,text(input,"id"),vault_key)?;
             note["revision"]=input["revision"].clone();
             note["lifecycle"]=json!(match action{"archive"=>"archived","trash"=>"trash",_=>"active"});
-            note.as_object_mut().unwrap().remove("reminders"); save(paths,&note,"user")
+            note.as_object_mut().unwrap().remove("reminders"); save_with_vault(paths,&note,"user",vault_key)
         },
         "purge"=>{
+            let key=text(input,"id");
             let c=open(paths)?;
-            if c.execute("DELETE FROM quick_notes WHERE id=?1 AND lifecycle='trash'",[text(input,"id")])?!=1{return Err(fail("只能彻底删除回收站中的便签"));}
-            Ok(json!({"deleted":true}))
+            let encrypted: Option<i64> = c.query_row("SELECT encrypted FROM quick_notes WHERE id=?1 AND lifecycle='trash'",[key],|r|r.get(0)).optional()?;
+            match encrypted {
+                Some(1) => delete_with_vault(paths,key,vault_key),
+                Some(_) => {if c.execute("DELETE FROM quick_notes WHERE id=?1 AND lifecycle='trash' AND encrypted=0",[key])?!=1{return Err(fail("只能彻底删除回收站中的便签"));} Ok(json!({"id":key,"deleted":true}))},
+                None => Err(fail("只能彻底删除回收站中的便签")),
+            }
         },
         "reminder-action"=>{
             let mut c=open(paths)?;
@@ -569,7 +683,7 @@ pub fn dispatch(paths: &AppPaths,action: &str,input: &Value) -> Result<Value,Man
         "export"=>{
             let c=open(paths)?;
             let mut items=Vec::new();
-            for key in input["ids"].as_array().ok_or_else(||fail("请选择导出的便签"))? {items.push(detail(paths,key.as_str().unwrap_or(""))?);}
+            for key in input["ids"].as_array().ok_or_else(||fail("请选择导出的便签"))? {items.push(detail_with_vault(paths,key.as_str().unwrap_or(""),vault_key)?);}
             if input["format"]=="json"{return Ok(json!({"text":serde_json::to_string_pretty(&items)?}));}
             let mut markdown=String::new();
             for note in items {

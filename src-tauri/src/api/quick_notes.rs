@@ -57,9 +57,6 @@ impl QuickNotesService {
                 "vault-enable" => vault::enable(&context.paths, &input, &mut session)?,
                 "vault-unlock" => vault::unlock(&context.paths, &input, &mut session)?,
                 "vault-lock" => vault::lock(&mut session),
-                "vault-list" => vault::list(&context.paths, &mut session)?,
-                "vault-save" => vault::save(&context.paths, &input, &mut session)?,
-                "vault-delete" => vault::delete(&context.paths, &input, &mut session)?,
                 "vault-change-password" => vault::change_password(&context.paths, &input, &mut session)?,
                 "vault-disable" => vault::disable(&context.paths, &input, &mut session)?,
                 _ => return Err(store::fail(format!("未知的加密便签操作：{action}"))),
@@ -159,7 +156,11 @@ impl QuickNotesService {
             capture["started"]=json!(true);
             return Ok(capture);
         }
-        let result=store::dispatch(&context.paths,action,&input)?;
+        let vault_key = {
+            let mut session = self.vault.lock().await;
+            vault::session_key(&context.paths, &mut session)?
+        };
+        let result=store::dispatch_with_vault(&context.paths,action,&input,vault_key)?;
         if !["list","detail","folders","capture-state","export","calendar-entries","calendar-rule-list","calendar-rule-history"].contains(&action){app.emit("quick-notes:changed",json!({"id":result["id"]})).ok();}
         Ok(result)
     }

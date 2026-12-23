@@ -32,13 +32,20 @@
             </div>
             <div class="note-drawer-head-actions">
               <button
-                class="note-drawer-btn is-accent"
+                v-if="vaultEnabled || form.encrypted"
+                class="note-drawer-btn"
+                :class="{ 'is-accent': form.encrypted }"
                 type="button"
-                title="使用 AI 优化正文、提炼标签与待办"
-                @click="smartOpen = true"
+                :title="
+                  form.encrypted
+                    ? '点击取消加密（保存后解密为普通便签）'
+                    : '点击加密此便签'
+                "
+                @click="toggleEncrypted"
               >
-                <Sparkles :size="14" />
-                <span>智能整理</span>
+                <Lock v-if="form.encrypted" :size="14" />
+                <LockOpen v-else :size="14" />
+                <span>{{ form.encrypted ? "已加密" : "加密此便签" }}</span>
               </button>
               <span class="note-head-divider" aria-hidden="true"></span>
               <button
@@ -83,7 +90,7 @@
             </div>
           </header>
 
-          <div class="note-drawer-tabs-bar">
+          <div v-if="note.id" class="note-drawer-tabs-bar">
             <div
               class="note-drawer-tabs"
               role="tablist"
@@ -126,19 +133,10 @@
           </div>
 
           <div class="note-drawer-body">
-            <p
-              v-if="analysisFeedback"
-              class="note-banner is-success"
-              role="status"
+            <div
+              v-show="!note.id || activeTab === 'content'"
+              class="note-tab-stack"
             >
-              <Sparkles :size="14" />
-              <span>{{ analysisFeedback }}</span>
-            </p>
-            <p v-if="error" class="note-banner is-error" role="alert">
-              {{ error }}
-            </p>
-
-            <div v-show="activeTab === 'content'" class="note-tab-stack">
               <div class="note-doc-header">
                 <input
                   v-model="form.title"
@@ -161,9 +159,41 @@
                 </div>
               </div>
 
-              <QuickNoteBodyEditor v-model="form.content" />
+              <QuickNoteBodyEditor v-model="form.content">
+                <template #toolbar-right>
+                  <button
+                    v-if="!form.encrypted"
+                    class="note-inline-ai-btn"
+                    :class="{ 'is-busy': organizing }"
+                    type="button"
+                    :disabled="organizing"
+                    title="根据当前输入内容选择模型并智能整理"
+                    @click="openDirectOrganize"
+                  >
+                    <Sparkles :size="14" />
+                    <span>{{ organizing ? "整理中…" : "智能整理" }}</span>
+                  </button>
+                </template>
+              </QuickNoteBodyEditor>
 
-              <section class="note-props-card">
+              <div v-if="!note.id" class="note-props-toggle-bar">
+                <div class="note-props-toggle-info">
+                  <span class="note-props-toggle-title">类型与颜色</span>
+                  <span class="note-props-toggle-summary">
+                    {{ currentTypeLabel }} ·
+                    {{ colors[form.color || "sand"] || "默认颜色" }}
+                  </span>
+                </div>
+                <label
+                  class="note-switch"
+                  :title="showTypeColor ? '收起类型与颜色' : '展开类型与颜色'"
+                >
+                  <input v-model="showTypeColor" type="checkbox" />
+                  <span class="note-switch-track"></span>
+                </label>
+              </div>
+
+              <section v-if="note.id || showTypeColor" class="note-props-card">
                 <div class="note-props-top-row">
                   <div class="note-prop-group">
                     <span class="note-field-label">记录类型</span>
@@ -210,7 +240,33 @@
                     </div>
                   </div>
                 </div>
+              </section>
 
+              <div v-if="!note.id" class="note-props-toggle-bar">
+                <div class="note-props-toggle-info">
+                  <span class="note-props-toggle-title">归属与日期</span>
+                  <span class="note-props-toggle-summary">
+                    {{ currentLocationLabel }}
+                    <template v-if="form.occurredOn">
+                      · {{ form.occurredOn }}</template
+                    >
+                  </span>
+                </div>
+                <label
+                  class="note-switch"
+                  :title="
+                    showLocationDate ? '收起归属与日期' : '展开归属与日期'
+                  "
+                >
+                  <input v-model="showLocationDate" type="checkbox" />
+                  <span class="note-switch-track"></span>
+                </label>
+              </div>
+
+              <section
+                v-if="note.id || showLocationDate"
+                class="note-props-card"
+              >
                 <div class="note-attr-grid">
                   <label class="note-field">
                     <span class="note-field-label">
@@ -254,7 +310,35 @@
                     />
                   </label>
                 </div>
+              </section>
 
+              <div v-if="!note.id" class="note-props-toggle-bar">
+                <div class="note-props-toggle-info">
+                  <span class="note-props-toggle-title">标签</span>
+                  <span class="note-props-toggle-summary">
+                    {{
+                      parsedTags.length
+                        ? parsedTags
+                            .slice(0, 3)
+                            .map((t) => `#${t}`)
+                            .join(" ") +
+                          (parsedTags.length > 3
+                            ? ` 等 ${parsedTags.length} 个`
+                            : "")
+                        : "未添加标签"
+                    }}
+                  </span>
+                </div>
+                <label
+                  class="note-switch"
+                  :title="showTags ? '收起标签' : '展开标签'"
+                >
+                  <input v-model="showTags" type="checkbox" />
+                  <span class="note-switch-track"></span>
+                </label>
+              </div>
+
+              <section v-if="note.id || showTags" class="note-props-card">
                 <div class="note-tags-field">
                   <span class="note-field-label">
                     <Tag :size="12" aria-hidden="true" />
@@ -347,7 +431,30 @@
               </section>
             </div>
 
-            <div v-show="activeTab === 'tasks'" class="note-tab-stack">
+            <div v-if="!note.id" class="note-props-toggle-bar">
+              <div class="note-props-toggle-info">
+                <span class="note-props-toggle-title">待办与提醒</span>
+                <span class="note-props-toggle-summary">
+                  {{
+                    form.tasks.length || form.reminders.length
+                      ? `${form.tasks.length} 项待办 · ${form.reminders.length} 条提醒`
+                      : "按需添加待办事项或定时提醒"
+                  }}
+                </span>
+              </div>
+              <label
+                class="note-switch"
+                :title="showCreateTasks ? '收起待办与提醒' : '展开待办与提醒'"
+              >
+                <input v-model="showCreateTasks" type="checkbox" />
+                <span class="note-switch-track"></span>
+              </label>
+            </div>
+
+            <div
+              v-show="note.id ? activeTab === 'tasks' : showCreateTasks"
+              class="note-tab-stack"
+            >
               <section class="note-card">
                 <div class="note-card-head">
                   <span class="note-card-title">
@@ -646,7 +753,11 @@
               </section>
             </div>
 
-            <div v-show="activeTab === 'history'" class="note-tab-stack">
+            <div
+              v-if="note.id"
+              v-show="activeTab === 'history'"
+              class="note-tab-stack"
+            >
               <section class="note-card">
                 <div class="note-card-head">
                   <span class="note-card-title">
@@ -664,17 +775,23 @@
                     class="note-history-item"
                   >
                     <span class="note-history-dot" aria-hidden="true"></span>
-                    <div class="note-history-content">
-                      <div class="note-history-meta">
-                        <span>{{ formatDateTime(entry.createdAt) }}</span>
-                        <span>·</span>
-                        <span>{{
-                          entry.actor === "ai" ? "AI 整理" : "我"
-                        }}</span>
+                    <div class="note-history-card">
+                      <div class="note-history-head">
+                        <div class="note-history-title-wrap">
+                          <span class="note-history-label">
+                            {{ historyLabel(entry) }}
+                          </span>
+                          <span
+                            class="note-history-actor"
+                            :class="{ 'is-ai': entry.actor === 'ai' }"
+                          >
+                            {{ entry.actor === "ai" ? "AI 整理" : "我" }}
+                          </span>
+                        </div>
+                        <time class="note-history-time">
+                          {{ formatDateTime(entry.createdAt) }}
+                        </time>
                       </div>
-                      <p class="note-history-label">
-                        {{ historyLabel(entry) }}
-                      </p>
                       <p
                         v-if="entry.after?.progressNote"
                         class="note-history-note"
@@ -796,6 +913,51 @@
       </aside>
     </div>
 
+    <BaseModal
+      v-if="smartPickerOpen"
+      title="智能整理 · 选择服务商与模型"
+      @close="smartPickerOpen = false"
+    >
+      <div class="note-ai-picker">
+        <p class="note-ai-picker-desc">
+          将直接发送当前输入框中的内容给所选大模型，整理后的标题、正文、标签与待办会自动填充回当前便签。
+        </p>
+        <div class="note-ai-picker-preview">
+          {{ organizeSourceText }}
+        </div>
+        <div class="note-ai-picker-model">
+          <span class="note-ai-picker-label">服务商与模型</span>
+          <AssistantModelSelect
+            :settings="organizeModel"
+            :providers="providers"
+            :codex-accounts="codexAccounts"
+            :runtime-models="runtimeModels"
+            :persist="false"
+            @change="organizeModel = $event"
+            @error="error = $event"
+          />
+        </div>
+        <div class="note-ai-picker-actions">
+          <button
+            class="note-ai-btn"
+            type="button"
+            @click="smartPickerOpen = false"
+          >
+            取消
+          </button>
+          <button
+            class="note-ai-btn is-primary"
+            type="button"
+            :disabled="organizing"
+            @click="runDirectOrganize"
+          >
+            <Sparkles :size="14" />
+            <span>开始整理</span>
+          </button>
+        </div>
+      </div>
+    </BaseModal>
+
     <QuickNoteSmartCapture
       ref="smartCapture"
       :open="smartOpen"
@@ -826,6 +988,8 @@ import {
   Folder,
   Layers,
   ListTodo,
+  Lock,
+  LockOpen,
   Pin,
   Plus,
   Share2,
@@ -834,11 +998,14 @@ import {
   Trash2,
   X
 } from "lucide-vue-next"
+import BaseModal from "@/components/BaseModal.vue"
+import AssistantModelSelect from "@/features/assistant/components/AssistantModelSelect.vue"
 import QuickNoteBodyEditor from "@/features/quick-notes/components/QuickNoteBodyEditor.vue"
 import QuickNoteSmartCapture from "@/features/quick-notes/components/QuickNoteSmartCapture.vue"
 import WorkTrackingFields from "./WorkTrackingFields.vue"
 import { quickNotesApi } from "@/api/modules/quick-notes"
 import { formatDateTime } from "@/utils/formatters"
+import { createMessage } from "@/utils/message"
 import {
   emptyNote,
   localInput,
@@ -855,7 +1022,9 @@ const props = defineProps({
   folders: { type: Array, default: () => [] },
   providers: { type: Array, default: () => [] },
   codexAccounts: { type: Array, default: () => [] },
-  runtimeModels: { type: Array, default: () => [] }
+  runtimeModels: { type: Array, default: () => [] },
+  vaultEnabled: { type: Boolean, default: false },
+  vaultUnlocked: { type: Boolean, default: false }
 })
 const emit = defineEmits(["close", "saved"])
 
@@ -899,14 +1068,126 @@ form.value.tasks = form.value.tasks.map((task) => ({
   ...task,
   localDueAt: localInput(task.dueAt)
 }))
+form.value.encrypted = Boolean(form.value.encrypted)
 const tags = ref((form.value.tags || []).join("，"))
 const tagDraft = ref("")
 const saving = ref(false)
 const error = ref("")
+watch(error, (message) => {
+  if (!message) return
+  createMessage.error(message)
+  error.value = ""
+})
 const reminderSection = ref(null)
 const tagInput = ref(null)
 const smartOpen = ref(false)
-const analysisFeedback = ref("")
+const smartPickerOpen = ref(false)
+const organizing = ref(false)
+const organizeModel = ref({
+  targetId: "",
+  model: "",
+  protocol: "auto",
+  reasoningEffort: ""
+})
+const showTypeColor = ref(false)
+const showLocationDate = ref(false)
+const showTags = ref(false)
+const showCreateTasks = ref(false)
+const organizeSourceText = computed(() => {
+  const title = form.value.title?.trim() || ""
+  const content = form.value.content?.trim() || ""
+  if (title && content && title !== content) return `${title}\n\n${content}`
+  return content || title
+})
+let organizeTimer = null
+let organizeDisposed = false
+onMounted(async () => {
+  try {
+    const opts = await quickNotesApi.invoke("options", {})
+    if (opts?.model) {
+      organizeModel.value = { ...organizeModel.value, ...opts.model }
+    }
+  } catch {
+    // 忽略默认模型读取失败，用户可在弹窗中手动选择
+  }
+})
+onBeforeUnmount(() => {
+  organizeDisposed = true
+  clearTimeout(organizeTimer)
+})
+async function openDirectOrganize() {
+  error.value = ""
+  const sourceText = organizeSourceText.value
+  if (!sourceText) {
+    error.value = "请先在输入框中填写内容，再使用智能整理"
+    return
+  }
+  if (!organizeModel.value.model) {
+    try {
+      const opts = await quickNotesApi.invoke("options", {})
+      if (opts?.model) {
+        organizeModel.value = { ...organizeModel.value, ...opts.model }
+      }
+    } catch {
+      // 忽略默认模型读取失败，用户可在弹窗中手动选择
+    }
+  }
+  smartPickerOpen.value = true
+}
+async function runDirectOrganize() {
+  if (organizing.value) return
+  const sourceText = organizeSourceText.value
+  if (!sourceText) {
+    error.value = "请先在输入框中填写内容，再使用智能整理"
+    smartPickerOpen.value = false
+    return
+  }
+  smartPickerOpen.value = false
+  organizing.value = true
+  error.value = ""
+  try {
+    const requestId = crypto.randomUUID()
+    const capture = await quickNotesApi.invoke("capture", {
+      requestId,
+      text: sourceText,
+      preview: true,
+      model: organizeModel.value?.model ? organizeModel.value : undefined,
+      source: {
+        type: "tool-preview",
+        ...(props.note.id ? { editorNoteId: props.note.id } : {}),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+      }
+    })
+    const poll = async () => {
+      if (organizeDisposed) return
+      try {
+        const state = await quickNotesApi.invoke("capture-state", {
+          requestId: capture.requestId || requestId
+        })
+        if (organizeDisposed) return
+        if (state.status === "running") {
+          organizeTimer = window.setTimeout(poll, 1000)
+          return
+        }
+        organizing.value = false
+        if (state.status === "preview" && state.result) {
+          applyAnalysis(state.result, state.id)
+        } else {
+          error.value = state.error || "智能整理未完成，原文已保留"
+        }
+      } catch (failure) {
+        if (!organizeDisposed) {
+          organizing.value = false
+          error.value = failure.message || String(failure)
+        }
+      }
+    }
+    await poll()
+  } catch (failure) {
+    organizing.value = false
+    error.value = failure.message || String(failure)
+  }
+}
 const feedback = ref("")
 
 // 草稿仅恢复未保存的新便签，正式便签继续通过 revision 校验保存。
@@ -1005,6 +1286,20 @@ function handleTagKeydown(event) {
     parsedTags.value.length
   ) {
     removeTag(parsedTags.value[parsedTags.value.length - 1])
+  }
+}
+
+function toggleEncrypted() {
+  if (!form.value.encrypted) {
+    if (!props.vaultEnabled) {
+      createMessage.warning("请先在左侧「加密便签」中开启并设置密码")
+      return
+    }
+    form.value.encrypted = true
+    createMessage.success("已标记为加密便签，保存后生效")
+  } else {
+    form.value.encrypted = false
+    createMessage.success("已取消加密，保存后将还原为普通便签")
   }
 }
 
@@ -1108,10 +1403,28 @@ function applyAnalysis(note, captureId) {
     }))
   )
   activeTab.value = "content"
+  if (!props.note.id) {
+    if (form.value.type && form.value.type !== "note") {
+      showTypeColor.value = true
+    }
+    if (
+      form.value.occurredOn ||
+      (form.value.groupId && form.value.groupId !== "inbox") ||
+      (form.value.categoryId && form.value.categoryId !== "uncategorized")
+    ) {
+      showLocationDate.value = true
+    }
+    if (parsedTags.value.length > 0) {
+      showTags.value = true
+    }
+    if (form.value.tasks.length > 0 || form.value.reminders.length > 0) {
+      showCreateTasks.value = true
+    }
+  }
   if (captureId && !appliedCaptureIds.value.includes(captureId)) {
     appliedCaptureIds.value.push(captureId)
   }
-  analysisFeedback.value = "已应用 AI 优化结果，点击「保存修改」后生效。"
+  createMessage.success("已应用 AI 优化结果，点击「保存修改」后生效。")
 }
 
 async function share() {
@@ -1359,6 +1672,212 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="less">
+.note-inline-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--color-info-line);
+  border-radius: 6px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    opacity 0.15s ease;
+
+  :deep(.lucide) {
+    display: block;
+    flex: none;
+    transform: translateY(-1px);
+  }
+
+  &:hover:not(:disabled) {
+    filter: brightness(0.97);
+  }
+
+  &:disabled {
+    opacity: 0.65;
+    cursor: wait;
+  }
+}
+
+.note-props-toggle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel-soft);
+
+  .note-props-toggle-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+
+    .note-props-toggle-title {
+      flex: none;
+      font-size: var(--font-size-sm);
+      color: var(--color-text);
+    }
+
+    .note-props-toggle-summary {
+      font-size: var(--font-size-xs);
+      color: var(--color-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .note-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    cursor: pointer;
+
+    input {
+      position: absolute;
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .note-switch-track {
+      width: 34px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--color-line-strong, #cbd5e1);
+      position: relative;
+      transition: background-color 0.18s ease;
+
+      &::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+        transition: transform 0.18s ease;
+      }
+    }
+
+    input:checked + .note-switch-track {
+      background: var(--color-primary);
+
+      &::after {
+        transform: translateX(14px);
+      }
+    }
+  }
+}
+
+.note-ai-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  .note-ai-picker-desc {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    color: var(--color-text-muted);
+  }
+
+  .note-ai-picker-preview {
+    max-height: 120px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--color-line);
+    background: var(--color-panel-soft);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+    white-space: pre-wrap;
+    color: var(--color-text);
+  }
+
+  .note-ai-picker-model {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    .note-ai-picker-label {
+      font-size: var(--font-size-xs);
+      color: var(--color-text-secondary);
+    }
+  }
+
+  .note-ai-picker-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-line);
+
+    .note-ai-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 14px;
+      border: 1px solid var(--color-line);
+      border-radius: 8px;
+      background: var(--color-panel);
+      color: var(--color-text);
+      font: inherit;
+      font-size: var(--font-size-sm);
+      line-height: 1;
+      cursor: pointer;
+      transition:
+        background-color 0.15s ease,
+        border-color 0.15s ease,
+        opacity 0.15s ease;
+
+      :deep(.lucide) {
+        display: block;
+        flex: none;
+        transform: translateY(-1px);
+      }
+
+      &:hover:not(:disabled) {
+        background: var(--color-panel-soft);
+      }
+
+      &.is-primary {
+        border-color: var(--color-primary);
+        background: var(--color-primary);
+        color: #fff;
+
+        &:hover:not(:disabled) {
+          filter: brightness(0.96);
+        }
+      }
+
+      &:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+    }
+  }
+}
 .note-drawer {
   position: fixed;
   inset: 0;
@@ -2087,43 +2606,105 @@ onBeforeUnmount(() => {
             .note-history-list {
               display: flex;
               flex-direction: column;
-              gap: 10px;
+              gap: 12px;
+              padding-left: 18px;
               .note-history-item {
+                position: relative;
                 display: flex;
-                gap: 10px;
-                padding: 10px 12px;
-                border: 1px solid var(--color-line);
-                border-radius: 8px;
-                background: var(--color-panel);
+                align-items: stretch;
+                &:not(:last-child)::before {
+                  content: "";
+                  position: absolute;
+                  left: -13px;
+                  top: 22px;
+                  bottom: -18px;
+                  width: 1.5px;
+                  background: var(--color-line);
+                }
                 .note-history-dot {
+                  position: absolute;
+                  left: -16px;
+                  top: 15px;
                   width: 8px;
                   height: 8px;
-                  flex: none;
-                  margin-top: 6px;
                   border-radius: 50%;
                   background: var(--color-primary);
+                  box-shadow: 0 0 0 3px var(--color-primary-soft);
                 }
-                .note-history-content {
+                .note-history-card {
                   display: flex;
                   flex: 1;
                   min-width: 0;
                   flex-direction: column;
-                  gap: 4px;
+                  gap: 8px;
+                  padding: 12px 14px;
+                  border: 1px solid var(--color-line);
+                  border-radius: 10px;
+                  background: var(--color-panel);
+                  transition: border-color 0.15s ease;
+                  &:hover {
+                    border-color: var(--color-line-strong, #cbd5e1);
+                  }
+                  .note-history-head {
+                    display: flex;
+                    align-items: center;
+                    justify-content: space-between;
+                    gap: 10px;
+                    flex-wrap: wrap;
+                  }
+                  .note-history-title-wrap {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 8px;
+                    min-width: 0;
+                  }
                   .note-history-label {
                     margin: 0;
                     color: var(--color-text);
                     font-size: var(--font-size-sm);
+                    line-height: 1.4;
+                  }
+                  .note-history-actor {
+                    display: inline-flex;
+                    align-items: center;
+                    height: 20px;
+                    padding: 0 7px;
+                    border-radius: 999px;
+                    background: var(--color-panel-soft);
+                    border: 1px solid var(--color-line);
+                    color: var(--color-text-secondary);
+                    font-size: 11px;
+                    line-height: 1;
+                    white-space: nowrap;
+                    &.is-ai {
+                      border-color: var(--color-info-line);
+                      background: var(--color-primary-soft);
+                      color: var(--color-primary);
+                    }
+                  }
+                  .note-history-time {
+                    color: var(--color-text-muted);
+                    font-size: var(--font-size-xs);
+                    font-variant-numeric: tabular-nums;
+                    white-space: nowrap;
                   }
                   .note-history-note {
                     margin: 0;
-                    color: var(--color-text-muted);
+                    padding: 6px 10px;
+                    border-left: 2px solid var(--color-primary);
+                    border-radius: 0 6px 6px 0;
+                    background: var(--color-panel-soft);
+                    color: var(--color-text-secondary);
                     font-size: var(--font-size-xs);
                     line-height: 1.55;
                   }
                   .note-snapshot {
-                    margin-top: 4px;
+                    margin-top: 2px;
                     &[open] {
                       .note-snapshot-toggle {
+                        border-color: var(--color-info-line);
+                        background: var(--color-primary-soft);
+                        color: var(--color-primary);
                         .note-snapshot-arrow {
                           transform: rotate(90deg);
                         }
@@ -2133,19 +2714,29 @@ onBeforeUnmount(() => {
                       display: inline-flex;
                       align-items: center;
                       gap: 5px;
-                      padding: 4px 8px;
+                      height: 26px;
+                      padding: 0 10px;
+                      border: 1px solid var(--color-line);
                       border-radius: 6px;
-                      color: var(--color-primary);
+                      background: var(--color-panel-soft);
+                      color: var(--color-text-secondary);
                       font-size: var(--font-size-xs);
                       line-height: 1;
+                      text-decoration: none;
                       list-style: none;
+                      user-select: none;
                       cursor: pointer;
-                      transition: background-color 0.15s ease;
+                      transition:
+                        background-color 0.15s ease,
+                        border-color 0.15s ease,
+                        color 0.15s ease;
                       &::-webkit-details-marker {
                         display: none;
                       }
                       &:hover {
+                        border-color: var(--color-info-line);
                         background: var(--color-primary-soft);
+                        color: var(--color-primary);
                       }
                       .note-snapshot-arrow {
                         display: block;
@@ -2166,11 +2757,14 @@ onBeforeUnmount(() => {
               font-size: var(--font-size-xs);
             }
             .note-source-pre {
-              margin: 6px 0 0;
-              padding: 10px;
-              border-radius: 6px;
+              margin: 8px 0 0;
+              padding: 10px 12px;
+              max-height: 220px;
+              overflow-y: auto;
+              border: 1px solid var(--color-line);
+              border-radius: 8px;
               background: var(--color-panel-soft);
-              color: var(--color-text-muted);
+              color: var(--color-text-secondary);
               font: inherit;
               font-size: var(--font-size-xs);
               line-height: 1.65;

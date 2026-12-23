@@ -82,6 +82,12 @@ pub struct AntigravityConfigDirectory {
     pub path: String,
 }
 
+impl AppPaths {
+    pub fn from_data_dir(user_data_path: PathBuf) -> Self {
+        resolve_app_paths(&user_data_path)
+    }
+}
+
 pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
     let workspace_root = user_data_path.join("workspace");
     let storage_dir = workspace_root.join("storage");

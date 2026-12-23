@@ -5,6 +5,7 @@
       `note-color-${note.color || 'sand'}`,
       { 'is-selected': selected, 'is-summarizing': summaryCapture }
     ]"
+    @contextmenu.prevent.stop="$emit('context', $event, note)"
   >
     <div class="note-card-head">
       <label class="note-card-select">
@@ -18,6 +19,10 @@
         <span class="note-type-pill">
           <span class="note-accent-dot" aria-hidden="true"></span>
           {{ typeName }}
+        </span>
+        <span v-if="note.encrypted" class="note-type-pill" title="已加密便签">
+          <Lock :size="11" aria-hidden="true" />
+          加密
         </span>
       </label>
 
@@ -167,6 +172,7 @@ import {
   CalendarDays,
   Clock3,
   Folder,
+  Lock,
   Pin,
   Sparkles
 } from "lucide-vue-next"
@@ -180,7 +186,15 @@ const props = defineProps({
   selected: Boolean,
   summaryCapture: { type: Object, default: null }
 })
-defineEmits(["open", "select", "pin", "task", "reminder", "cancel-summary"])
+defineEmits([
+  "open",
+  "select",
+  "pin",
+  "task",
+  "reminder",
+  "cancel-summary",
+  "context"
+])
 
 // 卡片只渲染公开记录，操作交给工作区统一保存和处理版本冲突。
 const typeName = computed(
@@ -217,9 +231,10 @@ const displayDate = computed(
 <style scoped lang="less">
 .quick-note-card {
   --note-accent: #d97706;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   padding: 16px 18px 14px;
   border: 1px solid var(--color-line);
@@ -275,9 +290,11 @@ const displayDate = computed(
 
   .note-card-head {
     display: flex;
+    flex: none;
     align-items: center;
     gap: 8px;
     min-width: 0;
+    min-height: 26px;
 
     .note-card-select {
       display: inline-flex;
@@ -289,7 +306,8 @@ const displayDate = computed(
       .note-type-pill {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        justify-content: center;
+        gap: 5px;
         height: 22px;
         padding: 0 8px;
         border: 1px solid var(--color-line);
@@ -297,14 +315,22 @@ const displayDate = computed(
         background: var(--color-panel-soft);
         color: var(--color-text-muted);
         font-size: var(--font-size-xs);
-        line-height: 1;
+        line-height: 1.2;
         white-space: nowrap;
+
+        :deep(.lucide) {
+          display: block;
+          flex: none;
+          transform: translateY(-1px);
+        }
 
         .note-accent-dot {
           width: 7px;
           height: 7px;
+          flex: none;
           border-radius: 50%;
           background: var(--note-accent);
+          transform: translateY(-1px);
         }
       }
     }
@@ -318,17 +344,19 @@ const displayDate = computed(
       gap: 5px;
       color: var(--color-text-muted);
       font-size: var(--font-size-xs);
-      line-height: 1;
+      line-height: 1.35;
 
       :deep(.lucide) {
         display: block;
         flex: none;
+        transform: translateY(-1px);
       }
 
       .note-card-location-text {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        line-height: 1.35;
       }
     }
 
@@ -397,6 +425,9 @@ const displayDate = computed(
   .note-card-open {
     display: flex;
     flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
     gap: 6px;
     padding: 0;
     border: 0;
@@ -410,7 +441,9 @@ const displayDate = computed(
       color: var(--color-text);
       font-size: var(--font-size-base);
       line-height: 1.45;
-      overflow-wrap: anywhere;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
       transition: color 0.15s ease;
     }
 
@@ -573,6 +606,7 @@ const displayDate = computed(
 
   .note-card-footer {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
@@ -592,6 +626,7 @@ const displayDate = computed(
       :deep(.lucide) {
         display: block;
         flex: none;
+        transform: translateY(-1px);
       }
     }
 
@@ -622,6 +657,7 @@ const displayDate = computed(
         :deep(.lucide) {
           display: block;
           flex: none;
+          transform: translateY(-1px);
         }
 
         &:hover,
@@ -645,6 +681,13 @@ const displayDate = computed(
         font: inherit;
         line-height: 1;
         cursor: pointer;
+
+        :deep(.lucide) {
+          display: block;
+          flex: none;
+          transform: translateY(-1px);
+        }
+
         transition:
           background-color 0.15s ease,
           color 0.15s ease;

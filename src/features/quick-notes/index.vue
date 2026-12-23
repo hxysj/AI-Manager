@@ -72,13 +72,18 @@
         <div class="notes-heading">
           <h2 class="notes-title">{{ heading }}</h2>
           <span
-            v-if="view !== 'reminders' && view !== 'vault'"
+            v-if="
+              view !== 'reminders' && (view !== 'vault' || vaultStatus.unlocked)
+            "
             class="notes-caption-pill"
           >
             {{ filtered.length }} 条记录
           </span>
         </div>
-        <div v-if="view !== 'vault'" class="notes-header-actions">
+        <div
+          v-if="view !== 'vault' || vaultStatus.unlocked"
+          class="notes-header-actions"
+        >
           <button class="notes-button" type="button" @click="organizer = true">
             <Layers :size="14" />
             <span>分类与分组</span>
@@ -172,8 +177,13 @@
           >
         </div>
       </section>
-      <QuickNoteVault v-else-if="view === 'vault'" />
       <template v-else>
+        <QuickNoteVaultGate
+          v-if="view === 'vault' && vaultStatus.unlocked"
+          mode="bar"
+          :status="vaultStatus"
+          @updated="handleVaultUpdated"
+        />
         <div v-if="filtersVisible" class="notes-filters">
           <div class="notes-toolbar">
             <label class="notes-search">
@@ -475,6 +485,7 @@
                 @select="toggleSelect"
                 @pin="pin"
                 @task="toggleTask"
+                @context="openNoteContextMenu"
               />
             </div>
           </section>
@@ -517,17 +528,25 @@
       :key="editing.id || 'new'"
       :note="editing"
       :folders="state.folders"
+      :vault-enabled="vaultStatus.enabled"
+      :vault-unlocked="vaultStatus.unlocked"
       :providers="providers"
       :codex-accounts="codexAccounts"
       :runtime-models="runtimeModels"
       @close="editing = null"
       @saved="saved"
     />
+    <QuickNoteVaultGate
+      v-if="vaultModalOpen"
+      mode="modal"
+      :status="vaultStatus"
+      @updated="handleVaultUpdated"
+      @close="vaultModalOpen = false"
+    />
     <BaseModal
       v-if="reminderDraft"
       class="notes-quick-reminder"
       title="添加提醒"
-      :description="reminderDraft.title"
       role="dialog"
       aria-modal="true"
       aria-label="添加提醒"
@@ -535,8 +554,24 @@
       @keydown.esc.stop="closeReminder"
     >
       <form class="notes-quick-reminder-form" @submit.prevent="saveReminder">
+        <div class="notes-reminder-note-pill">
+          <Bell :size="14" />
+          <span>{{ reminderDraft.title || "未命名便签" }}</span>
+        </div>
+        <div class="notes-reminder-presets">
+          <button
+            v-for="preset in reminderPresets"
+            :key="preset.label"
+            type="button"
+            class="notes-reminder-preset"
+            :disabled="reminderSaving"
+            @click="applyReminderPreset(preset.resolve)"
+          >
+            {{ preset.label }}
+          </button>
+        </div>
         <label class="notes-reminder-time">
-          提醒时间
+          <span class="notes-reminder-label">提醒时间</span>
           <input
             ref="reminderTimeInput"
             v-model="reminderDraft.localAt"
@@ -563,7 +598,8 @@
             type="submit"
             :disabled="reminderSaving"
           >
-            {{ reminderSaving ? "保存中…" : "保存提醒" }}
+            <Bell :size="14" />
+            <span>{{ reminderSaving ? "保存中…" : "保存提醒" }}</span>
           </button>
         </div>
       </form>
@@ -803,6 +839,108 @@
         </button>
       </div></BaseModal
     >
+    <Teleport to="body">
+      <div
+        v-if="contextMenu.open && contextMenu.note"
+        ref="contextMenuEl"
+        class="notes-context-menu"
+        :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+        role="menu"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <button
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('open')"
+        >
+          <Pencil :size="14" />
+          <span>打开 / 编辑</span>
+        </button>
+        <button
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('pin')"
+        >
+          <Pin :size="14" />
+          <span>{{ contextMenu.note.pinned ? "取消置顶" : "置顶便签" }}</span>
+        </button>
+        <button
+          v-if="contextMenu.note.lifecycle === 'active'"
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('reminder')"
+        >
+          <Bell :size="14" />
+          <span>设置提醒</span>
+        </button>
+        <button
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('copy')"
+        >
+          <Copy :size="14" />
+          <span>复制内容</span>
+        </button>
+        <button
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('toggle-encrypt')"
+        >
+          <LockOpen v-if="contextMenu.note.encrypted" :size="14" />
+          <Lock v-else :size="14" />
+          <span>{{
+            contextMenu.note.encrypted ? "解密为普通便签" : "加密此便签"
+          }}</span>
+        </button>
+        <div class="notes-context-divider" role="separator"></div>
+        <button
+          v-if="contextMenu.note.lifecycle === 'active'"
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('archive')"
+        >
+          <Archive :size="14" />
+          <span>归档</span>
+        </button>
+        <button
+          v-if="contextMenu.note.lifecycle !== 'active'"
+          class="notes-context-item"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('restore')"
+        >
+          <RotateCcw :size="14" />
+          <span>还原</span>
+        </button>
+        <button
+          v-if="contextMenu.note.lifecycle !== 'trash'"
+          class="notes-context-item is-danger"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('trash')"
+        >
+          <Trash2 :size="14" />
+          <span>移入回收站</span>
+        </button>
+        <button
+          v-else
+          class="notes-context-item is-danger"
+          type="button"
+          role="menuitem"
+          @click="runContextAction('purge')"
+        >
+          <Trash2 :size="14" />
+          <span>彻底删除</span>
+        </button>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -813,6 +951,7 @@ import {
   Bell,
   CheckCheck,
   Clock3,
+  Copy,
   Download,
   Folder,
   Mail,
@@ -820,9 +959,13 @@ import {
   Layers,
   ListTodo,
   Lock,
+  LockOpen,
   NotebookPen,
+  Pencil,
+  Pin,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
   Sparkles,
@@ -834,7 +977,8 @@ import BaseModal from "@/components/BaseModal.vue"
 import QuickNoteSmartCapture from "./components/QuickNoteSmartCapture.vue"
 import QuickNoteCard from "./components/QuickNoteCard.vue"
 import QuickNoteEditor from "./components/QuickNoteEditor.vue"
-import QuickNoteVault from "./components/QuickNoteVault.vue"
+import QuickNoteVaultGate from "@/features/quick-notes/components/QuickNoteVaultGate.vue"
+import { createMessage } from "@/utils/message"
 import { quickNotesApi } from "@/api/modules/quick-notes"
 import { localInput, noteTypes, workStates } from "./constant"
 import { formatDateTime } from "@/utils/formatters"
@@ -852,6 +996,92 @@ const state = ref({
   captures: []
 })
 const view = ref("all")
+const vaultStatus = ref({
+  configured: false,
+  enabled: false,
+  unlocked: false,
+  hint: "",
+  itemCount: 0
+})
+async function loadVaultStatus() {
+  try {
+    const res = await quickNotesApi.invoke("vault-status", {})
+    vaultStatus.value = {
+      configured: Boolean(res?.configured),
+      enabled: Boolean(res?.enabled),
+      unlocked: Boolean(res?.unlocked),
+      hint: res?.hint || "",
+      itemCount: Number(res?.itemCount || 0)
+    }
+  } catch {
+    // 忽略初始化失败，进入加密便签视图时会重新拉取
+  }
+}
+const vaultModalOpen = ref(false)
+function formatLocalDateTimeInput(date) {
+  const pad = (n) => String(n).padStart(2, "0")
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`
+}
+const reminderPresets = [
+  {
+    label: "15 分钟后",
+    resolve: () => new Date(Date.now() + 15 * 60 * 1000)
+  },
+  {
+    label: "1 小时后",
+    resolve: () => new Date(Date.now() + 60 * 60 * 1000)
+  },
+  {
+    label: "今晚 20:00",
+    resolve: () => {
+      const d = new Date()
+      d.setHours(20, 0, 0, 0)
+      if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1)
+      return d
+    }
+  },
+  {
+    label: "明天 09:00",
+    resolve: () => {
+      const d = new Date()
+      d.setDate(d.getDate() + 1)
+      d.setHours(9, 0, 0, 0)
+      return d
+    }
+  }
+]
+function applyReminderPreset(resolve) {
+  if (!reminderDraft.value) return
+  reminderError.value = ""
+  reminderDraft.value.localAt = formatLocalDateTimeInput(resolve())
+}
+function handleVaultUpdated(next) {
+  vaultStatus.value = {
+    configured: Boolean(next?.configured ?? vaultStatus.value.configured),
+    enabled: Boolean(next?.enabled ?? vaultStatus.value.enabled),
+    unlocked: Boolean(next?.unlocked),
+    hint: next?.hint ?? vaultStatus.value.hint,
+    itemCount: Number(next?.itemCount ?? vaultStatus.value.itemCount)
+  }
+  if (vaultStatus.value.enabled && vaultStatus.value.unlocked) {
+    if (vaultModalOpen.value) {
+      vaultModalOpen.value = false
+      editing.value = null
+      view.value = "vault"
+      groupId.value = ""
+      selected.value = new Set()
+      load()
+    } else if (view.value === "vault") {
+      load()
+    }
+  } else if (view.value === "vault") {
+    view.value = "all"
+    groupId.value = ""
+    selected.value = new Set()
+    load()
+  }
+}
+onMounted(loadVaultStatus)
 const groupId = ref("")
 const categoryId = ref("")
 const workStatus = ref("")
@@ -1119,6 +1349,7 @@ async function load(more = false, keepLoaded = false) {
       lifecycle: ["trash", "archived"].includes(view.value)
         ? view.value
         : "active",
+      encryptedOnly: view.value === "vault",
       search: search.value,
       groupId: groupId.value,
       categoryId: categoryId.value,
@@ -1195,12 +1426,19 @@ function openOrganizer() {
   organizer.value = true
 }
 defineExpose({ refresh: load, focusSearch, toggleFilters, openOrganizer })
-function selectView(id) {
+async function selectView(id) {
+  if (id === "vault") {
+    await loadVaultStatus()
+    if (!vaultStatus.value.enabled || !vaultStatus.value.unlocked) {
+      vaultModalOpen.value = true
+      return
+    }
+  }
   editing.value = null
   view.value = id
   groupId.value = ""
   selected.value = new Set()
-  if (id !== "vault") load()
+  load()
 }
 function selectGroup(id) {
   editing.value = null
@@ -1214,6 +1452,7 @@ function newNote(occurredOn) {
   editing.value = {
     groupId: groupId.value || "inbox",
     type: view.value === "worklog" ? "worklog" : "note",
+    encrypted: view.value === "vault",
     // 日历入口使用所选日期，普通新建按钮传入的点击事件不作为日期保存。
     occurredOn: typeof occurredOn === "string" ? occurredOn : ""
   }
@@ -1326,6 +1565,120 @@ async function saveReminder() {
   closeReminder()
   await load()
 }
+const contextMenuEl = ref(null)
+const contextMenu = ref({ open: false, x: 0, y: 0, note: null })
+function closeContextMenu() {
+  if (contextMenu.value.open) {
+    contextMenu.value = { open: false, x: 0, y: 0, note: null }
+  }
+}
+async function openNoteContextMenu(event, note) {
+  const menuWidth = 176
+  const menuHeight = 268
+  const x = Math.min(
+    Math.max(8, event.clientX),
+    Math.max(8, window.innerWidth - menuWidth - 8)
+  )
+  const y = Math.min(
+    Math.max(8, event.clientY),
+    Math.max(8, window.innerHeight - menuHeight - 8)
+  )
+  contextMenu.value = { open: true, x, y, note }
+  await nextTick()
+  const el = contextMenuEl.value
+  if (el) {
+    const rect = el.getBoundingClientRect()
+    contextMenu.value.x = Math.min(
+      Math.max(8, event.clientX),
+      Math.max(8, window.innerWidth - rect.width - 8)
+    )
+    contextMenu.value.y = Math.min(
+      Math.max(8, event.clientY),
+      Math.max(8, window.innerHeight - rect.height - 8)
+    )
+  }
+}
+function handleContextKeydown(event) {
+  if (event.key === "Escape") closeContextMenu()
+}
+async function runContextAction(action) {
+  const note = contextMenu.value.note
+  closeContextMenu()
+  if (!note) return
+  if (action === "open") {
+    await edit(note)
+    return
+  }
+  if (action === "pin") {
+    await pin(note)
+    return
+  }
+  if (action === "reminder") {
+    await openReminder(note)
+    return
+  }
+  if (action === "copy") {
+    const text = [note.title, note.content].filter(Boolean).join("\n\n")
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      error.value = "复制失败，请手动打开便签复制"
+    }
+    return
+  }
+  if (action === "toggle-encrypt") {
+    if (!note.encrypted && !vaultStatus.value.enabled) {
+      vaultModalOpen.value = true
+      createMessage.warning("请先开启加密便签并设置密码，再加密便签")
+      return
+    }
+    if (note.encrypted && !vaultStatus.value.unlocked) {
+      vaultModalOpen.value = true
+      createMessage.warning("加密便签已锁定，请先输入密码解锁")
+      return
+    }
+    try {
+      const detail = await quickNotesApi.invoke("detail", { id: note.id })
+      await quickNotesApi.invoke("save", {
+        ...detail,
+        encrypted: !detail.encrypted
+      })
+      createMessage.success(
+        detail.encrypted ? "已解密为普通便签" : "已加入加密便签"
+      )
+      await loadVaultStatus()
+      await load()
+    } catch (failure) {
+      createMessage.error(failure.message || String(failure))
+    }
+    return
+  }
+  if (action === "purge") {
+    if (!window.confirm("确定要彻底删除这条便签吗？删除后无法恢复。")) return
+  }
+  try {
+    await quickNotesApi.invoke(action, {
+      id: note.id,
+      revision: note.revision
+    })
+    await loadVaultStatus()
+    await load()
+  } catch (failure) {
+    error.value = failure.message || String(failure)
+  }
+}
+onMounted(() => {
+  window.addEventListener("click", closeContextMenu)
+  window.addEventListener("scroll", closeContextMenu, true)
+  window.addEventListener("blur", closeContextMenu)
+  window.addEventListener("keydown", handleContextKeydown)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener("click", closeContextMenu)
+  window.removeEventListener("scroll", closeContextMenu, true)
+  window.removeEventListener("blur", closeContextMenu)
+  window.removeEventListener("keydown", handleContextKeydown)
+})
 async function pin(note) {
   try {
     await quickNotesApi.invoke("save", { ...note, pinned: !note.pinned })
@@ -1698,16 +2051,12 @@ onBeforeUnmount(() => {
 
   .notes-quick-reminder {
     :deep(.base-modal__panel) {
-      width: min(390px, calc(100vw - 48px));
+      width: min(420px, calc(100vw - 48px));
     }
 
     :deep(.base-modal__header) {
       align-items: center;
-      padding-bottom: 18px;
-    }
-
-    :deep(.base-modal__header p) {
-      overflow-wrap: anywhere;
+      padding-bottom: 14px;
     }
 
     .notes-quick-reminder-form {
@@ -1715,21 +2064,88 @@ onBeforeUnmount(() => {
       flex-direction: column;
       gap: 14px;
 
+      .notes-reminder-note-pill {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 12px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel-soft);
+        color: var(--color-text);
+        font-size: var(--font-size-sm);
+        min-width: 0;
+
+        :deep(.lucide) {
+          flex: none;
+          color: var(--color-primary);
+          transform: translateY(-0.5px);
+        }
+
+        span {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+
+      .notes-reminder-presets {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+
+        .notes-reminder-preset {
+          height: 30px;
+          padding: 0 6px;
+          border: 1px solid var(--color-line);
+          border-radius: 7px;
+          background: var(--color-panel);
+          color: var(--color-text-secondary);
+          font: inherit;
+          font-size: var(--font-size-xs);
+          cursor: pointer;
+          transition:
+            border-color 0.15s ease,
+            background-color 0.15s ease,
+            color 0.15s ease;
+
+          &:hover:not(:disabled) {
+            border-color: var(--color-info-line);
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+        }
+      }
+
       .notes-reminder-time {
         display: flex;
         flex-direction: column;
-        gap: 7px;
-        color: var(--color-text-muted);
-        font-size: var(--font-size-xs);
+        gap: 6px;
+
+        .notes-reminder-label {
+          color: var(--color-text-secondary);
+          font-size: var(--font-size-xs);
+        }
 
         :deep(input) {
-          padding: 9px 11px;
+          height: 38px;
+          padding: 0 12px;
           border: 1px solid var(--color-line);
           border-radius: 8px;
           background: var(--color-panel);
           color: var(--color-text);
           font: inherit;
           font-size: var(--font-size-sm);
+          font-variant-numeric: tabular-nums;
+          transition:
+            border-color 0.15s ease,
+            box-shadow 0.15s ease;
+
+          &:focus {
+            outline: none;
+            border-color: var(--color-primary);
+            box-shadow: 0 0 0 3px var(--color-primary-soft);
+          }
         }
       }
 
@@ -1741,8 +2157,17 @@ onBeforeUnmount(() => {
 
       .notes-quick-reminder-actions {
         display: flex;
+        align-items: center;
         justify-content: flex-end;
         gap: 8px;
+        margin-top: 2px;
+        padding-top: 12px;
+        border-top: 1px solid var(--color-line);
+
+        .notes-button {
+          height: 34px;
+          padding: 0 14px;
+        }
       }
     }
   }
@@ -1797,10 +2222,16 @@ onBeforeUnmount(() => {
     min-width: 100px;
     max-width: 200px;
     height: 36px;
-    padding: 0 10px;
+    padding: 0 28px 0 11px;
     border: 1px solid var(--color-line);
     border-radius: 8px;
-    background: var(--color-panel);
+    background-color: var(--color-panel);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 14px 14px;
+    appearance: none;
+    -webkit-appearance: none;
     color: var(--color-text);
     font: inherit;
     font-size: var(--font-size-sm);
@@ -2106,6 +2537,12 @@ onBeforeUnmount(() => {
           .notes-filter-button {
             padding-inline: 10px;
 
+            :deep(.lucide) {
+              display: block;
+              flex: none;
+              transform: translateY(-1px);
+            }
+
             &.notes-filter-active {
               border-color: var(--color-info-line);
               background: var(--color-primary-soft);
@@ -2139,14 +2576,15 @@ onBeforeUnmount(() => {
             .notes-select {
               height: 100%;
               min-width: 0;
-              padding: 0 9px;
+              padding: 0 26px 0 11px;
               border: 0;
               border-radius: 7px;
-              background: transparent;
+              background-color: transparent;
+              line-height: normal;
 
               &:hover:not(:disabled) {
                 border-color: transparent;
-                background: var(--color-panel-soft);
+                background-color: var(--color-panel-soft);
               }
 
               & + .notes-select {
@@ -2281,8 +2719,13 @@ onBeforeUnmount(() => {
         .notes-cards {
           display: grid;
           grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-          align-items: start;
+          align-items: stretch;
           gap: 14px;
+
+          :deep(.quick-note-card) {
+            height: 210px;
+            overflow: hidden;
+          }
         }
       }
 
@@ -2294,6 +2737,8 @@ onBeforeUnmount(() => {
 
             :deep(.quick-note-card) {
               width: 100%;
+              height: auto;
+              overflow: visible;
             }
 
             :deep(.note-card-body) {
@@ -2323,9 +2768,9 @@ onBeforeUnmount(() => {
       justify-content: center;
       min-height: 240px;
       gap: 12px;
-      border: 1px dashed var(--color-line-strong);
+      border: 1px dashed var(--color-line);
       border-radius: 12px;
-      background: var(--color-panel-soft);
+      background: var(--color-panel);
       color: var(--color-text-muted);
       font-size: var(--font-size-base);
     }
@@ -2809,5 +3254,68 @@ onBeforeUnmount(() => {
       }
     }
   }
+}
+</style>
+
+<style lang="less">
+.notes-context-menu {
+  position: fixed;
+  z-index: 2600;
+  min-width: 172px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--color-line-strong, rgba(128, 128, 128, 0.28));
+  background: var(--color-surface, #ffffff);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.notes-context-item {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-text, inherit);
+  font-size: 13px;
+  line-height: 1;
+  text-align: left;
+  cursor: pointer;
+
+  svg {
+    display: block;
+    flex: none;
+    transform: translateY(-1px);
+  }
+
+  span {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+  }
+
+  &:hover {
+    background: var(--color-surface-hover, rgba(99, 102, 241, 0.1));
+  }
+
+  &.is-danger {
+    color: #ef4444;
+
+    &:hover {
+      background: rgba(239, 68, 68, 0.1);
+    }
+  }
+}
+
+.notes-context-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-line, rgba(128, 128, 128, 0.2));
 }
 </style>

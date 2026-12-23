@@ -23,14 +23,17 @@
         <component :is="item.icon" :size="15" />
       </button>
       <span class="body-divider"></span>
-      <button
-        class="body-tool body-preview"
-        type="button"
-        :aria-pressed="preview"
-        @click="preview = !preview"
-      >
-        <Eye :size="15" />{{ preview ? "编辑" : "预览" }}
-      </button>
+      <div class="body-toolbar-right">
+        <slot name="toolbar-right" />
+        <button
+          class="body-tool body-preview"
+          type="button"
+          :aria-pressed="preview"
+          @click="preview = !preview"
+        >
+          <Eye :size="15" />{{ preview ? "编辑" : "预览" }}
+        </button>
+      </div>
     </div>
     <MarkdownContent
       v-if="preview"
@@ -161,8 +164,13 @@ async function insert(before, after) {
         color: var(--color-primary);
       }
     }
-    .body-preview {
+    .body-toolbar-right {
       margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .body-preview {
       padding: 0 10px;
       border: 1px solid var(--color-line);
       background: var(--color-panel-soft);
