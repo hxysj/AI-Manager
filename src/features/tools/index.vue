@@ -754,6 +754,8 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  // 与下方卡片列表右内边距保持一致，避免按钮右沿相对卡片突出。
+  padding-right: 4px;
   margin-bottom: 24px;
 }
 
@@ -767,6 +769,7 @@ onMounted(() => {
 .tools-view-plugin-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   height: 36px;
   padding: 0 14px;
@@ -776,11 +779,17 @@ onMounted(() => {
   color: var(--color-text);
   cursor: pointer;
   font-size: var(--font-size-sm);
+  line-height: 1;
   white-space: nowrap;
   transition:
     border-color 0.15s ease,
     background-color 0.15s ease,
     color 0.15s ease;
+
+  svg {
+    display: block;
+    flex: none;
+  }
 
   &:hover {
     border-color: var(--color-primary);
@@ -790,12 +799,18 @@ onMounted(() => {
 }
 
 .tools-view-plugin-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
   padding: 0 6px;
   border-radius: 999px;
   background: var(--color-primary-soft);
   color: var(--color-primary);
   font-size: var(--font-size-xs);
-  line-height: 18px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .tools-view-title {

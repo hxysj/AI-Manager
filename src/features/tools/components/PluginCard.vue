@@ -123,7 +123,7 @@
             v-if="
               catalogSource === 'local' &&
               !item.downloadOnly &&
-              (!item.installed || hasUpdate)
+              (!item.installed || hasUpdate || isDev)
             "
             class="plugin-card-btn"
             :class="{ 'is-primary': !item.installed || hasUpdate }"
@@ -136,8 +136,11 @@
             "
             @click="$emit('install-local')"
           >
-            <Download :size="14" />
-            <span>{{ !item.installed ? "本地安装" : "更新" }}</span>
+            <RotateCw v-if="item.installed && !hasUpdate" :size="14" />
+            <Download v-else :size="14" />
+            <span>{{
+              !item.installed ? "本地安装" : hasUpdate ? "更新" : "重新安装"
+            }}</span>
           </button>
           <PluginDownloadControls
             v-else-if="
@@ -152,6 +155,19 @@
             @pause="$emit('pause-download')"
             @cancel="$emit('cancel-download')"
           />
+          <button
+            v-else-if="
+              isDev && !downloadState && canStartRemote && item.installed
+            "
+            class="plugin-card-btn"
+            type="button"
+            :disabled="locked"
+            title="开发环境下重新下载并覆盖安装当前版本"
+            @click="$emit('install-remote')"
+          >
+            <RotateCw :size="14" />
+            <span>重新安装</span>
+          </button>
         </template>
 
         <template v-else>
@@ -190,8 +206,16 @@
 
 <script setup>
 import { computed } from "vue"
-import { Download, ExternalLink, ShieldCheck, Trash2 } from "lucide-vue-next"
+import {
+  Download,
+  ExternalLink,
+  RotateCw,
+  ShieldCheck,
+  Trash2
+} from "lucide-vue-next"
 import PluginDownloadControls from "./PluginDownloadControls.vue"
+
+const isDev = import.meta.env.DEV
 
 const props = defineProps({
   item: { type: Object, required: true },

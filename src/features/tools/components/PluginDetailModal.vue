@@ -362,17 +362,30 @@
             </span>
           </button>
 
-          <!-- 只有未安装或仓库版本号变化时，才在底部提供安装/更新入口。 -->
+          <!-- 生产环境仅在未安装或有新版本时显示；开发环境额外允许覆盖重装。 -->
           <button
-            v-if="canInstallRemote && (!detail.installed || hasUpdate)"
-            class="plugin-btn is-primary"
+            v-if="canInstallRemote && (!detail.installed || hasUpdate || isDev)"
+            class="plugin-btn"
+            :class="{ 'is-primary': !detail.installed || hasUpdate }"
             type="button"
             :disabled="locked"
+            :title="
+              detail.installed && !hasUpdate
+                ? '开发环境下重新下载并覆盖安装当前版本'
+                : undefined
+            "
             @click="$emit('install-remote')"
           >
-            <Download :size="15" />
+            <RotateCw v-if="detail.installed && !hasUpdate" :size="15" />
+            <Download v-else :size="15" />
             <span>
-              {{ hasUpdate ? `更新到 v${detail.catalogVersion}` : "安装插件" }}
+              {{
+                !detail.installed
+                  ? "安装插件"
+                  : hasUpdate
+                    ? `更新到 v${detail.catalogVersion}`
+                    : "重新安装"
+              }}
             </span>
           </button>
 
@@ -402,6 +415,7 @@ import {
   Download,
   ExternalLink,
   Power,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -432,6 +446,7 @@ const emit = defineEmits([
   "toggle-ignore-update"
 ])
 
+const isDev = import.meta.env.DEV
 const activeTab = ref("overview")
 
 watch(

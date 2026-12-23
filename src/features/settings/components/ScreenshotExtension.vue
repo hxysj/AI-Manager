@@ -30,7 +30,7 @@
           :disabled="!ready || pending"
           @click="openManager()"
         >
-          <Clock :size="15" />截图记录
+          <Clock :size="15" /><span class="settings-btn-label">截图记录</span>
         </button>
         <button
           class="screenshot-extension-button"
@@ -38,7 +38,7 @@
           :disabled="!ready || pending"
           @click="openManager(true)"
         >
-          <Settings :size="15" />配置
+          <Settings :size="15" /><span class="settings-btn-label">配置</span>
         </button>
         <button
           class="screenshot-extension-switch"
@@ -247,8 +247,7 @@ onBeforeUnmount(() => {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        // 上下内边距总量保持 12px，整体高度不变；文字下移居中，图标反向补偿。
-        padding: 8px 10px 4px;
+        padding: 8px 10px;
         border: 1px solid var(--color-line);
         border-radius: 8px;
         background: var(--color-panel);
@@ -256,9 +255,8 @@ onBeforeUnmount(() => {
         font-size: 13px;
         cursor: pointer;
 
-        :deep(.lucide) {
-          position: relative;
-          top: -2px;
+        .settings-btn-label {
+          text-box: trim-both cap alphabetic;
         }
 
         &:hover {

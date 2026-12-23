@@ -118,7 +118,7 @@
               @click="$emit(item.key)"
             >
               <component :is="item.icon" :size="16" />
-              {{ item.title }}
+              <span class="settings-btn-label">{{ item.title }}</span>
             </button>
           </div>
         </div>
@@ -502,8 +502,7 @@ async function saveSetting(key, value, toolId = "") {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          // 上下内边距总量保持 14px；文字下移居中，图标反向补偿。
-          padding: 9.5px 12px 4.5px;
+          padding: 9px 12px;
           border: 1px solid var(--color-danger-line);
           border-radius: 8px;
           background: var(--color-danger-soft);
@@ -511,9 +510,8 @@ async function saveSetting(key, value, toolId = "") {
           font-size: 13px;
           cursor: pointer;
 
-          :deep(.lucide) {
-            position: relative;
-            top: -2.5px;
+          .settings-btn-label {
+            text-box: trim-both cap alphabetic;
           }
         }
       }

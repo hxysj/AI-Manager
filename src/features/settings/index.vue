@@ -11,7 +11,7 @@
           @click="$emit('check-update')"
         >
           <RefreshCw :size="16" />
-          <div class="text">检查更新</div>
+          <div class="text settings-btn-label">检查更新</div>
         </button>
       </div>
     </header>
@@ -28,7 +28,7 @@
         @click="activeTab = tab.id"
       >
         <component :is="tab.icon" :size="15" />
-        <span class="tab-label">{{ tab.label }}</span>
+        <span class="tab-label settings-btn-label">{{ tab.label }}</span>
       </button>
     </nav>
 
@@ -91,7 +91,9 @@
                       :aria-label="`选择${item.title}`"
                       @click="selectDirectory(item.id, item.paths[item.id])"
                     >
-                      <FolderOpen :size="15" />选择
+                      <FolderOpen :size="15" /><span class="settings-btn-label"
+                        >选择</span
+                      >
                     </button>
                     <button
                       class="settings-feature-btn"
@@ -100,7 +102,9 @@
                       title="恢复默认目录"
                       @click="saveDirectoryPath(item.id, item.defaultPath)"
                     >
-                      <RotateCcw :size="15" />默认
+                      <RotateCcw :size="15" /><span class="settings-btn-label"
+                        >默认</span
+                      >
                     </button>
                     <button
                       class="settings-feature-btn"
@@ -109,7 +113,10 @@
                       :disabled="!item.paths[item.id]"
                       @click="$emit('open-path', item.paths[item.id])"
                     >
-                      <ExternalLink :size="15" />打开
+                      <ExternalLink :size="15" /><span
+                        class="settings-btn-label"
+                        >打开</span
+                      >
                     </button>
                   </div>
                 </div>
@@ -194,7 +201,10 @@
                       :aria-label="`打开${directory.label}`"
                       @click="$emit('open-path', directory.path)"
                     >
-                      <ExternalLink :size="15" />打开
+                      <ExternalLink :size="15" /><span
+                        class="settings-btn-label"
+                        >打开</span
+                      >
                     </button>
                   </div>
                 </div>
@@ -235,7 +245,7 @@
                   @click="$emit(action.event)"
                 >
                   <component :is="action.icon" :size="15" />
-                  {{ action.label }}
+                  <span class="settings-btn-label">{{ action.label }}</span>
                 </button>
               </div>
             </div>
@@ -270,7 +280,9 @@
                   :disabled="pending"
                   @click="$emit('local-backup-now')"
                 >
-                  <Download :size="15" />立即备份
+                  <Download :size="15" /><span class="settings-btn-label"
+                    >立即备份</span
+                  >
                 </button>
                 <button
                   class="settings-feature-btn"
@@ -278,7 +290,9 @@
                   aria-haspopup="dialog"
                   @click="activeDataSettings = 'localBackup'"
                 >
-                  <Settings :size="15" />管理备份
+                  <Settings :size="15" /><span class="settings-btn-label"
+                    >管理备份</span
+                  >
                 </button>
               </div>
               <div class="settings-feature-switch-row">
@@ -330,7 +344,9 @@
                   :aria-label="`推送到${syncItem.label}`"
                   @click="emitCloudSync('push-cloud-data', syncItem)"
                 >
-                  <UploadCloud :size="15" />推送
+                  <UploadCloud :size="15" /><span class="settings-btn-label"
+                    >推送</span
+                  >
                 </button>
                 <button
                   class="settings-feature-btn"
@@ -339,7 +355,7 @@
                   :aria-label="`查看${syncItem.label}备份`"
                   @click="emitCloudSync('inspect-cloud-data', syncItem)"
                 >
-                  <Eye :size="15" />查看
+                  <Eye :size="15" /><span class="settings-btn-label">查看</span>
                 </button>
                 <button
                   class="settings-feature-btn"
@@ -348,7 +364,9 @@
                   :aria-label="`从${syncItem.label}恢复`"
                   @click="emitCloudSync('pull-cloud-data', syncItem)"
                 >
-                  <DownloadCloud :size="15" />恢复
+                  <DownloadCloud :size="15" /><span class="settings-btn-label"
+                    >恢复</span
+                  >
                 </button>
                 <button
                   class="settings-feature-btn"
@@ -357,7 +375,9 @@
                   :aria-label="`配置${syncItem.label}`"
                   @click="activeDataSettings = syncItem.settingKey"
                 >
-                  <Settings :size="15" />配置
+                  <Settings :size="15" /><span class="settings-btn-label"
+                    >配置</span
+                  >
                 </button>
               </div>
             </div>
@@ -422,7 +442,7 @@
                 @click="$emit('open-path', localBackupDirectory)"
               >
                 <FolderOpen :size="16" />
-                打开目录
+                <span class="settings-btn-label">打开目录</span>
               </button>
             </div>
 
@@ -433,7 +453,7 @@
                 @click="$emit('local-backups-refresh')"
               >
                 <RotateCcw :size="16" />
-                刷新列表
+                <span class="settings-btn-label">刷新列表</span>
               </button>
             </div>
 
@@ -462,7 +482,7 @@
                   @click="$emit('local-backup-restore', backup)"
                 >
                   <Upload :size="16" />
-                  恢复
+                  <span class="settings-btn-label">恢复</span>
                 </button>
               </article>
             </div>
@@ -596,7 +616,7 @@
                   @click="showTranslationHistoryModal = true"
                 >
                   <Clock :size="15" />
-                  <span>使用记录</span>
+                  <span class="settings-btn-label">使用记录</span>
                 </button>
                 <button
                   class="settings-feature-btn"
@@ -604,7 +624,7 @@
                   @click="showTranslationConfigModal = true"
                 >
                   <Settings :size="15" />
-                  <span>配置</span>
+                  <span class="settings-btn-label">配置</span>
                 </button>
               </div>
               <div class="settings-feature-switch-row">
@@ -1295,8 +1315,7 @@ watch(
     align-items: center;
     gap: 6px;
     height: 30px;
-    // 中文在 0.8 缩放下字形墨迹略高于行盒中心，用非对称内边距视觉居中并补偿图标位置。
-    padding: 4px 12px 0;
+    padding: 0 12px;
     border: 0;
     border-radius: 6px;
     background: transparent;
@@ -1304,9 +1323,9 @@ watch(
     cursor: pointer;
     font-size: var(--font-size-sm);
 
-    :deep(.lucide) {
-      position: relative;
-      top: -2px;
+    // 先将行盒裁到大写字高～基线，再做 flex 居中，图标与文字共用同一个几何中心。
+    .settings-btn-label {
+      text-box: trim-both cap alphabetic;
     }
   }
 
@@ -1330,20 +1349,20 @@ watch(
     color: var(--color-primary);
     cursor: pointer;
     font-size: var(--font-size-sm);
+
+    .settings-btn-label {
+      text-box: trim-both cap alphabetic;
+    }
   }
 
   &__check-update {
-    // 与 .settings-view__tab 同理，微调文字垂直位置并抵消图标的偏移。
-    padding: 3px 12px 0;
-
-    :deep(.lucide) {
-      position: relative;
-      top: -1.5px;
-    }
-
     .text {
       font-size: var(--font-size-sm);
       line-height: 14px;
+    }
+
+    .settings-btn-label {
+      text-box: trim-both cap alphabetic;
     }
   }
 
@@ -1720,8 +1739,10 @@ watch(
               display: inline-flex;
               align-items: center;
               gap: 6px;
-              // 上下内边距总量保持 12px，整体高度不变；微调文字垂直位置使中文与图标视觉居中。
-              padding: 7px 10px 5px;
+              justify-content: center;
+              // 固定 32px 高度与同行路径输入框及设置页其他按钮对齐。
+              height: 32px;
+              padding: 0 12px;
               border: 1px solid var(--color-line);
               border-radius: 8px;
               background: var(--color-panel);
@@ -1733,9 +1754,8 @@ watch(
                 background 0.15s ease,
                 border-color 0.15s ease;
 
-              :deep(.lucide) {
-                position: relative;
-                top: -1px;
+              .settings-btn-label {
+                text-box: trim-both cap alphabetic;
               }
 
               &:not(:disabled):hover {

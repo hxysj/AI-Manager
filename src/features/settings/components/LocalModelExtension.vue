@@ -9,7 +9,7 @@
         </p>
       </div>
       <button class="model-button" type="button" @click="openManager">
-        <HardDrive :size="15" />模型列表
+        <HardDrive :size="15" /><span class="settings-btn-label">模型列表</span>
       </button>
     </div>
 
@@ -36,7 +36,9 @@
             :disabled="refreshing"
             @click="load(true)"
           >
-            <RefreshCw :size="14" />{{ refreshing ? "刷新中…" : "刷新" }}
+            <RefreshCw :size="14" /><span class="settings-btn-label">{{
+              refreshing ? "刷新中…" : "刷新"
+            }}</span>
           </button>
           <button
             class="manager-close"
@@ -105,9 +107,9 @@
                   :disabled="Boolean(pending) || model.phase === 'cancelling'"
                   @click="perform('cancel', model)"
                 >
-                  <Pause :size="14" />{{
+                  <Pause :size="14" /><span class="settings-btn-label">{{
                     model.phase === "cancelling" ? "暂停中…" : "暂停下载"
-                  }}
+                  }}</span>
                 </button>
                 <button
                   v-else-if="model.phase !== 'downloaded'"
@@ -121,13 +123,13 @@
                   "
                   @click="perform('download', model)"
                 >
-                  <Download :size="14" />{{
+                  <Download :size="14" /><span class="settings-btn-label">{{
                     pending === "download" && pendingId === model.id
                       ? "准备中…"
                       : model.usedBytes
                         ? "继续下载"
                         : "下载模型"
-                  }}
+                  }}</span>
                 </button>
                 <span v-else class="model-status status-complete">已下载</span>
               </div>
@@ -278,11 +280,11 @@
                   :disabled="Boolean(pending)"
                   @click="perform('validate', model)"
                 >
-                  <FileCheck :size="14" />{{
+                  <FileCheck :size="14" /><span class="settings-btn-label">{{
                     pending === "validate" && pendingId === model.id
                       ? "校验中…"
                       : "运行校验"
-                  }}
+                  }}</span>
                 </button>
                 <button
                   v-if="model.usedBytes > 0"
@@ -291,7 +293,9 @@
                   :disabled="isActive(model) || Boolean(pending)"
                   @click="deleteId = model.id"
                 >
-                  <Trash2 :size="14" />删除
+                  <Trash2 :size="14" /><span class="settings-btn-label"
+                    >删除</span
+                  >
                 </button>
               </div>
               <div
@@ -508,8 +512,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    // 上下内边距总量保持 14px，整体高度不变；文字下移居中，图标反向补偿。
-    padding: 8.5px 11px 5.5px;
+    padding: 9px 11px;
     border: 1px solid var(--color-line);
     border-radius: 8px;
     background: var(--color-panel);
@@ -517,9 +520,8 @@ onBeforeUnmount(() => {
     font-size: 13px;
     cursor: pointer;
 
-    :deep(.lucide) {
-      position: relative;
-      top: -1.5px;
+    .settings-btn-label {
+      text-box: trim-both cap alphabetic;
     }
 
     &:hover {

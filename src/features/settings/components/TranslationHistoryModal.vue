@@ -38,7 +38,7 @@
             @click="changeTab(tab.id)"
           >
             <component :is="tab.icon" :size="14" />
-            <span>{{ tab.label }}</span>
+            <span class="settings-btn-label">{{ tab.label }}</span>
           </button>
         </div>
         <button
@@ -48,7 +48,9 @@
           @click="loadRecords"
         >
           <RotateCw :size="14" :class="{ 'spin-icon': loading }" />
-          <span>{{ loading ? "刷新中…" : "刷新" }}</span>
+          <span class="settings-btn-label">{{
+            loading ? "刷新中…" : "刷新"
+          }}</span>
         </button>
       </div>
 
@@ -395,8 +397,7 @@ onBeforeUnmount(() => {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          // 上下内边距总量保持 12px，整体高度不变；文字下移居中，图标反向补偿。
-          padding: 8.5px 14px 3.5px;
+          padding: 8px 14px;
           border: 1px solid var(--color-line);
           border-radius: 6px;
           background: transparent;
@@ -405,9 +406,8 @@ onBeforeUnmount(() => {
           cursor: pointer;
           transition: all 0.15s ease;
 
-          :deep(.lucide) {
-            position: relative;
-            top: -2.5px;
+          .settings-btn-label {
+            text-box: trim-both cap alphabetic;
           }
 
           &:hover {
@@ -428,8 +428,7 @@ onBeforeUnmount(() => {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        // 同标签按钮，保持高度不变并将文字与图标视觉居中。
-        padding: 8.5px 14px 3.5px;
+        padding: 8px 14px;
         border: 1px solid var(--color-line);
         border-radius: 6px;
         background: var(--color-panel);
@@ -438,9 +437,8 @@ onBeforeUnmount(() => {
         cursor: pointer;
         transition: all 0.15s ease;
 
-        :deep(.lucide) {
-          position: relative;
-          top: -2.5px;
+        .settings-btn-label {
+          text-box: trim-both cap alphabetic;
         }
 
         &:hover:not(:disabled) {
