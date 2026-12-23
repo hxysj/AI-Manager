@@ -24,6 +24,13 @@
                 }}</span>
               </span>
               <span
+                v-if="!isEditing && form.encrypted"
+                class="note-drawer-state-pill"
+              >
+                <Lock :size="12" aria-hidden="true" />
+                <span>已加密</span>
+              </span>
+              <span
                 v-if="note.lifecycle && note.lifecycle !== 'active'"
                 class="note-drawer-state-pill"
               >
@@ -32,7 +39,16 @@
             </div>
             <div class="note-drawer-head-actions">
               <button
-                v-if="vaultEnabled || form.encrypted"
+                v-if="!isEditing"
+                class="note-drawer-btn is-primary"
+                type="button"
+                @click="isEditing = true"
+              >
+                <Pencil :size="14" />
+                <span>编辑</span>
+              </button>
+              <button
+                v-if="isEditing && (vaultEnabled || form.encrypted)"
                 class="note-drawer-btn"
                 :class="{ 'is-accent': form.encrypted }"
                 type="button"
@@ -49,6 +65,7 @@
               </button>
               <span class="note-head-divider" aria-hidden="true"></span>
               <button
+                v-if="isEditing"
                 class="note-drawer-ghost-icon"
                 :class="{ 'is-active': form.pinned }"
                 type="button"
@@ -90,7 +107,7 @@
             </div>
           </header>
 
-          <div v-if="note.id" class="note-drawer-tabs-bar">
+          <div v-if="note.id && isEditing" class="note-drawer-tabs-bar">
             <div
               class="note-drawer-tabs"
               role="tablist"
@@ -133,780 +150,901 @@
           </div>
 
           <div class="note-drawer-body">
-            <div
-              v-show="!note.id || activeTab === 'content'"
-              class="note-tab-stack"
-            >
-              <div class="note-doc-header">
-                <input
-                  v-model="form.title"
-                  class="note-title-input"
-                  aria-label="便签标题"
-                  placeholder="输入便签标题…"
-                  maxlength="160"
-                />
+            <div v-if="!isEditing" class="note-detail-view">
+              <div class="note-detail-head">
+                <h2 class="note-detail-title">
+                  {{ form.title || "未命名便签" }}
+                </h2>
                 <div class="note-doc-timestamps">
                   <Clock3 :size="12" aria-hidden="true" />
-                  <span>{{
-                    note.createdAt
-                      ? `创建于 ${formatDateTime(note.createdAt)}`
-                      : "新便签保存在本机"
-                  }}</span>
+                  <span>创建于 {{ formatDateTime(note.createdAt) }}</span>
                   <template v-if="note.updatedAt">
-                    <span class="note-drawer-sep">·</span>
+                    <span>·</span>
                     <span>更新于 {{ formatDateTime(note.updatedAt) }}</span>
+                  </template>
+                  <template v-if="form.occurredOn">
+                    <span>·</span>
+                    <span>事项日期 {{ form.occurredOn }}</span>
                   </template>
                 </div>
               </div>
 
-              <QuickNoteBodyEditor v-model="form.content">
-                <template #toolbar-right>
-                  <button
-                    v-if="!form.encrypted"
-                    class="note-inline-ai-btn"
-                    :class="{ 'is-busy': organizing }"
-                    type="button"
-                    :disabled="organizing"
-                    title="根据当前输入内容选择模型并智能整理"
-                    @click="openDirectOrganize"
+              <div class="note-detail-content">
+                <MarkdownContent v-if="form.content" :text="form.content" />
+                <p v-else class="note-detail-empty">暂无正文内容</p>
+              </div>
+
+              <div v-if="parsedTags.length" class="note-detail-tags">
+                <span
+                  v-for="tag in parsedTags"
+                  :key="tag"
+                  class="note-detail-tag"
+                >
+                  #{{ tag }}
+                </span>
+              </div>
+
+              <section v-if="form.tasks.length" class="note-detail-section">
+                <div class="note-detail-section-title">
+                  <ListTodo :size="14" />
+                  <span>待办事项（{{ form.tasks.length }}）</span>
+                </div>
+                <ul class="note-detail-list">
+                  <li
+                    v-for="task in form.tasks"
+                    :key="task.id"
+                    class="note-detail-list-item"
+                    :class="{ 'is-done': task.status === 'completed' }"
                   >
-                    <Sparkles :size="14" />
-                    <span>{{ organizing ? "整理中…" : "智能整理" }}</span>
-                  </button>
-                </template>
-              </QuickNoteBodyEditor>
-
-              <div v-if="!note.id" class="note-props-toggle-bar">
-                <div class="note-props-toggle-info">
-                  <span class="note-props-toggle-title">类型与颜色</span>
-                  <span class="note-props-toggle-summary">
-                    {{ currentTypeLabel }} ·
-                    {{ colors[form.color || "sand"] || "默认颜色" }}
-                  </span>
-                </div>
-                <label
-                  class="note-switch"
-                  :title="showTypeColor ? '收起类型与颜色' : '展开类型与颜色'"
-                >
-                  <input v-model="showTypeColor" type="checkbox" />
-                  <span class="note-switch-track"></span>
-                </label>
-              </div>
-
-              <section v-if="note.id || showTypeColor" class="note-props-card">
-                <div class="note-props-top-row">
-                  <div class="note-prop-group">
-                    <span class="note-field-label">记录类型</span>
-                    <div
-                      class="note-type-segments"
-                      role="group"
-                      aria-label="记录类型"
-                    >
-                      <button
-                        v-for="type in noteTypes"
-                        :key="type.id"
-                        type="button"
-                        class="note-type-segment"
-                        :class="{ 'is-active': form.type === type.id }"
-                        @click="form.type = type.id"
-                      >
-                        {{ type.label }}
-                      </button>
-                    </div>
-                  </div>
-                  <div class="note-prop-group">
-                    <span class="note-field-label">便签颜色</span>
-                    <div
-                      class="note-color-swatches"
-                      role="group"
-                      aria-label="便签颜色"
-                    >
-                      <button
-                        v-for="(label, color) in colors"
-                        :key="color"
-                        type="button"
-                        class="note-color-swatch"
-                        :class="[
-                          `is-${color}`,
-                          { 'is-active': (form.color || 'sand') === color }
-                        ]"
-                        :title="label"
-                        :aria-label="label"
-                        :aria-pressed="(form.color || 'sand') === color"
-                        @click="form.color = color"
-                      >
-                        <span class="note-swatch-dot"></span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                    <span class="note-detail-bullet" aria-hidden="true"></span>
+                    <span class="note-detail-item-text">
+                      {{ task.title || "未命名待办" }}
+                    </span>
+                    <span v-if="task.dueDate" class="note-detail-item-meta">
+                      {{ task.dueDate }}
+                    </span>
+                  </li>
+                </ul>
               </section>
 
-              <div v-if="!note.id" class="note-props-toggle-bar">
-                <div class="note-props-toggle-info">
-                  <span class="note-props-toggle-title">归属与日期</span>
-                  <span class="note-props-toggle-summary">
-                    {{ currentLocationLabel }}
-                    <template v-if="form.occurredOn">
-                      · {{ form.occurredOn }}</template
-                    >
-                  </span>
+              <section v-if="form.reminders.length" class="note-detail-section">
+                <div class="note-detail-section-title">
+                  <Bell :size="14" />
+                  <span>定时提醒（{{ form.reminders.length }}）</span>
                 </div>
-                <label
-                  class="note-switch"
-                  :title="
-                    showLocationDate ? '收起归属与日期' : '展开归属与日期'
-                  "
-                >
-                  <input v-model="showLocationDate" type="checkbox" />
-                  <span class="note-switch-track"></span>
-                </label>
-              </div>
+                <ul class="note-detail-list">
+                  <li
+                    v-for="(plan, index) in form.reminders"
+                    :key="plan.id || index"
+                    class="note-detail-list-item"
+                  >
+                    <span class="note-detail-bullet" aria-hidden="true"></span>
+                    <span class="note-detail-item-text">
+                      {{
+                        plan.nextFireAt
+                          ? formatDateTime(plan.nextFireAt)
+                          : plan.localAt || "待设置时间"
+                      }}
+                    </span>
+                  </li>
+                </ul>
+              </section>
+            </div>
 
-              <section
-                v-if="note.id || showLocationDate"
-                class="note-props-card"
+            <template v-else>
+              <div
+                v-show="!note.id || activeTab === 'content'"
+                class="note-tab-stack"
               >
-                <div class="note-attr-grid">
-                  <label class="note-field">
-                    <span class="note-field-label">
-                      <Folder :size="12" aria-hidden="true" />
-                      项目分组
+                <div class="note-doc-header">
+                  <input
+                    v-model="form.title"
+                    class="note-title-input"
+                    aria-label="便签标题"
+                    placeholder="输入便签标题…"
+                    maxlength="160"
+                  />
+                  <div class="note-doc-timestamps">
+                    <Clock3 :size="12" aria-hidden="true" />
+                    <span>{{
+                      note.createdAt
+                        ? `创建于 ${formatDateTime(note.createdAt)}`
+                        : "新便签保存在本机"
+                    }}</span>
+                    <template v-if="note.updatedAt">
+                      <span class="note-drawer-sep">·</span>
+                      <span>更新于 {{ formatDateTime(note.updatedAt) }}</span>
+                    </template>
+                  </div>
+                </div>
+
+                <QuickNoteBodyEditor v-model="form.content">
+                  <template #toolbar-right>
+                    <button
+                      v-if="!form.encrypted"
+                      class="note-inline-ai-btn"
+                      :class="{ 'is-busy': organizing }"
+                      type="button"
+                      :disabled="organizing"
+                      title="根据当前输入内容选择模型并智能整理"
+                      @click="openDirectOrganize"
+                    >
+                      <Sparkles :size="14" />
+                      <span>{{ organizing ? "整理中…" : "智能整理" }}</span>
+                    </button>
+                  </template>
+                </QuickNoteBodyEditor>
+
+                <div v-if="!note.id" class="note-props-toggle-bar">
+                  <div class="note-props-toggle-info">
+                    <span class="note-props-toggle-title">类型与颜色</span>
+                    <span class="note-props-toggle-summary">
+                      {{ currentTypeLabel }} ·
+                      {{ colors[form.color || "sand"] || "默认颜色" }}
                     </span>
-                    <select v-model="form.groupId" class="note-input">
-                      <option
-                        v-for="folder in groups"
-                        :key="folder.id"
-                        :value="folder.id"
-                      >
-                        {{ folder.name }}
-                      </option>
-                    </select>
-                  </label>
-                  <label class="note-field">
-                    <span class="note-field-label">
-                      <Layers :size="12" aria-hidden="true" />
-                      分类
-                    </span>
-                    <select v-model="form.categoryId" class="note-input">
-                      <option
-                        v-for="folder in categories"
-                        :key="folder.id"
-                        :value="folder.id"
-                      >
-                        {{ folder.name }}
-                      </option>
-                    </select>
-                  </label>
-                  <label class="note-field">
-                    <span class="note-field-label">
-                      <CalendarDays :size="12" aria-hidden="true" />
-                      事项日期
-                    </span>
-                    <input
-                      v-model="form.occurredOn"
-                      class="note-input"
-                      type="date"
-                    />
+                  </div>
+                  <label
+                    class="note-switch"
+                    :title="showTypeColor ? '收起类型与颜色' : '展开类型与颜色'"
+                  >
+                    <input v-model="showTypeColor" type="checkbox" />
+                    <span class="note-switch-track"></span>
                   </label>
                 </div>
-              </section>
+
+                <section
+                  v-if="note.id || showTypeColor"
+                  class="note-props-card"
+                >
+                  <div class="note-props-top-row">
+                    <div class="note-prop-group">
+                      <span class="note-field-label">记录类型</span>
+                      <div
+                        class="note-type-segments"
+                        role="group"
+                        aria-label="记录类型"
+                      >
+                        <button
+                          v-for="type in noteTypes"
+                          :key="type.id"
+                          type="button"
+                          class="note-type-segment"
+                          :class="{ 'is-active': form.type === type.id }"
+                          @click="form.type = type.id"
+                        >
+                          {{ type.label }}
+                        </button>
+                      </div>
+                    </div>
+                    <div class="note-prop-group">
+                      <span class="note-field-label">便签颜色</span>
+                      <div
+                        class="note-color-swatches"
+                        role="group"
+                        aria-label="便签颜色"
+                      >
+                        <button
+                          v-for="(label, color) in colors"
+                          :key="color"
+                          type="button"
+                          class="note-color-swatch"
+                          :class="[
+                            `is-${color}`,
+                            { 'is-active': (form.color || 'sand') === color }
+                          ]"
+                          :title="label"
+                          :aria-label="label"
+                          :aria-pressed="(form.color || 'sand') === color"
+                          @click="form.color = color"
+                        >
+                          <span class="note-swatch-dot"></span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <div v-if="!note.id" class="note-props-toggle-bar">
+                  <div class="note-props-toggle-info">
+                    <span class="note-props-toggle-title">归属与日期</span>
+                    <span class="note-props-toggle-summary">
+                      {{ currentLocationLabel }}
+                      <template v-if="form.occurredOn">
+                        · {{ form.occurredOn }}</template
+                      >
+                    </span>
+                  </div>
+                  <label
+                    class="note-switch"
+                    :title="
+                      showLocationDate ? '收起归属与日期' : '展开归属与日期'
+                    "
+                  >
+                    <input v-model="showLocationDate" type="checkbox" />
+                    <span class="note-switch-track"></span>
+                  </label>
+                </div>
+
+                <section
+                  v-if="note.id || showLocationDate"
+                  class="note-props-card"
+                >
+                  <div class="note-attr-grid">
+                    <label class="note-field">
+                      <span class="note-field-label">
+                        <Folder :size="12" aria-hidden="true" />
+                        项目分组
+                      </span>
+                      <select v-model="form.groupId" class="note-input">
+                        <option
+                          v-for="folder in groups"
+                          :key="folder.id"
+                          :value="folder.id"
+                        >
+                          {{ folder.name }}
+                        </option>
+                      </select>
+                    </label>
+                    <label class="note-field">
+                      <span class="note-field-label">
+                        <Layers :size="12" aria-hidden="true" />
+                        分类
+                      </span>
+                      <select v-model="form.categoryId" class="note-input">
+                        <option
+                          v-for="folder in categories"
+                          :key="folder.id"
+                          :value="folder.id"
+                        >
+                          {{ folder.name }}
+                        </option>
+                      </select>
+                    </label>
+                    <label class="note-field">
+                      <span class="note-field-label">
+                        <CalendarDays :size="12" aria-hidden="true" />
+                        事项日期
+                      </span>
+                      <input
+                        v-model="form.occurredOn"
+                        class="note-input"
+                        type="date"
+                      />
+                    </label>
+                  </div>
+                </section>
+
+                <div v-if="!note.id" class="note-props-toggle-bar">
+                  <div class="note-props-toggle-info">
+                    <span class="note-props-toggle-title">标签</span>
+                    <span class="note-props-toggle-summary">
+                      {{
+                        parsedTags.length
+                          ? parsedTags
+                              .slice(0, 3)
+                              .map((t) => `#${t}`)
+                              .join(" ") +
+                            (parsedTags.length > 3
+                              ? ` 等 ${parsedTags.length} 个`
+                              : "")
+                          : "未添加标签"
+                      }}
+                    </span>
+                  </div>
+                  <label
+                    class="note-switch"
+                    :title="showTags ? '收起标签' : '展开标签'"
+                  >
+                    <input v-model="showTags" type="checkbox" />
+                    <span class="note-switch-track"></span>
+                  </label>
+                </div>
+
+                <section v-if="note.id || showTags" class="note-props-card">
+                  <div class="note-tags-field">
+                    <span class="note-field-label">
+                      <Tag :size="12" aria-hidden="true" />
+                      标签
+                    </span>
+                    <div class="note-tags-box" @click="tagInput?.focus()">
+                      <span
+                        v-for="tag in parsedTags"
+                        :key="tag"
+                        class="note-tag-pill"
+                      >
+                        <span>#{{ tag }}</span>
+                        <button
+                          type="button"
+                          class="note-tag-remove"
+                          :aria-label="`移除标签 ${tag}`"
+                          @click.stop="removeTag(tag)"
+                        >
+                          <X :size="11" />
+                        </button>
+                      </span>
+                      <input
+                        ref="tagInput"
+                        v-model="tagDraft"
+                        class="note-tag-inline-input"
+                        :placeholder="
+                          parsedTags.length
+                            ? '继续添加标签…'
+                            : '输入标签按回车或逗号添加'
+                        "
+                        @keydown.enter.prevent="commitTagDraft"
+                        @keydown="handleTagKeydown"
+                        @blur="commitTagDraft"
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section v-if="form.type === 'worklog'" class="note-card">
+                  <div class="note-card-head">
+                    <span class="note-card-title">工作进度与留痕</span>
+                    <button
+                      v-if="note.id && note.type === 'worklog'"
+                      class="note-mini-btn"
+                      type="button"
+                      :disabled="saving || !form.workTracking || !trackingDirty"
+                      @click="saveTracking"
+                    >
+                      仅记录进度
+                    </button>
+                  </div>
+                  <WorkTrackingFields
+                    v-model="form.workTracking"
+                    :allow-clear="!savedTracking"
+                    :disabled="saving"
+                  />
+                  <label v-if="form.workTracking" class="note-field">
+                    <span class="note-field-label">本次更新说明</span>
+                    <textarea
+                      v-model="form.progressNote"
+                      class="note-textarea"
+                      rows="2"
+                      maxlength="500"
+                      :disabled="saving"
+                      placeholder="可补充本次变化、阻塞原因或下一步"
+                    ></textarea>
+                  </label>
+                  <p
+                    v-if="trackingFeedback"
+                    class="note-inline-success"
+                    role="status"
+                  >
+                    {{ trackingFeedback }}
+                  </p>
+                  <div class="note-two-col">
+                    <label
+                      v-for="(label, field) in workFields"
+                      :key="field"
+                      class="note-field"
+                    >
+                      <span class="note-field-label">{{ label }}</span>
+                      <textarea
+                        v-model="form.worklog[field]"
+                        class="note-textarea"
+                        rows="2"
+                        :placeholder="`${label}尚未记录时可以留空`"
+                      ></textarea>
+                    </label>
+                  </div>
+                </section>
+              </div>
 
               <div v-if="!note.id" class="note-props-toggle-bar">
                 <div class="note-props-toggle-info">
-                  <span class="note-props-toggle-title">标签</span>
+                  <span class="note-props-toggle-title">待办与提醒</span>
                   <span class="note-props-toggle-summary">
                     {{
-                      parsedTags.length
-                        ? parsedTags
-                            .slice(0, 3)
-                            .map((t) => `#${t}`)
-                            .join(" ") +
-                          (parsedTags.length > 3
-                            ? ` 等 ${parsedTags.length} 个`
-                            : "")
-                        : "未添加标签"
+                      form.tasks.length || form.reminders.length
+                        ? `${form.tasks.length} 项待办 · ${form.reminders.length} 条提醒`
+                        : "按需添加待办事项或定时提醒"
                     }}
                   </span>
                 </div>
                 <label
                   class="note-switch"
-                  :title="showTags ? '收起标签' : '展开标签'"
+                  :title="showCreateTasks ? '收起待办与提醒' : '展开待办与提醒'"
                 >
-                  <input v-model="showTags" type="checkbox" />
+                  <input v-model="showCreateTasks" type="checkbox" />
                   <span class="note-switch-track"></span>
                 </label>
               </div>
 
-              <section v-if="note.id || showTags" class="note-props-card">
-                <div class="note-tags-field">
-                  <span class="note-field-label">
-                    <Tag :size="12" aria-hidden="true" />
-                    标签
-                  </span>
-                  <div class="note-tags-box" @click="tagInput?.focus()">
-                    <span
-                      v-for="tag in parsedTags"
-                      :key="tag"
-                      class="note-tag-pill"
-                    >
-                      <span>#{{ tag }}</span>
-                      <button
-                        type="button"
-                        class="note-tag-remove"
-                        :aria-label="`移除标签 ${tag}`"
-                        @click.stop="removeTag(tag)"
-                      >
-                        <X :size="11" />
-                      </button>
-                    </span>
-                    <input
-                      ref="tagInput"
-                      v-model="tagDraft"
-                      class="note-tag-inline-input"
-                      :placeholder="
-                        parsedTags.length
-                          ? '继续添加标签…'
-                          : '输入标签按回车或逗号添加'
-                      "
-                      @keydown.enter.prevent="commitTagDraft"
-                      @keydown="handleTagKeydown"
-                      @blur="commitTagDraft"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              <section v-if="form.type === 'worklog'" class="note-card">
-                <div class="note-card-head">
-                  <span class="note-card-title">工作进度与留痕</span>
-                  <button
-                    v-if="note.id && note.type === 'worklog'"
-                    class="note-mini-btn"
-                    type="button"
-                    :disabled="saving || !form.workTracking || !trackingDirty"
-                    @click="saveTracking"
-                  >
-                    仅记录进度
-                  </button>
-                </div>
-                <WorkTrackingFields
-                  v-model="form.workTracking"
-                  :allow-clear="!savedTracking"
-                  :disabled="saving"
-                />
-                <label v-if="form.workTracking" class="note-field">
-                  <span class="note-field-label">本次更新说明</span>
-                  <textarea
-                    v-model="form.progressNote"
-                    class="note-textarea"
-                    rows="2"
-                    maxlength="500"
-                    :disabled="saving"
-                    placeholder="可补充本次变化、阻塞原因或下一步"
-                  ></textarea>
-                </label>
-                <p
-                  v-if="trackingFeedback"
-                  class="note-inline-success"
-                  role="status"
-                >
-                  {{ trackingFeedback }}
-                </p>
-                <div class="note-two-col">
-                  <label
-                    v-for="(label, field) in workFields"
-                    :key="field"
-                    class="note-field"
-                  >
-                    <span class="note-field-label">{{ label }}</span>
-                    <textarea
-                      v-model="form.worklog[field]"
-                      class="note-textarea"
-                      rows="2"
-                      :placeholder="`${label}尚未记录时可以留空`"
-                    ></textarea>
-                  </label>
-                </div>
-              </section>
-            </div>
-
-            <div v-if="!note.id" class="note-props-toggle-bar">
-              <div class="note-props-toggle-info">
-                <span class="note-props-toggle-title">待办与提醒</span>
-                <span class="note-props-toggle-summary">
-                  {{
-                    form.tasks.length || form.reminders.length
-                      ? `${form.tasks.length} 项待办 · ${form.reminders.length} 条提醒`
-                      : "按需添加待办事项或定时提醒"
-                  }}
-                </span>
-              </div>
-              <label
-                class="note-switch"
-                :title="showCreateTasks ? '收起待办与提醒' : '展开待办与提醒'"
+              <div
+                v-show="note.id ? activeTab === 'tasks' : showCreateTasks"
+                class="note-tab-stack"
               >
-                <input v-model="showCreateTasks" type="checkbox" />
-                <span class="note-switch-track"></span>
-              </label>
-            </div>
-
-            <div
-              v-show="note.id ? activeTab === 'tasks' : showCreateTasks"
-              class="note-tab-stack"
-            >
-              <section class="note-card">
-                <div class="note-card-head">
-                  <span class="note-card-title">
-                    <ListTodo :size="15" />
-                    待办事项（{{ form.tasks.length }}）
-                  </span>
-                  <button type="button" class="note-mini-btn" @click="addTask">
-                    <Plus :size="13" />
-                    添加待办
-                  </button>
-                </div>
-                <div v-if="!form.tasks.length" class="note-empty-hint">
-                  暂无待办事项，点击「添加待办」或使用「智能整理」自动提取。
-                </div>
-                <div
-                  v-for="(task, index) in form.tasks"
-                  :key="task.id"
-                  class="note-sub-card"
-                >
-                  <div class="note-task-row">
-                    <input
-                      v-model="task.title"
-                      class="note-input"
-                      aria-label="待办内容"
-                      placeholder="需要完成什么？"
-                    />
-                    <select
-                      v-model="task.status"
-                      class="note-compact-select"
-                      aria-label="待办状态"
-                    >
-                      <option
-                        v-for="state in taskStates"
-                        :key="state.id"
-                        :value="state.id"
-                      >
-                        {{ state.label }}
-                      </option>
-                    </select>
-                    <select
-                      class="note-compact-select"
-                      aria-label="待办优先级"
-                      :value="task.priority || 'normal'"
-                      @change="task.priority = $event.target.value"
-                    >
-                      <option value="normal">普通</option>
-                      <option value="high">优先</option>
-                      <option value="low">较低</option>
-                    </select>
+                <section class="note-card">
+                  <div class="note-card-head">
+                    <span class="note-card-title">
+                      <ListTodo :size="15" />
+                      待办事项（{{ form.tasks.length }}）
+                    </span>
                     <button
                       type="button"
-                      class="note-remove-btn"
-                      aria-label="移除待办"
-                      title="移除待办"
-                      @click="removeTask(index)"
+                      class="note-mini-btn"
+                      @click="addTask"
                     >
-                      <Trash2 :size="14" />
+                      <Plus :size="13" />
+                      添加待办
                     </button>
                   </div>
-                  <details class="note-deadline">
-                    <summary class="note-deadline-toggle">
-                      <CalendarDays :size="13" />
-                      <span class="note-deadline-value">{{
-                        task.localDueAt?.replace("T", " ") ||
-                        task.dueDate ||
-                        "设置截止时间"
-                      }}</span>
-                      <ChevronDown :size="13" class="note-deadline-arrow" />
-                    </summary>
-                    <div class="note-two-col">
+                  <div v-if="!form.tasks.length" class="note-empty-hint">
+                    暂无待办事项，点击「添加待办」或使用「智能整理」自动提取。
+                  </div>
+                  <div
+                    v-for="(task, index) in form.tasks"
+                    :key="task.id"
+                    class="note-sub-card"
+                  >
+                    <div class="note-task-row">
+                      <input
+                        v-model="task.title"
+                        class="note-input"
+                        aria-label="待办内容"
+                        placeholder="需要完成什么？"
+                      />
+                      <select
+                        v-model="task.status"
+                        class="note-compact-select"
+                        aria-label="待办状态"
+                      >
+                        <option
+                          v-for="state in taskStates"
+                          :key="state.id"
+                          :value="state.id"
+                        >
+                          {{ state.label }}
+                        </option>
+                      </select>
+                      <select
+                        class="note-compact-select"
+                        aria-label="待办优先级"
+                        :value="task.priority || 'normal'"
+                        @change="task.priority = $event.target.value"
+                      >
+                        <option value="normal">普通</option>
+                        <option value="high">优先</option>
+                        <option value="low">较低</option>
+                      </select>
+                      <button
+                        type="button"
+                        class="note-remove-btn"
+                        aria-label="移除待办"
+                        title="移除待办"
+                        @click="removeTask(index)"
+                      >
+                        <Trash2 :size="14" />
+                      </button>
+                    </div>
+                    <details class="note-deadline">
+                      <summary class="note-deadline-toggle">
+                        <CalendarDays :size="13" />
+                        <span class="note-deadline-value">{{
+                          task.localDueAt?.replace("T", " ") ||
+                          task.dueDate ||
+                          "设置截止时间"
+                        }}</span>
+                        <ChevronDown :size="13" class="note-deadline-arrow" />
+                      </summary>
+                      <div class="note-two-col">
+                        <label class="note-field">
+                          <span class="note-field-label">截止日期</span>
+                          <input
+                            v-model="task.dueDate"
+                            class="note-input"
+                            type="date"
+                          />
+                        </label>
+                        <label class="note-field">
+                          <span class="note-field-label">精确截止时间</span>
+                          <input
+                            v-model="task.localDueAt"
+                            class="note-input"
+                            type="datetime-local"
+                          />
+                        </label>
+                      </div>
+                    </details>
+                  </div>
+                </section>
+
+                <section ref="reminderSection" class="note-card">
+                  <div class="note-card-head">
+                    <span class="note-card-title">
+                      <Bell :size="15" />
+                      定时提醒（{{ form.reminders.length }}）
+                    </span>
+                    <button
+                      type="button"
+                      class="note-mini-btn"
+                      @click="addReminder"
+                    >
+                      <Plus :size="13" />
+                      添加提醒
+                    </button>
+                  </div>
+                  <div v-if="form.pendingTime" class="note-warning-bar">
+                    <span>{{ form.pendingTime }}</span>
+                    <button
+                      type="button"
+                      class="note-mini-btn"
+                      @click="form.pendingTime = ''"
+                    >
+                      已确认
+                    </button>
+                  </div>
+                  <div v-if="!form.reminders.length" class="note-empty-hint">
+                    暂未设置提醒。按本机时区触发，托盘运行可准时通知。
+                  </div>
+                  <div
+                    v-for="(plan, index) in form.reminders"
+                    :key="plan.id || index"
+                    class="note-sub-card"
+                  >
+                    <div class="note-attr-grid">
                       <label class="note-field">
-                        <span class="note-field-label">截止日期</span>
+                        <span class="note-field-label">提醒时间</span>
                         <input
-                          v-model="task.dueDate"
+                          v-model="plan.localAt"
+                          class="note-input"
+                          type="datetime-local"
+                          step="1"
+                          :min="
+                            plan.enabled
+                              ? localInput(Date.now() + 1000, true)
+                              : undefined
+                          "
+                          :required="plan.enabled"
+                        />
+                      </label>
+                      <label class="note-field">
+                        <span class="note-field-label">关联事项</span>
+                        <select v-model="plan.taskId" class="note-input">
+                          <option value="">整条便签</option>
+                          <option
+                            v-for="task in form.tasks"
+                            :key="task.id"
+                            :value="task.id"
+                          >
+                            {{ task.title || "未命名待办" }}
+                          </option>
+                        </select>
+                      </label>
+                      <label class="note-field">
+                        <span class="note-field-label">重复规则</span>
+                        <select
+                          v-model="plan.schedule.repeat"
+                          class="note-input"
+                        >
+                          <option
+                            v-for="option in repeatOptions"
+                            :key="option.id"
+                            :value="option.id"
+                          >
+                            {{ option.label }}
+                          </option>
+                        </select>
+                      </label>
+                      <label class="note-field">
+                        <span class="note-field-label">结束日期</span>
+                        <input
+                          v-model="plan.localEnd"
                           class="note-input"
                           type="date"
                         />
                       </label>
                       <label class="note-field">
-                        <span class="note-field-label">精确截止时间</span>
+                        <span class="note-field-label">最多次数</span>
                         <input
-                          v-model="task.localDueAt"
+                          v-model.number="plan.schedule.maxCount"
                           class="note-input"
-                          type="datetime-local"
+                          type="number"
+                          min="1"
+                          placeholder="不限"
                         />
                       </label>
+                      <label class="note-field">
+                        <span class="note-field-label">提前提醒</span>
+                        <select
+                          v-model.number="plan.schedule.offsetMinutes"
+                          class="note-input"
+                          :disabled="
+                            !form.tasks.find((task) => task.id === plan.taskId)
+                              ?.localDueAt
+                          "
+                          @change="updateRelative(plan)"
+                        >
+                          <option :value="0">独立指定时间</option>
+                          <option
+                            v-for="minutes in [5, 15, 30, 60, 1440]"
+                            :key="minutes"
+                            :value="minutes"
+                          >
+                            截止前
+                            {{ minutes === 1440 ? "1 天" : `${minutes} 分钟` }}
+                          </option>
+                        </select>
+                      </label>
                     </div>
-                  </details>
-                </div>
-              </section>
-
-              <section ref="reminderSection" class="note-card">
-                <div class="note-card-head">
-                  <span class="note-card-title">
-                    <Bell :size="15" />
-                    定时提醒（{{ form.reminders.length }}）
-                  </span>
-                  <button
-                    type="button"
-                    class="note-mini-btn"
-                    @click="addReminder"
-                  >
-                    <Plus :size="13" />
-                    添加提醒
-                  </button>
-                </div>
-                <div v-if="form.pendingTime" class="note-warning-bar">
-                  <span>{{ form.pendingTime }}</span>
-                  <button
-                    type="button"
-                    class="note-mini-btn"
-                    @click="form.pendingTime = ''"
-                  >
-                    已确认
-                  </button>
-                </div>
-                <div v-if="!form.reminders.length" class="note-empty-hint">
-                  暂未设置提醒。按本机时区触发，托盘运行可准时通知。
-                </div>
-                <div
-                  v-for="(plan, index) in form.reminders"
-                  :key="plan.id || index"
-                  class="note-sub-card"
-                >
-                  <div class="note-attr-grid">
-                    <label class="note-field">
-                      <span class="note-field-label">提醒时间</span>
+                    <div
+                      v-if="plan.schedule.repeat === 'weekly'"
+                      class="note-inline-checks"
+                    >
+                      <label
+                        v-for="(day, weekday) in [
+                          '一',
+                          '二',
+                          '三',
+                          '四',
+                          '五',
+                          '六',
+                          '日'
+                        ]"
+                        :key="weekday"
+                        class="note-check-item"
+                      >
+                        <input
+                          v-model="plan.schedule.weekdays"
+                          type="checkbox"
+                          :value="weekday"
+                        />
+                        <span>周{{ day }}</span>
+                      </label>
+                    </div>
+                    <label
+                      v-if="plan.schedule.repeat === 'monthly'"
+                      class="note-field"
+                    >
+                      <span class="note-field-label">每月日期</span>
                       <input
-                        v-model="plan.localAt"
-                        class="note-input"
-                        type="datetime-local"
-                        step="1"
-                        :min="
-                          plan.enabled
-                            ? localInput(Date.now() + 1000, true)
-                            : undefined
-                        "
-                        :required="plan.enabled"
-                      />
-                    </label>
-                    <label class="note-field">
-                      <span class="note-field-label">关联事项</span>
-                      <select v-model="plan.taskId" class="note-input">
-                        <option value="">整条便签</option>
-                        <option
-                          v-for="task in form.tasks"
-                          :key="task.id"
-                          :value="task.id"
-                        >
-                          {{ task.title || "未命名待办" }}
-                        </option>
-                      </select>
-                    </label>
-                    <label class="note-field">
-                      <span class="note-field-label">重复规则</span>
-                      <select v-model="plan.schedule.repeat" class="note-input">
-                        <option
-                          v-for="option in repeatOptions"
-                          :key="option.id"
-                          :value="option.id"
-                        >
-                          {{ option.label }}
-                        </option>
-                      </select>
-                    </label>
-                    <label class="note-field">
-                      <span class="note-field-label">结束日期</span>
-                      <input
-                        v-model="plan.localEnd"
-                        class="note-input"
-                        type="date"
-                      />
-                    </label>
-                    <label class="note-field">
-                      <span class="note-field-label">最多次数</span>
-                      <input
-                        v-model.number="plan.schedule.maxCount"
+                        v-model.number="plan.schedule.day"
                         class="note-input"
                         type="number"
                         min="1"
-                        placeholder="不限"
+                        max="31"
+                        placeholder="默认使用提醒时间的日期"
                       />
                     </label>
-                    <label class="note-field">
-                      <span class="note-field-label">提前提醒</span>
-                      <select
-                        v-model.number="plan.schedule.offsetMinutes"
-                        class="note-input"
-                        :disabled="
-                          !form.tasks.find((task) => task.id === plan.taskId)
-                            ?.localDueAt
-                        "
-                        @change="updateRelative(plan)"
-                      >
-                        <option :value="0">独立指定时间</option>
-                        <option
-                          v-for="minutes in [5, 15, 30, 60, 1440]"
-                          :key="minutes"
-                          :value="minutes"
-                        >
-                          截止前
-                          {{ minutes === 1440 ? "1 天" : `${minutes} 分钟` }}
-                        </option>
-                      </select>
-                    </label>
-                  </div>
-                  <div
-                    v-if="plan.schedule.repeat === 'weekly'"
-                    class="note-inline-checks"
-                  >
-                    <label
-                      v-for="(day, weekday) in [
-                        '一',
-                        '二',
-                        '三',
-                        '四',
-                        '五',
-                        '六',
-                        '日'
-                      ]"
-                      :key="weekday"
-                      class="note-check-item"
-                    >
-                      <input
-                        v-model="plan.schedule.weekdays"
-                        type="checkbox"
-                        :value="weekday"
-                      />
-                      <span>周{{ day }}</span>
-                    </label>
-                  </div>
-                  <label
-                    v-if="plan.schedule.repeat === 'monthly'"
-                    class="note-field"
-                  >
-                    <span class="note-field-label">每月日期</span>
-                    <input
-                      v-model.number="plan.schedule.day"
-                      class="note-input"
-                      type="number"
-                      min="1"
-                      max="31"
-                      placeholder="默认使用提醒时间的日期"
-                    />
-                  </label>
-                  <div class="note-reminder-bar">
-                    <div class="note-inline-checks">
-                      <label class="note-check-item">
-                        <input v-model="plan.enabled" type="checkbox" />
-                        <span>启用</span>
-                      </label>
-                      <label class="note-check-item">
-                        <input v-model="plan.schedule.sound" type="checkbox" />
-                        <span>声音</span>
-                      </label>
-                      <button
-                        v-for="minutes in [10, 30, 60]"
-                        :key="minutes"
-                        type="button"
-                        class="note-shortcut-btn"
-                        @click="
-                          plan.localAt = localInput(
-                            Date.now() + minutes * 60000,
-                            true
-                          )
-                        "
-                      >
-                        {{ minutes }} 分钟后
-                      </button>
-                      <button
-                        type="button"
-                        class="note-shortcut-btn"
-                        :disabled="
-                          !form.tasks.find((task) => task.id === plan.taskId)
-                            ?.dueDate
-                        "
-                        @click="beforeDeadline(plan)"
-                      >
-                        截止前一天 09:00
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      class="note-remove-btn"
-                      title="移除提醒"
-                      aria-label="移除提醒"
-                      @click="form.reminders.splice(index, 1)"
-                    >
-                      <Trash2 :size="14" />
-                    </button>
-                  </div>
-                </div>
-                <p class="note-caption">
-                  提醒时间必须晚于当前时间。应用完全退出时暂停通知，下次启动自动补发；归档或删除会暂停提醒。
-                </p>
-              </section>
-            </div>
-
-            <div
-              v-if="note.id"
-              v-show="activeTab === 'history'"
-              class="note-tab-stack"
-            >
-              <section class="note-card">
-                <div class="note-card-head">
-                  <span class="note-card-title">
-                    <Clock3 :size="15" />
-                    操作与修订记录（{{ history.length }}）
-                  </span>
-                </div>
-                <div v-if="!history.length" class="note-empty-hint">
-                  保存后将在这里记录每次修改与进度变化。
-                </div>
-                <div v-else class="note-history-list">
-                  <article
-                    v-for="entry in history"
-                    :key="entry.id"
-                    class="note-history-item"
-                  >
-                    <span class="note-history-dot" aria-hidden="true"></span>
-                    <div class="note-history-card">
-                      <div class="note-history-head">
-                        <div class="note-history-title-wrap">
-                          <span class="note-history-label">
-                            {{ historyLabel(entry) }}
-                          </span>
-                          <span
-                            class="note-history-actor"
-                            :class="{ 'is-ai': entry.actor === 'ai' }"
-                          >
-                            {{ entry.actor === "ai" ? "AI 整理" : "我" }}
-                          </span>
-                        </div>
-                        <time class="note-history-time">
-                          {{ formatDateTime(entry.createdAt) }}
-                        </time>
-                      </div>
-                      <p
-                        v-if="entry.after?.progressNote"
-                        class="note-history-note"
-                      >
-                        {{ entry.after.progressNote }}
-                      </p>
-                      <details
-                        v-if="entry.after?.content"
-                        class="note-snapshot"
-                      >
-                        <summary class="note-snapshot-toggle">
-                          <ChevronRight
-                            :size="13"
-                            class="note-snapshot-arrow"
+                    <div class="note-reminder-bar">
+                      <div class="note-inline-checks">
+                        <label class="note-check-item">
+                          <input v-model="plan.enabled" type="checkbox" />
+                          <span>启用</span>
+                        </label>
+                        <label class="note-check-item">
+                          <input
+                            v-model="plan.schedule.sound"
+                            type="checkbox"
                           />
-                          <span>查看当时正文快照</span>
-                        </summary>
-                        <pre class="note-source-pre">{{
-                          entry.after.content
-                        }}</pre>
-                      </details>
+                          <span>声音</span>
+                        </label>
+                        <button
+                          v-for="minutes in [10, 30, 60]"
+                          :key="minutes"
+                          type="button"
+                          class="note-shortcut-btn"
+                          @click="
+                            plan.localAt = localInput(
+                              Date.now() + minutes * 60000,
+                              true
+                            )
+                          "
+                        >
+                          {{ minutes }} 分钟后
+                        </button>
+                        <button
+                          type="button"
+                          class="note-shortcut-btn"
+                          :disabled="
+                            !form.tasks.find((task) => task.id === plan.taskId)
+                              ?.dueDate
+                          "
+                          @click="beforeDeadline(plan)"
+                        >
+                          截止前一天 09:00
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        class="note-remove-btn"
+                        title="移除提醒"
+                        aria-label="移除提醒"
+                        @click="form.reminders.splice(index, 1)"
+                      >
+                        <Trash2 :size="14" />
+                      </button>
                     </div>
-                  </article>
-                </div>
-              </section>
+                  </div>
+                  <p class="note-caption">
+                    提醒时间必须晚于当前时间。应用完全退出时暂停通知，下次启动自动补发；归档或删除会暂停提醒。
+                  </p>
+                </section>
+              </div>
 
-              <section v-if="captures.length" class="note-card">
-                <div class="note-card-head">
-                  <span class="note-card-title">
-                    <Sparkles :size="15" />
-                    原始输入存档（{{ captures.length }}）
-                  </span>
-                </div>
-                <div
-                  v-for="capture in captures"
-                  :key="capture.id"
-                  class="note-sub-card"
-                >
-                  <div class="note-history-meta">
-                    <span>{{ formatDateTime(capture.capturedAt) }}</span>
-                    <span>·</span>
-                    <span>{{ capture.source?.type || "速记" }}</span>
-                    <span>·</span>
-                    <span>{{ capture.model?.model || "手动" }}</span>
+              <div
+                v-if="note.id"
+                v-show="activeTab === 'history'"
+                class="note-tab-stack"
+              >
+                <section class="note-card">
+                  <div class="note-card-head">
+                    <span class="note-card-title">
+                      <Clock3 :size="15" />
+                      操作与修订记录（{{ history.length }}）
+                    </span>
                   </div>
-                  <pre class="note-source-pre">{{ capture.sourceText }}</pre>
-                  <div
-                    v-if="capture.status === 'preview'"
-                    class="note-history-meta"
-                  >
-                    <span>{{
-                      appliedCaptureIds.includes(capture.id)
-                        ? "已应用，等待保存修改"
-                        : "AI 已整理，待确认"
-                    }}</span>
-                    <button
-                      v-if="!appliedCaptureIds.includes(capture.id)"
-                      type="button"
-                      class="note-drawer-btn is-accent"
-                      @click="openCapture(capture.id)"
+                  <div v-if="!history.length" class="note-empty-hint">
+                    保存后将在这里记录每次修改与进度变化。
+                  </div>
+                  <div v-else class="note-history-list">
+                    <article
+                      v-for="entry in history"
+                      :key="entry.id"
+                      class="note-history-item"
                     >
-                      查看草稿
-                    </button>
+                      <span class="note-history-dot" aria-hidden="true"></span>
+                      <div class="note-history-card">
+                        <div class="note-history-head">
+                          <div class="note-history-title-wrap">
+                            <span class="note-history-label">
+                              {{ historyLabel(entry) }}
+                            </span>
+                            <span
+                              class="note-history-actor"
+                              :class="{ 'is-ai': entry.actor === 'ai' }"
+                            >
+                              {{ entry.actor === "ai" ? "AI 整理" : "我" }}
+                            </span>
+                          </div>
+                          <time class="note-history-time">
+                            {{ formatDateTime(entry.createdAt) }}
+                          </time>
+                        </div>
+                        <p
+                          v-if="entry.after?.progressNote"
+                          class="note-history-note"
+                        >
+                          {{ entry.after.progressNote }}
+                        </p>
+                        <details
+                          v-if="entry.after?.content"
+                          class="note-snapshot"
+                        >
+                          <summary class="note-snapshot-toggle">
+                            <ChevronRight
+                              :size="13"
+                              class="note-snapshot-arrow"
+                            />
+                            <span>查看当时正文快照</span>
+                          </summary>
+                          <pre class="note-source-pre">{{
+                            entry.after.content
+                          }}</pre>
+                        </details>
+                      </div>
+                    </article>
                   </div>
-                  <details
-                    v-else-if="
-                      capture.status === 'completed' && capture.result?.content
-                    "
-                    class="note-snapshot"
+                </section>
+
+                <section v-if="captures.length" class="note-card">
+                  <div class="note-card-head">
+                    <span class="note-card-title">
+                      <Sparkles :size="15" />
+                      原始输入存档（{{ captures.length }}）
+                    </span>
+                  </div>
+                  <div
+                    v-for="capture in captures"
+                    :key="capture.id"
+                    class="note-sub-card"
                   >
-                    <summary class="note-snapshot-toggle">
-                      <ChevronRight :size="13" class="note-snapshot-arrow" />
-                      <span>查看 AI 整理结果</span>
-                    </summary>
-                    <pre class="note-source-pre">{{
-                      capture.result.content
-                    }}</pre>
-                  </details>
-                </div>
-              </section>
-            </div>
+                    <div class="note-history-meta">
+                      <span>{{ formatDateTime(capture.capturedAt) }}</span>
+                      <span>·</span>
+                      <span>{{ capture.source?.type || "速记" }}</span>
+                      <span>·</span>
+                      <span>{{ capture.model?.model || "手动" }}</span>
+                    </div>
+                    <pre class="note-source-pre">{{ capture.sourceText }}</pre>
+                    <div
+                      v-if="capture.status === 'preview'"
+                      class="note-history-meta"
+                    >
+                      <span>{{
+                        appliedCaptureIds.includes(capture.id)
+                          ? "已应用，等待保存修改"
+                          : "AI 已整理，待确认"
+                      }}</span>
+                      <button
+                        v-if="!appliedCaptureIds.includes(capture.id)"
+                        type="button"
+                        class="note-drawer-btn is-accent"
+                        @click="openCapture(capture.id)"
+                      >
+                        查看草稿
+                      </button>
+                    </div>
+                    <details
+                      v-else-if="
+                        capture.status === 'completed' &&
+                        capture.result?.content
+                      "
+                      class="note-snapshot"
+                    >
+                      <summary class="note-snapshot-toggle">
+                        <ChevronRight :size="13" class="note-snapshot-arrow" />
+                        <span>查看 AI 整理结果</span>
+                      </summary>
+                      <pre class="note-source-pre">{{
+                        capture.result.content
+                      }}</pre>
+                    </details>
+                  </div>
+                </section>
+              </div>
+            </template>
           </div>
 
           <footer class="note-drawer-footer">
             <span class="note-footer-status">
               {{
-                feedback || (note.id ? "修改后点击保存生效" : "新便签尚未保存")
+                feedback ||
+                (!isEditing
+                  ? "查看详情模式，点击右侧编辑修改内容"
+                  : note.id
+                    ? "修改后点击保存生效"
+                    : "新便签尚未保存")
               }}
             </span>
             <div class="note-footer-actions">
-              <button
-                type="button"
-                class="note-drawer-btn"
-                @click="$emit('close')"
-              >
-                取消
-              </button>
-              <button
-                v-if="!note.id"
-                type="button"
-                class="note-drawer-btn"
-                @click="saveDraft"
-              >
-                存为草稿
-              </button>
-              <button
-                class="note-drawer-btn is-primary"
-                type="submit"
-                :disabled="saving"
-              >
-                <Check :size="14" />
-                <span>{{
-                  saving ? "保存中…" : note.id ? "保存修改" : "保存便签"
-                }}</span>
-              </button>
+              <template v-if="!isEditing">
+                <button
+                  type="button"
+                  class="note-drawer-btn"
+                  @click="$emit('close')"
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  class="note-drawer-btn is-primary"
+                  @click="isEditing = true"
+                >
+                  <Pencil :size="14" />
+                  <span>编辑便签</span>
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="note-drawer-btn"
+                  @click="note.id ? (isEditing = false) : $emit('close')"
+                >
+                  取消
+                </button>
+                <button
+                  v-if="!note.id"
+                  type="button"
+                  class="note-drawer-btn"
+                  @click="saveDraft"
+                >
+                  存为草稿
+                </button>
+                <button
+                  class="note-drawer-btn is-primary"
+                  type="submit"
+                  :disabled="saving"
+                >
+                  <Check :size="14" />
+                  <span>{{
+                    saving ? "保存中…" : note.id ? "保存修改" : "保存便签"
+                  }}</span>
+                </button>
+              </template>
             </div>
           </footer>
         </form>
@@ -990,6 +1128,7 @@ import {
   ListTodo,
   Lock,
   LockOpen,
+  Pencil,
   Pin,
   Plus,
   Share2,
@@ -999,6 +1138,7 @@ import {
   X
 } from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
+import MarkdownContent from "@/components/MarkdownContent.vue"
 import AssistantModelSelect from "@/features/assistant/components/AssistantModelSelect.vue"
 import QuickNoteBodyEditor from "@/features/quick-notes/components/QuickNoteBodyEditor.vue"
 import QuickNoteSmartCapture from "@/features/quick-notes/components/QuickNoteSmartCapture.vue"
@@ -1075,7 +1215,7 @@ const saving = ref(false)
 const error = ref("")
 watch(error, (message) => {
   if (!message) return
-  createMessage.error(message)
+  createMessage.error(String(message).replace(/^系统调用失败[：:]\s*/, ""))
   error.value = ""
 })
 const reminderSection = ref(null)
@@ -1089,6 +1229,13 @@ const organizeModel = ref({
   protocol: "auto",
   reasoningEffort: ""
 })
+const isEditing = ref(!props.note.id)
+watch(
+  () => props.note?.id,
+  (id) => {
+    isEditing.value = !id
+  }
+)
 const showTypeColor = ref(false)
 const showLocationDate = ref(false)
 const showTags = ref(false)
@@ -1496,6 +1643,7 @@ function quickAddReminder() {
 
 // 卡片提醒入口直接定位编辑器中的提醒；没有启用的计划时预填十分钟后的新提醒。
 async function openReminders() {
+  isEditing.value = true
   activeTab.value = "tasks"
   if (!form.value.reminders.some((plan) => plan.enabled)) addReminder()
   await nextTick()
@@ -1672,6 +1820,129 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="less">
+.note-detail-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+
+  .note-detail-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--color-line);
+
+    .note-detail-title {
+      margin: 0;
+      color: var(--color-text);
+      font-size: 20px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+  }
+
+  .note-detail-content {
+    min-height: 120px;
+    color: var(--color-text);
+    font-size: var(--font-size-sm);
+    line-height: 1.75;
+    word-break: break-word;
+
+    .note-detail-empty {
+      margin: 0;
+      color: var(--color-text-muted);
+    }
+  }
+
+  .note-detail-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    .note-detail-tag {
+      display: inline-flex;
+      align-items: center;
+      height: 24px;
+      padding: 0 10px;
+      border: 1px solid var(--color-line);
+      border-radius: 999px;
+      background: var(--color-panel-soft);
+      color: var(--color-text-secondary);
+      font-size: var(--font-size-xs);
+    }
+  }
+
+  .note-detail-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+    background: var(--color-panel-soft);
+
+    .note-detail-section-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-text);
+      font-size: var(--font-size-sm);
+
+      :deep(.lucide) {
+        display: block;
+        flex: none;
+        transform: translateY(-1px);
+      }
+    }
+
+    .note-detail-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+
+      .note-detail-list-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text);
+        font-size: var(--font-size-sm);
+
+        &.is-done {
+          color: var(--color-text-muted);
+          text-decoration: line-through;
+        }
+
+        .note-detail-bullet {
+          width: 6px;
+          height: 6px;
+          flex: none;
+          border-radius: 50%;
+          background: var(--color-primary);
+        }
+
+        .note-detail-item-text {
+          flex: 1;
+          min-width: 0;
+          word-break: break-word;
+        }
+
+        .note-detail-item-meta {
+          flex: none;
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+      }
+    }
+  }
+}
+
 .note-inline-ai-btn {
   display: inline-flex;
   align-items: center;

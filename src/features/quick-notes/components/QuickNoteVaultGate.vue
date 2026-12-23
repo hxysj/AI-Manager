@@ -231,11 +231,15 @@
     </div>
 
     <div v-else class="vault-modal-body">
-      <p v-if="status.hint" class="vault-hint">密码提示：{{ status.hint }}</p>
       <p v-if="error" class="vault-error" role="alert">{{ error }}</p>
       <form class="vault-form" @submit.prevent="handleUnlock">
         <label class="vault-field">
-          <span>访问密码</span>
+          <div class="vault-field-head">
+            <span>访问密码</span>
+            <span v-if="status.hint" class="vault-hint">
+              密码提示：{{ status.hint }}
+            </span>
+          </div>
           <div class="vault-input-wrap">
             <input
               ref="unlockInput"
@@ -442,6 +446,13 @@ const pwdForm = ref({
 const disableModalOpen = ref(false)
 const disableForm = ref({ password: "", clearData: false })
 
+function formatError(err) {
+  return String(err?.message || err || "操作失败").replace(
+    /^系统调用失败[：:]\s*/,
+    ""
+  )
+}
+
 async function handleEnable() {
   error.value = ""
   if (
@@ -459,7 +470,7 @@ async function handleEnable() {
     enableForm.value = { password: "", confirmPassword: "", hint: "" }
     emit("updated", res)
   } catch (err) {
-    error.value = err?.message || String(err)
+    error.value = formatError(err)
   } finally {
     submitting.value = false
   }
@@ -475,7 +486,7 @@ async function handleUnlock() {
     unlockPassword.value = ""
     emit("updated", res)
   } catch (err) {
-    error.value = err?.message || String(err)
+    error.value = formatError(err)
   } finally {
     submitting.value = false
   }
@@ -512,7 +523,7 @@ async function handleChangePassword() {
     passwordModalOpen.value = false
     emit("updated", { ...props.status, hint: res?.hint ?? pwdForm.value.hint })
   } catch (err) {
-    error.value = err?.message || String(err)
+    error.value = formatError(err)
   } finally {
     submitting.value = false
   }
@@ -534,7 +545,7 @@ async function handleDisable() {
     disableModalOpen.value = false
     emit("updated", res)
   } catch (err) {
-    error.value = err?.message || String(err)
+    error.value = formatError(err)
   } finally {
     submitting.value = false
   }
@@ -705,6 +716,13 @@ onMounted(async () => {
     gap: 5px;
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+
+    .vault-field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
 
     .vault-input {
       width: 100%;

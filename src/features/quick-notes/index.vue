@@ -1375,7 +1375,12 @@ async function load(more = false, keepLoaded = false) {
     }
     if (!disposed && current === sequence)
       state.value = {
+        ...state.value,
         ...result,
+        reminders: result.reminders ?? state.value.reminders ?? [],
+        events: result.events ?? state.value.events ?? [],
+        captures: result.captures ?? state.value.captures ?? [],
+        calendarRules: result.calendarRules ?? state.value.calendarRules ?? [],
         notes:
           more === true ? [...state.value.notes, ...result.notes] : result.notes
       }
@@ -1649,7 +1654,12 @@ async function runContextAction(action) {
       await loadVaultStatus()
       await load()
     } catch (failure) {
-      createMessage.error(failure.message || String(failure))
+      createMessage.error(
+        String(failure?.message || failure || "操作失败").replace(
+          /^系统调用失败[：:]\s*/,
+          ""
+        )
+      )
     }
     return
   }
@@ -2034,6 +2044,12 @@ onBeforeUnmount(() => {
     background: transparent;
     color: var(--color-primary);
     font-size: var(--font-size-xs);
+
+    :deep(.lucide) {
+      display: block;
+      flex: none;
+      transform: translateY(-1px);
+    }
 
     &:hover:not(:disabled) {
       background: var(--color-primary-soft);
@@ -2649,15 +2665,25 @@ onBeforeUnmount(() => {
     }
 
     .notes-bulk {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      z-index: 25;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100vw - 32px);
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       align-items: center;
       gap: 10px;
-      padding: 8px 12px;
+      padding: 8px 14px;
       border: 1px solid var(--color-info-line);
-      border-radius: 10px;
-      background: var(--color-primary-soft);
+      border-radius: 12px;
+      background: var(--color-panel);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
       font-size: var(--font-size-sm);
+      white-space: nowrap;
+      overflow-x: auto;
     }
 
     .notes-pending {

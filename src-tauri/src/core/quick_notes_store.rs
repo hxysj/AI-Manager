@@ -110,7 +110,10 @@ pub fn list_with_vault(paths: &AppPaths, filters: &Value, vault_key: Option<[u8;
         let mut notes = Vec::new();
         for row in rows {
             let mut note = row["payload"].clone();
-            vault::decrypt_note_fields(&key, text(&row,"enc_nonce"), text(&row,"enc_ciphertext"), &mut note)?;
+            let enc_ct = text(&row, "enc_ciphertext");
+            if !enc_ct.is_empty() {
+                vault::decrypt_note_fields(&key, text(&row, "enc_nonce"), enc_ct, &mut note)?;
+            }
             if !search_raw.is_empty() {
                 let haystack = [text(&note,"title"),text(&note,"content"),&note["tags"].to_string()]
                     .join(" ").to_lowercase();
@@ -118,7 +121,17 @@ pub fn list_with_vault(paths: &AppPaths, filters: &Value, vault_key: Option<[u8;
             }
             notes.push(note);
         }
-        return Ok(json!({"notes":notes,"folders":folders,"hasMore":notes.len()==limit as usize,"offset":offset,"limit":limit}));
+        return Ok(json!({
+            "notes": notes,
+            "folders": folders,
+            "reminders": [],
+            "events": [],
+            "captures": [],
+            "calendarRules": [],
+            "hasMore": notes.len() == limit as usize,
+            "offset": offset,
+            "limit": limit
+        }));
     }
     let rows = query(&c,"SELECT payload_json AS payloadJson FROM quick_notes WHERE encrypted=0 AND lifecycle=?1
         AND (?2='' OR group_id=?2) AND (?3='' OR category_id=?3) AND (?4='' OR note_type=?4)
