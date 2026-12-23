@@ -1,5 +1,5 @@
 use crate::api::{assistant::AssistantContext, llm_proxy::LlmProxy, proxy};
-use crate::core::{quick_notes_store as store, error::ManagerError, service_provider_store::query};
+use crate::core::{quick_notes_store as store, quick_notes_vault_store as vault, error::ManagerError, service_provider_store::query};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -17,6 +17,7 @@ mod tests;
 pub struct QuickNotesService {
     active: Arc<Mutex<HashMap<String,CancellationToken>>>,
     feedback: Arc<Mutex<Value>>,
+    vault: Arc<Mutex<Option<vault::VaultSession>>>,
 }
 
 impl QuickNotesService {
@@ -47,6 +48,22 @@ impl QuickNotesService {
             if result["question"].is_null() {
                 app.emit("quick-notes:changed", json!({})).ok();
             }
+            return Ok(result);
+        }
+        if action.starts_with("vault-") {
+            let mut session = self.vault.lock().await;
+            let result = match action {
+                "vault-status" => vault::status(&context.paths, &mut session)?,
+                "vault-enable" => vault::enable(&context.paths, &input, &mut session)?,
+                "vault-unlock" => vault::unlock(&context.paths, &input, &mut session)?,
+                "vault-lock" => vault::lock(&mut session),
+                "vault-list" => vault::list(&context.paths, &mut session)?,
+                "vault-save" => vault::save(&context.paths, &input, &mut session)?,
+                "vault-delete" => vault::delete(&context.paths, &input, &mut session)?,
+                "vault-change-password" => vault::change_password(&context.paths, &input, &mut session)?,
+                "vault-disable" => vault::disable(&context.paths, &input, &mut session)?,
+                _ => return Err(store::fail(format!("未知的加密便签操作：{action}"))),
+            };
             return Ok(result);
         }
         if action=="assistant-state" {return Ok(self.feedback.lock().await.clone());}

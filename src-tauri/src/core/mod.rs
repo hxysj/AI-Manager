@@ -4,6 +4,7 @@ pub mod paths;
 pub mod plugin_legacy_cleanup;
 pub mod quick_notes_store;
 pub mod quick_notes_calendar_store;
+pub mod quick_notes_vault_store;
 pub mod provider_key_usage;
 pub mod provider_store;
 pub mod service_provider_store;

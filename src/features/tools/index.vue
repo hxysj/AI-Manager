@@ -1,7 +1,7 @@
 <template>
   <section :class="['tools-view', `tools-view--${themeMode}`]">
     <PluginWorkspace
-      v-if="!activeTool && pluginViewMode"
+      v-if="!activeTool && (pluginRegistryReady || pluginViewMode)"
       ref="pluginWorkspaceRef"
       :mode="pluginViewMode"
       :installed="pluginRegistry.installed"
@@ -17,7 +17,7 @@
       @import-zip="importPluginZip"
     />
 
-    <section v-else-if="!activeTool" class="tools-view-list-page">
+    <section v-if="!activeTool && !pluginViewMode" class="tools-view-list-page">
       <header class="tools-view-list-head">
         <h1 class="tools-view-title">工具中心</h1>
         <div class="tools-view-plugin-actions">
@@ -26,7 +26,11 @@
             type="button"
             @click="pluginViewMode = 'catalog'"
           >
-            <SlidersHorizontal :size="15" aria-hidden="true" />
+            <SlidersHorizontal
+              :size="15"
+              class="tools-view-plugin-btn-icon"
+              aria-hidden="true"
+            />
             <span>管理插件</span>
             <span
               v-if="pluginRegistry.installed.length"
@@ -73,10 +77,8 @@
                   role="button"
                   tabindex="0"
                   title="点击查看更新详情或忽略提示"
-                  @click.stop="openPluginWorkspace('detail', tool.id)"
-                  @keydown.enter.stop.prevent="
-                    openPluginWorkspace('detail', tool.id)
-                  "
+                  @click.stop="openPluginDetail(tool.id)"
+                  @keydown.enter.stop.prevent="openPluginDetail(tool.id)"
                 >
                   <span class="tools-view-tool-update-dot" aria-hidden="true" />
                   <span>可更新</span>
@@ -92,7 +94,7 @@
       </div>
     </section>
 
-    <section v-else class="tools-view-detail-page">
+    <section v-else-if="activeTool" class="tools-view-detail-page">
       <header class="tools-view-detail-head">
         <nav class="tools-view-detail-nav" aria-label="工具导航">
           <template v-if="!standalone">
@@ -228,14 +230,6 @@
       />
     </section>
 
-    <PluginUninstallModal
-      v-if="pendingUninstallTool"
-      :plugin-name="pendingUninstallTool.label"
-      :pending="toolActionPending === pendingUninstallTool.id"
-      @close="pendingUninstallTool = null"
-      @confirm="confirmUninstallPluginTool"
-    />
-
     <Teleport to="body">
       <div
         v-if="toolMenu"
@@ -323,7 +317,6 @@ import { createMessage } from "@/utils/message"
 import { getToolItems } from "@/features/tools/constant"
 import { compareVersions, isNewerVersion } from "@/features/tools/version"
 import PluginHost from "@/features/tools/components/PluginHost.vue"
-import PluginUninstallModal from "@/features/tools/components/PluginUninstallModal.vue"
 import PluginWorkspace from "@/features/tools/components/PluginWorkspace.vue"
 
 // 速记工作区按需加载，助手仅复用轻量速记入口。
@@ -411,8 +404,6 @@ const pluginViewMode = ref("")
 const importingPlugin = ref(false)
 const toolMenu = ref(null)
 const toolMenuRef = ref(null)
-const toolActionPending = ref("")
-const pendingUninstallTool = ref(null)
 const isDev = import.meta.env.DEV
 const IGNORED_UPDATES_STORAGE_KEY = "mt.plugin.ignored-updates.v1"
 
@@ -430,6 +421,7 @@ function loadIgnoredUpdates() {
 
 const catalogPlugins = ref([])
 const ignoredUpdates = ref(loadIgnoredUpdates())
+const pluginRegistryReady = ref(false)
 const pluginRegistry = ref({
   config: { catalogUrl: "", localCatalogDir: "" },
   installed: []
@@ -511,6 +503,7 @@ function applyPluginRegistry(next) {
     config: next.config || { catalogUrl: "", localCatalogDir: "" },
     installed: Array.isArray(next.installed) ? next.installed : []
   }
+  pluginRegistryReady.value = true
 }
 
 async function loadCatalogSummary() {
@@ -617,48 +610,9 @@ function handleDocumentKeydown(event) {
   if (event.key === "Escape" && toolMenu.value) closeToolMenu()
 }
 
-// 复用插件工作区既有详情弹窗，避免在工具列表重复实现。
-async function openPluginWorkspace(action, pluginId) {
-  activeTool.value = ""
-  pluginViewMode.value = "manage"
-  await nextTick()
-  const workspace = pluginWorkspaceRef.value
-  if (!workspace) return
-  if (action === "detail") workspace.openDetail?.(pluginId)
-}
-
-async function disablePluginTool(tool) {
-  if (toolActionPending.value) return
-  toolActionPending.value = tool.id
-  try {
-    const res = await pluginApi.setEnabled({
-      pluginId: tool.id,
-      enabled: false
-    })
-    applyPluginRegistry(res)
-    createMessage.success(`插件「${tool.label}」已禁用`)
-  } catch (error) {
-    createMessage.error(error?.message || "禁用插件失败")
-  } finally {
-    toolActionPending.value = ""
-  }
-}
-
-async function confirmUninstallPluginTool() {
-  const tool = pendingUninstallTool.value
-  if (!tool || toolActionPending.value) return
-  toolActionPending.value = tool.id
-  try {
-    const res = await pluginApi.uninstall({ pluginId: tool.id })
-    applyPluginRegistry(res)
-    if (activeTool.value === tool.id) activeTool.value = ""
-    pendingUninstallTool.value = null
-    createMessage.success(`插件「${tool.label}」已删除`)
-  } catch (error) {
-    createMessage.error(error?.message || "删除插件失败")
-  } finally {
-    toolActionPending.value = ""
-  }
+// 工具中心与插件管理复用同一套弹窗及插件操作，不切换当前页面。
+function openPluginDetail(pluginId) {
+  pluginWorkspaceRef.value?.openDetail(pluginId)
 }
 
 function runToolMenuAction(action) {
@@ -666,9 +620,11 @@ function runToolMenuAction(action) {
   closeToolMenu()
   if (!tool) return
   if (action === "open") openTool(tool.id)
-  else if (action === "detail") openPluginWorkspace("detail", tool.id)
-  else if (action === "uninstall") pendingUninstallTool.value = tool
-  else if (action === "disable") disablePluginTool(tool)
+  else if (action === "detail") openPluginDetail(tool.id)
+  else if (action === "uninstall")
+    pluginWorkspaceRef.value?.requestUninstall(tool.id)
+  else if (action === "disable")
+    pluginWorkspaceRef.value?.disablePlugin(tool.id)
 }
 
 function closeTool() {
@@ -786,7 +742,7 @@ onMounted(() => {
     background-color 0.15s ease,
     color 0.15s ease;
 
-  svg {
+  .tools-view-plugin-btn-icon {
     display: block;
     flex: none;
   }

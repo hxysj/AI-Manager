@@ -71,11 +71,14 @@
       <header class="notes-header">
         <div class="notes-heading">
           <h2 class="notes-title">{{ heading }}</h2>
-          <span v-if="view !== 'reminders'" class="notes-caption-pill">
+          <span
+            v-if="view !== 'reminders' && view !== 'vault'"
+            class="notes-caption-pill"
+          >
             {{ filtered.length }} 条记录
           </span>
         </div>
-        <div class="notes-header-actions">
+        <div v-if="view !== 'vault'" class="notes-header-actions">
           <button class="notes-button" type="button" @click="organizer = true">
             <Layers :size="14" />
             <span>分类与分组</span>
@@ -169,6 +172,7 @@
           >
         </div>
       </section>
+      <QuickNoteVault v-else-if="view === 'vault'" />
       <template v-else>
         <div v-if="filtersVisible" class="notes-filters">
           <div class="notes-toolbar">
@@ -815,6 +819,7 @@ import {
   ListFilter,
   Layers,
   ListTodo,
+  Lock,
   NotebookPen,
   Plus,
   RefreshCw,
@@ -829,6 +834,7 @@ import BaseModal from "@/components/BaseModal.vue"
 import QuickNoteSmartCapture from "./components/QuickNoteSmartCapture.vue"
 import QuickNoteCard from "./components/QuickNoteCard.vue"
 import QuickNoteEditor from "./components/QuickNoteEditor.vue"
+import QuickNoteVault from "./components/QuickNoteVault.vue"
 import { quickNotesApi } from "@/api/modules/quick-notes"
 import { localInput, noteTypes, workStates } from "./constant"
 import { formatDateTime } from "@/utils/formatters"
@@ -942,11 +948,13 @@ const views = [
   { id: "completed", label: "已完成", icon: CheckCheck },
   { id: "reminders", label: "提醒中心", icon: Bell },
   { id: "archived", label: "已归档", icon: Archive },
-  { id: "trash", label: "回收站", icon: Trash2 }
+  { id: "trash", label: "回收站", icon: Trash2 },
+  { id: "vault", label: "加密便签", icon: Lock }
 ]
 const navSections = [
   { title: "工作区", ids: ["all", "inbox", "todo"] },
   { title: "提醒", ids: ["today", "overdue"] },
+  { title: "私密", ids: ["vault"] },
   {
     title: "归档",
     ids: ["worklog", "completed", "reminders", "archived", "trash"]
@@ -1192,7 +1200,7 @@ function selectView(id) {
   view.value = id
   groupId.value = ""
   selected.value = new Set()
-  load()
+  if (id !== "vault") load()
 }
 function selectGroup(id) {
   editing.value = null

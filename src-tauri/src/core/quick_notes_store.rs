@@ -32,6 +32,7 @@ pub fn open(paths: &AppPaths) -> Result<Connection, ManagerError> {
         tx.commit()?;
     }
     crate::core::quick_notes_calendar_store::initialize(&mut c)?;
+    crate::core::quick_notes_vault_store::initialize(&mut c)?;
     Ok(c)
 }
 

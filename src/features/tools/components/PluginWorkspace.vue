@@ -1,5 +1,8 @@
 <template>
-  <section class="plugin-workspace">
+  <section
+    class="plugin-workspace"
+    :class="{ 'plugin-workspace--modal-only': !mode }"
+  >
     <PluginDetailModal
       v-if="activeDetail"
       :detail="activeDetail"
@@ -19,12 +22,12 @@
         controlDownload(activeDetail.id, pluginApi.cancelDownload)
       "
       @toggle-enabled="toggleEnabled(activeDetail)"
-      @request-uninstall="confirmUninstallId = activeDetail.id"
+      @request-uninstall="requestUninstall(activeDetail.id)"
       @toggle-ignore-update="emit('toggle-ignore-update', $event)"
     />
 
     <BaseModal
-      v-if="showSourceSettings"
+      v-if="mode && showSourceSettings"
       class="plugin-confirm-modal"
       @close="showSourceSettings = false"
     >
@@ -146,7 +149,7 @@
       @confirm="uninstallPlugin(pendingUninstallPlugin.id)"
     />
 
-    <header class="plugin-head">
+    <header v-if="mode" class="plugin-head">
       <div class="plugin-head-left">
         <button class="plugin-back-btn" type="button" @click="$emit('back')">
           <ArrowLeft :size="15" aria-hidden="true" />
@@ -253,7 +256,7 @@
       </button>
     </div>
 
-    <div v-if="showToolbar" class="plugin-toolbar">
+    <div v-if="mode && showToolbar" class="plugin-toolbar">
       <div class="plugin-search-box">
         <Search :size="15" class="plugin-search-icon" aria-hidden="true" />
         <input
@@ -316,7 +319,7 @@
       {{ catalogNotice }}
     </p>
 
-    <div class="plugin-content-wrap">
+    <div v-if="mode" class="plugin-content-wrap">
       <div
         v-if="mode === 'catalog' && catalogLoading && catalogEntries.length"
         class="plugin-loading-mask"
@@ -399,7 +402,7 @@
             @cancel-download="
               controlDownload(item.id, pluginApi.cancelDownload)
             "
-            @request-uninstall="confirmUninstallId = item.id"
+            @request-uninstall="requestUninstall(item.id)"
           />
         </div>
       </template>
@@ -458,7 +461,7 @@
               controlDownload(item.id, pluginApi.cancelDownload)
             "
             @toggle-enabled="toggleEnabled(item)"
-            @request-uninstall="confirmUninstallId = item.id"
+            @request-uninstall="requestUninstall(item.id)"
           />
         </div>
       </template>
@@ -493,6 +496,7 @@ import PluginDetailModal from "./PluginDetailModal.vue"
 import PluginUninstallModal from "./PluginUninstallModal.vue"
 
 const props = defineProps({
+  // 空模式对应工具中心，仅提供插件详情和操作弹窗。
   mode: { type: String, default: "catalog" },
   installed: { type: Array, default: () => [] },
   config: { type: Object, default: () => ({}) },
@@ -920,9 +924,10 @@ const pendingUninstallPlugin = computed(() => {
 
 watch(
   () => props.mode,
-  (next) => {
+  (next, previous) => {
     closeDetail()
-    if (next === "catalog" && !catalogPlugins.value.length) {
+    showSourceSettings.value = false
+    if (next === "catalog" && (!previous || !catalogPlugins.value.length)) {
       loadCatalog(isDev && localCatalogDir.value ? "local" : "remote")
     }
   }
@@ -955,8 +960,18 @@ function openDetail(pluginId) {
   }
 }
 
-// 供工具中心右键菜单直接定位到指定插件的详情弹窗。
-defineExpose({ openDetail })
+// 工具中心操作与插件仓库共享状态及下载互斥检查。
+defineExpose({ openDetail, disablePlugin, requestUninstall })
+
+function disablePlugin(pluginId) {
+  const item = installedById.value.get(pluginId)
+  if (item?.enabled) return toggleEnabled(item)
+}
+
+function requestUninstall(pluginId) {
+  if (!installedById.value.has(pluginId) || pluginLocked(pluginId)) return
+  confirmUninstallId.value = pluginId
+}
 
 function closeDetail() {
   selectedPluginId.value = ""
@@ -1163,7 +1178,9 @@ async function uninstallPlugin(pluginId) {
     emit("changed", res)
     confirmUninstallId.value = ""
     createMessage.success("插件已删除")
-    if (catalogPlugins.value.length) await loadCatalog(catalogSource.value)
+    if ((props.mode || selectedPluginId.value) && catalogPlugins.value.length) {
+      await loadCatalog(catalogSource.value)
+    }
     if (
       selectedPluginId.value === pluginId &&
       !catalogPlugins.value.some((item) => item.id === pluginId)
@@ -1217,6 +1234,11 @@ onUnmounted(() => {
 
 <style scoped lang="less">
 .plugin-workspace {
+  // 工具中心模式不占据列表布局空间，仅渲染固定定位的弹窗。
+  &.plugin-workspace--modal-only {
+    display: contents;
+  }
+
   .plugin-source-list {
     display: flex;
     flex-direction: column;

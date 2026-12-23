@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import { createRequire } from "node:module"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import {
   parse,
   compileScript,
@@ -48,6 +48,8 @@ const desktopOpenListeners = new Set()
 const appStateListeners = new Set()
 let assistantSnapshot = { status: "idle" }
 let pluginBadgeState = []
+let pluginRegistryState = { installed: [] }
+let pluginCatalogState = []
 let nativeLayout = { centerX: 64, centerY: 64, edge: "" }
 const api = new Proxy(
   {},
@@ -126,7 +128,36 @@ function loadComponent(path) {
           cancel: api.cancel
         },
         pluginApi: {
-          list: async () => ({ installed: [] }),
+          list: async () => pluginRegistryState,
+          catalog: async () => ({
+            source: "remote",
+            plugins: pluginCatalogState
+          }),
+          onDownloadProgress: async () => () => {},
+          downloadStates: async () => ({ downloads: {} }),
+          setEnabled: async ({ pluginId, enabled }) => {
+            calls.push({
+              name: "plugin:setEnabled",
+              payload: { pluginId, enabled }
+            })
+            pluginRegistryState = {
+              ...pluginRegistryState,
+              installed: pluginRegistryState.installed.map((item) =>
+                item.id === pluginId ? { ...item, enabled } : item
+              )
+            }
+            return pluginRegistryState
+          },
+          uninstall: async ({ pluginId }) => {
+            calls.push({ name: "plugin:uninstall", payload: { pluginId } })
+            pluginRegistryState = {
+              ...pluginRegistryState,
+              installed: pluginRegistryState.installed.filter(
+                (item) => item.id !== pluginId
+              )
+            }
+            return pluginRegistryState
+          },
           onChanged: () => () => {},
           onBadges: (callback) => {
             pluginBadgeListeners.add(callback)
@@ -192,6 +223,7 @@ function loadComponent(path) {
         "@/components/DesktopPet.vue",
         "@/components/MarkdownContent.vue",
         "@/components/BaseModal.vue",
+        "@/features/tools/components/PluginWorkspace.vue",
         "@/features/settings/components/DesktopPetList.vue",
         "@/features/settings/components/SystemSettings.vue",
         "@/features/settings/components/DesktopPetDetail.vue"
@@ -199,6 +231,11 @@ function loadComponent(path) {
     )
       return {
         default: loadComponent(name.replace("@/", "src/")),
+        __esModule: true
+      }
+    if (name.startsWith("./Plugin") && name.endsWith(".vue"))
+      return {
+        default: loadComponent(resolve(dirname(path), name)),
         __esModule: true
       }
     if (name.endsWith("?url")) return { default: "logo.png", __esModule: true }
@@ -1859,19 +1896,22 @@ assert.equal(tools.state.activeTool, "quick-notes")
 
 // 工具中心卡片只提示更新状态，具体版本号留在插件详情。
 tools.state.closeTool()
-tools.state.applyPluginRegistry({
+pluginRegistryState = {
   installed: [
     { id: "git", name: "Git 管理", version: "0.1.2", enabled: true },
-    { id: "json", name: "JSON 智能解析", version: "0.1.0", enabled: true }
+    { id: "json", name: "JSON 智能解析", version: "0.1.0", enabled: true },
+    { id: "transfer", name: "设备快传", version: "0.1.0", enabled: true }
   ]
-})
-tools.state.catalogPlugins = [
-  { id: "git", version: "0.1.2" },
-  { id: "json", version: "0.1.1" }
+}
+tools.state.applyPluginRegistry(pluginRegistryState)
+pluginCatalogState = [
+  { id: "git", name: "Git 管理", version: "0.1.2" },
+  { id: "json", name: "JSON 智能解析", version: "0.1.1" }
 ]
+tools.state.catalogPlugins = pluginCatalogState
 await tick()
 const toolCards = findNodes(tools.root, "tools-view-tool")
-assert.equal(toolCards.length, 4)
+assert.equal(toolCards.length, 5)
 for (const card of toolCards) {
   assert.doesNotMatch(nodeText(card), /\bv\d+(?:\.\d+)+\b/)
 }
@@ -1882,8 +1922,101 @@ const jsonCard = toolCards.find((card) =>
 )
 assert.ok(jsonCard)
 assert.deepEqual(findNodes(jsonCard, "tools-view-tool-update"), updates)
-await updates[0].props.onClick({ stopPropagation() {} })
-assert.equal(tools.state.pluginViewMode, "manage")
+const toolList = findNodes(tools.root, "tools-view-list")[0]
+function assertToolCenter() {
+  assert.equal(tools.state.activeTool, "")
+  assert.equal(tools.state.pluginViewMode, "")
+  assert.equal(findNodes(tools.root, "plugin-head").length, 0)
+  assert.equal(findNodes(tools.root, "tools-view-list")[0], toolList)
+}
+
+function findButton(root, className, label) {
+  const button = findNodes(root, className).find(
+    (node) => node.type === "button" && nodeText(node).trim() === label
+  )
+  assert.ok(button, `缺少按钮：${label}`)
+  return button
+}
+
+async function clickToolMenu(pluginId, label) {
+  const tool = tools.state.toolItems.find((item) => item.id === pluginId)
+  assert.ok(tool)
+  tools.state.toolMenu = { tool, x: 10, y: 10 }
+  await tick()
+  findButton(teleportBody, "tool-context-menu__item", label).props.onClick()
+  await tick()
+}
+
+// 更新提示与右键详情均在原工具列表上显示完整的详情弹窗。
+updates[0].props.onClick({ stopPropagation() {} })
+await tick()
+assertToolCenter()
+let detail = findNodes(tools.root, "plugin-detail-modal")[0]
+assert.ok(detail)
+assert.match(nodeText(detail), /v0\.1\.0/)
+assert.match(nodeText(detail), /v0\.1\.1/)
+findButton(detail, "plugin-btn", "忽略此版本").props.onClick()
+await tick()
+assert.equal(findNodes(tools.root, "tools-view-tool-update").length, 0)
+findNodes(detail, "plugin-icon-btn")[0].props.onClick()
+await tick()
+assertToolCenter()
+assert.equal(findNodes(tools.root, "plugin-detail-modal").length, 0)
+
+await clickToolMenu("json", "插件详情")
+assertToolCenter()
+detail = findNodes(tools.root, "plugin-detail-modal")[0]
+assert.ok(detail)
+assert.match(nodeText(detail), /JSON 智能解析/)
+findButton(detail, "plugin-btn", "禁用").props.onClick()
+await tick()
+assertToolCenter()
+assert.equal(findNodes(tools.root, "tools-view-tool").length, 4)
+assert.match(nodeText(detail), /已禁用/)
+findNodes(detail, "plugin-icon-btn")[0].props.onClick()
+await tick()
+
+// 右键禁用和删除同样原地更新，不进入管理页。
+await clickToolMenu("git", "禁用插件")
+assertToolCenter()
+assert.equal(findNodes(tools.root, "tools-view-tool").length, 3)
+assert.deepEqual(
+  calls
+    .filter((call) => call.name === "plugin:setEnabled")
+    .map((call) => call.payload),
+  [
+    { pluginId: "json", enabled: false },
+    { pluginId: "git", enabled: false }
+  ]
+)
+assert.equal(findNodes(tools.root, "plugin-detail-modal").length, 0)
+
+await clickToolMenu("transfer", "删除插件")
+assertToolCenter()
+const uninstallModal = findNodes(tools.root, "plugin-uninstall-modal")[0]
+assert.ok(uninstallModal)
+findButton(uninstallModal, "plugin-uninstall-btn", "确认删除").props.onClick()
+await tick()
+assertToolCenter()
+assert.equal(findNodes(tools.root, "plugin-uninstall-modal").length, 0)
+assert.equal(findNodes(tools.root, "tools-view-tool").length, 2)
+assert.deepEqual(
+  calls
+    .filter((call) => call.name === "plugin:uninstall")
+    .map((call) => call.payload),
+  [{ pluginId: "transfer" }]
+)
+
+// 只有显式点击管理插件才切换到管理页面。
+findNodes(tools.root, "tools-view-plugin-btn")[0].props.onClick()
+await tick()
+assert.equal(tools.state.pluginViewMode, "catalog")
+assert.equal(findNodes(tools.root, "plugin-head").length, 1)
+assert.equal(findNodes(tools.root, "tools-view-list").length, 0)
+findNodes(tools.root, "plugin-back-btn")[0].props.onClick()
+await tick()
+assert.equal(tools.state.pluginViewMode, "")
+assert.equal(findNodes(tools.root, "tools-view-list").length, 1)
 
 tools.unmount()
 assert.deepEqual(tools.errors, [])
