@@ -780,7 +780,55 @@ pub async fn dispatch(
 
     // 禁用、卸载或覆盖安装前先停止可能正在运行的插件后端进程，释放可执行文件锁。
     match action {
-        "uninstall" | "install-local" => {
+        "uninstall" => {
+            if let Ok(plugin_id) = require_plugin_id(&payload) {
+                let backend_info = {
+                    let _guard = lock_registry();
+                    read_registry(user_data_path)
+                        .installed
+                        .into_iter()
+                        .find(|p| p.id == plugin_id)
+                        .and_then(|plugin| {
+                            if !plugin.permissions.iter().any(|perm| perm == "backend.process") {
+                                return None;
+                            }
+                            let cmd = plugin.backend.as_ref()?.command.trim().to_string();
+                            if cmd.is_empty() {
+                                return None;
+                            }
+                            Some((
+                                plugin.id,
+                                plugin.version,
+                                cmd,
+                                plugin
+                                    .permissions
+                                    .iter()
+                                    .any(|perm| perm == "system.notifications"),
+                            ))
+                        })
+                };
+                // 卸载前调用插件通用生命周期钩子，便于插件通知对端并清除自身配对/匹配状态。
+                if let Some((id, version, command, allow_notifications)) = backend_info {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(2),
+                        super::plugin_sidecar::call(
+                            app,
+                            user_data_path,
+                            &id,
+                            &version,
+                            &command,
+                            "lifecycle.uninstall",
+                            json!({}),
+                            Value::Null,
+                            allow_notifications,
+                        ),
+                    )
+                    .await;
+                }
+                super::plugin_sidecar::stop(&plugin_id).await;
+            }
+        }
+        "install-local" => {
             if let Ok(plugin_id) = require_plugin_id(&payload) {
                 super::plugin_sidecar::stop(&plugin_id).await;
             }
