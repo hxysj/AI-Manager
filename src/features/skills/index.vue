@@ -473,6 +473,7 @@
       :repositories="skillRepositories"
       @add-repository="$emit('add-skill-repository', $event)"
       @back="viewMode = 'repository-skills'"
+      @refresh-all="refreshAllRepositories"
       @refresh-repository="refreshRepository"
       @remove-repository="removeRepository"
     />
@@ -1891,6 +1892,12 @@ function purgeSelectedTrash() {
 function refreshRepository(repository) {
   emit("refresh-skill-repository", {
     repositoryId: repository.id
+  })
+}
+
+function refreshAllRepositories() {
+  emit("refresh-skill-repository", {
+    repositoryId: ""
   })
 }
 

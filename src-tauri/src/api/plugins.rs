@@ -395,9 +395,14 @@ pub(crate) async fn collect_backup_data(
             if format_version == 0 {
                 return Err(ManagerError::System("插件备份格式版本无效".into()));
             }
+            let cli_targets = if plugin.permissions.iter().any(|permission| permission == "cli.paths") {
+                app.state::<crate::core::state::AppState>().plugin_cli_paths().await
+            } else {
+                Value::Null
+            };
             let data = super::plugin_sidecar::call(
                 app, root, &plugin.id, &plugin.version, &backend.command,
-                "backup.export", json!({ "formatVersion": format_version }), Value::Null,
+                "backup.export", json!({ "formatVersion": format_version }), cli_targets,
                 plugin.permissions.iter().any(|permission| permission == "system.notifications"),
             ).await?;
             if serde_json::to_vec(&data)?.len() > 256 * 1024 * 1024 {
@@ -441,11 +446,16 @@ pub(crate) async fn validate_backup_data(
     if !plugin.permissions.iter().any(|permission| permission == "backend.process") {
         return Err(ManagerError::System("插件未声明 backend.process 权限".into()));
     }
+    let cli_targets = if plugin.permissions.iter().any(|permission| permission == "cli.paths") {
+        app.state::<crate::core::state::AppState>().plugin_cli_paths().await
+    } else {
+        Value::Null
+    };
     let mut request = entry.clone();
     request.as_object_mut().map(|object| { object.remove("pluginName"); });
     super::plugin_sidecar::call(
         app, root, &plugin.id, &plugin.version, &backend.command,
-        "backup.validate", request, Value::Null,
+        "backup.validate", request, cli_targets,
         plugin.permissions.iter().any(|permission| permission == "system.notifications"),
     ).await
 }
@@ -479,11 +489,16 @@ pub(crate) async fn restore_backup_data(
         let backend = plugin.backend.as_ref()
             .filter(|backend| !backend.command.trim().is_empty())
             .ok_or_else(|| ManagerError::System(format!("插件 {plugin_id} 未配置后端程序")))?;
+        let cli_targets = if plugin.permissions.iter().any(|permission| permission == "cli.paths") {
+            app.state::<crate::core::state::AppState>().plugin_cli_paths().await
+        } else {
+            Value::Null
+        };
         let mut request = entry.clone();
         request.as_object_mut().map(|object| { object.remove("pluginName"); });
         super::plugin_sidecar::call(
             app, root, &plugin.id, &plugin.version, &backend.command,
-            "backup.restore", request, Value::Null,
+            "backup.restore", request, cli_targets,
             plugin.permissions.iter().any(|permission| permission == "system.notifications"),
         ).await?;
     }

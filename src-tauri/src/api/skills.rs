@@ -1061,29 +1061,36 @@ pub async fn refresh_skill_repository(
 ) -> Result<Value, ManagerError> {
     let repository_id = string_value(payload.get("repositoryId").or(Some(&payload)));
     let mut repositories = load_repositories(paths)?;
-    let Some(index) = repositories
-        .iter()
-        .position(|item| item.get("id").and_then(Value::as_str) == Some(repository_id.as_str()))
-    else {
-        return Err(ManagerError::System("Skill 仓库不存在".to_string()));
+    let target_indices: Vec<usize> = if repository_id.is_empty() {
+        (0..repositories.len()).collect()
+    } else {
+        let Some(index) = repositories
+            .iter()
+            .position(|item| item.get("id").and_then(Value::as_str) == Some(repository_id.as_str()))
+        else {
+            return Err(ManagerError::System("Skill 仓库不存在".to_string()));
+        };
+        vec![index]
     };
 
-    match scan_repository(paths, &repositories[index]).await {
-        Ok(scanned) => {
-            repositories[index]["branch"] = scanned["branch"].clone();
-            repositories[index]["skills"] = scanned["skills"].clone();
-            repositories[index]["status"] = json!("ready");
-            repositories[index]["error"] = json!("");
+    for index in target_indices {
+        match scan_repository(paths, &repositories[index]).await {
+            Ok(scanned) => {
+                repositories[index]["branch"] = scanned["branch"].clone();
+                repositories[index]["skills"] = scanned["skills"].clone();
+                repositories[index]["status"] = json!("ready");
+                repositories[index]["error"] = json!("");
+            }
+            Err(error) => {
+                repositories[index]["status"] = json!("error");
+                repositories[index]["skills"] = json!([]);
+                repositories[index]["error"] = json!(error.to_string());
+            }
         }
-        Err(error) => {
-            repositories[index]["status"] = json!("error");
-            repositories[index]["skills"] = json!([]);
-            repositories[index]["error"] = json!(error.to_string());
-        }
+        repositories[index]["lastSyncedAt"] = json!(now_millis());
+        repositories[index]["updatedAt"] = json!(now_millis());
     }
 
-    repositories[index]["lastSyncedAt"] = json!(now_millis());
-    repositories[index]["updatedAt"] = json!(now_millis());
     persist_repositories(paths, &repositories).await?;
 
     Ok(repository_state_patch(&repositories))
@@ -1504,7 +1511,17 @@ fn parse_skill(skill_root: &str, repo_id: Value) -> Result<Value, ManagerError> 
     let skill_file = Path::new(skill_root).join("SKILL.md");
     let content = std::fs::read_to_string(&skill_file)?;
     let (metadata, _) = parse_frontmatter(&content);
-    let skill_name = metadata.get("name").cloned().unwrap_or_default();
+    let skill_name = metadata
+        .get("name")
+        .cloned()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            Path::new(skill_root)
+                .file_name()
+                .map(|value| value.to_string_lossy().trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_default();
 
     if skill_name.is_empty() {
         return Err(ManagerError::System(format!(
@@ -1650,7 +1667,9 @@ fn scan_repository_archive(
     let mut skills = Vec::new();
 
     for scanned_item in scanned_items {
-        let parsed = parse_skill(&scanned_item.skill_root, Value::Null)?;
+        let Ok(parsed) = parse_skill(&scanned_item.skill_root, Value::Null) else {
+            continue;
+        };
         let skill_path =
             archive_relative_path(&archive.content_dir, Path::new(&scanned_item.skill_root))?;
         let display_path = if root_path.is_empty() {
@@ -2107,10 +2126,15 @@ fn proxy_points_to_local_app_proxy(value: &str) -> bool {
 
 pub(super) fn parse_frontmatter(content: &str) -> (HashMap<String, String>, String) {
     let mut metadata = HashMap::new();
-    let mut lines = content.lines();
-    let mut body = content.to_string();
+    let normalized = content.trim_start_matches('\u{feff}');
+    let mut lines = normalized.lines().peekable();
+    let mut body = normalized.to_string();
 
-    if lines.next() != Some("---") {
+    while lines.peek().is_some_and(|line| line.trim().is_empty()) {
+        lines.next();
+    }
+
+    if lines.next().map(str::trim) != Some("---") {
         return (metadata, body);
     }
 
