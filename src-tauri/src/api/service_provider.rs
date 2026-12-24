@@ -138,6 +138,11 @@ pub async fn dispatch(
             }
             return Ok(detail);
         }
+        "account-detail" => {
+            let c = database::open(paths)?;
+            let provider = store::text(&value, "id");
+            return store::official_account_detail(&c, provider);
+        }
         "file-backup" => {
             let c = database::open(paths)?;
             let file=store::query(&c,"SELECT file_path,before_exists,before_ciphertext,after_ciphertext FROM service_managed_files WHERE id=?1",

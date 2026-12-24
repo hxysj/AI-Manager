@@ -1066,6 +1066,27 @@ fn service_key_editor_returns_exact_current_credentials_only_for_that_provider()
 }
 
 #[test]
+fn service_account_detail_returns_decrypted_official_credentials() {
+    let f = Fixture::new();
+    let saved = save(&f.paths, &json!({"name":"Codex 官方","kind":"codex_account"})).unwrap();
+    let provider = text(&saved, "id");
+    let c = database::open(&f.paths).unwrap();
+    save_account(&c, provider, &json!({
+        "access_token":"account-access","refresh_token":"account-refresh",
+        "account_id":"official-id","email":"user@example.test"
+    })).unwrap();
+
+    let detail = tauri::async_runtime::block_on(service_provider::dispatch(
+        &f.paths, &json!([]), "account-detail", json!({"id":provider}),
+    )).unwrap();
+    assert_eq!(text(&detail["auth"], "access_token"), "account-access");
+    assert_eq!(text(&detail["auth"], "refresh_token"), "account-refresh");
+    assert_eq!(text(&detail, "email"), "user@example.test");
+    assert_eq!(text(&detail, "accountId"), "official-id");
+    assert!(detail.get("credentials_ciphertext").is_none());
+}
+
+#[test]
 fn service_migration_is_idempotent_and_source_tables_are_read_only() {
     let f = Fixture::new();
     let keys = Map::from_iter([("old-codex".into(), json!({"apiKey":"legacy-secret"}))]);
@@ -2403,4 +2424,72 @@ fn service_account_config_backup_omits_local_fields_and_restore_preserves_local_
     assert!(account(&fresh_c,codex).is_err());
     assert!(google_tokens(&fresh_c,google).is_err());
     assert!(query(&fresh_c,"PRAGMA foreign_key_check",&[]).unwrap().is_empty());
+}
+
+#[test]
+fn service_official_account_detail_returns_full_fields_and_auth() {
+    let f = Fixture::new();
+    let api_provider = f.provider();
+    let codex_saved = save(&f.paths, &json!({"name":"Codex 官方","kind":"codex_account"})).unwrap();
+    let codex = text(&codex_saved, "id");
+    let google_saved = save(&f.paths, &json!({"name":"Google 官方","kind":"google_account"})).unwrap();
+    let google = text(&google_saved, "id");
+    let guest_saved = save(&f.paths, &json!({"name":"未登录 Codex","kind":"codex_account"})).unwrap();
+    let guest = text(&guest_saved, "id");
+    let broken_saved = save(&f.paths, &json!({"name":"损坏凭据 Codex","kind":"codex_account"})).unwrap();
+    let broken = text(&broken_saved, "id");
+    let c = database::open(&f.paths).unwrap();
+
+    save_account(&c, codex, &json!({
+        "access_token":"codex-access-secret-123456","refresh_token":"codex-refresh-secret-123456",
+        "id_token":"codex-id-secret-123456","account_id":"codex-account-1",
+        "email":"codex@example.test","expires_at":1893456000000i64
+    })).unwrap();
+    let quota_json = json!({"plan_type":"plus"}).to_string();
+    let catalog_json = json!(["gpt-5","gpt-5-codex"]).to_string();
+    c.execute("UPDATE service_provider_configs SET quota_json=?2,codex_catalog_models_json=?3 WHERE id=?1",
+        params![codex,quota_json,catalog_json]).unwrap();
+
+    let codex_detail = official_account_detail(&c, codex).unwrap();
+    assert_eq!(text(&codex_detail, "email"), "codex@example.test");
+    assert_eq!(text(&codex_detail, "accountId"), "codex-account-1");
+    assert_eq!(codex_detail["quota"]["plan_type"], "plus");
+    assert_eq!(codex_detail["codexCatalogModels"].as_array().unwrap().len(), 2);
+    assert_eq!(codex_detail["hasCredential"], json!(true));
+    assert_eq!(text(&codex_detail["auth"], "access_token"), "codex-access-secret-123456");
+    assert_eq!(text(&codex_detail["auth"], "refresh_token"), "codex-refresh-secret-123456");
+    assert_eq!(text(&codex_detail["auth"], "id_token"), "codex-id-secret-123456");
+    assert!(codex_detail.get("credentials_ciphertext").is_none());
+
+    save_google_credentials(&c, google,
+        &json!({"subject":"google-subject-1","email":"google@example.test","port":34567,
+            "project":"gcp-project-1","plan":"g1-pro-tier","status":"ready"}),
+        &json!({"access_token":"google-access-secret-123456","refresh_token":"google-refresh-secret-123456",
+            "expires_at":1893456000i64})).unwrap();
+    let google_detail = official_account_detail(&c, google).unwrap();
+    assert_eq!(google_detail["googleGatewayPort"], json!(34567));
+    assert_eq!(text(&google_detail["metadata"], "project"), "gcp-project-1");
+    assert_eq!(text(&google_detail["auth"], "access_token"), "google-access-secret-123456");
+    assert_eq!(text(&google_detail["auth"], "refresh_token"), "google-refresh-secret-123456");
+    assert!(google_detail.get("credentials_ciphertext").is_none());
+
+    assert!(official_account_detail(&c, &api_provider).is_err());
+    assert!(official_account_detail(&c, "missing-account-id").is_err());
+
+    let guest_detail = official_account_detail(&c, guest).unwrap();
+    assert_eq!(guest_detail["hasCredential"], json!(false));
+    assert_eq!(guest_detail["auth"], Value::Null);
+
+    c.execute("UPDATE service_provider_configs SET credentials_ciphertext='not-valid-ciphertext' WHERE id=?1",
+        params![broken]).unwrap();
+    let broken_detail = official_account_detail(&c, broken).unwrap();
+    assert_eq!(broken_detail["hasCredential"], json!(true));
+    assert_eq!(broken_detail["auth"], Value::Null);
+    assert!(!text(&broken_detail, "authError").is_empty());
+
+    let serialized_state = state(&f.paths).unwrap().to_string();
+    for token in ["codex-access-secret-123456","codex-refresh-secret-123456",
+        "codex-id-secret-123456","google-access-secret-123456","google-refresh-secret-123456"] {
+        assert!(!serialized_state.contains(token), "state leaked token: {token}");
+    }
 }

@@ -844,6 +844,14 @@
             <ShieldCheck :size="14" />仅展示 Key 指纹，完整凭据加密保存。
           </p>
         </section>
+        <ServiceOfficialAccountDetail
+          v-else-if="detailTab === 'account' && detailProvider.kind !== 'api'"
+          :detail="officialAccountDetail"
+          :display-name="providerDisplayName(detailProvider)"
+          :loading="officialAccountDetailLoading"
+          :error="officialAccountDetailError"
+          @refresh="loadOfficialAccountDetail(detailProvider.id, true)"
+        />
         <section v-else class="detail-panel">
           <header class="detail-panel-heading">
             <div class="detail-panel-title">
@@ -1644,6 +1652,7 @@ import GoogleAccountModal from "./GoogleAccountModal.vue"
 import ServiceAgentModelFields from "./ServiceAgentModelFields.vue"
 import ServiceGatewayManager from "./ServiceGatewayManager.vue"
 import ServiceOfficialAccountOverview from "./ServiceOfficialAccountOverview.vue"
+import ServiceOfficialAccountDetail from "./ServiceOfficialAccountDetail.vue"
 import ServiceProviderOverview from "./ServiceProviderOverview.vue"
 import { serviceProviderApi } from "@/api/modules/service-providers"
 import { createMessage } from "@/utils/message"
@@ -1786,9 +1795,79 @@ const detailTabs = computed(() => [
   { id: "overview", label: "基本信息" },
   ...(detailProvider.value?.kind === "api"
     ? [{ id: "keys", label: "API Key" }]
-    : []),
+    : [{ id: "account", label: "完整信息" }]),
   { id: "instances", label: "关联 Agent" }
 ])
+const officialAccountDetail = ref(null)
+const officialAccountDetailLoading = ref(false)
+const officialAccountDetailError = ref("")
+let officialAccountDetailRequest = 0
+let officialAccountDetailLoadingFor = ""
+
+async function loadOfficialAccountDetail(providerId, force = false) {
+  if (!providerId) return
+  if (
+    officialAccountDetailLoading.value &&
+    officialAccountDetailLoadingFor === providerId
+  ) {
+    return
+  }
+  if (
+    !force &&
+    officialAccountDetail.value?.id === providerId &&
+    !officialAccountDetailError.value
+  ) {
+    return
+  }
+  const requestId = ++officialAccountDetailRequest
+  officialAccountDetailLoadingFor = providerId
+  officialAccountDetailLoading.value = true
+  officialAccountDetailError.value = ""
+  try {
+    const result = await serviceProviderApi.invoke("account-detail", {
+      id: providerId
+    })
+    if (requestId !== officialAccountDetailRequest) return
+    officialAccountDetail.value = result
+  } catch (error) {
+    if (requestId !== officialAccountDetailRequest) return
+    officialAccountDetailError.value = error?.message || String(error)
+  } finally {
+    if (requestId === officialAccountDetailRequest) {
+      officialAccountDetailLoading.value = false
+      officialAccountDetailLoadingFor = ""
+    }
+  }
+}
+
+function clearOfficialAccountDetail() {
+  officialAccountDetailRequest += 1
+  officialAccountDetailLoadingFor = ""
+  officialAccountDetail.value = null
+  officialAccountDetailLoading.value = false
+  officialAccountDetailError.value = ""
+}
+
+watch(detailProviderId, (id) => {
+  const keepOnAccountTab =
+    Boolean(id) &&
+    detailTab.value === "account" &&
+    detailProvider.value?.kind !== "api"
+  clearOfficialAccountDetail()
+  if (keepOnAccountTab) {
+    loadOfficialAccountDetail(id)
+  }
+})
+
+watch(detailTab, (tab) => {
+  if (tab !== "account") {
+    clearOfficialAccountDetail()
+    return
+  }
+  if (detailProvider.value && detailProvider.value.kind !== "api") {
+    loadOfficialAccountDetail(detailProvider.value.id, true)
+  }
+})
 const form = ref(null)
 let keyDraftSequence = 0
 // 模型草稿只允许保存给编辑前的当前 Key。

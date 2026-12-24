@@ -156,7 +156,44 @@ impl Parser {
                 return Err("此上游内容需要使用同协议客户端".into());
             }
         }
-        let parsed = parse_upstream_response(value, self.format).map_err(|_| "上游响应结构无效")?;
+        let mut parsed =
+            parse_upstream_response(value, self.format).map_err(|_| "上游响应结构无效")?;
+        let responses_output_omitted = self.format == UpstreamFormat::OpenAiResponses
+            && value
+                .get("output")
+                .and_then(Value::as_array)
+                .is_none_or(|items| items.is_empty())
+            && parsed.text.is_empty()
+            && parsed.reasoning.is_empty()
+            && parsed.tool_calls.is_empty()
+            && (!self.response.text.is_empty()
+                || !self.response.reasoning.is_empty()
+                || !self.response.tool_calls.is_empty());
+        if native || responses_output_omitted {
+            if parsed.text.is_empty() && !self.response.text.is_empty() {
+                parsed.text = std::mem::take(&mut self.response.text);
+            }
+            if parsed.reasoning.is_empty() && !self.response.reasoning.is_empty() {
+                parsed.reasoning = std::mem::take(&mut self.response.reasoning);
+            }
+            if parsed.tool_calls.is_empty() && !self.response.tool_calls.is_empty() {
+                parsed.tool_calls = std::mem::take(&mut self.response.tool_calls);
+            }
+            if !parsed.usage_known && self.response.usage_known {
+                parsed.input_tokens = self.response.input_tokens;
+                parsed.output_tokens = self.response.output_tokens;
+                parsed.cache_read_tokens = self.response.cache_read_tokens;
+                parsed.cache_input_tokens = self.response.cache_input_tokens;
+                parsed.usage_known = true;
+                parsed.observed_usage = std::mem::take(&mut self.response.observed_usage);
+            }
+            if parsed.upstream_model.is_empty() && !self.response.upstream_model.is_empty() {
+                parsed.upstream_model = std::mem::take(&mut self.response.upstream_model);
+            }
+            self.response = parsed;
+            self.done = true;
+            return Ok(Vec::new());
+        }
         let mut deltas = Vec::new();
         if let Some(suffix) = parsed.reasoning.strip_prefix(&self.response.reasoning) {
             let suffix = suffix.to_string();

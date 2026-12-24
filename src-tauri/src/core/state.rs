@@ -677,7 +677,7 @@ impl ManagerState {
                 return result.map(|_| self.state["serviceProviders"].clone());
             } else {
                 let result = service_provider::dispatch(&self.paths,&self.state["cliTargets"],action,payload).await;
-                if matches!(action,"state"|"detail"|"key-editor-detail"|"file-backup"|"period-usage") { return result; }
+                if matches!(action,"state"|"detail"|"key-editor-detail"|"account-detail"|"file-backup"|"period-usage") { return result; }
                 self.refresh_state().await?;
                 self.emit_state_changed(&app)?;
                 return result;

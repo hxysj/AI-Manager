@@ -428,6 +428,47 @@ pub fn config(connection: &Connection, provider_id: &str) -> Result<Value, Manag
         .pop().ok_or_else(|| fail("服务商配置不存在"))
 }
 
+// 仅按需在详情页读取完整官方账号资料与凭据，避免列表状态接口暴露敏感令牌。
+pub fn official_account_detail(
+    connection: &Connection,
+    provider_id: &str,
+) -> Result<Value, ManagerError> {
+    let mut item = query(
+        connection,
+        "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,base_url AS baseUrl,proxy,
+        headers_json AS headersJson,note,enabled,revision,created_at AS createdAt,updated_at AS updatedAt,
+        account_id AS accountId,account_email AS email,token_expires_at AS expiresAt,
+        credential_generation AS credentialGeneration,refresh_status AS refreshStatus,
+        account_updated_at AS accountUpdatedAt,quota_json AS quotaJson,
+        account_metadata_json AS metadataJson,google_gateway_port AS googleGatewayPort,
+        codex_catalog_models_json AS codexCatalogModelsJson,credentials_ciphertext
+        FROM service_provider_configs
+        WHERE id=?1 AND kind IN ('codex_account','google_account') AND deleted_at IS NULL",
+        &[&provider_id],
+    )?
+    .pop()
+    .ok_or_else(|| fail("官方账号不存在或已删除"))?;
+    let ciphertext = text(&item, "credentials_ciphertext").to_string();
+    item.as_object_mut().unwrap().remove("credentials_ciphertext");
+    item["hasCredential"] = json!(!ciphertext.is_empty());
+    if ciphertext.is_empty() {
+        item["auth"] = Value::Null;
+    } else {
+        match decrypt_provider_key(&ciphertext)
+            .and_then(|plain| serde_json::from_str::<Value>(&plain).map_err(Into::into))
+        {
+            Ok(auth) => {
+                item["auth"] = auth;
+            }
+            Err(error) => {
+                item["auth"] = Value::Null;
+                item["authError"] = json!(error.to_string());
+            }
+        }
+    }
+    Ok(item)
+}
+
 // 按模型继承整套全局价格；显式零价和不完整的服务商报价均保留原意，避免混用币种。
 pub(crate) fn model_pricing(model: &Value, pricing: &Value) -> Value {
     let mut snapshot = json!({
