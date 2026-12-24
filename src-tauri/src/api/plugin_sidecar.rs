@@ -5,11 +5,12 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, watch, Mutex};
 
 fn badges()->&'static std::sync::Mutex<HashMap<String,u64>>{
  static BADGES:OnceLock<std::sync::Mutex<HashMap<String,u64>>>=OnceLock::new();
@@ -29,10 +30,11 @@ type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 struct SidecarHandle {
     version: String,
     command_rel: String,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     pending: Arc<Mutex<PendingMap>>,
     next_id: AtomicU64,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
+    exited_rx: watch::Receiver<bool>,
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<SidecarHandle>>> {
@@ -166,14 +168,16 @@ async fn ensure_process(
 
     let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    let (exited_tx, exited_rx) = watch::channel(false);
 
     let handle = Arc::new(SidecarHandle {
         version: version.to_string(),
         command_rel: command_rel.to_string(),
-        stdin: Arc::new(Mutex::new(stdin)),
+        stdin: Arc::new(Mutex::new(Some(stdin))),
         pending: pending.clone(),
         next_id: AtomicU64::new(1),
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
+        exited_rx,
     });
 
     {
@@ -225,8 +229,10 @@ async fn ensure_process(
                     if let Ok(text) = serde_json::to_string(&reply) {
                         let line = format!("{text}\n");
                         let mut stdin = reply_stdin.lock().await;
-                        let _ = stdin.write_all(line.as_bytes()).await;
-                        let _ = stdin.flush().await;
+                        if let Some(writer) = stdin.as_mut() {
+                            let _ = writer.write_all(line.as_bytes()).await;
+                            let _ = writer.flush().await;
+                        }
                     }
                 });
                 continue;
@@ -287,19 +293,27 @@ async fn ensure_process(
         });
     }
 
-    // 监管子进程生命周期，退出或被要求停止时自动清理映射与挂起请求
+    // 监管子进程生命周期，停止时先关闭 stdin 触发优雅清理，超时再强杀并等待进程退出
     let watch_plugin_id = plugin_id.to_string();
-    let watch_app=app.clone();
+    let watch_app = app.clone();
     let watch_handle = handle.clone();
     let watch_pending = pending.clone();
     tauri::async_runtime::spawn(async move {
         tokio::select! {
             _ = &mut shutdown_rx => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
+                // 关闭 stdin 管道让插件后端执行 shutdown 释放钩子、键鼠和端口。
+                watch_handle.stdin.lock().await.take();
+                if tokio::time::timeout(Duration::from_millis(1200), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                }
             }
             _ = child.wait() => {}
         }
+        watch_handle.stdin.lock().await.take();
         {
             let mut map = registry().lock().await;
             if map
@@ -309,8 +323,9 @@ async fn ensure_process(
                 map.remove(&watch_plugin_id);
             }
         }
-        set_badge(&watch_app,&watch_plugin_id,0);
+        set_badge(&watch_app, &watch_plugin_id, 0);
         fail_all_pending(&watch_pending, "插件后端进程已停止。").await;
+        let _ = exited_tx.send(true);
     });
 
     Ok(handle)
@@ -414,9 +429,15 @@ pub async fn call(
 
     let write_result = {
         let mut stdin = handle.stdin.lock().await;
-        match stdin.write_all(line.as_bytes()).await {
-            Ok(()) => stdin.flush().await,
-            Err(error) => Err(error),
+        match stdin.as_mut() {
+            Some(writer) => match writer.write_all(line.as_bytes()).await {
+                Ok(()) => writer.flush().await,
+                Err(error) => Err(error),
+            },
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "插件后端标准输入已关闭",
+            )),
         }
     };
     if let Err(error) = write_result {
@@ -434,13 +455,22 @@ pub async fn call(
     }
 }
 
+async fn stop_handle(handle: Arc<SidecarHandle>, reason: &str) {
+    handle.stdin.lock().await.take();
+    if let Some(tx) = handle.shutdown_tx.lock().await.take() {
+        let _ = tx.send(());
+    }
+    fail_all_pending(&handle.pending, reason).await;
+    let mut exited = handle.exited_rx.clone();
+    if !*exited.borrow() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), exited.wait_for(|done| *done)).await;
+    }
+}
+
 pub async fn stop(plugin_id: &str) {
     let removed = registry().lock().await.remove(plugin_id);
     if let Some(handle) = removed {
-        if let Some(tx) = handle.shutdown_tx.lock().await.take() {
-            let _ = tx.send(());
-        }
-        fail_all_pending(&handle.pending, "插件后端进程已停止。").await;
+        stop_handle(handle, "插件后端进程已停止。").await;
     }
 }
 
@@ -449,10 +479,8 @@ pub async fn shutdown_all() {
         let mut map = registry().lock().await;
         map.drain().map(|(_, handle)| handle).collect()
     };
-    for handle in handles {
-        if let Some(tx) = handle.shutdown_tx.lock().await.take() {
-            let _ = tx.send(());
-        }
-        fail_all_pending(&handle.pending, "应用正在退出。").await;
-    }
+    let tasks = handles
+        .into_iter()
+        .map(|handle| stop_handle(handle, "应用正在退出。"));
+    futures_util::future::join_all(tasks).await;
 }

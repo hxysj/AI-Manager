@@ -53,7 +53,6 @@
       v-if="showConfig"
       class="assistant-extension-modal"
       title="NOVA 配置"
-      description="配置模型来源、快捷键、上下文压缩和公共记忆。"
       @close="showConfig = false"
     >
       <div class="assistant-extension-config">
@@ -511,7 +510,7 @@ watch(
         cursor: pointer;
 
         .settings-btn-label {
-          text-box: trim-both cap alphabetic;
+          line-height: 1;
         }
 
         &:hover {

@@ -52,6 +52,17 @@
           @click="openTool(tool.id)"
           @contextmenu.prevent="openToolContextMenu($event, tool)"
         >
+          <span
+            v-if="tool.hasUpdate"
+            class="tools-view-tool-update"
+            role="button"
+            tabindex="0"
+            title="点击查看更新详情或忽略提示"
+            @click.stop="openPluginDetail(tool.id)"
+            @keydown.enter.stop.prevent="openPluginDetail(tool.id)"
+          >
+            可更新
+          </span>
           <span class="tools-view-tool-icon">
             <img
               v-if="tool.iconUrl"
@@ -67,26 +78,9 @@
               <span data-emphasis class="tools-view-tool-name">{{
                 tool.label
               }}</span>
-              <span
-                v-if="tool.hasUpdate || tool.meta"
-                class="tools-view-tool-meta-group"
-              >
-                <span
-                  v-if="tool.hasUpdate"
-                  class="tools-view-tool-update"
-                  role="button"
-                  tabindex="0"
-                  title="点击查看更新详情或忽略提示"
-                  @click.stop="openPluginDetail(tool.id)"
-                  @keydown.enter.stop.prevent="openPluginDetail(tool.id)"
-                >
-                  <span class="tools-view-tool-update-dot" aria-hidden="true" />
-                  <span>可更新</span>
-                </span>
-                <span v-if="tool.meta" class="tools-view-tool-meta">{{
-                  tool.meta
-                }}</span>
-              </span>
+              <span v-if="tool.meta" class="tools-view-tool-meta">{{
+                tool.meta
+              }}</span>
             </span>
             <span class="tools-view-tool-desc">{{ tool.summary }}</span>
           </span>
@@ -791,6 +785,7 @@ onMounted(() => {
 
 .tools-view-tool {
   position: relative;
+  overflow: hidden;
   display: flex;
   align-items: flex-start;
   gap: 18px;
@@ -998,45 +993,28 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.tools-view-tool-meta-group {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-}
-
 .tools-view-tool-update {
+  position: absolute;
+  top: 11px;
+  right: -25px;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px 0;
-  border: 1px solid var(--color-primary);
-  border-radius: 6px;
-  background: var(--color-primary-soft);
-  color: var(--color-primary);
+  justify-content: center;
+  width: 88px;
+  height: 20px;
+  background: var(--color-primary-solid);
+  color: #ffffff;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  transform: rotate(45deg);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
   cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
+  transition: filter 0.15s ease;
 
   &:hover {
-    background: var(--color-primary-solid);
-    color: #ffffff;
-
-    .tools-view-tool-update-dot {
-      background: #ffffff;
-    }
-  }
-
-  .tools-view-tool-update-dot {
-    width: 6px;
-    height: 6px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--color-primary);
-    transform: translateY(-1.5px);
+    filter: brightness(1.08);
   }
 }
 

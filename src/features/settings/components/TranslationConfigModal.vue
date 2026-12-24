@@ -2,7 +2,6 @@
   <FeatureConfigModal
     class="translation-config-modal"
     title="划词翻译配置"
-    description="配置用于划词翻译的模型、账号、快捷键及目标语言"
     @close="$emit('close')"
   >
     <div class="translation-config-body">

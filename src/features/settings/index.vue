@@ -1755,7 +1755,7 @@ watch(
                 border-color 0.15s ease;
 
               .settings-btn-label {
-                text-box: trim-both cap alphabetic;
+                line-height: 1;
               }
 
               &:not(:disabled):hover {

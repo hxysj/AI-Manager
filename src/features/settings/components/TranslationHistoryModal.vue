@@ -346,6 +346,7 @@ onBeforeUnmount(() => {
       h3 {
         margin: 0;
         font-size: 17px;
+        line-height: 1;
         font-weight: 600;
         color: var(--color-text);
       }
@@ -407,7 +408,7 @@ onBeforeUnmount(() => {
           transition: all 0.15s ease;
 
           .settings-btn-label {
-            text-box: trim-both cap alphabetic;
+            line-height: 1;
           }
 
           &:hover {
@@ -438,7 +439,7 @@ onBeforeUnmount(() => {
         transition: all 0.15s ease;
 
         .settings-btn-label {
-          text-box: trim-both cap alphabetic;
+          line-height: 1;
         }
 
         &:hover:not(:disabled) {

@@ -62,7 +62,6 @@
       v-if="showManager"
       class="screenshot-extension-modal"
       title="截图贴图"
-      description="管理截图记录、桌面贴图和快捷键配置。"
       @close="showManager = false"
     >
       <ScreenshotView />
@@ -256,7 +255,7 @@ onBeforeUnmount(() => {
         cursor: pointer;
 
         .settings-btn-label {
-          text-box: trim-both cap alphabetic;
+          line-height: 1;
         }
 
         &:hover {
@@ -311,10 +310,17 @@ onBeforeUnmount(() => {
 
 .screenshot-extension-modal {
   :deep(.base-modal__panel) {
-    width: 86vw;
+    width: 1020px;
     max-width: calc(100vw - 48px);
-    height: 80vh;
+    height: 680px;
+    max-height: calc(100vh - 56px);
     border-radius: 16px;
+    overflow: hidden;
+  }
+
+  :deep(.base-modal__header) {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--color-line);
   }
 
   :deep(.base-modal__header h2) {
@@ -326,6 +332,8 @@ onBeforeUnmount(() => {
     min-height: 0;
     flex: 1;
     flex-direction: column;
+    padding: 0;
+    overflow: hidden;
   }
 }
 </style>
