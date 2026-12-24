@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub mod reminders;
+pub mod scratchpad;
 mod calendar;
 mod reminder_time;
 #[cfg(test)]
@@ -49,6 +50,25 @@ impl QuickNotesService {
                 app.emit("quick-notes:changed", json!({})).ok();
             }
             return Ok(result);
+        }
+        if action.starts_with("scratchpad-") {
+            return match action {
+                "scratchpad-open" => scratchpad::open(&app),
+                "scratchpad-toggle" => scratchpad::toggle(&app),
+                "scratchpad-hide" => scratchpad::hide(&app),
+                "scratchpad-minimize" => scratchpad::set_collapsed(&app, true),
+                "scratchpad-collapse" => {
+                    let collapsed = input["collapsed"].as_bool().unwrap_or(true);
+                    scratchpad::set_collapsed(&app, collapsed)
+                }
+                "scratchpad-drag" => scratchpad::start_dragging(&app),
+                "scratchpad-pin" => {
+                    let pinned = input["pinned"].as_bool().unwrap_or(true);
+                    scratchpad::set_pinned(&app, pinned)
+                }
+                "scratchpad-status" => Ok(scratchpad::status(&app)),
+                _ => Err(store::fail(format!("未知的临时画板操作：{action}"))),
+            };
         }
         if action.starts_with("vault-") {
             let mut session = self.vault.lock().await;

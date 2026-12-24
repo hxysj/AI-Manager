@@ -84,6 +84,15 @@
           v-if="view !== 'vault' || vaultStatus.unlocked"
           class="notes-header-actions"
         >
+          <button
+            class="notes-button"
+            type="button"
+            title="打开独立临时画板小窗（快捷键 Alt+Shift+N）"
+            @click="openScratchpad"
+          >
+            <StickyNote :size="14" />
+            <span>临时画板</span>
+          </button>
           <button class="notes-button" type="button" @click="organizer = true">
             <Layers :size="14" />
             <span>分类与分组</span>
@@ -1463,6 +1472,13 @@ function newNote(occurredOn) {
   }
 }
 // 智能记录由本模块的预览组件处理，窗口关闭不取消后台分析。
+async function openScratchpad() {
+  try {
+    await quickNotesApi.invoke("scratchpad-open", {})
+  } catch (failure) {
+    createMessage.error(formatError(failure))
+  }
+}
 function openSmartCapture() {
   smartCaptureOpen.value = true
 }

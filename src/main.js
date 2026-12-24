@@ -46,6 +46,18 @@ if (new URLSearchParams(location.search).get("panel") === "screenshot") {
       mountApp(createApp(DesktopInput))
     }
   )
+} else if (
+  new URLSearchParams(location.search).get("panel") === "quick-note-scratchpad"
+) {
+  document.documentElement.dataset.theme =
+    window.localStorage.getItem("ai-manager-theme") || "light"
+  document.documentElement.style.background = "transparent"
+  document.body.style.background = "transparent"
+  import("./features/quick-notes/components/QuickNoteScratchpad.vue").then(
+    ({ default: QuickNoteScratchpad }) => {
+      mountApp(createApp(QuickNoteScratchpad))
+    }
+  )
 } else {
   Promise.all([
     import("./App.vue"),

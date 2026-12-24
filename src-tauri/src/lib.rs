@@ -1,7 +1,7 @@
 mod api;
 mod core;
 
-use crate::api::{app, app_logs, assistant, plugins, screenshot, translation};
+use crate::api::{app, app_logs, assistant, plugins, quick_notes, screenshot, translation};
 use crate::core::error::ManagerError;
 use crate::core::state::{AppState, ManagerState};
 use serde_json::Value;
@@ -250,6 +250,8 @@ pub fn run() {
             let quick_switch_collapsed = manager_state.quick_switch_collapsed();
             // 预热窗口会立即调用 IPC，先注册共享状态。
             app.manage(assistant::desktop::DesktopAssistant::default());
+            app.manage(quick_notes::scratchpad::ScratchpadService::default());
+            quick_notes::scratchpad::start_hotkey(app.handle().clone());
             app.manage(AppState::new(manager_state));
             // 托盘运行时继续提醒，重启恢复由持久化事件去重。
             let notes_handle=app.handle().clone();

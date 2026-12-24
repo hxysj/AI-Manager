@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "默认桌面窗口权限",
-  "windows": ["main", "quick-switch", "tool-window-*", "assistant-desktop"],
+  "windows": ["main", "quick-switch", "tool-window-*", "assistant-desktop", "quick-note-scratchpad"],
   "permissions": [
     "core:event:default",
     "core:app:allow-set-app-theme",

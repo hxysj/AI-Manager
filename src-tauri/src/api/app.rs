@@ -132,6 +132,10 @@ pub fn apply_auto_launch_setting(
 }
 
 pub fn start_update_checker(app: tauri::AppHandle) {
+    // 开发模式跑在 Vite 本地资源上，无法完成完整更新流程，跳过后台自动检查。
+    if cfg!(debug_assertions) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         // 启动后稍作等待，再由原生后台定期检查，避免多窗口重复请求和隐藏窗口计时器节流。
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;

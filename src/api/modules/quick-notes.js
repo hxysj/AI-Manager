@@ -5,5 +5,7 @@ export const quickNotesApi = {
   invoke: (action, payload = {}) => request(`quick-notes:${action}`, payload),
   onChanged: (callback) => subscribeReady("quick-notes:changed", callback),
   onAssistant: (callback) => subscribeReady("quick-notes:assistant", callback),
-  onOpen: (callback) => subscribeReady("quick-notes:open", callback)
+  onOpen: (callback) => subscribeReady("quick-notes:open", callback),
+  onScratchpadOpen: (callback) =>
+    subscribeReady("quick-notes:scratchpad-open", callback)
 }
