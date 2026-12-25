@@ -13,6 +13,8 @@ export const pluginApi = {
   pauseDownload: (payload) => request("plugins:pause-download", payload),
   cancelDownload: (payload) => request("plugins:cancel-download", payload),
   setEnabled: (payload) => request("plugins:set-enabled", payload),
+  setBackupPermission: (payload) =>
+    request("plugins:set-backup-permission", payload),
   setDevUrl: (payload) => request("plugins:set-dev-url", payload),
   uninstall: (payload) => request("plugins:uninstall", payload),
   storageGet: (payload) => request("plugins:storage-get", payload),

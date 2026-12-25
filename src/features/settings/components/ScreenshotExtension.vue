@@ -54,10 +54,15 @@
           <span class="screenshot-extension-switch-thumb"></span>
         </button>
       </div>
+      <p
+        v-if="error"
+        class="screenshot-extension-error"
+        role="alert"
+        @click.stop
+      >
+        {{ error }}
+      </p>
     </article>
-    <p v-if="error" class="screenshot-extension-error" role="alert">
-      {{ error }}
-    </p>
     <BaseModal
       v-if="showManager"
       class="screenshot-extension-modal"
@@ -167,6 +172,7 @@ onBeforeUnmount(() => {
 .screenshot-extension {
   .screenshot-extension-card {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 24px;
     padding: 22px 28px;
@@ -305,6 +311,11 @@ onBeforeUnmount(() => {
     margin: 8px 0 0;
     color: var(--color-danger);
     font-size: 13px;
+  }
+
+  .screenshot-extension-card > .screenshot-extension-error {
+    flex-basis: 100%;
+    margin: -4px 0 0;
   }
 }
 

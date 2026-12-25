@@ -1,5 +1,5 @@
 use crate::core::error::ManagerError;
-use futures_util::{stream, StreamExt, TryStreamExt};
+use futures_util::{future::join_all, stream, StreamExt, TryStreamExt};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::StatusCode as ReqwestStatus;
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -34,6 +34,9 @@ pub struct PluginRegistry {
     pub local_catalog_dir: String,
     #[serde(default)]
     pub installed: Vec<InstalledPlugin>,
+    // 用户对插件能力的授权由宿主保存，不能写回插件 manifest，避免插件更新自行扩大权限。
+    #[serde(default)]
+    pub permission_grants: HashMap<String, Vec<String>>,
 }
 
 impl Default for PluginRegistry {
@@ -42,6 +45,7 @@ impl Default for PluginRegistry {
             catalog_url: default_catalog_url(),
             local_catalog_dir: String::new(),
             installed: Vec::new(),
+            permission_grants: HashMap::new(),
         }
     }
 }
@@ -364,63 +368,166 @@ pub(crate) async fn start_background(app:&AppHandle,root:&Path){
  }
 }
 
+const MAX_PLUGIN_BACKUP_BYTES: usize = 256 * 1024 * 1024;
+
+// 只统计序列化后的字节数并在超限时立即中止，避免额外分配整份 JSON 缓冲。
+struct BoundedByteCounter {
+    written: usize,
+    limit: usize,
+}
+
+impl Write for BoundedByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "plugin backup exceeds limit",
+            ));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn ensure_plugin_backup_size(data: &Value) -> Result<(), ManagerError> {
+    let mut counter = BoundedByteCounter {
+        written: 0,
+        limit: MAX_PLUGIN_BACKUP_BYTES,
+    };
+    serde_json::to_writer(&mut counter, data).map_err(|error| {
+        if counter.written > MAX_PLUGIN_BACKUP_BYTES {
+            ManagerError::System("插件备份数据超过 256 MiB 限制".into())
+        } else {
+            ManagerError::Json(error)
+        }
+    })
+}
+
 pub(crate) async fn collect_backup_data(
     app: &AppHandle,
     root: &Path,
 ) -> (Vec<Value>, Vec<Value>) {
-    let installed = {
+    let registry = {
         let _guard = lock_registry();
-        read_registry(root).installed
+        read_registry(root)
     };
+    let plugins = registry
+        .installed
+        .iter()
+        .filter(|plugin| {
+            plugin.enabled
+                && plugin.backup
+                && backup_permission_granted(&registry, &plugin.id)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if plugins.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let shared_cli_targets = if plugins.iter().any(|plugin| {
+        plugin
+            .permissions
+            .iter()
+            .any(|permission| permission == "cli.paths")
+    }) {
+        Some(app.state::<crate::core::state::AppState>().plugin_cli_paths().await)
+    } else {
+        None
+    };
+
+    let tasks = plugins.into_iter().map(|plugin| {
+        let cli_targets = if plugin
+            .permissions
+            .iter()
+            .any(|permission| permission == "cli.paths")
+        {
+            shared_cli_targets.clone().unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        async move {
+            let result = async {
+                let backend = plugin
+                    .backend
+                    .as_ref()
+                    .filter(|backend| !backend.command.trim().is_empty())
+                    .ok_or_else(|| ManagerError::System("插件未配置后端程序".into()))?;
+                if !plugin
+                    .permissions
+                    .iter()
+                    .any(|permission| permission == "backend.process")
+                {
+                    return Err(ManagerError::System(
+                        "插件未声明 backend.process 权限".into(),
+                    ));
+                }
+                let allow_notifications = plugin
+                    .permissions
+                    .iter()
+                    .any(|permission| permission == "system.notifications");
+                let manifest = super::plugin_sidecar::call(
+                    app,
+                    root,
+                    &plugin.id,
+                    &plugin.version,
+                    &backend.command,
+                    "backup.manifest",
+                    json!({}),
+                    Value::Null,
+                    allow_notifications,
+                )
+                .await?;
+                if manifest.get("supported").and_then(Value::as_bool) != Some(true) {
+                    return Err(ManagerError::System("插件未实现备份协议".into()));
+                }
+                let format_version = manifest
+                    .get("formatVersion")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                if format_version == 0 {
+                    return Err(ManagerError::System("插件备份格式版本无效".into()));
+                }
+                let data = super::plugin_sidecar::call(
+                    app,
+                    root,
+                    &plugin.id,
+                    &plugin.version,
+                    &backend.command,
+                    "backup.export",
+                    json!({ "formatVersion": format_version }),
+                    cli_targets,
+                    allow_notifications,
+                )
+                .await?;
+                ensure_plugin_backup_size(&data)?;
+                Ok::<_, ManagerError>(json!({
+                    "pluginId": plugin.id,
+                    "pluginName": plugin.name,
+                    "pluginVersion": plugin.version,
+                    "formatVersion": format_version,
+                    "manifest": manifest,
+                    "data": data
+                }))
+            }
+            .await;
+            (plugin.id, plugin.name, result)
+        }
+    });
+
     let mut entries = Vec::new();
     let mut errors = Vec::new();
-
-    for plugin in installed.into_iter().filter(|plugin| plugin.enabled && plugin.backup) {
-        let result = async {
-            let backend = plugin.backend.as_ref()
-                .filter(|backend| !backend.command.trim().is_empty())
-                .ok_or_else(|| ManagerError::System("插件未配置后端程序".into()))?;
-            if !plugin.permissions.iter().any(|permission| permission == "backend.process") {
-                return Err(ManagerError::System("插件未声明 backend.process 权限".into()));
-            }
-            let manifest = super::plugin_sidecar::call(
-                app, root, &plugin.id, &plugin.version, &backend.command,
-                "backup.manifest", json!({}), Value::Null,
-                plugin.permissions.iter().any(|permission| permission == "system.notifications"),
-            ).await?;
-            if manifest.get("supported").and_then(Value::as_bool) != Some(true) {
-                return Err(ManagerError::System("插件未实现备份协议".into()));
-            }
-            let format_version = manifest.get("formatVersion").and_then(Value::as_u64).unwrap_or(1);
-            if format_version == 0 {
-                return Err(ManagerError::System("插件备份格式版本无效".into()));
-            }
-            let cli_targets = if plugin.permissions.iter().any(|permission| permission == "cli.paths") {
-                app.state::<crate::core::state::AppState>().plugin_cli_paths().await
-            } else {
-                Value::Null
-            };
-            let data = super::plugin_sidecar::call(
-                app, root, &plugin.id, &plugin.version, &backend.command,
-                "backup.export", json!({ "formatVersion": format_version }), cli_targets,
-                plugin.permissions.iter().any(|permission| permission == "system.notifications"),
-            ).await?;
-            if serde_json::to_vec(&data)?.len() > 256 * 1024 * 1024 {
-                return Err(ManagerError::System("插件备份数据超过 256 MiB 限制".into()));
-            }
-            Ok::<_, ManagerError>(json!({
-                "pluginId": plugin.id,
-                "pluginName": plugin.name,
-                "pluginVersion": plugin.version,
-                "formatVersion": format_version,
-                "manifest": manifest,
-                "data": data
-            }))
-        }.await;
-
+    for (plugin_id, plugin_name, result) in join_all(tasks).await {
         match result {
             Ok(entry) => entries.push(entry),
-            Err(error) => errors.push(json!({ "pluginId": plugin.id, "pluginName": plugin.name, "message": error.to_string() })),
+            Err(error) => errors.push(json!({
+                "pluginId": plugin_id,
+                "pluginName": plugin_name,
+                "message": error.to_string()
+            })),
         }
     }
     (entries, errors)
@@ -432,13 +539,25 @@ pub(crate) async fn validate_backup_data(
     entry: &Value,
 ) -> Result<Value, ManagerError> {
     let plugin_id = entry.get("pluginId").and_then(Value::as_str).unwrap_or("");
-    let plugin = {
+    let registry = {
         let _guard = lock_registry();
-        read_registry(root).installed.into_iter()
-            .find(|plugin| plugin.id == plugin_id && plugin.enabled && plugin.backup)
+        read_registry(root)
     };
-    let Some(plugin) = plugin else {
-        return Ok(json!({ "available": false, "compatible": false, "message": "插件未安装或已禁用" }));
+    let Some(plugin) = registry
+        .installed
+        .iter()
+        .find(|plugin| plugin.id == plugin_id)
+    else {
+        return Ok(json!({ "available": false, "compatible": false, "message": "插件未安装" }));
+    };
+    if !plugin.enabled {
+        return Ok(json!({ "available": false, "compatible": false, "message": "插件已禁用" }));
+    }
+    if !plugin.backup {
+        return Ok(json!({ "available": false, "compatible": false, "message": "插件未申请备份权限" }));
+    }
+    if !backup_permission_granted(&registry, plugin_id) {
+        return Ok(json!({ "available": false, "compatible": false, "message": "插件未获得备份权限" }));
     };
     let backend = plugin.backend.as_ref()
         .filter(|backend| !backend.command.trim().is_empty())
@@ -483,8 +602,17 @@ pub(crate) async fn restore_backup_data(
         }
         let plugin = {
             let _guard = lock_registry();
-            read_registry(root).installed.into_iter()
-                .find(|plugin| plugin.id == plugin_id && plugin.enabled && plugin.backup)
+            let registry = read_registry(root);
+            registry
+                .installed
+                .iter()
+                .find(|plugin| {
+                    plugin.id == plugin_id
+                        && plugin.enabled
+                        && plugin.backup
+                        && backup_permission_granted(&registry, &plugin.id)
+                })
+                .cloned()
         }.ok_or_else(|| ManagerError::System(format!("插件 {plugin_id} 已不可用")))?;
         let backend = plugin.backend.as_ref()
             .filter(|backend| !backend.command.trim().is_empty())
@@ -574,7 +702,14 @@ fn write_registry(user_data_path: &Path, registry: &PluginRegistry) -> Result<()
     Ok(())
 }
 
-fn serialize_installed(plugin: &InstalledPlugin) -> Value {
+fn backup_permission_granted(registry: &PluginRegistry, plugin_id: &str) -> bool {
+    registry
+        .permission_grants
+        .get(plugin_id)
+        .is_some_and(|permissions| permissions.iter().any(|permission| permission == "backup"))
+}
+
+fn serialize_installed(plugin: &InstalledPlugin, registry: &PluginRegistry) -> Value {
     let dev_url = if cfg!(debug_assertions) {
         plugin.dev_url.as_str()
     } else {
@@ -595,6 +730,11 @@ fn serialize_installed(plugin: &InstalledPlugin) -> Value {
         "backend": plugin.backend,
         "hasBackend": plugin.backend.is_some(),
         "backup": plugin.backup,
+        "backupRequested": plugin.backup,
+        "backupGranted": backup_permission_granted(registry, &plugin.id),
+        "backupEnabled": plugin.enabled
+            && plugin.backup
+            && backup_permission_granted(registry, &plugin.id),
         "enabled": plugin.enabled,
         "source": plugin.source,
         "devUrl": dev_url,
@@ -604,7 +744,11 @@ fn serialize_installed(plugin: &InstalledPlugin) -> Value {
 }
 
 fn list_response(registry: &PluginRegistry) -> Value {
-    let installed: Vec<Value> = registry.installed.iter().map(serialize_installed).collect();
+    let installed: Vec<Value> = registry
+        .installed
+        .iter()
+        .map(|plugin| serialize_installed(plugin, registry))
+        .collect();
     json!({
         "config": {
             "catalogUrl": registry.catalog_url,
@@ -918,6 +1062,39 @@ pub async fn dispatch(
             write_registry(user_data_path, &registry)?;
             Ok(list_response(&registry))
         }
+        "set-backup-permission" => {
+            let plugin_id = require_plugin_id(&payload)?;
+            let granted = payload
+                .get("granted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut registry = read_registry(user_data_path);
+            let backup_requested = registry
+                .installed
+                .iter()
+                .find(|plugin| plugin.id == plugin_id)
+                .ok_or_else(|| ManagerError::System(format!("未找到已安装插件：{plugin_id}")))?
+                .backup;
+            if !backup_requested {
+                return Err(ManagerError::System("该插件未申请备份权限。".to_string()));
+            }
+            if granted {
+                let permissions = registry
+                    .permission_grants
+                    .entry(plugin_id)
+                    .or_default();
+                if !permissions.iter().any(|permission| permission == "backup") {
+                    permissions.push("backup".to_string());
+                }
+            } else if let Some(permissions) = registry.permission_grants.get_mut(&plugin_id) {
+                permissions.retain(|permission| permission != "backup");
+                if permissions.is_empty() {
+                    registry.permission_grants.remove(&plugin_id);
+                }
+            }
+            write_registry(user_data_path, &registry)?;
+            Ok(list_response(&registry))
+        }
         "set-dev-url" => {
             if !cfg!(debug_assertions) {
                 return Err(ManagerError::System(
@@ -958,6 +1135,7 @@ pub async fn dispatch(
             let plugin_id = require_plugin_id(&payload)?;
             let mut registry = read_registry(user_data_path);
             registry.installed.retain(|p| p.id != plugin_id);
+            registry.permission_grants.remove(&plugin_id);
             write_registry(user_data_path, &registry)?;
             let dir = installed_root(user_data_path).join(&plugin_id);
             if dir.exists() {
@@ -2117,6 +2295,9 @@ fn upsert_installed_plugin(
     registry.installed.retain(|p| p.id != manifest.id);
     registry.installed.push(record);
     registry.installed.sort_by(|a, b| a.id.cmp(&b.id));
+    if !manifest.backup {
+        registry.permission_grants.remove(&manifest.id);
+    }
 }
 
 fn sanitize_zip_rel_path(raw: &str) -> Option<PathBuf> {
@@ -2224,7 +2405,10 @@ fn text_response(status: StatusCode, body: &str) -> Response<Vec<u8>> {
 
 #[cfg(test)]
 mod backup_tests {
-    use super::{CatalogFile, CatalogPluginItem, InstalledPlugin, PluginManifest};
+    use super::{
+        backup_permission_granted, CatalogFile, CatalogPluginItem, InstalledPlugin, PluginManifest,
+        PluginRegistry,
+    };
     use serde_json::json;
 
     #[test]
@@ -2247,6 +2431,27 @@ mod backup_tests {
         })).unwrap();
         assert!(!installed.backup);
         assert!(installed.tags.is_empty());
+    }
+
+    #[test]
+    fn backup_requires_host_grant_in_addition_to_manifest_request() {
+        let mut registry = PluginRegistry::default();
+        let plugin: InstalledPlugin = serde_json::from_value(json!({
+            "id": "requested-plugin",
+            "name": "申请备份的插件",
+            "description": "",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "backup": true
+        }))
+        .unwrap();
+        registry.installed.push(plugin);
+
+        assert!(!backup_permission_granted(&registry, "requested-plugin"));
+        registry
+            .permission_grants
+            .insert("requested-plugin".into(), vec!["backup".into()]);
+        assert!(backup_permission_granted(&registry, "requested-plugin"));
     }
 
     #[test]

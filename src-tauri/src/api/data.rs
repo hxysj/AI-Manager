@@ -219,7 +219,7 @@ pub async fn create_local_backup_now(
     cache: &mut DataBackupCache,
 ) -> Result<Value, ManagerError> {
     let backup = create_local_backup(Some(app), app_data_path, paths, app_settings, cache).await?;
-    *state = create_initial_state(paths, app_settings)?;
+    state["appSettings"] = serde_json::to_value(&*app_settings)?;
 
     Ok(json!({
       "backup": backup,
@@ -557,7 +557,11 @@ async fn create_scoped_data_backup_with_app(
     app_settings: &AppSettings,
     scope: BackupScope,
 ) -> Result<String, ManagerError> {
-    seal_data_backup(collect_data_backup_payload_with_app(app, paths, app_settings, scope).await?, scope)
+    let payload = collect_data_backup_payload_with_app(app, paths, app_settings, scope).await?;
+    // 序列化、压缩与加密放到阻塞线程池执行，避免阻塞异步运行时。
+    tokio::task::spawn_blocking(move || seal_data_backup(payload, scope))
+        .await
+        .map_err(|error| ManagerError::System(error.to_string()))?
 }
 
 async fn collect_data_backup_payload(
@@ -589,7 +593,6 @@ async fn collect_data_backup_payload_with_app(
     })
     .await
     .map_err(|error| ManagerError::System(error.to_string()))??;
-    payload["codexPetEntries"] = Value::Array(collect_codex_pet_entries(app_settings, scope).await?);
     if let Some(app) = app {
         let (plugin_backups, plugin_errors) = crate::api::plugins::collect_backup_data(
             app, &plugin_root,
@@ -716,19 +719,13 @@ async fn preview_data_backup_restore_content_with_app(
     content: &str,
 ) -> Result<Value, ManagerError> {
     let backup = parse_backup(content)?;
-    let (workspace_entries, codex_pet_entries) = prepare_pet_restore_entries(
+    let workspace_entries = filter_workspace_restore_entries(
         paths,
-        app_settings,
         backup["workspaceEntries"]
             .as_array()
             .cloned()
             .unwrap_or_default(),
-        backup["codexPetEntries"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default(),
-    )
-    .await?;
+    )?;
     let mut preview = create_restore_preview(paths, workspace_entries).await?;
     if let Some(keys) = backup.get("runtimeProviderKeys").and_then(Value::as_str) {
         append_provider_keys_preview(paths, &decrypt_backup_data(keys)?, &mut preview)?;
@@ -736,7 +733,6 @@ async fn preview_data_backup_restore_content_with_app(
     let credentials = service_credentials::decode(&backup)?;
     service_credentials::append_preview(paths, &credentials, &mut preview)?;
     append_app_settings_restore_preview(&mut preview, app_settings, &backup)?;
-    append_codex_pets_restore_preview(&mut preview, app_settings, &codex_pet_entries).await?;
     append_plugin_restore_preview(app, paths, &backup, &mut preview).await;
 
     preview["createdAt"] = json!(number_value(backup.get("createdAt"), 0));
@@ -761,58 +757,6 @@ fn append_app_settings_restore_preview(
         &mut added,
         &mut conflicts,
     )?;
-    preview["addedCount"] = json!(added.len());
-    preview["conflictCount"] = json!(conflicts.len());
-    preview["added"] = json!(added);
-    preview["conflicts"] = json!(conflicts);
-    Ok(())
-}
-
-async fn append_codex_pets_restore_preview(
-    preview: &mut Value,
-    app_settings: &AppSettings,
-    entries: &[Value],
-) -> Result<(), ManagerError> {
-    let Some(codex_pets_dir) = codex_pets_backup_dir(app_settings) else {
-        return Ok(());
-    };
-    let root_path = path_text(&codex_pets_dir);
-    let mut added = preview["added"].as_array().cloned().unwrap_or_default();
-    let mut conflicts = preview["conflicts"].as_array().cloned().unwrap_or_default();
-
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("file"))
-    {
-        let entry_path = string_value(entry.get("path"));
-        let preview_path = codex_pet_backup_entry_path(&entry_path);
-        let current_content = read_current_file(&root_path, &entry_path).await?;
-
-        if current_content.is_none() {
-            added.push(create_restore_file_preview_item(
-                &preview_path,
-                "added",
-                "",
-                &backup_file_preview_summary(entry),
-            ));
-            continue;
-        }
-
-        let backup_content = base64::engine::general_purpose::STANDARD
-            .decode(string_value(entry.get("content")))
-            .map_err(|error| ManagerError::System(error.to_string()))?;
-        let current_content = current_content.unwrap_or_default();
-
-        if sha256_bytes(&current_content) != sha256_bytes(&backup_content) {
-            conflicts.push(create_restore_file_preview_item(
-                &preview_path,
-                "conflict",
-                &format_restore_file_content(&current_content),
-                &format_restore_file_content(&backup_content),
-            ));
-        }
-    }
-
     preview["addedCount"] = json!(added.len());
     preview["conflictCount"] = json!(conflicts.len());
     preview["added"] = json!(added);
@@ -902,17 +846,6 @@ fn inspect_data_backup(content: &str) -> Result<Value, ManagerError> {
         .cloned()
         .unwrap_or_default()
     {
-        entries.push(create_backup_entry_view(&entry)?);
-    }
-
-    for mut entry in backup["codexPetEntries"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-    {
-        entry["path"] = json!(codex_pet_backup_entry_path(&string_value(
-            entry.get("path")
-        )));
         entries.push(create_backup_entry_view(&entry)?);
     }
 
@@ -1015,19 +948,13 @@ async fn restore_data_backup_content_with_app(
         .transpose()?;
     let service_credentials = service_credentials::decode(&backup)?;
     ensure_app_directories(paths).await?;
-    let (workspace_entries, codex_pet_entries) = prepare_pet_restore_entries(
+    let workspace_entries = filter_workspace_restore_entries(
         paths,
-        app_settings,
         backup["workspaceEntries"]
             .as_array()
             .cloned()
             .unwrap_or_default(),
-        backup["codexPetEntries"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default(),
-    )
-    .await?;
+    )?;
     let restored_paths = workspace_entries
         .iter()
         .filter_map(|entry| entry.get("path").and_then(Value::as_str))
@@ -1055,7 +982,6 @@ async fn restore_data_backup_content_with_app(
         &current_restore_json_values,
     )
     .await?;
-    restore_codex_pet_entries(app_settings, codex_pet_entries, &choices).await?;
     migrate_skill_repository_storage(paths).await?;
     skill_store::initialize(paths)?;
     rule_store::initialize(paths)?;
@@ -1105,7 +1031,6 @@ fn collect_backup_entries(paths: &AppPaths, scope: BackupScope) -> Result<Vec<Va
     let source_dirs = [
         PathBuf::from(&paths.skills_dir),
         PathBuf::from(&paths.prompts_dir),
-        PathBuf::from(&paths.disabled_pets_dir),
     ];
 
     for source_path in source_dirs {
@@ -1131,185 +1056,32 @@ fn collect_backup_entries(paths: &AppPaths, scope: BackupScope) -> Result<Vec<Va
     sanitize_runtime_backup_entries(entries)
 }
 
-// 启用宠物由 Codex 直接读取，因此单独保存并恢复到当前机器的 Codex 配置目录。
-async fn collect_codex_pet_entries(
-    app_settings: &AppSettings,
-    scope: BackupScope,
-) -> Result<Vec<Value>, ManagerError> {
-    let Some(codex_pets_dir) = codex_pets_backup_dir(app_settings) else {
-        return Ok(Vec::new());
-    };
-    if !codex_pets_dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut children = tokio::fs::read_dir(&codex_pets_dir).await?;
-    let mut pet_dirs = Vec::new();
-
-    while let Some(child) = children.next_entry().await? {
-        let pet_dir = child.path();
-
-        if scope == BackupScope::Cloud && child.file_type().await?.is_symlink() {
-            continue;
-        }
-
-        if tokio::fs::metadata(pet_dir.join("pet.json")).await.is_ok_and(|s| s.is_file())
-            && tokio::fs::metadata(pet_dir.join("spritesheet.webp")).await.is_ok_and(|s| s.is_file()) {
-            pet_dirs.push(pet_dir);
-        }
-    }
-    pet_dirs.sort();
-    if pet_dirs.is_empty() {
-        return Ok(Vec::new());
-    }
-    tokio::task::spawn_blocking(move || {
-        let mut entries = Vec::new();
-        for pet_dir in pet_dirs {
-            let pet_id = pet_dir
-                .file_name()
-                .map(|value| value.to_string_lossy().to_string())
-                .unwrap_or_default();
-
-            entries.push(json!({
-              "path": pet_id,
-              "type": "dir"
-            }));
-            for mut entry in collect_directory_entries(&pet_dir, scope, &format!("pets/{pet_id}"))?
-            {
-                let child_path = string_value(entry.get("path"));
-                entry["path"] = json!(format!("{}/{}", pet_id, child_path));
-                entries.push(entry);
-            }
-        }
-        Ok(sanitize_codex_pet_entries(entries))
-    })
-    .await
-    .map_err(|error| ManagerError::System(error.to_string()))?
-}
-
-fn codex_pets_backup_dir(app_settings: &AppSettings) -> Option<PathBuf> {
-    let config_path = string_value(app_settings.cli_config_paths.get("codex"));
-
-    if config_path.is_empty() {
-        return None;
-    }
-
-    Some(Path::new(&config_path).join("pets"))
-}
-
-fn codex_pet_backup_entry_path(entry_path: &str) -> String {
-    format!(
-        "codex-pets/{}",
-        entry_path.replace('\\', "/").trim_matches('/')
-    )
-}
-
-// 宠物启用状态属于本机状态，同步时任一目录已存在相同 ID 都保留本机宠物。
-async fn prepare_pet_restore_entries(
+// 服务商新模式下跳过旧版 Provider/账号 JSON，避免与新配置中心数据冲突。
+fn filter_workspace_restore_entries(
     paths: &AppPaths,
-    app_settings: &AppSettings,
     workspace_entries: Vec<Value>,
-    codex_pet_entries: Vec<Value>,
-) -> Result<(Vec<Value>, Vec<Value>), ManagerError> {
+) -> Result<Vec<Value>, ManagerError> {
     let service_mode = crate::core::service_provider_store::active(paths)?;
-    let mut existing_ids = HashSet::new();
-    collect_pet_directory_ids(Path::new(&paths.disabled_pets_dir), &mut existing_ids).await?;
-    if let Some(codex_pets_dir) = codex_pets_backup_dir(app_settings) {
-        collect_pet_directory_ids(&codex_pets_dir, &mut existing_ids).await?;
-    }
-
-    let disabled_backup_ids = workspace_entries
-        .iter()
-        .filter_map(disabled_pet_entry_id)
-        .filter(|id| !existing_ids.contains(&pet_id_key(id)))
-        .map(pet_id_key)
-        .collect::<HashSet<_>>();
-    existing_ids.extend(disabled_backup_ids.iter().cloned());
-
-    let workspace_entries = workspace_entries
-        .into_iter()
-        .filter(|entry| !service_mode || !matches!(entry["path"].as_str().unwrap_or(""),
-            "storage/providers.json" | "storage/runtime-models.json" | "storage/runtime-profiles.json"
-            | "storage/codex-accounts.json" | "storage/runtime-provider-keys.json"))
-        .filter(|entry| {
-            disabled_pet_entry_id(entry)
-                .map(|id| disabled_backup_ids.contains(&pet_id_key(id)))
-                .unwrap_or(true)
-        })
-        .collect();
-
-    let enabled_backup_ids = codex_pet_entries
-        .iter()
-        .filter_map(codex_pet_entry_id)
-        .filter(|id| !existing_ids.contains(&pet_id_key(id)))
-        .map(pet_id_key)
-        .collect::<HashSet<_>>();
-    let codex_pet_entries = codex_pet_entries
+    Ok(workspace_entries
         .into_iter()
         .filter(|entry| {
-            codex_pet_entry_id(entry)
-                .map(|id| enabled_backup_ids.contains(&pet_id_key(id)))
-                .unwrap_or(false)
+            !service_mode
+                || !matches!(
+                    entry["path"].as_str().unwrap_or(""),
+                    "storage/providers.json"
+                        | "storage/runtime-models.json"
+                        | "storage/runtime-profiles.json"
+                        | "storage/codex-accounts.json"
+                        | "storage/runtime-provider-keys.json"
+                )
         })
-        .collect();
-
-    Ok((workspace_entries, codex_pet_entries))
-}
-
-async fn collect_pet_directory_ids(
-    pets_dir: &Path,
-    pet_ids: &mut HashSet<String>,
-) -> Result<(), ManagerError> {
-    if !pets_dir.exists() {
-        return Ok(());
-    }
-
-    let mut entries = tokio::fs::read_dir(pets_dir).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        pet_ids.insert(pet_id_key(&entry.file_name().to_string_lossy()));
-    }
-    Ok(())
-}
-
-fn disabled_pet_entry_id(entry: &Value) -> Option<String> {
-    let path = entry.get("path")?.as_str()?.replace('\\', "/");
-    let mut components = path.trim_matches('/').split('/');
-
-    if !components.next()?.eq_ignore_ascii_case("pets-disabled") {
-        return None;
-    }
-    components
-        .next()
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-}
-
-fn codex_pet_entry_id(entry: &Value) -> Option<String> {
-    entry
-        .get("path")?
-        .as_str()?
-        .replace('\\', "/")
-        .trim_matches('/')
-        .split('/')
-        .next()
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-}
-
-fn pet_id_key(id: impl AsRef<str>) -> String {
-    id.as_ref().to_lowercase()
+        .collect())
 }
 
 fn is_cloud_backup_entry(entry_path: &str, is_dir: bool) -> bool {
     let components = entry_path.split('/').collect::<Vec<_>>();
 
     match components.first().copied() {
-        Some("pets" | "pets-disabled") => {
-            return if is_dir {
-                components.len() <= 2
-            } else {
-                components.len() == 3 && matches!(components[2], "pet.json" | "spritesheet.webp")
-            };
-        }
         Some("prompts") => return true,
         Some("skills") => {}
         _ => return false,
@@ -1398,10 +1170,12 @@ fn collect_directory_entries(
             path_text(child_path.strip_prefix(root_path).unwrap_or(&child_path)).replace('\\', "/");
         let file_type = child.file_type()?;
 
-        if scope == BackupScope::Cloud
-            && (file_type.is_symlink()
-                || !is_cloud_backup_entry(&format!("{prefix}/{relative_path}"), file_type.is_dir()))
-        {
+        // 本地与云端备份统一排除缓存、依赖和日志目录，避免本地备份体积膨胀和扫描缓慢；本地仍保留符号链接。
+        if file_type.is_symlink() {
+            if scope == BackupScope::Cloud {
+                continue;
+            }
+        } else if !is_cloud_backup_entry(&format!("{prefix}/{relative_path}"), file_type.is_dir()) {
             continue;
         }
 
@@ -1450,12 +1224,6 @@ fn parse_backup(content: &str) -> Result<Value, ManagerError> {
             .cloned()
             .unwrap_or_default()
     )?);
-    backup["codexPetEntries"] = json!(sanitize_codex_pet_entries(
-        backup["codexPetEntries"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-    ));
     backup["pluginBackups"] = json!(sanitize_plugin_backup_entries(
         backup.get("pluginBackups").and_then(Value::as_array).cloned().unwrap_or_default()
     )?);
@@ -1477,13 +1245,6 @@ fn sanitize_runtime_backup_entries(entries: Vec<Value>) -> Result<Vec<Value>, Ma
     }
 
     Ok(next_entries)
-}
-
-fn sanitize_codex_pet_entries(entries: Vec<Value>) -> Vec<Value> {
-    entries
-        .into_iter()
-        .filter(|entry| is_allowed_codex_pet_backup_entry(entry))
-        .collect()
 }
 
 fn sanitize_plugin_backup_entries(entries: Vec<Value>) -> Result<Vec<Value>, ManagerError> {
@@ -1996,62 +1757,6 @@ async fn restore_directory_entries(
             tokio::fs::create_dir_all(parent).await?;
         }
         create_symlink(Path::new(&backup_target), &target_path)?;
-    }
-
-    Ok(())
-}
-
-async fn restore_codex_pet_entries(
-    app_settings: &AppSettings,
-    entries: Vec<Value>,
-    choices: &Map<String, Value>,
-) -> Result<(), ManagerError> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let Some(codex_pets_dir) = codex_pets_backup_dir(app_settings) else {
-        return Ok(());
-    };
-    let root_path = path_text(&codex_pets_dir);
-    tokio::fs::create_dir_all(&codex_pets_dir).await?;
-
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("dir"))
-    {
-        let target_path = assert_backup_path(&root_path, &string_value(entry.get("path")))?;
-        tokio::fs::create_dir_all(target_path).await?;
-    }
-
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("file"))
-    {
-        let entry_path = string_value(entry.get("path"));
-        let target_path = assert_backup_path(&root_path, &entry_path)?;
-        let backup_content = base64::engine::general_purpose::STANDARD
-            .decode(string_value(entry.get("content")))
-            .map_err(|error| ManagerError::System(error.to_string()))?;
-        let current_content = read_current_file(&root_path, &entry_path).await?;
-        let preview_path = codex_pet_backup_entry_path(&entry_path);
-        let choice = choice_text(choices, &create_restore_file_key(&preview_path));
-        if choice == "skip" {
-            continue;
-        }
-
-        if current_content
-            .as_ref()
-            .map(|content| sha256_bytes(content) != sha256_bytes(&backup_content))
-            .unwrap_or(false)
-            && choice != "backup"
-        {
-            continue;
-        }
-
-        if let Some(parent) = target_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(target_path, backup_content).await?;
     }
 
     Ok(())
@@ -3137,15 +2842,23 @@ fn build_webdav_auth_header(config: &CloudSyncSettings) -> String {
     )
 }
 
-fn encrypt_backup_payload(payload: &Value, scope: BackupScope) -> Result<String, ManagerError> {
+fn encrypt_backup_payload(payload: &Value, _scope: BackupScope) -> Result<String, ManagerError> {
+    // 本地与云端备份统一启用快速 gzip 压缩（v2 格式），显著减小加密与落盘体积，decrypt 仍兼容旧 v1。
+    encrypt_backup_payload_with_compression(payload, true)
+}
+
+fn encrypt_backup_payload_with_compression(
+    payload: &Value,
+    compress: bool,
+) -> Result<String, ManagerError> {
     let mut iv = [0u8; 12];
     let mut content = serde_json::to_vec(payload)?;
     let uncompressed_size = content.len() as u64;
 
-    if scope == BackupScope::Cloud {
+    if compress {
         if uncompressed_size > MAX_COMPRESSED_BACKUP_PAYLOAD_SIZE {
             return Err(ManagerError::System(
-                "云备份原始数据超过 1 GiB，请缩减 Skill 资源后重试".to_string(),
+                "备份原始数据超过 1 GiB，请缩减 Skill 资源后重试".to_string(),
             ));
         }
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
@@ -3172,7 +2885,7 @@ fn encrypt_backup_payload(payload: &Value, scope: BackupScope) -> Result<String,
       "content": engine.encode(&encrypted[..tag_index])
     });
 
-    if scope == BackupScope::Cloud {
+    if compress {
         envelope["version"] = json!(2);
         envelope["compression"] = json!("gzip");
         envelope["uncompressedSize"] = json!(uncompressed_size);
@@ -3694,24 +3407,8 @@ fn is_allowed_backup_path(entry_path: &str) -> bool {
             | "storage/rules.json"
             | "skills"
             | "prompts"
-            | "pets-disabled"
     ) || normalized_path.starts_with("skills/")
         || normalized_path.starts_with("prompts/")
-        || normalized_path.starts_with("pets-disabled/")
-}
-
-fn is_allowed_codex_pet_backup_entry(entry: &Value) -> bool {
-    let entry_path = string_value(entry.get("path"));
-    let path = Path::new(&entry_path);
-
-    !entry_path.is_empty()
-        && matches!(
-            entry.get("type").and_then(Value::as_str),
-            Some("dir") | Some("file")
-        )
-        && path
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 fn restore_storage_name(entry_path: &str) -> Option<&'static str> {
@@ -4267,12 +3964,12 @@ mod tests {
     }
 
     use super::{
-        append_app_settings_restore_preview, collect_backup_entries, collect_codex_pet_entries,
+        append_app_settings_restore_preview, collect_backup_entries,
         create_backup_entry_view, decrypt_backup_payload, encrypt_backup_payload,
         format_restore_file_content, is_allowed_backup_path, is_database_backup_path,
-        merge_json_backup_value, merge_provider_keys, prepare_pet_restore_entries,
+        merge_json_backup_value, merge_provider_keys,
         preview_data_backup_restore_content, redact_backup_app_settings,
-        restore_backup_app_settings, restore_codex_pet_entries, restore_data_backup_content,
+        restore_backup_app_settings, restore_data_backup_content,
         restore_directory_entries, sanitize_plugin_backup_entries, sanitize_runtime_backup_entries, serialize_backup_app_settings,
         validate_backup_symlink_target, webdav_content_length, BackupScope,
     };
@@ -5364,7 +5061,7 @@ mod tests {
     }
 
     #[test]
-    fn cloud_backup_filter_keeps_skill_resources_and_only_runtime_pet_files() {
+    fn cloud_backup_filter_keeps_skill_resources_and_excludes_pets() {
         for path in [
             "skills/example/SKILL.md",
             "skills/example/scripts/run.py",
@@ -5377,10 +5074,6 @@ mod tests {
             "skills/example/memory/build-user-profile.ps1",
             "skills/example/memory/confidence-index.md",
             "prompts/common/rule.md",
-            "pets/pet-a/pet.json",
-            "pets/pet-a/spritesheet.webp",
-            "pets-disabled/pet-b/pet.json",
-            "pets-disabled/pet-b/spritesheet.webp",
         ] {
             assert!(super::is_cloud_backup_entry(path, false), "应保留 {path}");
         }
@@ -5399,7 +5092,9 @@ mod tests {
             "skills/example/data/persona-backups",
             "skills/example/data/system-changelog",
             "skills/example/data/self-improvement",
+            "pets/pet-a",
             "pets/pet-a/preview",
+            "pets-disabled/pet-b",
             "pets-disabled/pet-b/source",
         ] {
             assert!(
@@ -5416,9 +5111,13 @@ mod tests {
             "skills/example/SKILL.md.bak",
             "skills/example/SKILL.md~",
             "skills/example/download.tmp",
+            "pets/pet-a/pet.json",
+            "pets/pet-a/spritesheet.webp",
             "pets/pet-a/spritesheet.backup-2026.webp",
             "pets/pet-a/spritesheet.before-edit.webp",
             "pets/pet-a/preview.mp4",
+            "pets-disabled/pet-b/pet.json",
+            "pets-disabled/pet-b/spritesheet.webp",
             "pets-disabled/pet-b/preview.png",
             "pets-disabled/pet-b/preview/pet.json",
             "sessions/session.jsonl",
@@ -5456,8 +5155,6 @@ mod tests {
             "skills/example/scripts/run.py",
             "skills/example/data/colors.csv",
             "prompts/common/rule.md",
-            "pets-disabled/disabled/pet.json",
-            "pets-disabled/disabled/spritesheet.webp",
         ];
         let excluded_paths = [
             "skills/example/data/work-history/project/batches/run.json",
@@ -5465,24 +5162,12 @@ mod tests {
             "skills/example/.git/objects/pack.bin",
             "skills/example/node_modules/dependency/index.js",
             "skills/example/scripts/__pycache__/run.pyc",
-            "pets-disabled/disabled/spritesheet.backup-old.webp",
-            "pets-disabled/disabled/preview/preview.mp4",
         ];
         let file_content = "backup-scope-test\n".repeat(128);
         for path in kept_paths.iter().chain(excluded_paths.iter()) {
             let file = Path::new(&paths.workspace_root).join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, &file_content).unwrap();
-        }
-        let enabled_pet = codex_path.join("pets/enabled");
-        std::fs::create_dir_all(&enabled_pet).unwrap();
-        for name in [
-            "pet.json",
-            "spritesheet.webp",
-            "spritesheet.before-edit.webp",
-            "preview.png",
-        ] {
-            std::fs::write(enabled_pet.join(name), &file_content).unwrap();
         }
         let mut keys = Map::new();
         runtime_provider::set_provider_key(&mut keys, "provider-a", "test-secret".to_string())
@@ -5507,7 +5192,9 @@ mod tests {
             .unwrap();
         let local_payload = super::parse_backup(&local).unwrap();
         let cloud_payload = super::parse_backup(&cloud).unwrap();
-        assert!(cloud.len() < local.len());
+        let local_envelope: serde_json::Value = serde_json::from_str(&local).unwrap();
+        assert_eq!(local_envelope["version"], 2);
+        assert_eq!(local_envelope["compression"], "gzip");
         assert!(cloud_payload.get("appSettings").is_none());
         assert_eq!(
             local_payload["appSettings"]["cloudSync"]["password"],
@@ -5525,6 +5212,10 @@ mod tests {
                 cloud_entries.iter().any(|entry| entry["path"] == path),
                 "应保留 {path}"
             );
+            assert!(
+                local_entries.iter().any(|entry| entry["path"] == path),
+                "本地备份应保留 {path}"
+            );
         }
         for path in excluded_paths {
             assert!(
@@ -5532,30 +5223,16 @@ mod tests {
                 "云备份应排除 {path}"
             );
             assert!(
-                local_entries.iter().any(|entry| entry["path"] == path),
-                "本地备份应保留 {path}"
+                !local_entries.iter().any(|entry| entry["path"] == path),
+                "本地备份也应排除缓存/依赖 {path}"
             );
             assert_eq!(
                 std::fs::read_to_string(Path::new(&paths.workspace_root).join(path)).unwrap(),
                 file_content
             );
         }
-        let cloud_pets = cloud_payload["codexPetEntries"].as_array().unwrap();
-        assert_eq!(cloud_pets.len(), 3);
-        assert!(cloud_pets
-            .iter()
-            .any(|entry| entry["path"] == "enabled/pet.json"));
-        assert!(cloud_pets
-            .iter()
-            .any(|entry| entry["path"] == "enabled/spritesheet.webp"));
-        assert_eq!(
-            local_payload["codexPetEntries"].as_array().unwrap().len(),
-            5
-        );
-        assert_eq!(
-            std::fs::read_to_string(enabled_pet.join("spritesheet.before-edit.webp")).unwrap(),
-            file_content
-        );
+        assert!(cloud_payload.get("codexPetEntries").is_none());
+        assert!(local_payload.get("codexPetEntries").is_none());
 
         let restore_paths = resolve_app_paths(&root.join("restore"));
         runtime
@@ -5588,17 +5265,23 @@ mod tests {
     fn compressed_cloud_backups_and_legacy_backups_round_trip() {
         let payload =
             json!({"version": 1, "workspaceEntries": [], "testData": "compress-me".repeat(1000)});
-        let legacy = encrypt_backup_payload(&payload, BackupScope::Local).unwrap();
-        let compressed = encrypt_backup_payload(&payload, BackupScope::Cloud).unwrap();
+        let legacy = super::encrypt_backup_payload_with_compression(&payload, false).unwrap();
+        let compressed_local = encrypt_backup_payload(&payload, BackupScope::Local).unwrap();
+        let compressed_cloud = encrypt_backup_payload(&payload, BackupScope::Cloud).unwrap();
         let legacy_envelope: serde_json::Value = serde_json::from_str(&legacy).unwrap();
-        let compressed_envelope: serde_json::Value = serde_json::from_str(&compressed).unwrap();
+        let local_envelope: serde_json::Value = serde_json::from_str(&compressed_local).unwrap();
+        let cloud_envelope: serde_json::Value = serde_json::from_str(&compressed_cloud).unwrap();
         assert_eq!(legacy_envelope["version"], 1);
         assert!(legacy_envelope.get("compression").is_none());
-        assert_eq!(compressed_envelope["version"], 2);
-        assert_eq!(compressed_envelope["compression"], "gzip");
+        assert_eq!(local_envelope["version"], 2);
+        assert_eq!(local_envelope["compression"], "gzip");
+        assert_eq!(cloud_envelope["version"], 2);
+        assert_eq!(cloud_envelope["compression"], "gzip");
         assert_eq!(decrypt_backup_payload(&legacy).unwrap(), payload);
-        assert_eq!(decrypt_backup_payload(&compressed).unwrap(), payload);
-        assert!(compressed.len() < legacy.len() / 10);
+        assert_eq!(decrypt_backup_payload(&compressed_local).unwrap(), payload);
+        assert_eq!(decrypt_backup_payload(&compressed_cloud).unwrap(), payload);
+        assert!(compressed_local.len() < legacy.len() / 10);
+        assert!(compressed_cloud.len() < legacy.len() / 10);
     }
 
     #[test]
@@ -5627,7 +5310,9 @@ mod tests {
                 "应拒绝无效 {field}"
             );
         }
-        let legacy = encrypt_backup_payload(&json!({"value": "test"}), BackupScope::Local).unwrap();
+        let legacy =
+            super::encrypt_backup_payload_with_compression(&json!({"value": "test"}), false)
+                .unwrap();
         let mut invalid: serde_json::Value = serde_json::from_str(&legacy).unwrap();
         invalid["version"] = json!(2);
         invalid["compression"] = json!("gzip");
@@ -5636,157 +5321,61 @@ mod tests {
     }
 
     #[test]
-    fn syncing_codex_pets_preserves_local_enabled_state() {
-        let root =
-            std::env::temp_dir().join(format!("monkey-thief-pet-backup-{}", std::process::id()));
-        if root.exists() {
-            std::fs::remove_dir_all(&root).unwrap();
-        }
-
-        let source_paths = resolve_app_paths(&root.join("source-data"));
-        let source_codex_path = root.join("source-codex");
-        let source_settings = normalize_app_settings(
-            root.join("source-settings.json"),
-            Some(json!({
-              "cliConfigPaths": { "codex": source_codex_path.to_string_lossy() }
-            })),
-        );
-        let enabled_pet = source_codex_path.join("pets").join("disabled-locally");
-        let new_enabled_pet = source_codex_path.join("pets").join("new-enabled");
-        let invalid_pet = source_codex_path.join("pets").join("$out");
-        let disabled_pet = Path::new(&source_paths.disabled_pets_dir).join("enabled-locally");
-        let new_disabled_pet = Path::new(&source_paths.disabled_pets_dir).join("new-disabled");
-        std::fs::create_dir_all(&enabled_pet).unwrap();
-        std::fs::create_dir_all(&new_enabled_pet).unwrap();
-        std::fs::create_dir_all(&invalid_pet).unwrap();
-        std::fs::create_dir_all(&disabled_pet).unwrap();
-        std::fs::create_dir_all(&new_disabled_pet).unwrap();
-        std::fs::write(enabled_pet.join("pet.json"), r#"{"id":"disabled-locally"}"#).unwrap();
-        std::fs::write(enabled_pet.join("spritesheet.webp"), [1_u8, 2, 3]).unwrap();
-        std::fs::write(new_enabled_pet.join("pet.json"), r#"{"id":"new-enabled"}"#).unwrap();
-        std::fs::write(new_enabled_pet.join("spritesheet.webp"), [3_u8, 4, 5]).unwrap();
-        std::fs::write(invalid_pet.join("build.js"), [7_u8, 8, 9]).unwrap();
-        std::fs::write(disabled_pet.join("pet.json"), r#"{"id":"enabled-locally"}"#).unwrap();
-        std::fs::write(disabled_pet.join("spritesheet.webp"), [4_u8, 5, 6]).unwrap();
-        std::fs::write(
-            new_disabled_pet.join("pet.json"),
-            r#"{"id":"new-disabled"}"#,
-        )
-        .unwrap();
-        std::fs::write(new_disabled_pet.join("spritesheet.webp"), [6_u8, 7, 8]).unwrap();
-
-        let target_paths = resolve_app_paths(&root.join("target-data"));
-        let target_codex_path = root.join("target-codex");
-        let target_settings = normalize_app_settings(
-            root.join("target-settings.json"),
-            Some(json!({
-              "cliConfigPaths": { "codex": target_codex_path.to_string_lossy() }
-            })),
-        );
+    fn legacy_backup_ignores_removed_builtin_codex_pet_entries() {
+        let root = std::env::temp_dir().join(format!(
+            "monkey-thief-legacy-pet-backup-{}-{}",
+            std::process::id(),
+            super::now_millis()
+        ));
+        let paths = resolve_app_paths(&root.join("data"));
+        let settings = normalize_app_settings(root.join("settings.json"), None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let backup_codex_entries = runtime
-            .block_on(collect_codex_pet_entries(
-                &source_settings,
-                BackupScope::Local,
-            ))
-            .unwrap();
-        let backup_workspace_entries =
-            collect_backup_entries(&source_paths, BackupScope::Local).unwrap();
+        let legacy_payload = json!({
+            "version": 1,
+            "workspaceEntries": [
+                {
+                    "path": "pets-disabled/old-pet/pet.json",
+                    "type": "file",
+                    "content": base64::engine::general_purpose::STANDARD.encode(r#"{"id":"old-pet"}"#)
+                },
+                {
+                    "path": "prompts/common/rule.md",
+                    "type": "file",
+                    "content": base64::engine::general_purpose::STANDARD.encode("keep-prompt")
+                }
+            ],
+            "codexPetEntries": [
+                {
+                    "path": "enabled-pet/pet.json",
+                    "type": "file",
+                    "content": base64::engine::general_purpose::STANDARD.encode(r#"{"id":"enabled-pet"}"#)
+                }
+            ]
+        });
+        let backup = encrypt_backup_payload(&legacy_payload, BackupScope::Local).unwrap();
 
-        let current_enabled_pet = target_codex_path.join("pets").join("enabled-locally");
-        let current_disabled_pet =
-            Path::new(&target_paths.disabled_pets_dir).join("disabled-locally");
-        std::fs::create_dir_all(&current_enabled_pet).unwrap();
-        std::fs::create_dir_all(&current_disabled_pet).unwrap();
-        std::fs::write(
-            current_enabled_pet.join("pet.json"),
-            r#"{"id":"enabled-locally"}"#,
-        )
-        .unwrap();
-        std::fs::write(current_enabled_pet.join("spritesheet.webp"), [8_u8, 8, 8]).unwrap();
-        std::fs::write(
-            current_disabled_pet.join("pet.json"),
-            r#"{"id":"disabled-locally"}"#,
-        )
-        .unwrap();
-        std::fs::write(current_disabled_pet.join("spritesheet.webp"), [9_u8, 9, 9]).unwrap();
-
-        let (workspace_entries, codex_entries) = runtime
-            .block_on(prepare_pet_restore_entries(
-                &target_paths,
-                &target_settings,
-                backup_workspace_entries,
-                backup_codex_entries,
-            ))
-            .unwrap();
-
-        assert!(codex_entries
+        let inspected = super::inspect_data_backup(&backup).unwrap();
+        let inspected_entries = inspected["entries"].as_array().unwrap();
+        assert!(inspected_entries
             .iter()
-            .any(|entry| entry["path"] == "new-enabled/pet.json"));
-        assert!(codex_entries.iter().all(|entry| !entry["path"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("disabled-locally")));
-        assert!(!codex_entries.iter().any(|entry| entry
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|path| path.starts_with("$out"))));
-        assert!(workspace_entries
-            .iter()
-            .any(|entry| entry["path"] == "pets-disabled/new-disabled/pet.json"));
-        assert!(workspace_entries.iter().all(|entry| !entry["path"]
-            .as_str()
-            .unwrap_or_default()
-            .starts_with("pets-disabled/enabled-locally")));
+            .any(|entry| entry["path"] == "prompts/common/rule.md"));
+        assert!(inspected_entries.iter().all(|entry| {
+            let path = entry["path"].as_str().unwrap_or("");
+            !path.starts_with("pets-disabled") && !path.starts_with("codex-pets")
+        }));
 
-        runtime
-            .block_on(restore_directory_entries(
-                &target_paths,
-                workspace_entries
-                    .into_iter()
-                    .filter(|entry| !is_database_backup_path(entry["path"].as_str().unwrap_or("")))
-                    .collect(),
-                &Map::new(),
-                &std::collections::HashMap::new(),
+        let preview = runtime
+            .block_on(preview_data_backup_restore_content(
+                &paths, &settings, &backup,
             ))
             .unwrap();
-        runtime
-            .block_on(restore_codex_pet_entries(
-                &target_settings,
-                codex_entries,
-                &Map::new(),
-            ))
-            .unwrap();
-
-        assert_eq!(
-            std::fs::read(current_enabled_pet.join("spritesheet.webp")).unwrap(),
-            [8_u8, 8, 8]
-        );
-        assert_eq!(
-            std::fs::read(current_disabled_pet.join("spritesheet.webp")).unwrap(),
-            [9_u8, 9, 9]
-        );
-        assert!(!Path::new(&target_paths.disabled_pets_dir)
-            .join("enabled-locally")
-            .exists());
-        assert!(!target_codex_path
-            .join("pets")
-            .join("disabled-locally")
-            .exists());
-        assert_eq!(
-            std::fs::read(target_codex_path.join("pets/new-enabled/spritesheet.webp")).unwrap(),
-            [3_u8, 4, 5]
-        );
-        assert_eq!(
-            std::fs::read(
-                Path::new(&target_paths.disabled_pets_dir).join("new-disabled/spritesheet.webp")
-            )
-            .unwrap(),
-            [6_u8, 7, 8]
-        );
+        let added = preview["added"].as_array().unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0]["path"], "prompts/common/rule.md");
+        assert_eq!(preview["conflicts"].as_array().unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(root);
     }

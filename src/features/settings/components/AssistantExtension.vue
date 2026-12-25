@@ -41,14 +41,14 @@
           <span class="assistant-extension-switch-thumb"></span>
         </button>
       </div>
+      <p
+        v-if="desktopStatus.error"
+        class="assistant-extension-error"
+        role="alert"
+      >
+        {{ desktopStatus.error }}
+      </p>
     </article>
-    <p
-      v-if="desktopStatus.error"
-      class="assistant-extension-error"
-      role="alert"
-    >
-      {{ desktopStatus.error }}
-    </p>
     <BaseModal
       v-if="showConfig"
       class="assistant-extension-modal"
@@ -427,6 +427,7 @@ watch(
 .assistant-extension {
   .assistant-extension-card {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 24px;
@@ -567,6 +568,11 @@ watch(
     color: var(--color-danger);
     font-size: 13px;
     line-height: 1.5;
+  }
+
+  .assistant-extension-card > .assistant-extension-error {
+    flex-basis: 100%;
+    margin: -4px 0 0;
   }
 
   .assistant-extension-modal {

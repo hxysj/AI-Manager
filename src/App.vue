@@ -349,61 +349,16 @@
       @close="cancelCloudRestorePreview"
     />
 
-    <BaseModal
+    <CloudBackupViewModal
       v-if="cloudBackupView"
-      title="云端备份内容"
-      :description="cloudBackupDescription"
+      :view="cloudBackupView"
+      :format-time="formatCloudBackupTime"
+      :format-size="formatBackupEntrySize"
+      :can-restore="Boolean(cloudBackupView.cloudSyncPayload)"
+      :loading="pending"
       @close="closeCloudBackupView"
-    >
-      <div class="cloud-backup-modal">
-        <div class="cloud-backup-modal__summary">
-          <span>文件 {{ cloudBackupView.backup.fileCount }} 个</span>
-          <span>目录 {{ cloudBackupView.backup.directoryCount }} 个</span>
-          <span>条目 {{ cloudBackupView.backup.entryCount }} 个</span>
-        </div>
-
-        <div class="cloud-backup-modal__body">
-          <aside class="cloud-backup-modal__list">
-            <button
-              v-for="entry in cloudBackupView.backup.entries"
-              :key="entry.path"
-              :class="[
-                'cloud-backup-modal__entry',
-                {
-                  'cloud-backup-modal__entry--active':
-                    entry.path === selectedCloudBackupPath
-                }
-              ]"
-              type="button"
-              @click="selectedCloudBackupPath = entry.path"
-            >
-              <span data-emphasis>{{ entry.typeName }}</span>
-              <span>{{ entry.path }}</span>
-            </button>
-          </aside>
-
-          <section class="cloud-backup-modal__content">
-            <div
-              v-if="selectedCloudBackupEntry"
-              class="cloud-backup-modal__head"
-            >
-              <div>
-                <span data-emphasis>{{
-                  selectedCloudBackupEntry.typeName
-                }}</span>
-                <span>{{ selectedCloudBackupEntry.path }}</span>
-              </div>
-              <small>{{
-                formatBackupEntrySize(selectedCloudBackupEntry.size)
-              }}</small>
-            </div>
-            <pre v-if="selectedCloudBackupEntry">{{
-              selectedCloudBackupEntry.content || "空内容"
-            }}</pre>
-          </section>
-        </div>
-      </div>
-    </BaseModal>
+      @restore="restoreFromCloudBackupView"
+    />
 
     <AppUpdateModal
       :dialog="updateDialog"
@@ -522,7 +477,7 @@ import {
 } from "lucide-vue-next"
 import AppSidebar from "@/components/AppSidebar.vue"
 import AppUpdateModal from "@/components/AppUpdateModal.vue"
-import BaseModal from "@/components/BaseModal.vue"
+import CloudBackupViewModal from "@/components/CloudBackupViewModal.vue"
 import DataRestorePreviewModal from "@/components/DataRestorePreviewModal.vue"
 import GlobalLoading from "@/components/GlobalLoading.vue"
 import QuickSwitchPanel from "@/components/QuickSwitchPanel.vue"
@@ -816,7 +771,6 @@ const restorePreview = ref(null)
 const restoreSource = ref(null)
 const cloudRestoreProgress = ref(null)
 const cloudBackupView = ref(null)
-const selectedCloudBackupPath = ref("")
 const { loading: pending, withGlobalLoading } = useGlobalLoading()
 
 let unsubscribe = null
@@ -872,24 +826,6 @@ const restoreBackupLabel = computed(() => {
   return restoreSource.value.cloudSync?.provider === "koofr"
     ? "Koofr 云备份"
     : "坚果云备份"
-})
-
-const cloudBackupDescription = computed(() => {
-  if (!cloudBackupView.value) {
-    return ""
-  }
-
-  return `${cloudBackupView.value.providerName} · ${cloudBackupView.value.fileName} · 创建于 ${formatCloudBackupTime(
-    cloudBackupView.value.backup.createdAt
-  )}`
-})
-
-const selectedCloudBackupEntry = computed(() => {
-  return (
-    cloudBackupView.value?.backup.entries.find(
-      (entry) => entry.path === selectedCloudBackupPath.value
-    ) || null
-  )
 })
 
 async function syncPluginsState() {
@@ -1498,17 +1434,12 @@ async function inspectCloudBackup(payload) {
     try {
       const result = await dataApi.inspectCloudBackup(payload)
 
-      // 查看器保留云端来源，避免同名备份无法区分服务。
+      // 查看器保留云端来源与拉取参数，便于确认内容后一键恢复。
       cloudBackupView.value = {
         ...result,
-        providerName: payload.provider === "koofr" ? "Koofr" : "坚果云"
+        providerName: payload.provider === "koofr" ? "Koofr" : "坚果云",
+        cloudSyncPayload: payload
       }
-      selectedCloudBackupPath.value =
-        result.backup?.entries.find(
-          (entry) => entry.path === "app-settings.json"
-        )?.path ||
-        result.backup?.entries.find((entry) => entry.type === "file")?.path ||
-        ""
     } catch (error) {
       showErrorMessage(error)
     }
@@ -1563,7 +1494,14 @@ async function cancelCloudRestorePreview() {
 
 function closeCloudBackupView() {
   cloudBackupView.value = null
-  selectedCloudBackupPath.value = ""
+}
+
+function restoreFromCloudBackupView() {
+  const payload = cloudBackupView.value?.cloudSyncPayload
+  closeCloudBackupView()
+  if (payload) {
+    void pullCloudBackup(payload)
+  }
 }
 
 function openRestorePreview(result, type) {
@@ -2606,139 +2544,6 @@ onBeforeUnmount(() => {
   &:disabled {
     cursor: not-allowed;
     opacity: 0.52;
-  }
-}
-
-.cloud-backup-modal {
-  display: flex;
-  height: min(680px, calc(100vh - 180px));
-  min-height: 0;
-  flex-direction: column;
-  gap: 12px;
-
-  &__summary {
-    display: flex;
-    gap: 8px;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-base);
-  }
-
-  &__summary span:not([data-emphasis]) {
-    padding: 4px 8px;
-    border-radius: 999px;
-    background: var(--color-primary-soft);
-  }
-
-  &__body {
-    display: grid;
-    flex: 1;
-    min-height: 0;
-    grid-template-columns: 300px minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  &__list {
-    display: flex;
-    min-height: 0;
-    flex-direction: column;
-    gap: 8px;
-    overflow: auto;
-    padding-right: 4px;
-  }
-
-  &__entry {
-    display: flex;
-    min-height: 58px;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 3px;
-    padding: 9px 10px;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel-soft);
-    color: var(--color-text);
-    cursor: pointer;
-    text-align: left;
-  }
-
-  &__entry--active {
-    border-color: var(--color-info-line);
-    background: var(--color-primary-soft);
-  }
-
-  &__entry [data-emphasis] {
-    font-size: var(--font-size-sm);
-  }
-
-  &__entry span:not([data-emphasis]) {
-    width: 100%;
-    overflow: hidden;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  &__content {
-    display: flex;
-    min-width: 0;
-    min-height: 0;
-    flex-direction: column;
-    overflow: hidden;
-    border: 1px solid var(--color-line);
-    border-radius: 8px;
-    background: var(--color-panel);
-  }
-
-  &__head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px;
-    border-bottom: 1px solid var(--color-line);
-    background: var(--color-panel-soft);
-  }
-
-  &__head div {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  &__head [data-emphasis] {
-    color: var(--color-text);
-    font-size: var(--font-size-base);
-  }
-
-  &__head span:not([data-emphasis]) {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-    line-height: 1.35;
-    word-break: break-all;
-  }
-
-  &__head small {
-    flex: none;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-sm);
-  }
-
-  &__content pre {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    margin: 0;
-    padding: 12px;
-    color: var(--color-text);
-    font-family: "JetBrains Mono", "Consolas", monospace;
-    font-size: var(--font-size-sm);
-    line-height: 1.55;
-    white-space: pre-wrap;
-    word-break: break-word;
   }
 }
 

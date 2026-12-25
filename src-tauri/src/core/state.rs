@@ -39,6 +39,7 @@ pub struct AppState {
     manager: Mutex<ManagerState>,
     user_data_path: PathBuf,
     close_action: RwLock<String>,
+    cli_paths: RwLock<Value>,
     local_models: local_models::LocalModelService,
     assistant: assistant::AssistantService,
     assistant_sync: Mutex<()>,
@@ -46,17 +47,26 @@ pub struct AppState {
     cloud_preview: Mutex<Option<(String, CancellationToken)>>,
 }
 
-impl AppState {
-    pub(crate) async fn plugin_cli_paths(&self) -> Value {
-        let manager = self.manager.lock().await;
-        let targets = manager.state["cliTargets"].as_array().into_iter().flatten().map(|target| {
+fn extract_plugin_cli_paths(state: &Value) -> Value {
+    let targets = state["cliTargets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|target| {
             serde_json::json!({
                 "id": target["id"],
                 "installed": target["installed"],
                 "configPath": target["configPath"]
             })
-        }).collect();
-        Value::Array(targets)
+        })
+        .collect();
+    Value::Array(targets)
+}
+
+impl AppState {
+    // 插件备份与恢复在持有或未持有 manager 锁时都可能查询 CLI 路径，必须无锁读取快照避免重入死锁。
+    pub(crate) async fn plugin_cli_paths(&self) -> Value {
+        self.cli_paths.read().await.clone()
     }
 
     pub async fn show_assistant_reply(&self, app: &AppHandle, visible: bool) -> Result<bool, ManagerError> {
@@ -101,11 +111,13 @@ impl AppState {
 
     pub fn new(manager: ManagerState) -> Self {
         let close_action = manager.app_settings.system.close_action.clone();
+        let cli_paths = extract_plugin_cli_paths(&manager.state);
 
         Self {
             user_data_path: manager.user_data_path.clone(),
             manager: Mutex::new(manager),
             close_action: RwLock::new(close_action),
+            cli_paths: RwLock::new(cli_paths),
             local_models: local_models::LocalModelService::default(),
             assistant: assistant::AssistantService::default(),
             assistant_sync: Mutex::new(()),
@@ -231,6 +243,13 @@ impl AppState {
                 app_logs::configure(manager.app_settings.system.log_enabled).await;
             }
         }
+        let cli_paths = result
+            .is_ok()
+            .then(|| extract_plugin_cli_paths(&manager.state));
+        drop(guard);
+        if let Some(cli_paths) = cli_paths {
+            *self.cli_paths.write().await = cli_paths;
+        }
         result
     }
 
@@ -240,6 +259,64 @@ impl AppState {
         channel: &str,
         payload: Option<Value>,
     ) -> Result<Value, ManagerError> {
+        // 导出和立即本地备份耗时较长，提前拷贝路径和配置后释放全局锁，避免卡住其他页面操作。
+        if channel == "data:export" {
+            let (paths, app_settings) = {
+                let manager = self.manager.lock().await;
+                (manager.paths.clone(), manager.app_settings.clone())
+            };
+            return data::export_data_backup(&app, &paths, &app_settings).await;
+        }
+        if channel == "data:local-backup-now" {
+            let (user_data_path, paths, app_settings) = {
+                let mut manager = self.manager.lock().await;
+                if !manager.data_backup_cache.begin_local_backup() {
+                    return Err(ManagerError::System(
+                        "本地自动备份正在进行，请稍后再试".to_string(),
+                    ));
+                }
+                (
+                    manager.user_data_path.clone(),
+                    manager.paths.clone(),
+                    manager.app_settings.clone(),
+                )
+            };
+            let backup_data_path = paths.user_data_path.clone();
+            let backup_result = data::create_local_backup_snapshot_with_app(
+                Some(&app),
+                &user_data_path,
+                &paths,
+                &app_settings,
+            )
+            .await;
+            let (backup, state_snapshot) = {
+                let mut manager = self.manager.lock().await;
+                manager.data_backup_cache.finish_local_backup();
+                let backup = backup_result?;
+                if manager.paths.user_data_path == backup_data_path {
+                    let mut next_settings = manager.app_settings.clone();
+                    next_settings.local_backup.last_backup_at = next_settings
+                        .local_backup
+                        .last_backup_at
+                        .max(backup["createdAt"].as_u64().unwrap_or(0));
+                    crate::core::settings::write_json_file(
+                        Path::new(&next_settings.settings_file_path),
+                        &crate::core::settings::serialize_app_settings(&next_settings),
+                    )
+                    .await?;
+                    manager.app_settings = next_settings;
+                    manager.state["appSettings"] = serde_json::to_value(&manager.app_settings)?;
+                }
+                (backup, manager.state.clone())
+            };
+            let list = data::list_local_backups(&user_data_path).await?;
+            return Ok(json!({
+                "backup": backup,
+                "directory": list["directory"],
+                "backups": list["backups"],
+                "state": state_snapshot
+            }));
+        }
         // 上传独立进入备份流程，避开通用业务分发的深调用栈。
         if channel == "data:cloud-push" {
             let mut manager = self.manager.lock().await;
@@ -296,8 +373,10 @@ impl AppState {
             let mut manager = self.manager.lock().await;
             let result = manager.dispatch(app.clone(), channel, payload).await?;
             let close_action = manager.app_settings.system.close_action.clone();
+            let cli_paths = extract_plugin_cli_paths(&manager.state);
             drop(manager);
             *self.close_action.write().await = close_action;
+            *self.cli_paths.write().await = cli_paths;
             self.sync_assistant(app).await;
             return Ok(result);
         }
@@ -392,11 +471,20 @@ impl AppState {
         }
         let close_action = matches!(channel, "settings:save" | "app:close-action")
             .then(|| manager.app_settings.system.close_action.clone());
+        let cli_paths = (result.is_ok()
+            && matches!(
+                channel,
+                "app:bootstrap" | "app:refresh" | "settings:save" | "settings:reset-data-path"
+            ))
+        .then(|| extract_plugin_cli_paths(&manager.state));
         drop(manager);
 
         if result.is_ok() {
             if let Some(close_action) = close_action {
                 *self.close_action.write().await = close_action;
+            }
+            if let Some(cli_paths) = cli_paths {
+                *self.cli_paths.write().await = cli_paths;
             }
         }
 

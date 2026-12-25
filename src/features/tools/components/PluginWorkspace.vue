@@ -22,6 +22,7 @@
         controlDownload(activeDetail.id, pluginApi.cancelDownload)
       "
       @toggle-enabled="toggleEnabled(activeDetail)"
+      @toggle-backup-permission="toggleBackupPermission(activeDetail)"
       @request-uninstall="requestUninstall(activeDetail.id)"
       @toggle-ignore-update="emit('toggle-ignore-update', $event)"
     />
@@ -877,6 +878,9 @@ const activeDetail = computed(() => {
     minAppVersion:
       installedItem?.minAppVersion || catalogItem?.minAppVersion || "",
     permissions: installedItem?.permissions || catalogItem?.permissions || [],
+    backupRequested: Boolean(installedItem?.backupRequested || installedItem?.backup),
+    backupGranted: Boolean(installedItem?.backupGranted),
+    backupEnabled: Boolean(installedItem?.backupEnabled),
     releaseTag: catalogItem?.releaseTag || "",
     changelog: catalogItem?.changelog || "",
     changelogHistory: Array.isArray(catalogItem?.changelogHistory)
@@ -1165,6 +1169,25 @@ async function toggleEnabled(item) {
     createMessage.success(item.enabled ? "插件已禁用" : "插件已启用")
   } catch (error) {
     createMessage.error(error?.message || "切换插件状态失败")
+  } finally {
+    pendingPlugins.delete(item.id)
+  }
+}
+
+async function toggleBackupPermission(item) {
+  if (pluginLocked(item.id) || !item.backupRequested) return
+  pendingPlugins.add(item.id)
+  try {
+    const res = await pluginApi.setBackupPermission({
+      pluginId: item.id,
+      granted: !item.backupGranted
+    })
+    emit("changed", res)
+    createMessage.success(
+      item.backupGranted ? "已撤销插件备份权限" : "已授予插件备份权限"
+    )
+  } catch (error) {
+    createMessage.error(error?.message || "更新插件备份权限失败")
   } finally {
     pendingPlugins.delete(item.id)
   }

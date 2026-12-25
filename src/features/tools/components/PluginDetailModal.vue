@@ -234,7 +234,43 @@
               </div>
             </div>
           </div>
-          <p v-else class="plugin-detail-muted">
+          <div class="plugin-backup-permission">
+            <div class="plugin-perm-item">
+              <ShieldCheck :size="16" class="plugin-perm-icon" />
+              <div class="plugin-perm-copy">
+                <div class="plugin-perm-head">
+                  <span class="plugin-perm-title">备份与恢复</span>
+                  <span class="plugin-perm-code plugin-mono">backup</span>
+                </div>
+                <span class="plugin-perm-desc">
+                  {{
+                    detail.backupRequested
+                      ? detail.backupGranted
+                        ? "插件已申请并获得备份权限，可导出和恢复自己的业务数据"
+                        : "插件已申请备份权限，但需要你明确授权后才能使用"
+                      : "插件未申请备份权限"
+                  }}
+                </span>
+              </div>
+              <button
+                v-if="detail.installed && detail.backupRequested"
+                class="plugin-btn plugin-perm-action"
+                type="button"
+                :disabled="locked"
+                @click="
+                  $emit('toggle-backup-permission', {
+                    granted: !detail.backupGranted
+                  })
+                "
+              >
+                {{ detail.backupGranted ? "撤销授权" : "允许备份" }}
+              </button>
+            </div>
+          </div>
+          <p
+            v-if="!detail.permissions.length && !detail.backupRequested"
+            class="plugin-detail-muted"
+          >
             该插件不申请任何额外系统或模型权限，仅在沙箱视图中独立运行。
           </p>
         </section>
@@ -442,6 +478,7 @@ const emit = defineEmits([
   "pause-download",
   "cancel-download",
   "toggle-enabled",
+  "toggle-backup-permission",
   "request-uninstall",
   "toggle-ignore-update"
 ])
