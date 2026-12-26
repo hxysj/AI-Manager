@@ -877,11 +877,11 @@ const lowHour = computed(() =>
           inset: 0;
           border-radius: 50%;
           background: conic-gradient(
-            #14b8a6,
-            #10bde0,
-            #4592f3,
-            #09bad8,
-            #14b8a6
+            var(--color-chart-orbit-1),
+            var(--color-chart-orbit-2),
+            var(--color-chart-orbit-3),
+            var(--color-chart-orbit-4),
+            var(--color-chart-orbit-1)
           );
           mask:
             repeating-conic-gradient(
@@ -1148,16 +1148,16 @@ const lowHour = computed(() =>
           }
 
           &.heatmap-level-1 {
-            background: #bfdbfe;
+            background: var(--color-heatmap-1);
           }
           &.heatmap-level-2 {
-            background: #60a5fa;
+            background: var(--color-heatmap-2);
           }
           &.heatmap-level-3 {
-            background: #2563eb;
+            background: var(--color-heatmap-3);
           }
           &.heatmap-level-4 {
-            background: #1e40af;
+            background: var(--color-heatmap-4);
           }
         }
 
@@ -1214,10 +1214,10 @@ const lowHour = computed(() =>
           background: var(--color-line);
 
           &.hour-bar-active {
-            background: #60a5fa;
+            background: var(--color-hour-bar);
           }
           &.hour-bar-peak {
-            background: #2563eb;
+            background: var(--color-hour-bar-peak);
           }
         }
       }
@@ -1239,8 +1239,8 @@ const lowHour = computed(() =>
         border-radius: 50%;
         background: conic-gradient(
           from 270deg,
-          #22bca8 0deg,
-          #0c9adb var(--cache-angle),
+          var(--color-gauge-start) 0deg,
+          var(--color-gauge-end) var(--cache-angle),
           var(--color-line) var(--cache-angle) 180deg,
           transparent 180deg
         );

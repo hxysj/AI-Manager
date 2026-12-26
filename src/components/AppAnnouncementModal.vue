@@ -11,206 +11,212 @@
     >
       <template #header>
         <div class="announcement-header-decor">
-          <svg
-            class="announcement-illustration"
-            viewBox="0 0 180 140"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-            aria-hidden="true"
-          >
-            <defs>
-              <filter
-                id="announcementGlow"
-                x="-30%"
-                y="-30%"
-                width="160%"
-                height="160%"
-              >
-                <feGaussianBlur stdDeviation="16" />
-              </filter>
-              <linearGradient
-                id="announcementDocGrad"
-                x1="20"
-                y1="10"
-                x2="130"
-                y2="120"
-                gradientUnits="userSpaceOnUse"
-              >
-                <stop offset="0%" stop-color="#bfdbfe" stop-opacity="0.95" />
-                <stop offset="45%" stop-color="#93c5fd" stop-opacity="0.88" />
-                <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.82" />
-              </linearGradient>
-              <linearGradient
-                id="announcementDocStroke"
-                x1="20"
-                y1="10"
-                x2="130"
-                y2="120"
-                gradientUnits="userSpaceOnUse"
-              >
-                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.9" />
-                <stop offset="50%" stop-color="#ffffff" stop-opacity="0.4" />
-                <stop offset="100%" stop-color="#93c5fd" stop-opacity="0.2" />
-              </linearGradient>
-              <linearGradient
-                id="announcementDocSheen"
-                x1="0"
-                y1="0"
-                x2="1"
-                y2="1"
-              >
-                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.5" />
-                <stop offset="45%" stop-color="#ffffff" stop-opacity="0.1" />
-                <stop offset="50%" stop-color="#ffffff" stop-opacity="0" />
-              </linearGradient>
-              <radialGradient
-                id="announcementBadgeGrad"
-                cx="38%"
-                cy="32%"
-                r="68%"
-              >
-                <stop offset="0%" stop-color="#93c5fd" />
-                <stop offset="25%" stop-color="#60a5fa" />
-                <stop offset="70%" stop-color="#2563eb" />
-                <stop offset="100%" stop-color="#1d4ed8" />
-              </radialGradient>
-              <linearGradient
-                id="announcementBadgeRim"
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="1"
-              >
-                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
-                <stop offset="100%" stop-color="#93c5fd" stop-opacity="0.4" />
-              </linearGradient>
-              <filter
-                id="announcementDocShadow"
-                x="-20%"
-                y="-20%"
-                width="150%"
-                height="150%"
-              >
-                <feDropShadow
-                  dx="0"
-                  dy="10"
-                  stdDeviation="12"
-                  flood-color="#1e40af"
-                  flood-opacity="0.18"
-                />
-              </filter>
-              <filter
-                id="announcementBadgeShadow"
-                x="-30%"
-                y="-30%"
-                width="170%"
-                height="170%"
-              >
-                <feDropShadow
-                  dx="0"
-                  dy="8"
-                  stdDeviation="10"
-                  flood-color="#1e3a8a"
-                  flood-opacity="0.32"
-                />
-              </filter>
-            </defs>
-
-            <!-- Ambient Glow -->
-            <circle
-              cx="100"
-              cy="65"
-              r="52"
-              fill="#60a5fa"
-              opacity="0.32"
-              filter="url(#announcementGlow)"
-            />
-            <circle
-              cx="135"
-              cy="40"
-              r="36"
-              fill="#38bdf8"
-              opacity="0.28"
-              filter="url(#announcementGlow)"
-            />
-
-            <!-- Tilted Document -->
-            <g
-              transform="rotate(-6 82 60)"
-              filter="url(#announcementDocShadow)"
+          <ThemeSlot name="modal.announcement-decor">
+            <svg
+              class="announcement-illustration"
+              viewBox="0 0 180 140"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
             >
-              <rect
-                x="38"
-                y="12"
-                width="88"
-                height="104"
-                rx="16"
-                fill="url(#announcementDocGrad)"
-                stroke="url(#announcementDocStroke)"
-                stroke-width="1.5"
-              />
-              <path
-                d="M 39 13 L 125 13 C 125 13 125 50 92 72 C 55 92 39 62 39 62 Z"
-                fill="url(#announcementDocSheen)"
-              />
-              <rect
-                x="50"
-                y="32"
-                width="46"
-                height="6.5"
-                rx="3.25"
-                fill="#ffffff"
-                opacity="0.92"
-              />
-              <rect
-                x="50"
-                y="46"
-                width="64"
-                height="6.5"
-                rx="3.25"
-                fill="#ffffff"
-                opacity="0.92"
-              />
-              <rect
-                x="50"
-                y="60"
-                width="36"
-                height="6.5"
-                rx="3.25"
-                fill="#ffffff"
-                opacity="0.92"
-              />
-            </g>
+              <defs>
+                <filter
+                  id="announcementGlow"
+                  x="-30%"
+                  y="-30%"
+                  width="160%"
+                  height="160%"
+                >
+                  <feGaussianBlur stdDeviation="16" />
+                </filter>
+                <linearGradient
+                  id="announcementDocGrad"
+                  x1="20"
+                  y1="10"
+                  x2="130"
+                  y2="120"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0%" stop-color="#bfdbfe" stop-opacity="0.95" />
+                  <stop offset="45%" stop-color="#93c5fd" stop-opacity="0.88" />
+                  <stop
+                    offset="100%"
+                    stop-color="#60a5fa"
+                    stop-opacity="0.82"
+                  />
+                </linearGradient>
+                <linearGradient
+                  id="announcementDocStroke"
+                  x1="20"
+                  y1="10"
+                  x2="130"
+                  y2="120"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.9" />
+                  <stop offset="50%" stop-color="#ffffff" stop-opacity="0.4" />
+                  <stop offset="100%" stop-color="#93c5fd" stop-opacity="0.2" />
+                </linearGradient>
+                <linearGradient
+                  id="announcementDocSheen"
+                  x1="0"
+                  y1="0"
+                  x2="1"
+                  y2="1"
+                >
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.5" />
+                  <stop offset="45%" stop-color="#ffffff" stop-opacity="0.1" />
+                  <stop offset="50%" stop-color="#ffffff" stop-opacity="0" />
+                </linearGradient>
+                <radialGradient
+                  id="announcementBadgeGrad"
+                  cx="38%"
+                  cy="32%"
+                  r="68%"
+                >
+                  <stop offset="0%" stop-color="#93c5fd" />
+                  <stop offset="25%" stop-color="#60a5fa" />
+                  <stop offset="70%" stop-color="#2563eb" />
+                  <stop offset="100%" stop-color="#1d4ed8" />
+                </radialGradient>
+                <linearGradient
+                  id="announcementBadgeRim"
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+                  <stop offset="100%" stop-color="#93c5fd" stop-opacity="0.4" />
+                </linearGradient>
+                <filter
+                  id="announcementDocShadow"
+                  x="-20%"
+                  y="-20%"
+                  width="150%"
+                  height="150%"
+                >
+                  <feDropShadow
+                    dx="0"
+                    dy="10"
+                    stdDeviation="12"
+                    flood-color="#1e40af"
+                    flood-opacity="0.18"
+                  />
+                </filter>
+                <filter
+                  id="announcementBadgeShadow"
+                  x="-30%"
+                  y="-30%"
+                  width="170%"
+                  height="170%"
+                >
+                  <feDropShadow
+                    dx="0"
+                    dy="8"
+                    stdDeviation="10"
+                    flood-color="#1e3a8a"
+                    flood-opacity="0.32"
+                  />
+                </filter>
+              </defs>
 
-            <!-- Floating Upward Arrow Circle Badge -->
-            <g
-              transform="translate(108, 70)"
-              filter="url(#announcementBadgeShadow)"
-            >
+              <!-- Ambient Glow -->
               <circle
-                cx="25"
-                cy="25"
-                r="24"
-                fill="url(#announcementBadgeGrad)"
-                stroke="url(#announcementBadgeRim)"
-                stroke-width="2"
+                cx="100"
+                cy="65"
+                r="52"
+                fill="#60a5fa"
+                opacity="0.32"
+                filter="url(#announcementGlow)"
               />
-              <path
-                d="M 10 18 A 20 20 0 0 1 40 18"
-                stroke="#ffffff"
-                stroke-width="2"
-                stroke-linecap="round"
-                opacity="0.55"
-                fill="none"
+              <circle
+                cx="135"
+                cy="40"
+                r="36"
+                fill="#38bdf8"
+                opacity="0.28"
+                filter="url(#announcementGlow)"
               />
-              <g transform="translate(25, 25)">
+
+              <!-- Tilted Document -->
+              <g
+                transform="rotate(-6 82 60)"
+                filter="url(#announcementDocShadow)"
+              >
+                <rect
+                  x="38"
+                  y="12"
+                  width="88"
+                  height="104"
+                  rx="16"
+                  fill="url(#announcementDocGrad)"
+                  stroke="url(#announcementDocStroke)"
+                  stroke-width="1.5"
+                />
                 <path
-                  d="M 0 -9 L -7 -2 C -7.5 -1.5 -7.2 -0.8 -6.5 -0.8 L -3 -0.8 L -3 8 C -3 8.6 -2.6 9 -2 9 L 2 9 C 2.6 9 3 8.6 3 8 L 3 -0.8 L 6.5 -0.8 C 7.2 -0.8 7.5 -1.5 7 -2 Z"
+                  d="M 39 13 L 125 13 C 125 13 125 50 92 72 C 55 92 39 62 39 62 Z"
+                  fill="url(#announcementDocSheen)"
+                />
+                <rect
+                  x="50"
+                  y="32"
+                  width="46"
+                  height="6.5"
+                  rx="3.25"
                   fill="#ffffff"
+                  opacity="0.92"
+                />
+                <rect
+                  x="50"
+                  y="46"
+                  width="64"
+                  height="6.5"
+                  rx="3.25"
+                  fill="#ffffff"
+                  opacity="0.92"
+                />
+                <rect
+                  x="50"
+                  y="60"
+                  width="36"
+                  height="6.5"
+                  rx="3.25"
+                  fill="#ffffff"
+                  opacity="0.92"
                 />
               </g>
-            </g>
-          </svg>
+
+              <!-- Floating Upward Arrow Circle Badge -->
+              <g
+                transform="translate(108, 70)"
+                filter="url(#announcementBadgeShadow)"
+              >
+                <circle
+                  cx="25"
+                  cy="25"
+                  r="24"
+                  fill="url(#announcementBadgeGrad)"
+                  stroke="url(#announcementBadgeRim)"
+                  stroke-width="2"
+                />
+                <path
+                  d="M 10 18 A 20 20 0 0 1 40 18"
+                  stroke="#ffffff"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  opacity="0.55"
+                  fill="none"
+                />
+                <g transform="translate(25, 25)">
+                  <path
+                    d="M 0 -9 L -7 -2 C -7.5 -1.5 -7.2 -0.8 -6.5 -0.8 L -3 -0.8 L -3 8 C -3 8.6 -2.6 9 -2 9 L 2 9 C 2.6 9 3 8.6 3 8 L 3 -0.8 L 6.5 -0.8 C 7.2 -0.8 7.5 -1.5 7 -2 Z"
+                    fill="#ffffff"
+                  />
+                </g>
+              </g>
+            </svg>
+          </ThemeSlot>
         </div>
 
         <div class="announcement-heading">
@@ -295,6 +301,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
 import { BellRing, Check, X } from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 
 const props = defineProps({
   announcement: { type: Object, required: true },

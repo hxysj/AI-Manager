@@ -74,16 +74,24 @@ const resolved = computed(() =>
   gap: 3px;
 }
 
-.theme-slot-button {
-  line-height: 1;
+.theme-slot-grid-card {
+  display: flex;
+  width: 100%;
+  height: 100%;
 }
 
-.theme-slot-hover-hop {
-  transition: transform 0.18s ease;
+.theme-slot-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
 
-  &:hover {
-    transform: translateY(-2px) rotate(-4deg);
-  }
+.theme-slot-modal-decor {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: flex-end;
 }
 
 .theme-slot-bob {

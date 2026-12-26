@@ -15,7 +15,6 @@
         @click="$emit('title-click')"
       >
         Monkey Thief
-        <ThemeSlot name="sidebar.header" />
       </span>
       <button
         v-if="!collapsed"
@@ -70,7 +69,6 @@
     </el-scrollbar>
 
     <footer class="app-sidebar-footer" :title="`当前版本：v${appVersion}`">
-      <ThemeSlot v-if="!collapsed" name="sidebar.footer" />
       <span v-if="!collapsed">当前版本</span>
       <span>v{{ appVersion }}</span>
     </footer>

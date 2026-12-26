@@ -1,26 +1,34 @@
 <template>
   <div class="base-modal">
     <div class="base-modal__backdrop" @click="$emit('close')"></div>
-    <section class="base-modal__panel">
-      <header v-if="$slots.header || title" class="base-modal__header">
-        <slot name="header">
-          <div>
-            <h2>{{ title }}</h2>
-            <p v-if="description">{{ description }}</p>
-          </div>
-          <button class="base-modal__close" type="button" @click="$emit('close')">
-            ×
-          </button>
-        </slot>
-      </header>
-      <div class="base-modal__content">
-        <slot></slot>
-      </div>
-    </section>
+    <div class="base-modal-frame">
+      <ThemeSlot name="edge.modal" />
+      <section class="base-modal__panel">
+        <header v-if="$slots.header || title" class="base-modal__header">
+          <slot name="header">
+            <div>
+              <h2>{{ title }}</h2>
+              <p v-if="description">{{ description }}</p>
+            </div>
+            <button
+              class="base-modal__close"
+              type="button"
+              @click="$emit('close')"
+            >
+              ×
+            </button>
+          </slot>
+        </header>
+        <div class="base-modal__content">
+          <slot></slot>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 defineProps({
   title: {
     type: String,
@@ -48,6 +56,13 @@ defineEmits(["close"])
     position: absolute;
     inset: 0;
     background: rgba(15, 23, 42, 0.24);
+  }
+
+  .base-modal-frame {
+    position: relative;
+    display: flex;
+    max-width: 100%;
+    max-height: calc(100vh - 48px);
   }
 
   &__panel {

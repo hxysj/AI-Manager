@@ -3,7 +3,6 @@
     <section v-if="viewMode === 'local'" class="skills-view-local-page">
       <header class="skills-view-head">
         <div class="skills-view-title">
-          <ThemeSlot name="header.skills" />
           <h1 class="skills-view-title-text">Skills 管理</h1>
           <span
             class="skills-view-title-summary"
@@ -46,7 +45,6 @@
             >
               <Download :size="15" />
               导入
-              <ThemeSlot name="button.skills-import" />
               <ChevronDown :size="13" />
             </button>
             <div
@@ -347,6 +345,7 @@
       </div>
 
       <div v-else class="skills-view-empty">
+        <ThemeSlot name="empty.skills" />
         <span data-emphasis class="skills-view-empty-title"
           >没有匹配的 Skill</span
         >

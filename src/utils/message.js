@@ -1,3 +1,4 @@
+import { getThemeToastIcon } from "@/themes"
 const messageContainers = new Map()
 
 function ensureContainer(position) {
@@ -22,7 +23,19 @@ function showMessage(type, message, position = "top-center") {
 
   item.className = `app-message__item app-message__item--${type}`
   if (type === "error") item.setAttribute("role", "alert")
-  item.textContent = message
+  const iconSvg = getThemeToastIcon(type)
+  if (iconSvg) {
+    item.classList.add("app-message-with-icon")
+    const iconWrap = document.createElement("span")
+    iconWrap.className = "app-message-icon"
+    iconWrap.innerHTML = iconSvg
+    const textWrap = document.createElement("span")
+    textWrap.className = "app-message-text"
+    textWrap.textContent = message
+    item.append(iconWrap, textWrap)
+  } else {
+    item.textContent = message
+  }
   container.appendChild(item)
 
   window.setTimeout(() => {

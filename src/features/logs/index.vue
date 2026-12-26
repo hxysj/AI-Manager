@@ -2,7 +2,6 @@
   <section class="logs-view">
     <header class="logs-view-head">
       <div class="logs-view-title">
-        <ThemeSlot name="header.logs" />
         <h1 class="logs-view-heading">日志管理</h1>
         <div class="logs-view-tabs" role="tablist" aria-label="日志类型">
           <button
@@ -39,7 +38,6 @@
         >
           <RefreshCw :size="14" />
           刷新
-          <ThemeSlot name="button.logs-refresh" />
         </button>
         <button
           class="logs-btn"
@@ -321,6 +319,7 @@
           </div>
 
           <div v-else class="logs-list-empty">
+            <ThemeSlot name="empty.logs" />
             <p class="logs-list-empty-title">暂无匹配的调用日志</p>
             <button
               v-if="hasAppActiveFilters"

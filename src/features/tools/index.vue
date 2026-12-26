@@ -19,10 +19,7 @@
 
     <section v-if="!activeTool && !pluginViewMode" class="tools-view-list-page">
       <header class="tools-view-list-head">
-        <div class="tools-view-title-wrap">
-          <ThemeSlot name="header.tools" />
-          <h1 class="tools-view-title">工具中心</h1>
-        </div>
+        <h1 class="tools-view-title">工具中心</h1>
         <div class="tools-view-plugin-actions">
           <button
             class="tools-view-plugin-btn"
@@ -35,7 +32,6 @@
               aria-hidden="true"
             />
             <span>管理插件</span>
-            <ThemeSlot name="button.tools-plugins" />
             <span
               v-if="pluginRegistry.installed.length"
               class="tools-view-plugin-badge"
@@ -89,6 +85,10 @@
             <span class="tools-view-tool-desc">{{ tool.summary }}</span>
           </span>
         </button>
+        <ThemeSlot
+          name="tools.grid-tail"
+          :context="{ count: toolItems.length }"
+        />
       </div>
     </section>
 
@@ -850,6 +850,54 @@ onMounted(() => {
   &--violet {
     --tool-color: #6d28d9;
     --tool-bg: #eeeafd;
+  }
+}
+
+:root[data-theme="sumikko"],
+.tools-view--sumikko {
+  .tools-view-tool {
+    border-radius: 16px;
+    box-shadow: 0 2px 8px rgba(96, 74, 52, 0.05);
+
+    &:hover {
+      border-color: var(--color-line-strong);
+      box-shadow: 0 10px 24px -4px rgba(96, 74, 52, 0.11);
+    }
+
+    &--sky {
+      --tool-color: #4f8d9c;
+      --tool-bg: #e7f3f5;
+    }
+
+    &--purple {
+      --tool-color: #7c6d99;
+      --tool-bg: #f1edf7;
+    }
+
+    &--green {
+      --tool-color: #4f8c64;
+      --tool-bg: #ebf5ee;
+    }
+
+    &--orange {
+      --tool-color: #b87a38;
+      --tool-bg: #fbf1e2;
+    }
+
+    &--blue {
+      --tool-color: #5482a3;
+      --tool-bg: #e9f1f7;
+    }
+
+    &--rose {
+      --tool-color: #b86670;
+      --tool-bg: #faedef;
+    }
+
+    &--violet {
+      --tool-color: #856b96;
+      --tool-bg: #f2ecf6;
+    }
   }
 }
 

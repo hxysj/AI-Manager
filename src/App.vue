@@ -2458,6 +2458,7 @@ onBeforeUnmount(() => {
   min-height: 0;
 
   &__main {
+    position: relative;
     display: flex;
     min-width: 0;
     min-height: 0;
@@ -2468,6 +2469,8 @@ onBeforeUnmount(() => {
   }
 
   &__content {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-height: 0;
     // overflow: auto;

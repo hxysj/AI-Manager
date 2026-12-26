@@ -1,19 +1,22 @@
 import { markRaw } from "vue"
 import SumikkoCharacter from "@/components/SumikkoCharacter.vue"
+import SumikkoScene from "@/components/SumikkoScene.vue"
+import SumikkoToolsCard from "@/components/SumikkoToolsCard.vue"
 
 const Character = markRaw(SumikkoCharacter)
+const Scene = markRaw(SumikkoScene)
+const ToolsCard = markRaw(SumikkoToolsCard)
 
-// 每个主功能模块由一位角落小伙伴陪伴，侧边栏、页头与按钮保持角色一致。
 const viewCharacterMap = {
-  calendar: { name: "shirokuma", title: "白熊泡好热茶，陪你记录每一天" },
-  providers: { name: "tokage", title: "蜥蜴悄悄替你守着模型服务商" },
-  usage: { name: "penguin", title: "企鹅？正在帮你核对每一笔用量" },
-  skills: { name: "neko", title: "猫咪帮你整理好每一项技能" },
-  sessions: { name: "tonkatsu", title: "炸猪排陪你翻看历史会话" },
-  rules: { name: "nisetsumuri", title: "伪蜗牛背着规则手册慢慢走" },
-  tools: { name: "ebifurai", title: "炸虾尾在工具中心等你挑工具" },
-  settings: { name: "tapioca", title: "粉圆们排排坐，陪你调好每一项设置" },
-  logs: { name: "zassou", title: "杂草元气满满地守护运行日志" }
+  calendar: "shirokuma",
+  providers: "tokage",
+  usage: "penguin",
+  skills: "neko",
+  sessions: "tonkatsu",
+  rules: "nisetsumuri",
+  tools: "ebifurai",
+  settings: "tapioca",
+  logs: "zassou"
 }
 
 const previewCharacters = [
@@ -25,12 +28,12 @@ const previewCharacters = [
   "ebifurai"
 ]
 
-function makeCharacterSlot(name, size, extra = {}) {
-  return {
-    component: Character,
-    props: { name, size },
-    ...extra
-  }
+// Toast 消息的情绪小贴纸：按消息类型匹配不同角落小伙伴。
+const sumikkoToastIcons = {
+  info: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true"><circle cx="10" cy="9" r="3.4" fill="#fffdf7" stroke="#5c4a3e" stroke-width="1.6"/><circle cx="22" cy="9" r="3.4" fill="#fffdf7" stroke="#5c4a3e" stroke-width="1.6"/><path d="M6.5 21c0-7.6 3.8-12 9.5-12s9.5 4.4 9.5 12c0 5.2-3.5 8-9.5 8s-9.5-2.8-9.5-8Z" fill="#fffdf7" stroke="#5c4a3e" stroke-width="1.6"/><circle cx="12.6" cy="17.2" r="1.2" fill="#4b3d33"/><circle cx="19.4" cy="17.2" r="1.2" fill="#4b3d33"/><ellipse cx="16" cy="19" rx="1.5" ry="1" fill="#5c4a3e"/></svg>`,
+  success: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true"><path d="M16 15c-1-4.5-5.2-7.5-7.6-6.2-2.2 1.2-1 6.5 4.4 8.8M16 15c1-4.5 5.2-7.5 7.6-6.2 2.2 1.2 1 6.5-4.4 8.8" fill="#a8d59b" stroke="#5c4a3e" stroke-width="1.6" stroke-linejoin="round"/><ellipse cx="16" cy="21.5" rx="6.6" ry="5.8" fill="#9bc98c" stroke="#5c4a3e" stroke-width="1.6"/><path d="M12.8 20.6q.9-1.1 1.8 0M17.4 20.6q.9-1.1 1.8 0" stroke="#4b3d33" stroke-width="1.3" stroke-linecap="round"/><path d="M14.4 23q1.6 1.5 3.2 0" stroke="#4b3d33" stroke-width="1.3" stroke-linecap="round"/></svg>`,
+  warning: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true"><path d="M7 21.5c0-7.5 3.6-12 9-12s9 4.5 9 12c0 5-3.4 7.5-9 7.5s-9-2.5-9-7.5Z" fill="#c9e2c3" stroke="#5c4a3e" stroke-width="1.6"/><ellipse cx="16" cy="24.8" rx="5.8" ry="3.4" fill="#fffdf7"/><circle cx="12.8" cy="17.2" r="1.2" fill="#4b3d33"/><circle cx="19.2" cy="17.2" r="1.2" fill="#4b3d33"/><ellipse cx="16" cy="19.4" rx="2.2" ry="1.3" fill="#eab94f" stroke="#5c4a3e" stroke-width="1.2"/></svg>`,
+  error: `<svg viewBox="0 0 32 32" width="22" height="22" fill="none" aria-hidden="true"><path d="M7.5 15c-.5-2.6 1-5 3.2-5.6 1.5-1.8 3.6-2.4 5.3-2.2 1.7-.2 3.8.4 5.3 2.2 2.2.6 3.7 3 3.2 5.6 1.3 2 1.3 4.6.2 6.6.4 2.6-1.2 5-3.8 5.6-1.7 1.4-3.6 1.6-4.9 1.5-1.3.1-3.2-.1-4.9-1.5-2.6-.6-4.2-3-3.8-5.6-1.1-2-1.1-4.6.2-6.6Z" fill="#d8a264" stroke="#5c4a3e" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12.8" cy="16.8" r="1.2" fill="#4b3d33"/><circle cx="19.2" cy="16.8" r="1.2" fill="#4b3d33"/><ellipse cx="16" cy="19.6" rx="2.4" ry="1.6" fill="#f3b6ba" stroke="#5c4a3e" stroke-width="1.2"/></svg>`
 }
 
 export const sumikkoTheme = {
@@ -39,107 +42,99 @@ export const sumikkoTheme = {
   description: "暖奶油绘本治愈配色",
   baseMode: "light",
   swatches: ["#fbf7ee", "#eaf4f6", "#68a4b2"],
+  // 角落生物绘本色板：淡天蓝、抹茶绿、奶油黄、粉圆粉、淡紫蜗牛、焦糖炸猪排。
+  chartPalette: [
+    "#68a4b2",
+    "#7fb691",
+    "#d8a84e",
+    "#d48a94",
+    "#9c8cb8",
+    "#c98e5c",
+    "#78a6c8",
+    "#a8b878"
+  ],
+  toast: sumikkoToastIcons,
   slots: {
-    "picker.trigger": makeCharacterSlot("shirokuma", 20, { replace: true }),
+    // 主题选择器
+    "picker.trigger": {
+      component: Character,
+      props: { name: "shirokuma", size: 20 },
+      replace: true
+    },
     "picker.preview": {
       placement: "preview",
-      items: previewCharacters.map((name) => makeCharacterSlot(name, 18))
+      items: previewCharacters.map((name) => ({
+        component: Character,
+        props: { name, size: 18 }
+      }))
     },
-    "sidebar.header": makeCharacterSlot("tapioca", 18, {
-      title: "粉圆悄悄贴在标题旁",
-      animation: "hover-hop"
+    // 侧边栏导航项右侧轻度探出
+    "sidebar.nav": ({ viewId } = {}) => ({
+      component: Character,
+      props: { name: viewCharacterMap[viewId] || "shirokuma", size: 20 }
     }),
-    "sidebar.nav": ({ viewId } = {}) => {
-      const target = viewCharacterMap[viewId] || viewCharacterMap.calendar
-      return makeCharacterSlot(target.name, 20, {
-        placement: "sidebar-nav"
-      })
+    // 工具中心卡片网格末尾自然补位（文档流内，随列表滚动不悬浮）
+    "tools.grid-tail": {
+      component: ToolsCard,
+      props: {},
+      placement: "grid-card"
     },
-    "sidebar.footer": makeCharacterSlot("zassou", 16, {
-      title: "杂草陪你一起成长",
-      animation: "hover-hop"
-    }),
-    "header.calendar": makeCharacterSlot("shirokuma", 26, {
-      title: viewCharacterMap.calendar.title,
-      replace: true,
-      animation: "hover-hop"
-    }),
-    "header.providers": makeCharacterSlot("tokage", 26, {
-      title: viewCharacterMap.providers.title,
-      animation: "hover-hop"
-    }),
-    "header.usage": makeCharacterSlot("penguin", 28, {
-      title: viewCharacterMap.usage.title,
-      animation: "hover-hop"
-    }),
-    "header.skills": makeCharacterSlot("neko", 28, {
-      title: viewCharacterMap.skills.title,
-      animation: "hover-hop"
-    }),
-    "header.sessions": makeCharacterSlot("tonkatsu", 28, {
-      title: viewCharacterMap.sessions.title,
-      animation: "hover-hop"
-    }),
-    "header.rules": makeCharacterSlot("nisetsumuri", 28, {
-      title: viewCharacterMap.rules.title,
-      animation: "hover-hop"
-    }),
-    "header.tools": makeCharacterSlot("ebifurai", 28, {
-      title: viewCharacterMap.tools.title,
-      animation: "hover-hop"
-    }),
-    "header.settings": makeCharacterSlot("tapioca", 28, {
-      title: viewCharacterMap.settings.title,
-      animation: "hover-hop"
-    }),
-    "header.logs": makeCharacterSlot("zassou", 28, {
-      title: viewCharacterMap.logs.title,
-      animation: "hover-hop"
-    }),
-    "button.usage-sync": makeCharacterSlot("penguin", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.usage-export": makeCharacterSlot("shirokuma", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.skills-import": makeCharacterSlot("neko", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.sessions-refresh": makeCharacterSlot("tonkatsu", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.rules-create": makeCharacterSlot("nisetsumuri", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.tools-plugins": makeCharacterSlot("ebifurai", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.settings-update": makeCharacterSlot("tapioca", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "button.providers-add": makeCharacterSlot("tokage", 19, {
-      placement: "button",
-      replace: true,
-      animation: "hover-hop"
-    }),
-    "button.logs-refresh": makeCharacterSlot("zassou", 18, {
-      placement: "button",
-      animation: "hover-hop"
-    }),
-    "loading.global": makeCharacterSlot("shirokuma", 26, {
+    // 空状态躲角落插画
+    "empty.sessions": {
+      component: Scene,
+      props: {
+        scene: "empty",
+        character: "tonkatsu",
+        caption: "角落里安安静静，还没有找到相关会话"
+      },
+      placement: "empty"
+    },
+    "empty.skills": {
+      component: Scene,
+      props: {
+        scene: "empty",
+        character: "neko",
+        caption: "猫咪在角落等你放进第一个技能"
+      },
+      placement: "empty"
+    },
+    "empty.rules": {
+      component: Scene,
+      props: {
+        scene: "empty",
+        character: "nisetsumuri",
+        caption: "伪蜗牛背着空白笔记本在角落发呆"
+      },
+      placement: "empty"
+    },
+    "empty.logs": {
+      component: Scene,
+      props: {
+        scene: "empty",
+        character: "penguin",
+        caption: "这里风平浪静，暂时没有新日志"
+      },
+      placement: "empty"
+    },
+    // 公告弹窗叠叠乐头图
+    "modal.announcement-decor": {
+      component: Scene,
+      props: { scene: "stack", width: 146, height: 96 },
+      placement: "modal-decor",
+      replace: true
+    },
+    // 加载态动效
+    "loading.global": {
+      component: Character,
+      props: { name: "shirokuma", size: 26 },
       replace: true,
       animation: "bob"
-    }),
-    "loading.usage": makeCharacterSlot("penguin", 26, {
+    },
+    "loading.usage": {
+      component: Character,
+      props: { name: "penguin", size: 26 },
       replace: true,
       animation: "bob"
-    })
+    }
   }
 }

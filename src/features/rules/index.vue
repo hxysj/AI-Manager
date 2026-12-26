@@ -2,7 +2,6 @@
   <section class="rules-view">
     <header class="rules-view-head">
       <div class="rules-view-title">
-        <ThemeSlot name="header.rules" />
         <h1 class="rules-view-heading">规则管理</h1>
         <div class="rules-view-tabs" role="tablist" aria-label="规则范围">
           <button
@@ -51,7 +50,6 @@
         >
           <Plus :size="15" />
           <span class="rules-btn-label">新建规则</span>
-          <ThemeSlot name="button.rules-create" />
         </button>
       </div>
     </header>
@@ -273,6 +271,7 @@
       </div>
 
       <div v-else class="rules-list-empty">
+        <ThemeSlot name="empty.rules" />
         <p class="rules-list-empty-title">{{ emptyText }}</p>
         <div class="rules-list-empty-actions">
           <button

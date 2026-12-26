@@ -3,9 +3,9 @@
     <div class="calendar-month">
       <header class="calendar-topbar">
         <h1 class="calendar-title">
-          <ThemeSlot name="header.calendar">
+
             <CalendarDays :size="23" />
-          </ThemeSlot>
+
           日历
         </h1>
         <div class="calendar-modes" role="group" aria-label="日历视图">
@@ -564,7 +564,7 @@
 </template>
 
 <script setup>
-import ThemeSlot from "@/components/ThemeSlot.vue"
+
 import {
   computed,
   nextTick,

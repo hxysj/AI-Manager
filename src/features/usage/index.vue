@@ -22,10 +22,7 @@
     >
       <header class="usage-view__toolbar">
         <div class="usage-view__title-group">
-          <div class="usage-view-title-row">
-            <ThemeSlot name="header.usage" />
-            <h1>模型用量统计</h1>
-          </div>
+          <h1>模型用量统计</h1>
           <p
             v-if="appType === 'claude-desktop' && !serviceMode"
             class="usage-desktop-note"
@@ -71,7 +68,6 @@
             <span class="usage-action-label">{{
               reportExporting ? "导出中..." : "导出长图"
             }}</span>
-            <ThemeSlot name="button.usage-export" />
           </button>
           <button
             class="usage-view__primary-button"
@@ -83,7 +79,6 @@
             <span class="usage-action-label">{{
               serviceMode ? "刷新用量" : "同步日志"
             }}</span>
-            <ThemeSlot name="button.usage-sync" />
           </button>
         </div>
       </header>
@@ -797,6 +792,7 @@
 
 <script setup>
 import ThemeSlot from "@/components/ThemeSlot.vue"
+import { activeThemeId, getThemeChartPalette } from "@/themes"
 import {
   BarChart,
   LineChart,
@@ -1299,6 +1295,12 @@ watch(usagePieMode, async () => {
 watch(tokenTrendMode, async () => {
   await nextTick()
   renderTrendChart()
+})
+
+watch(activeThemeId, async () => {
+  await nextTick()
+  renderTrendChart()
+  renderProviderPie()
 })
 
 watch(
@@ -2844,16 +2846,7 @@ function renderTrendChart() {
   trendChart.setOption(
     {
       textStyle: { fontSize: getFontSize() },
-      color: [
-        "#3b82f6",
-        "#14a38e",
-        "#bd842e",
-        "#7b6ea8",
-        "#b05c5c",
-        "#5d7fa4",
-        "#8aa7c4",
-        "#c2a64c"
-      ],
+      color: getThemeChartPalette(),
       tooltip: {
         trigger: "axis",
         confine: true,
@@ -2935,7 +2928,7 @@ function renderProviderPie() {
   providerPie.setOption(
     {
       textStyle: { fontSize: getFontSize() },
-      color: ["#3b82f6", "#14a38e", "#6489c2", "#8c7db5", "#bd842e"],
+      color: getThemeChartPalette().slice(0, 5),
       title: {
         text: formatTokenCountParts(total).compact,
         subtext: summary.value.unknownFields?.actualTokens

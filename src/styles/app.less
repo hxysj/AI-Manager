@@ -43,6 +43,18 @@
   --color-search-match: #fff8e9;
   --color-search-match-line: #e4a62d;
   --shadow-panel: 0 14px 36px rgba(34, 56, 83, 0.08);
+  --color-chart-orbit-1: #14b8a6;
+  --color-chart-orbit-2: #10bde0;
+  --color-chart-orbit-3: #4592f3;
+  --color-chart-orbit-4: #09bad8;
+  --color-heatmap-1: #bfdbfe;
+  --color-heatmap-2: #60a5fa;
+  --color-heatmap-3: #2563eb;
+  --color-heatmap-4: #1e40af;
+  --color-hour-bar: #60a5fa;
+  --color-hour-bar-peak: #2563eb;
+  --color-gauge-start: #22bca8;
+  --color-gauge-end: #0c9adb;
   --el-color-primary: var(--color-primary);
 }
 
@@ -125,6 +137,18 @@
   --color-search-match: #fef3d6;
   --color-search-match-line: #d9a441;
   --shadow-panel: 0 12px 32px rgba(96, 74, 52, 0.09);
+  --color-chart-orbit-1: #7fb691;
+  --color-chart-orbit-2: #68a4b2;
+  --color-chart-orbit-3: #d8a84e;
+  --color-chart-orbit-4: #d48a94;
+  --color-heatmap-1: #dfeef0;
+  --color-heatmap-2: #aed2db;
+  --color-heatmap-3: #68a4b2;
+  --color-heatmap-4: #457c8a;
+  --color-hour-bar: #9ac5cf;
+  --color-hour-bar-peak: #5e9aa8;
+  --color-gauge-start: #7fb691;
+  --color-gauge-end: #68a4b2;
   --el-bg-color: var(--color-panel);
   --el-bg-color-overlay: var(--color-panel);
   --el-fill-color-blank: var(--color-panel);
@@ -152,14 +176,6 @@
       transparent 36%
     ),
     var(--color-page);
-}
-
-.usage-view-title-row,
-.settings-view-title-row,
-.tools-view-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 * {
@@ -405,6 +421,24 @@ select:focus-visible {
   transition:
     opacity 0.18s ease,
     transform 0.18s ease;
+}
+
+.app-message-with-icon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-message-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-message-text {
+  min-width: 0;
+  flex: 1;
 }
 
 .app-message__item--info {

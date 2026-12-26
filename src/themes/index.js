@@ -103,3 +103,31 @@ export function resolveThemeSlot(
 
   return typeof entry === "function" ? entry(context, slotName) : entry
 }
+
+// 读取当前主题为 Toast 消息配置的情绪贴纸 SVG，未配置时返回空字符串。
+export function getThemeToastIcon(
+  type = "info",
+  themeId = activeThemeId.value
+) {
+  const pack = getThemeOption(themeId)
+  return pack?.toast?.[type] || pack?.toast?.info || ""
+}
+
+const defaultChartPalette = [
+  "#3b82f6",
+  "#14a38e",
+  "#bd842e",
+  "#7b6ea8",
+  "#b05c5c",
+  "#5d7fa4",
+  "#8aa7c4",
+  "#c2a64c"
+]
+
+// 读取当前主题的数据可视化色板，未配置时回退默认商务色板。
+export function getThemeChartPalette(themeId = activeThemeId.value) {
+  const pack = getThemeOption(themeId)
+  return Array.isArray(pack?.chartPalette) && pack.chartPalette.length
+    ? pack.chartPalette
+    : defaultChartPalette
+}
