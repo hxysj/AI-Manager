@@ -507,6 +507,7 @@
 
 <script setup>
 import ThemeSlot from "@/components/ThemeSlot.vue"
+import { getThemeBaseMode } from "@/themes"
 import {
   computed,
   nextTick,
@@ -1044,7 +1045,8 @@ function closeDiffDialog() {
 function renderDiff(managerContent, runtimeContent) {
   if (!diffEditorRef.value) return
   if (diffEditor) diffEditor.dispose()
-  const isDark = document.documentElement.dataset.theme === "dark"
+  const isDark =
+    getThemeBaseMode(document.documentElement.dataset.theme) === "dark"
   diffEditor = monaco.editor.createDiffEditor(diffEditorRef.value, {
     theme: isDark ? "vs-dark" : "vs",
     fontSize: getFontSize(),

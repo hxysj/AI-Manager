@@ -1,0 +1,112 @@
+:root[data-theme="ink-wash"] {
+  color-scheme: light;
+  --color-page: #f6f3eb;
+  --color-panel: #fcfaf5;
+  --color-panel-soft: #eee9dd;
+  --color-line: #dcd5c7;
+  --color-line-strong: #c4bba8;
+  --color-text: #282c2f;
+  --color-text-muted: #5d6466;
+  --color-text-soft: #8d9394;
+  --color-primary: #3d6e70;
+  --color-primary-solid: #3d6e70;
+  --color-primary-soft: #e6f0ef;
+  --color-accent: #b84a3e;
+  --color-accent-soft: #f7eae8;
+  --color-success: #3e7a58;
+  --color-success-soft: #e9f3ec;
+  --color-success-line: #b4d4be;
+  --color-warning: #9e6b24;
+  --color-warning-soft: #f8f0df;
+  --color-warning-line: #e2c99b;
+  --color-danger: #b84a3e;
+  --color-danger-soft: #f9ecea;
+  --color-danger-line: #e5b7b1;
+  --color-info-line: #b7d1d1;
+  --color-json-key: #7e4b6a;
+  --color-json-string: #3e7a58;
+  --color-json-number: #3d6e70;
+  --color-json-boolean: #9e6b24;
+  --color-json-null: #848a8c;
+  --color-search-match: #f7eed6;
+  --color-search-match-line: #c49543;
+  --shadow-panel: 0 10px 28px rgba(40, 44, 47, 0.08);
+  --color-chart-orbit-1: #3d6e70;
+  --color-chart-orbit-2: #628c7d;
+  --color-chart-orbit-3: #b38a58;
+  --color-chart-orbit-4: #b84a3e;
+  --color-heatmap-1: #dce8e7;
+  --color-heatmap-2: #a5c4c3;
+  --color-heatmap-3: #649596;
+  --color-heatmap-4: #3d6e70;
+  --color-hour-bar: #8bb0b0;
+  --color-hour-bar-peak: #3d6e70;
+  --color-gauge-start: #628c7d;
+  --color-gauge-end: #3d6e70;
+  --el-bg-color: var(--color-panel);
+  --el-bg-color-overlay: var(--color-panel);
+  --el-fill-color-blank: var(--color-panel);
+  --el-fill-color-light: var(--color-panel-soft);
+  --el-border-color: var(--color-line);
+  --el-border-color-light: var(--color-line);
+  --el-border-color-lighter: var(--color-line);
+  --el-text-color-primary: var(--color-text);
+  --el-text-color-regular: var(--color-text-muted);
+  --el-text-color-placeholder: var(--color-text-soft);
+  --el-color-primary: var(--color-primary);
+}
+
+:root[data-theme="ink-wash"]:not(.quick-switch-html)
+  body:not(.quick-switch-body) {
+  background:
+    radial-gradient(circle at 96% 4%, rgba(61, 110, 112, 0.1), transparent 34%),
+    radial-gradient(circle at 4% 96%, rgba(184, 74, 62, 0.07), transparent 32%),
+    var(--color-page);
+}
+
+:root[data-theme="ink-wash"] {
+  .tools-view-tool {
+    border-radius: 10px;
+    box-shadow: 0 2px 6px rgba(40, 44, 47, 0.04);
+
+    &:hover {
+      border-color: var(--color-line-strong);
+      box-shadow: 0 10px 22px -6px rgba(40, 44, 47, 0.1);
+    }
+
+    &.tools-view-tool--sky {
+      --tool-color: #3d6e70;
+      --tool-bg: #e6f0ef;
+    }
+
+    &.tools-view-tool--purple {
+      --tool-color: #5c5f7d;
+      --tool-bg: #ececf2;
+    }
+
+    &.tools-view-tool--green {
+      --tool-color: #46785c;
+      --tool-bg: #e8f2ec;
+    }
+
+    &.tools-view-tool--orange {
+      --tool-color: #9e6b24;
+      --tool-bg: #f6eedf;
+    }
+
+    &.tools-view-tool--blue {
+      --tool-color: #456882;
+      --tool-bg: #e8eff4;
+    }
+
+    &.tools-view-tool--rose {
+      --tool-color: #b84a3e;
+      --tool-bg: #f7eae8;
+    }
+
+    &.tools-view-tool--violet {
+      --tool-color: #745978;
+      --tool-bg: #f1ebf2;
+    }
+  }
+}

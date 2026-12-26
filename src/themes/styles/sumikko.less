@@ -1,0 +1,73 @@
+:root[data-theme="sumikko"] {
+  color-scheme: light;
+  --color-page: #fbf7ee;
+  --color-panel: #fffdf7;
+  --color-panel-soft: #f3ecdd;
+  --color-line: #e4d8c3;
+  --color-line-strong: #d3c2a7;
+  --color-text: #4b3d33;
+  --color-text-muted: #7f6d5f;
+  --color-text-soft: #a69586;
+  --color-primary: #5e9aa8;
+  --color-primary-solid: #68a4b2;
+  --color-primary-soft: #eaf4f6;
+  --color-accent: #76ad8b;
+  --color-accent-soft: #edf6f0;
+  --color-success: #539168;
+  --color-success-soft: #ecf7ef;
+  --color-success-line: #bfe0c9;
+  --color-warning: #b87e28;
+  --color-warning-soft: #fdf4df;
+  --color-warning-line: #f0d79e;
+  --color-danger: #c65d5d;
+  --color-danger-soft: #fdeeee;
+  --color-danger-line: #f2c4c4;
+  --color-info-line: #c2dfe6;
+  --color-json-key: #9c5f8b;
+  --color-json-string: #4f8c64;
+  --color-json-number: #4e8ca1;
+  --color-json-boolean: #b87a30;
+  --color-json-null: #9a8b7d;
+  --color-search-match: #fef3d6;
+  --color-search-match-line: #d9a441;
+  --shadow-panel: 0 12px 32px rgba(96, 74, 52, 0.09);
+  --color-chart-orbit-1: #7fb691;
+  --color-chart-orbit-2: #68a4b2;
+  --color-chart-orbit-3: #d8a84e;
+  --color-chart-orbit-4: #d48a94;
+  --color-heatmap-1: #dfeef0;
+  --color-heatmap-2: #aed2db;
+  --color-heatmap-3: #68a4b2;
+  --color-heatmap-4: #457c8a;
+  --color-hour-bar: #9ac5cf;
+  --color-hour-bar-peak: #5e9aa8;
+  --color-gauge-start: #7fb691;
+  --color-gauge-end: #68a4b2;
+  --el-bg-color: var(--color-panel);
+  --el-bg-color-overlay: var(--color-panel);
+  --el-fill-color-blank: var(--color-panel);
+  --el-fill-color-light: var(--color-panel-soft);
+  --el-border-color: var(--color-line);
+  --el-border-color-light: var(--color-line);
+  --el-border-color-lighter: var(--color-line);
+  --el-text-color-primary: var(--color-text);
+  --el-text-color-regular: var(--color-text-muted);
+  --el-text-color-placeholder: var(--color-text-soft);
+  --el-color-primary: var(--color-primary);
+}
+
+:root[data-theme="sumikko"]:not(.quick-switch-html)
+  body:not(.quick-switch-body) {
+  background:
+    radial-gradient(
+      circle at 100% 0%,
+      rgba(169, 212, 222, 0.16),
+      transparent 34%
+    ),
+    radial-gradient(
+      circle at 0% 100%,
+      rgba(244, 217, 174, 0.2),
+      transparent 36%
+    ),
+    var(--color-page);
+}

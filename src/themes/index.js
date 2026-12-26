@@ -1,5 +1,9 @@
 import { reactive, ref } from "vue"
 import { sumikkoTheme } from "@/themes/sumikko"
+import { starryNekoTheme } from "@/themes/starry-neko"
+import { pixelQuestTheme } from "@/themes/pixel-quest"
+import { inkWashTheme } from "@/themes/ink-wash"
+import { matchaForestTheme } from "@/themes/matcha-forest"
 
 export const THEME_STORAGE_KEY = "ai-manager-theme"
 export const DEFAULT_THEME = "light"
@@ -11,6 +15,7 @@ const themeMap = new Map()
 export function registerTheme(themePack) {
   if (!themePack?.id) return
   const normalizedPack = {
+    group: "featured",
     baseMode: "light",
     swatches: [],
     slots: {},
@@ -29,6 +34,7 @@ export function registerTheme(themePack) {
 
 registerTheme({
   id: "light",
+  group: "basic",
   label: "晴朗白天",
   description: "清爽通透的日间配色",
   baseMode: "light",
@@ -38,6 +44,7 @@ registerTheme({
 
 registerTheme({
   id: "dark",
+  group: "basic",
   label: "静谧暗夜",
   description: "低光护眼的深色配色",
   baseMode: "dark",
@@ -46,6 +53,10 @@ registerTheme({
 })
 
 registerTheme(sumikkoTheme)
+registerTheme(starryNekoTheme)
+registerTheme(pixelQuestTheme)
+registerTheme(inkWashTheme)
+registerTheme(matchaForestTheme)
 
 export const THEME_OPTIONS = themeList
 

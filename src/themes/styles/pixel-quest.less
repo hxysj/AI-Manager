@@ -1,0 +1,117 @@
+:root[data-theme="pixel-quest"] {
+  color-scheme: dark;
+  --color-page: #141526;
+  --color-panel: #1e2038;
+  --color-panel-soft: #272a47;
+  --color-line: #3b4066;
+  --color-line-strong: #586094;
+  --color-text: #f3f5ff;
+  --color-text-muted: #b4bce0;
+  --color-text-soft: #7f88b5;
+  --color-primary: #3be0c2;
+  --color-primary-solid: #28bfa3;
+  --color-primary-soft: #1a3740;
+  --color-accent: #ffd166;
+  --color-accent-soft: #3a3425;
+  --color-success: #5ce69b;
+  --color-success-soft: #18382d;
+  --color-success-line: #2e7356;
+  --color-warning: #ffd166;
+  --color-warning-soft: #3d341f;
+  --color-warning-line: #806830;
+  --color-danger: #ff6b8b;
+  --color-danger-soft: #3f1f2d;
+  --color-danger-line: #82354f;
+  --color-info-line: #2f7d72;
+  --color-json-key: #ff8dc7;
+  --color-json-string: #5ce69b;
+  --color-json-number: #3be0c2;
+  --color-json-boolean: #ffd166;
+  --color-json-null: #8e96bf;
+  --color-search-match: #3f3622;
+  --color-search-match-line: #ffd166;
+  --shadow-panel: 4px 4px 0 rgba(7, 8, 18, 0.65);
+  --color-chart-orbit-1: #3be0c2;
+  --color-chart-orbit-2: #ffd166;
+  --color-chart-orbit-3: #ff6b8b;
+  --color-chart-orbit-4: #7b8cff;
+  --color-heatmap-1: #2a3357;
+  --color-heatmap-2: #2d6a75;
+  --color-heatmap-3: #28a695;
+  --color-heatmap-4: #3be0c2;
+  --color-hour-bar: #7b8cff;
+  --color-hour-bar-peak: #3be0c2;
+  --color-gauge-start: #ffd166;
+  --color-gauge-end: #3be0c2;
+  --el-bg-color: var(--color-panel);
+  --el-bg-color-overlay: var(--color-panel);
+  --el-fill-color-blank: var(--color-panel);
+  --el-fill-color-light: var(--color-panel-soft);
+  --el-border-color: var(--color-line);
+  --el-border-color-light: var(--color-line);
+  --el-border-color-lighter: var(--color-line);
+  --el-text-color-primary: var(--color-text);
+  --el-text-color-regular: var(--color-text-muted);
+  --el-text-color-placeholder: var(--color-text-soft);
+  --el-color-primary: var(--color-primary);
+}
+
+:root[data-theme="pixel-quest"]:not(.quick-switch-html)
+  body:not(.quick-switch-body) {
+  background-color: var(--color-page);
+  background-image: radial-gradient(
+    rgba(123, 140, 255, 0.14) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
+}
+
+// 8-Bit 复古材质：硬朗小圆角与像素阶梯投影。
+:root[data-theme="pixel-quest"] {
+  .tools-view-tool {
+    border-width: 2px;
+    border-radius: 4px;
+    box-shadow: 3px 3px 0 rgba(7, 8, 18, 0.55);
+
+    &:hover {
+      border-color: var(--color-primary);
+      background: var(--color-panel-soft);
+      box-shadow: 4px 4px 0 rgba(59, 224, 194, 0.35);
+    }
+
+    &.tools-view-tool--sky {
+      --tool-color: #3be0c2;
+      --tool-bg: rgba(59, 224, 194, 0.15);
+    }
+
+    &.tools-view-tool--purple {
+      --tool-color: #9ba8ff;
+      --tool-bg: rgba(155, 168, 255, 0.16);
+    }
+
+    &.tools-view-tool--green {
+      --tool-color: #5ce69b;
+      --tool-bg: rgba(92, 230, 155, 0.15);
+    }
+
+    &.tools-view-tool--orange {
+      --tool-color: #ffd166;
+      --tool-bg: rgba(255, 209, 102, 0.16);
+    }
+
+    &.tools-view-tool--blue {
+      --tool-color: #66b8ff;
+      --tool-bg: rgba(102, 184, 255, 0.15);
+    }
+
+    &.tools-view-tool--rose {
+      --tool-color: #ff6b8b;
+      --tool-bg: rgba(255, 107, 139, 0.16);
+    }
+
+    &.tools-view-tool--violet {
+      --tool-color: #c88cff;
+      --tool-bg: rgba(200, 140, 255, 0.16);
+    }
+  }
+}

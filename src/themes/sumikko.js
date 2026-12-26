@@ -40,6 +40,7 @@ const sumikkoToastIcons = {
 
 export const sumikkoTheme = {
   id: "sumikko",
+  group: "featured",
   label: "角落生物",
   description: "暖奶油绘本治愈配色",
   baseMode: "light",
