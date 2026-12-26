@@ -91,15 +91,20 @@
         class="quick-switch-pet-button"
         :class="{
           'quick-switch-pet-mirrored':
-            screenEdge === 'right' && petAction === 'peek'
+            screenEdge === 'right' && petTrigger === 'edge_peek'
         }"
         type="button"
         :aria-label="`${desktopPet.name} · 点击打开主界面，拖动移动悬浮窗`"
+        @pointermove="updatePetPointer"
+        @pointerleave="resetPetPointer"
       >
         <DesktopPet
           :pet="desktopPet"
           :care="state.appSettings.desktop.care?.[desktopPet.id]"
           :dragging="drag.active"
+          :drag-velocity="{ x: drag.vx, y: drag.vy }"
+          :pointer-offset="petPointerOffset"
+          :trigger="petTrigger"
           :action="petAction"
           :paused="!windowVisible"
         />
@@ -678,32 +683,34 @@ const visibleTools = computed(() =>
   )
 )
 const centerPosition = ref({ x: 64, y: 64 })
-// 偷看素材已包含墙壁遮挡，贴边只切换动作，不再把桌宠移出窗口。
-const petAction = computed(() => {
-  if (!desktopPet.value) return ""
-  const activeState = [
-    "thinking",
-    "working",
-    "replying",
-    "cancelling"
-  ].includes(noteState.value.status)
+// 宿主只产出语义触发器，由各桌宠在 pet.json 中自行映射到具体动作。
+const activePetContext = computed(() =>
+  ["thinking", "working", "replying", "cancelling"].includes(
+    noteState.value.status
+  )
     ? noteState.value
     : assistantState.value
-  const action = drag.active
-    ? "walk"
-    : activeState.petAction ||
-      (["thinking", "replying"].includes(activeState.status) ? "think" : "") ||
-      (activeState.status === "working" ? "work_laptop" : "") ||
-      (hovered.value
-        ? "salute"
-        : screenEdge.value === "left" || screenEdge.value === "right"
-          ? "peek"
-          : "")
+)
+const petAction = computed(() => {
+  if (!desktopPet.value || drag.active) return ""
+  const explicit = activePetContext.value.petAction || ""
   return desktopPet.value.animations.some(
-    (animation) => animation.id === action
+    (animation) => animation.id === explicit
   )
-    ? action
+    ? explicit
     : ""
+})
+const petTrigger = computed(() => {
+  if (!desktopPet.value || drag.active || petAction.value) return ""
+  const status = activePetContext.value.status
+  if (status === "thinking") return "ai_think"
+  if (status === "replying") return "ai_reply"
+  if (status === "working") return "ai_work"
+  if (hovered.value) return "hover"
+  if (screenEdge.value === "left" || screenEdge.value === "right") {
+    return "edge_peek"
+  }
+  return ""
 })
 const centerLayoutStyle = computed(() => ({
   "--center-x": `${centerPosition.value.x}px`,
@@ -822,7 +829,34 @@ let moveRequest = Promise.resolve()
 let unsubscribeVisibility = null
 let visibilitySequence = 0
 // 拖动期间锁住悬浮样式，避免移动时误触发工具效果。
-const drag = reactive({ active: false, moved: false, x: 0, y: 0, distance: 0 })
+const drag = reactive({
+  active: false,
+  moved: false,
+  x: 0,
+  y: 0,
+  vx: 0,
+  vy: 0,
+  distance: 0
+})
+const petPointerOffset = reactive({ x: 0, y: 0 })
+
+function updatePetPointer(event) {
+  const rect = event.currentTarget?.getBoundingClientRect?.()
+  if (!rect || !rect.width || !rect.height) return
+  petPointerOffset.x = Math.max(
+    -1,
+    Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1)
+  )
+  petPointerOffset.y = Math.max(
+    -1,
+    Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1)
+  )
+}
+
+function resetPetPointer() {
+  petPointerOffset.x = 0
+  petPointerOffset.y = 0
+}
 
 function formatCost(value) {
   if (value == null) return "—"
@@ -933,6 +967,8 @@ function startDrag(event) {
   drag.active = true
   drag.moved = false
   drag.distance = 0
+  drag.vx = 0
+  drag.vy = 0
   drag.x = event.screenX
   drag.y = event.screenY
   event.currentTarget.setPointerCapture(event.pointerId)
@@ -946,6 +982,8 @@ function moveDrag(event) {
   const y = event.screenY - drag.y
   drag.x = event.screenX
   drag.y = event.screenY
+  drag.vx = drag.vx * 0.45 + x * 0.55
+  drag.vy = drag.vy * 0.45 + y * 0.55
   drag.distance += Math.abs(x) + Math.abs(y)
   if (drag.distance > 3) drag.moved = true
   if (drag.moved && (x || y)) {
@@ -973,6 +1011,8 @@ function moveDrag(event) {
 function stopDrag(event) {
   const wasActive = drag.active
   drag.active = false
+  drag.vx = 0
+  drag.vy = 0
   window.removeEventListener("pointermove", moveDrag)
   window.removeEventListener("pointerup", stopDrag)
   window.removeEventListener("pointercancel", stopDrag)

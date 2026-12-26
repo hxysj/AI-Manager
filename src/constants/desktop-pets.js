@@ -1,22 +1,32 @@
-// 同一素材目录是一只桌宠，manifest 中的 WebP 是它的不同动作。
-const manifests = import.meta.glob("/src/assets/pets/*/manifest.json", {
+// 通用桌宠目录加载器：扫描 */pet.json（声明式 60fps 骨骼/姿态包），并向下兼容 */manifest.json（精灵图）。
+const petConfigs = import.meta.glob("/src/assets/pets/*/pet.json", {
   eager: true,
   import: "default"
 })
-const spriteConfigs = import.meta.glob(
+const petAssets = import.meta.glob("/src/assets/pets/*/**/*.{png,webp,svg}", {
+  eager: true,
+  query: "?url",
+  import: "default"
+})
+const legacyManifests = import.meta.glob("/src/assets/pets/*/manifest.json", {
+  eager: true,
+  import: "default"
+})
+const legacySpriteConfigs = import.meta.glob(
   "/src/assets/pets/*/sprite_config.json",
   {
     eager: true,
     import: "default"
   }
 )
-const images = import.meta.glob("/src/assets/pets/*/*.webp", {
+const legacyImages = import.meta.glob("/src/assets/pets/*/*.webp", {
   eager: true,
   query: "?url",
   import: "default"
 })
 
-const animationNames = {
+// 仅用于兼容未自带中文名的旧版 manifest.json 精灵图。
+const legacyActionNames = {
   idle: "待机",
   walk: "走路",
   greeting: "打招呼",
@@ -35,52 +45,98 @@ const animationNames = {
   wake_up: "醒来"
 }
 
-// 动作在预览面板中的优先展示顺序，排版对齐设计图
-const actionOrder = [
-  "idle",
-  "greeting",
-  "sleep",
-  "wake_up",
-  "salute",
-  "walk",
-  "run",
-  "work",
-  "peek",
-  "jump",
-  "read_book",
-  "use_phone",
-  "think",
-  "work_laptop",
-  "exercise",
-  "steal"
-]
-
-const petMeta = {
-  monkey_animations: {
-    name: "小猴子",
-    description: "机灵可爱的小猴子，会在桌面上做各种有趣的动作。",
-    actionCount: 16
-  }
+const legacyTriggers = {
+  idle: "idle",
+  drag: "walk",
+  hover: "salute",
+  edge_peek: "peek",
+  ai_think: "think",
+  ai_work: "work_laptop",
+  ai_reply: "think",
+  poke_combo: "jump",
+  care_play: "jump",
+  care_rest: "sleep"
 }
 
-// 仅动态加载存在真实素材数据（manifest + WebP 帧）的桌宠，无数据的绝不渲染
-export const desktopPets = Object.entries(manifests)
+function resolvePetAsset(directory, relPath) {
+  if (!relPath || typeof relPath !== "string") return ""
+  if (/^(https?:|data:|blob:|\/)/.test(relPath)) return relPath
+  const normalized = relPath.replace(/^\.\//, "")
+  return petAssets[`${directory}/${normalized}`] || ""
+}
+
+function hydrateBones(bones, directory) {
+  if (!Array.isArray(bones)) return []
+  return bones
+    .filter((bone) => bone && bone.id)
+    .map((bone) => {
+      const slots = {}
+      if (bone.slots && typeof bone.slots === "object") {
+        for (const [slotKey, relPath] of Object.entries(bone.slots)) {
+          const url = resolvePetAsset(directory, relPath)
+          if (url) slots[slotKey] = url
+        }
+      }
+      return {
+        ...bone,
+        src: resolvePetAsset(directory, bone.src),
+        slots,
+        children: hydrateBones(bone.children, directory)
+      }
+    })
+}
+
+// 加载声明式 pet.json 桌宠包：新增宠物只需放入目录和 JSON，无需修改框架代码。
+const declarativePets = Object.entries(petConfigs)
   .sort(([left], [right]) => left.localeCompare(right))
-  .map(([path, manifest]) => {
-    const directory = path.slice(0, path.lastIndexOf("/"))
+  .map(([configPath, config]) => {
+    const directory = configPath.slice(0, configPath.lastIndexOf("/"))
+    const dirId = directory.split("/").at(-1)
+    const bones = hydrateBones(config?.bones, directory)
+    const rawActions = Array.isArray(config?.actions) ? config.actions : []
+    const animations = rawActions
+      .filter((act) => act && act.id)
+      .map((act) => ({
+        ...act,
+        name: act.name || act.id.replace(/[_-]/g, " "),
+        poseSrc: resolvePetAsset(directory, act.poseSrc)
+      }))
+
+    const hasVisual =
+      bones.some((b) => b.src) || animations.some((act) => act.poseSrc)
+    if (!hasVisual || !animations.length) return null
+
+    return {
+      id: config?.id || dirId,
+      renderer: "pet-rig",
+      name: config?.name || dirId.replace(/[_-]/g, " "),
+      description:
+        config?.description || "可爱的桌面宠物，会在桌面上陪伴你的日常使用。",
+      canvas: Array.isArray(config?.canvas) ? config.canvas : [240, 240],
+      bones,
+      triggers: config?.triggers || {},
+      actionCount: animations.length,
+      animations
+    }
+  })
+  .filter(Boolean)
+
+// 向下兼容旧版 manifest.json + sprite_config.json 精灵图桌宠。
+const legacySpritePets = Object.entries(legacyManifests)
+  .sort(([left], [right]) => left.localeCompare(right))
+  .map(([manifestPath, manifest]) => {
+    const directory = manifestPath.slice(0, manifestPath.lastIndexOf("/"))
     const id = directory.split("/").at(-1)
-    const config = spriteConfigs[`${directory}/sprite_config.json`]
+    const config = legacySpriteConfigs[`${directory}/sprite_config.json`]
     const animations = Object.entries(manifest)
       .map(([action, item]) => {
-        // 裁切坐标使用素材配置，播放时保持同一动作的画布尺寸稳定。
         const sprite = config?.actions?.[action]
         if (!sprite) return null
-        // 每个动作独立配置帧间隔，轮换周期也随该动作的速度计算。
         const frameDuration = sprite.frameDurationMs
         return {
           id: action,
-          name: animationNames[action] || action.replace(/[_-]/g, " "),
-          url: images[`${directory}/${item.file}`],
+          name: legacyActionNames[action] || action.replace(/[_-]/g, " "),
+          url: legacyImages[`${directory}/${item.file}`],
           sheetWidth: sprite.sheetWidth,
           sheetHeight: sprite.sheetHeight,
           staticFrame: sprite.staticFrame,
@@ -92,32 +148,35 @@ export const desktopPets = Object.entries(manifests)
             ...sprite.frameRects.map((frame) => frame.height)
           ),
           frameDuration,
-          duration: sprite.frameCount * frameDuration
+          duration: sprite.frameCount * frameDuration,
+          weight:
+            action === "idle" || action === "peek" || action === "wake_up"
+              ? 0
+              : 10,
+          next: action === "sleep" ? "wake_up" : undefined,
+          boostWhen:
+            action === "sleep" ? ["low_energy", "late_night"] : undefined
         }
       })
       .filter((animation) => animation && animation.url)
 
-    animations.sort((a, b) => {
-      const idxA = actionOrder.indexOf(a.id)
-      const idxB = actionOrder.indexOf(b.id)
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB
-      if (idxA !== -1) return -1
-      if (idxB !== -1) return 1
-      return a.id.localeCompare(b.id)
-    })
-
-    const meta = petMeta[id] || {}
     return {
       id,
+      renderer: "sprite",
       name:
-        meta.name ||
-        (id === "monkey_animations" ? "小猴子" : id.replace(/[_-]/g, " ")),
-      description: meta.description || "机灵可爱的桌宠，会在桌面上做各种动作。",
-      actionCount: meta.actionCount || animations.length,
+        id === "monkey_animations"
+          ? "小猴子（经典帧动画）"
+          : id.replace(/[_-]/g, " "),
+      description: "机灵可爱的桌宠，会在桌面上做各种有趣的动作。",
+      triggers: legacyTriggers,
+      actionCount: animations.length,
       animations
     }
   })
   .filter((pet) => pet.animations.length)
+
+// 优先展示声明式 pet.json 桌宠，同时保留经典精灵图桌宠供随时切换。
+export const desktopPets = [...declarativePets, ...legacySpritePets]
 
 // 上次选择失效或首次启用时，统一回到目录中的第一只桌宠。
 export function getDesktopPet(id) {

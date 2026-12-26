@@ -1,0 +1,329 @@
+<template>
+  <div class="pet-rig-renderer" @click="emit('poke')">
+    <svg
+      class="pet-rig-stage"
+      :viewBox="`0 0 ${canvasWidth} ${canvasHeight}`"
+      role="img"
+      :aria-label="pet.name"
+    >
+      <!-- 脚底阴影随跳跃高度自适应缩放 -->
+      <ellipse
+        class="pet-rig-shadow"
+        :cx="canvasWidth / 2"
+        :cy="shadowY"
+        :rx="shadowRx"
+        :ry="shadowRy"
+        :opacity="shadowOpacity"
+      />
+
+      <g :transform="rootTransform">
+        <!-- 特殊大透视全身姿态叠加 60fps 呼吸与弹性轨迹 -->
+        <image
+          v-if="activePoseSrc"
+          class="pet-rig-layer"
+          :href="activePoseSrc"
+          :x="poseRect.x"
+          :y="poseRect.y"
+          :width="poseRect.w"
+          :height="poseRect.h"
+          preserveAspectRatio="xMidYMax meet"
+        />
+
+        <!-- 通用声明式骨骼树：按 pet.json 的 bones 递归渲染任意角色结构 -->
+        <g v-else class="pet-rig-skeleton">
+          <PetBoneNode
+            v-for="bone in bones"
+            :key="bone.id"
+            :bone="bone"
+            :transforms="transforms"
+            :action="currentAction"
+            :is-blinking="isBlinking"
+            :pointer-offset="pointerOffset"
+          />
+        </g>
+      </g>
+
+      <!-- 通用情绪粒子层 -->
+      <g v-if="particles.length" class="pet-rig-particles">
+        <template v-for="item in particles" :key="item.key">
+          <text
+            v-if="item.type === 'text'"
+            class="pet-rig-particle-text"
+            :x="item.x"
+            :y="item.y"
+            :opacity="item.opacity"
+            :transform="`translate(${item.x} ${item.y}) scale(${item.scale}) translate(${-item.x} ${-item.y})`"
+          >
+            {{ item.text }}
+          </text>
+          <path
+            v-else-if="item.type === 'heart'"
+            class="pet-rig-particle-heart"
+            d="M0 4 C0 -2, -8 -2, -8 4 C-8 9, 0 13, 0 15 C0 13, 8 9, 8 4 C8 -2, 0 -2, 0 4 Z"
+            :opacity="item.opacity"
+            :transform="`translate(${item.x} ${item.y}) scale(${item.scale})`"
+          />
+          <polygon
+            v-else-if="item.type === 'star'"
+            class="pet-rig-particle-star"
+            points="0,-7 2,-2 7,-2 3,1 4.5,6 0,3 -4.5,6 -3,1 -7,-2 -2,-2"
+            :opacity="item.opacity"
+            :transform="`translate(${item.x} ${item.y}) scale(${item.scale})`"
+          />
+          <rect
+            v-else-if="item.type === 'confetti'"
+            width="6"
+            height="10"
+            rx="2"
+            :fill="item.color"
+            :opacity="item.opacity"
+            :transform="`translate(${item.x} ${item.y}) rotate(${item.rot})`"
+          />
+          <path
+            v-else-if="item.type === 'drop'"
+            class="pet-rig-particle-drop"
+            d="M0 -6 C4 0, 5 5, 0 7 C-5 5, -4 0, 0 -6 Z"
+            :opacity="item.opacity"
+            :transform="`translate(${item.x} ${item.y}) scale(${item.scale})`"
+          />
+        </template>
+      </g>
+    </svg>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
+import PetBoneNode from "./PetBoneNode.vue"
+import {
+  blendTransforms,
+  collectBoneIds,
+  createNodeTransform,
+  createParticles,
+  sampleActionTransforms
+} from "./pet-motion-engine"
+
+const props = defineProps({
+  pet: { type: Object, required: true },
+  actionId: { type: String, default: "" },
+  dragging: { type: Boolean, default: false },
+  dragVelocity: { type: Object, default: () => ({ x: 0, y: 0 }) },
+  pointerOffset: { type: Object, default: () => ({ x: 0, y: 0 }) },
+  landImpulse: { type: Number, default: 0 },
+  paused: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(["poke"])
+
+const transforms = reactive({ root: createNodeTransform() })
+const particles = ref([])
+const isBlinking = ref(false)
+const squashPhase = ref(0)
+
+let rafId = 0
+let lastTimestamp = 0
+let elapsed = 0
+let nextBlinkAt = 2.6
+let blinkUntil = 0
+let dragTilt = 0
+
+const canvas = computed(() =>
+  Array.isArray(props.pet?.canvas) && props.pet.canvas.length === 2
+    ? props.pet.canvas
+    : [240, 240]
+)
+const canvasWidth = computed(() => canvas.value[0])
+const canvasHeight = computed(() => canvas.value[1])
+const bones = computed(() => props.pet?.bones || [])
+const boneIds = computed(() => collectBoneIds(bones.value))
+
+const currentAction = computed(() => {
+  const list = props.pet?.animations || []
+  return list.find((item) => item.id === props.actionId) || list[0] || null
+})
+
+// 按动作的 mode 决定走高清全身姿态还是骨骼树；任一侧缺失时自动降级。
+const activePoseSrc = computed(() => {
+  const act = currentAction.value
+  if (!act) return ""
+  if (act.mode === "pose" && act.poseSrc) return act.poseSrc
+  if (!bones.value.length && act.poseSrc) return act.poseSrc
+  return ""
+})
+
+const poseRect = computed(() => {
+  const padX = canvasWidth.value * 0.09
+  const padY = canvasHeight.value * 0.09
+  return {
+    x: padX,
+    y: padY,
+    w: canvasWidth.value - padX * 2,
+    h: canvasHeight.value - padY * 2
+  }
+})
+
+const anchorX = computed(() => canvasWidth.value * 0.5)
+const anchorY = computed(() => canvasHeight.value * 0.87)
+const shadowY = computed(() => canvasHeight.value * 0.89)
+
+const rootTransform = computed(() => {
+  const root = transforms.root || createNodeTransform()
+  const sx = root.scaleX * (1 + squashPhase.value * 0.14)
+  const sy = root.scaleY * (1 - squashPhase.value * 0.12)
+  const rot = root.rot + dragTilt
+  const tx = root.x
+  const ty = root.y + squashPhase.value * 6
+  return `translate(${(anchorX.value + tx).toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
+})
+
+const shadowRx = computed(() =>
+  Math.max(20, canvasWidth.value * 0.2 + (transforms.root?.y || 0) * 0.55)
+)
+const shadowRy = computed(() =>
+  Math.max(4, canvasHeight.value * 0.038 + (transforms.root?.y || 0) * 0.12)
+)
+const shadowOpacity = computed(() =>
+  Math.max(0.08, 0.18 + (transforms.root?.y || 0) * 0.003)
+)
+
+function tick(now) {
+  if (props.paused) {
+    rafId = 0
+    return
+  }
+  const dt = lastTimestamp
+    ? Math.min((now - lastTimestamp) / 1000, 0.05)
+    : 0.016
+  lastTimestamp = now
+  elapsed += dt
+
+  const targets = sampleActionTransforms(
+    currentAction.value,
+    boneIds.value,
+    elapsed
+  )
+  blendTransforms(transforms, targets, dt)
+
+  // 拖拽水平速度产生反向惯性摆动，松手后阻尼回正。
+  const targetTilt = props.dragging
+    ? Math.max(-22, Math.min(22, -(props.dragVelocity?.x || 0) * 0.65))
+    : 0
+  dragTilt += (targetTilt - dragTilt) * (1 - Math.exp(-dt / 0.08))
+
+  // 落地或轻戳时的挤压拉伸回弹。
+  if (Math.abs(squashPhase.value) > 0.002) {
+    squashPhase.value *= Math.exp(-dt * 11)
+  } else {
+    squashPhase.value = 0
+  }
+
+  // 自然泊松随机眨眼，允许动作通过 blink: false 关闭（如睡觉/眩晕）。
+  if (elapsed >= nextBlinkAt) {
+    blinkUntil = elapsed + 0.13
+    const doubleBlink = Math.random() < 0.22
+    nextBlinkAt = elapsed + (doubleBlink ? 0.28 : 2.4 + Math.random() * 3.1)
+  }
+  const allowBlink = currentAction.value?.blink !== false
+  isBlinking.value = allowBlink && elapsed < blinkUntil
+
+  particles.value = createParticles(
+    currentAction.value?.particle || "",
+    elapsed,
+    canvas.value
+  )
+  rafId = window.requestAnimationFrame(tick)
+}
+
+function startLoop() {
+  if (rafId || props.paused) return
+  lastTimestamp = 0
+  rafId = window.requestAnimationFrame(tick)
+}
+
+function stopLoop() {
+  if (!rafId) return
+  window.cancelAnimationFrame(rafId)
+  rafId = 0
+}
+
+// 切换不同桌宠时重置骨骼变换缓存，防止旧宠物的节点状态残留。
+watch(
+  () => props.pet?.id,
+  () => {
+    for (const key of Object.keys(transforms)) {
+      delete transforms[key]
+    }
+    transforms.root = createNodeTransform()
+  }
+)
+
+watch(
+  () => props.landImpulse,
+  (value) => {
+    if (value > 0) squashPhase.value = 1
+  }
+)
+
+watch(
+  () => props.paused,
+  (paused) => {
+    if (paused) {
+      stopLoop()
+    } else {
+      startLoop()
+    }
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  stopLoop()
+})
+</script>
+
+<style scoped lang="less">
+.pet-rig-renderer {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+
+  .pet-rig-stage {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  .pet-rig-shadow {
+    fill: #0f172a;
+  }
+
+  .pet-rig-layer {
+    pointer-events: none;
+  }
+
+  .pet-rig-particles {
+    pointer-events: none;
+  }
+
+  .pet-rig-particle-text {
+    fill: #2563eb;
+    font-size: 16px;
+  }
+
+  .pet-rig-particle-heart {
+    fill: #ef4444;
+  }
+
+  .pet-rig-particle-star {
+    fill: #f59e0b;
+  }
+
+  .pet-rig-particle-drop {
+    fill: #38bdf8;
+  }
+}
+</style>
