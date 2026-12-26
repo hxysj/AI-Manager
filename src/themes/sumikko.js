@@ -2,10 +2,12 @@ import { markRaw } from "vue"
 import SumikkoCharacter from "@/components/SumikkoCharacter.vue"
 import SumikkoScene from "@/components/SumikkoScene.vue"
 import SumikkoToolsCard from "@/components/SumikkoToolsCard.vue"
+import SumikkoPageChip from "@/components/SumikkoPageChip.vue"
 
 const Character = markRaw(SumikkoCharacter)
 const Scene = markRaw(SumikkoScene)
 const ToolsCard = markRaw(SumikkoToolsCard)
+const PageChip = markRaw(SumikkoPageChip)
 
 const viewCharacterMap = {
   calendar: "shirokuma",
@@ -78,6 +80,32 @@ export const sumikkoTheme = {
       component: ToolsCard,
       props: {},
       placement: "grid-card"
+    },
+    // 日历右侧当日事项卡原生背景图标位
+    "calendar.agenda-icon": {
+      component: Character,
+      props: { name: "shirokuma", size: 48 },
+      replace: true
+    },
+    // 各业务页面文档流内留白区的伴随小签（点击可切换小伙伴）
+    "page.accent": ({ viewId, align } = {}) => {
+      const noteMap = {
+        providers: "悄悄守着你的模型通道",
+        usage: "一起核对每一笔用量",
+        skills: "帮你在角落收好技能",
+        sessions: "翻看旧对话也很安心",
+        rules: "背着规则手册慢慢走",
+        settings: "排排坐调好每一项设置",
+        logs: "元气满满守护运行日志"
+      }
+      return {
+        component: PageChip,
+        props: {
+          character: viewCharacterMap[viewId] || "shirokuma",
+          note: noteMap[viewId] || ""
+        },
+        placement: align === "end" ? "inline-end" : ""
+      }
     },
     // 空状态躲角落插画
     "empty.sessions": {

@@ -80,6 +80,10 @@ const resolved = computed(() =>
   height: 100%;
 }
 
+.theme-slot-inline-end {
+  margin-left: auto;
+}
+
 .theme-slot-empty {
   display: flex;
   flex-direction: column;

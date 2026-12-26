@@ -31,6 +31,10 @@
             Token，缺失数据不估算。
           </p>
         </div>
+        <ThemeSlot
+          name="page.accent"
+          :context="{ viewId: 'usage', align: 'end' }"
+        />
         <div class="usage-view__actions">
           <div
             class="usage-view__currency-switch"

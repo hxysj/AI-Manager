@@ -29,6 +29,10 @@
         </div>
       </div>
 
+      <ThemeSlot
+        name="page.accent"
+        :context="{ viewId: 'logs', align: 'end' }"
+      />
       <div v-if="activeTab === 'app'" class="logs-view-actions">
         <button
           class="logs-btn"

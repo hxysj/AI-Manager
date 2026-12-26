@@ -106,6 +106,10 @@
         <span class="rules-list-bar-count">
           共 {{ scopedPrompts.length }} 条规则
         </span>
+        <ThemeSlot
+          name="page.accent"
+          :context="{ viewId: 'rules', align: 'end' }"
+        />
       </div>
 
       <div v-if="scopedPrompts.length" class="rules-list">

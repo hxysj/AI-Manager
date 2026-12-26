@@ -163,6 +163,10 @@
           </button>
         </div>
 
+        <ThemeSlot
+          name="page.accent"
+          :context="{ viewId: 'sessions', align: 'end' }"
+        />
         <span class="sessions-filter-hint">
           点击会话查看详情，回车可立即全文检索
         </span>

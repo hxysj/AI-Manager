@@ -29,6 +29,10 @@
         <component :is="tab.icon" :size="15" />
         <span class="tab-label settings-btn-label">{{ tab.label }}</span>
       </button>
+      <ThemeSlot
+        name="page.accent"
+        :context="{ viewId: 'settings', align: 'end' }"
+      />
     </nav>
 
     <div class="settings-view__content">
@@ -816,6 +820,7 @@
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import { computed, nextTick, reactive, ref, watch } from "vue"
 
 import {

@@ -3,8 +3,7 @@
     <div class="calendar-month">
       <header class="calendar-topbar">
         <h1 class="calendar-title">
-
-            <CalendarDays :size="23" />
+          <CalendarDays :size="23" />
 
           日历
         </h1>
@@ -344,7 +343,9 @@
           {{ Number(selectedDate.slice(8)) }} 日</time
         >
         <span class="calendar-date-icon" aria-hidden="true">
-          <CalendarDays :size="44" :stroke-width="1.5" />
+          <ThemeSlot name="calendar.agenda-icon">
+            <CalendarDays :size="44" :stroke-width="1.5" />
+          </ThemeSlot>
         </span>
       </header>
       <CalendarAlmanac
@@ -564,6 +565,7 @@
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 
 import {
   computed,

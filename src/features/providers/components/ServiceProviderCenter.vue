@@ -16,6 +16,10 @@
           {{ item.label }}
         </button>
       </div>
+      <ThemeSlot
+        name="page.accent"
+        :context="{ viewId: 'providers', align: 'end' }"
+      />
       <div class="toolbar-actions">
         <button
           v-if="providerTab !== 'agents'"
@@ -1624,6 +1628,7 @@
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 
 import {

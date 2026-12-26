@@ -206,6 +206,10 @@
             <span>{{ tab.label }}</span>
             <span class="skills-view-status-count">{{ tab.count }}</span>
           </button>
+          <ThemeSlot
+            name="page.accent"
+            :context="{ viewId: 'skills', align: 'end' }"
+          />
         </div>
       </section>
 
