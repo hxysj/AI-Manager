@@ -761,4 +761,100 @@ onBeforeUnmount(() => {
     }
   }
 }
+
+:root[data-theme="sumikko"] .app-announcement-modal {
+  :deep(.base-modal__panel) {
+    box-shadow:
+      0 24px 60px -12px rgba(96, 74, 52, 0.16),
+      0 0 0 1px rgba(211, 194, 167, 0.35);
+  }
+
+  :deep(.base-modal__header) {
+    background: radial-gradient(
+      ellipse 540px 240px at 85% -10%,
+      rgba(191, 224, 232, 0.48) 0%,
+      rgba(244, 224, 185, 0.34) 48%,
+      transparent 82%
+    );
+  }
+
+  .announcement-heading {
+    .announcement-label {
+      color: var(--color-primary);
+    }
+
+    .announcement-title-row {
+      .announcement-version {
+        background: var(--color-primary-soft);
+        color: var(--color-primary);
+        border-color: var(--color-info-line);
+      }
+    }
+  }
+
+  .announcement-close {
+    background: rgba(255, 253, 247, 0.85);
+
+    &:focus-visible {
+      outline-color: var(--color-primary);
+    }
+  }
+
+  .announcement-notes {
+    &::-webkit-scrollbar-thumb {
+      background: rgba(166, 149, 134, 0.45);
+
+      &:hover {
+        background: rgba(127, 109, 95, 0.65);
+      }
+    }
+
+    .announcement-section {
+      box-shadow: 0 1px 2px rgba(96, 74, 52, 0.04);
+
+      &:hover {
+        box-shadow: 0 4px 12px rgba(96, 74, 52, 0.08);
+      }
+
+      .announcement-items {
+        .announcement-item::before {
+          background: var(--color-primary-solid);
+        }
+      }
+    }
+  }
+
+  .announcement-footer {
+    .announcement-remember {
+      .announcement-checkbox-native:focus-visible
+        + .announcement-checkbox-custom {
+        outline-color: var(--color-primary);
+      }
+
+      .announcement-checkbox-custom {
+        &.is-checked {
+          border-color: var(--color-primary-solid);
+          background: var(--color-primary-solid);
+        }
+      }
+
+      &:hover .announcement-checkbox-custom:not(.is-checked) {
+        border-color: var(--color-primary);
+      }
+    }
+
+    .announcement-confirm {
+      background: var(--color-primary-solid);
+      box-shadow: 0 2px 8px rgba(94, 154, 168, 0.28);
+
+      &:hover {
+        box-shadow: 0 4px 14px rgba(94, 154, 168, 0.36);
+      }
+
+      &:focus-visible {
+        outline-color: var(--color-primary);
+      }
+    }
+  }
+}
 </style>

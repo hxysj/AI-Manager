@@ -2,6 +2,7 @@
   <section class="rules-view">
     <header class="rules-view-head">
       <div class="rules-view-title">
+        <ThemeSlot name="header.rules" />
         <h1 class="rules-view-heading">规则管理</h1>
         <div class="rules-view-tabs" role="tablist" aria-label="规则范围">
           <button
@@ -50,6 +51,7 @@
         >
           <Plus :size="15" />
           <span class="rules-btn-label">新建规则</span>
+          <ThemeSlot name="button.rules-create" />
         </button>
       </div>
     </header>
@@ -205,7 +207,9 @@
               @click="togglePrompt(prompt)"
             >
               <span class="rules-btn-label">
-                {{ isPromptEnabledOnRuntime(prompt) ? "取消启用" : "启用并同步" }}
+                {{
+                  isPromptEnabledOnRuntime(prompt) ? "取消启用" : "启用并同步"
+                }}
               </span>
             </button>
 
@@ -499,6 +503,7 @@
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   computed,
   nextTick,

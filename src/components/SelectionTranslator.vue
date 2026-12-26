@@ -224,6 +224,7 @@ import {
   X
 } from "lucide-vue-next"
 import { translationApi } from "@/api"
+import { normalizeTheme, THEME_STORAGE_KEY } from "@/constants/themes"
 
 const props = defineProps({
   activeView: { type: String, default: "" },
@@ -618,9 +619,15 @@ watch(
   }
 )
 
+function syncTheme(event) {
+  if (event.key !== THEME_STORAGE_KEY) return
+  document.documentElement.dataset.theme = normalizeTheme(event.newValue)
+}
+
 onMounted(async () => {
   document.addEventListener("pointerdown", handleDocPointerDown)
   if (props.desktop) {
+    window.addEventListener("storage", syncTheme)
     document.addEventListener("keydown", handleKey)
     try {
       unsubscribeDesktop =
@@ -655,6 +662,7 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", closeMenu)
   document.removeEventListener("scroll", closeMenu, true)
   document.removeEventListener("keydown", handleKey)
+  window.removeEventListener("storage", syncTheme)
   window.removeEventListener("resize", fitPanel)
 })
 </script>
@@ -1278,6 +1286,106 @@ onBeforeUnmount(() => {
             &:hover {
               background: rgba(37, 99, 235, 0.25);
               color: #93c5fd;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+:root[data-theme="sumikko"] {
+  .selection-translator {
+    &.is-desktop {
+      .translator-card {
+        box-shadow:
+          0 16px 38px rgba(96, 74, 52, 0.16),
+          0 4px 12px rgba(96, 74, 52, 0.08);
+      }
+    }
+
+    .translator-card {
+      .translator-header {
+        .translator-header-left {
+          .translator-header-icon {
+            background: var(--color-primary-soft);
+            color: var(--color-primary);
+          }
+
+          .lang-selector-container {
+            .lang-selector-btn:hover {
+              border-color: var(--color-primary);
+              color: var(--color-primary);
+            }
+
+            .lang-dropdown-menu {
+              box-shadow: var(--shadow-panel);
+
+              .lang-dropdown-item.is-active {
+                background: var(--color-primary-soft);
+                color: var(--color-primary);
+
+                .lang-check {
+                  color: var(--color-primary);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      .translator-body {
+        .translator-section {
+          .section-label-row {
+            .status-badge {
+              &.status-loading {
+                color: var(--color-primary);
+              }
+
+              &.status-success {
+                color: var(--color-success);
+              }
+
+              &.status-error {
+                color: var(--color-danger);
+              }
+            }
+          }
+
+          .result-box {
+            border-color: var(--color-info-line);
+            background: var(--color-primary-soft);
+
+            .result-placeholder {
+              color: #88b5c0;
+            }
+
+            .result-content::-webkit-scrollbar-thumb {
+              background: var(--color-info-line);
+            }
+          }
+
+          .box-copy-btn {
+            color: var(--color-text-soft);
+
+            &.box-copy-btn-result {
+              color: #79aebc;
+
+              &:hover {
+                background: #d9edf2;
+                color: var(--color-primary);
+              }
+            }
+          }
+        }
+
+        .translator-footer {
+          .copy-result-btn {
+            background: var(--color-primary-solid);
+            box-shadow: 0 1px 4px rgba(94, 154, 168, 0.25);
+
+            &:hover:not(:disabled) {
+              background: #528c9a;
             }
           }
         }

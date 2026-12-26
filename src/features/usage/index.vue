@@ -2,11 +2,13 @@
   <section class="usage-workspace" aria-label="模型用量统计">
     <div v-if="pageLoading" class="usage-view-loading">
       <div class="usage-view-loading-content" role="status">
-        <RefreshCw
-          class="usage-view-loading-icon"
-          :size="20"
-          aria-hidden="true"
-        />
+        <ThemeSlot name="loading.usage">
+          <RefreshCw
+            class="usage-view-loading-icon"
+            :size="20"
+            aria-hidden="true"
+          />
+        </ThemeSlot>
         <span>{{ syncing ? "正在同步用量数据…" : "正在加载用量数据…" }}</span>
       </div>
     </div>
@@ -20,7 +22,10 @@
     >
       <header class="usage-view__toolbar">
         <div class="usage-view__title-group">
-          <h1>模型用量统计</h1>
+          <div class="usage-view-title-row">
+            <ThemeSlot name="header.usage" />
+            <h1>模型用量统计</h1>
+          </div>
           <p
             v-if="appType === 'claude-desktop' && !serviceMode"
             class="usage-desktop-note"
@@ -66,6 +71,7 @@
             <span class="usage-action-label">{{
               reportExporting ? "导出中..." : "导出长图"
             }}</span>
+            <ThemeSlot name="button.usage-export" />
           </button>
           <button
             class="usage-view__primary-button"
@@ -77,6 +83,7 @@
             <span class="usage-action-label">{{
               serviceMode ? "刷新用量" : "同步日志"
             }}</span>
+            <ThemeSlot name="button.usage-sync" />
           </button>
         </div>
       </header>
@@ -789,6 +796,7 @@
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   BarChart,
   LineChart,

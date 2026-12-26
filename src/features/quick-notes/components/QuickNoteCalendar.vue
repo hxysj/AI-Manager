@@ -2,7 +2,12 @@
   <section class="note-calendar" aria-label="日历工作区">
     <div class="calendar-month">
       <header class="calendar-topbar">
-        <h1 class="calendar-title"><CalendarDays :size="23" />日历</h1>
+        <h1 class="calendar-title">
+          <ThemeSlot name="header.calendar">
+            <CalendarDays :size="23" />
+          </ThemeSlot>
+          日历
+        </h1>
         <div class="calendar-modes" role="group" aria-label="日历视图">
           <button
             v-for="mode in modes"
@@ -559,6 +564,7 @@
 </template>
 
 <script setup>
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   computed,
   nextTick,

@@ -15,6 +15,7 @@
         @click="$emit('title-click')"
       >
         Monkey Thief
+        <ThemeSlot name="sidebar.header" />
       </span>
       <button
         v-if="!collapsed"
@@ -26,17 +27,13 @@
       >
         <img class="app-sidebar-assistant-avatar" :src="novaAvatarUrl" alt="" />
       </button>
-      <button
+      <ThemePicker
         v-if="!collapsed"
-        class="app-sidebar__theme-toggle"
-        type="button"
-        :title="themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'"
-        :aria-label="themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'"
-        @click="$emit('toggle-theme')"
-      >
-        <Sun v-if="themeMode === 'dark'" :size="17" :stroke-width="1.9" />
-        <Moon v-else :size="17" :stroke-width="1.9" />
-      </button>
+        :theme-mode="themeMode"
+        placement="bottom-start"
+        button-class="app-sidebar__theme-toggle"
+        @select="$emit('select-theme', $event)"
+      />
     </div>
 
     <el-scrollbar
@@ -63,10 +60,17 @@
         <span v-if="!collapsed" class="app-sidebar__nav-label">{{
           item.label
         }}</span>
+        <span v-if="!collapsed" class="app-sidebar-nav-theme-slot">
+          <ThemeSlot
+            name="sidebar.nav"
+            :context="{ viewId: item.id, active: activeView === item.id }"
+          />
+        </span>
       </button>
     </el-scrollbar>
 
     <footer class="app-sidebar-footer" :title="`当前版本：v${appVersion}`">
+      <ThemeSlot v-if="!collapsed" name="sidebar.footer" />
       <span v-if="!collapsed">当前版本</span>
       <span>v{{ appVersion }}</span>
     </footer>
@@ -74,9 +78,10 @@
 </template>
 
 <script setup>
-import { Moon, Sun } from "lucide-vue-next"
 import { ElScrollbar } from "element-plus"
 import "element-plus/es/components/scrollbar/style/css"
+import ThemePicker from "@/components/ThemePicker.vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import logoUrl from "@/assets/ai-manager-logo.png?url"
 import novaAvatarUrl from "@/assets/nova-avatar.webp?url"
 // 版本号随应用构建配置更新，避免在界面中重复维护。
@@ -103,7 +108,7 @@ defineProps({
 
 defineEmits([
   "toggle",
-  "toggle-theme",
+  "select-theme",
   "select-view",
   "title-click",
   "open-assistant"
@@ -209,13 +214,16 @@ defineEmits([
   }
 
   &__title {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     color: var(--color-text);
     cursor: pointer;
     font-size: var(--font-size-lg);
     font-weight: 600;
   }
 
-  &__theme-toggle {
+  :deep(.app-sidebar__theme-toggle) {
     display: grid;
     width: 32px;
     height: 32px;
@@ -229,16 +237,16 @@ defineEmits([
     cursor: pointer;
   }
 
-  &:not(.app-sidebar--collapsed) &__theme-toggle {
+  &:not(.app-sidebar--collapsed) :deep(.app-sidebar__theme-toggle) {
     margin-left: -8px;
   }
 
-  &__theme-toggle:hover {
+  :deep(.app-sidebar__theme-toggle:hover) {
     background: var(--color-primary-soft);
     color: var(--color-primary);
   }
 
-  &__theme-toggle :deep(svg) {
+  :deep(.app-sidebar__theme-toggle svg) {
     display: block;
   }
 
@@ -265,6 +273,29 @@ defineEmits([
       gap: var(--sidebar-nav-gap);
       padding: var(--sidebar-nav-padding) 12px;
     }
+  }
+
+  .app-sidebar-nav-theme-slot {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    opacity: 0;
+    transform: translateX(4px) scale(0.9);
+    transition:
+      opacity 0.18s ease,
+      transform 0.18s ease;
+  }
+
+  &__nav-item:hover .app-sidebar-nav-theme-slot {
+    opacity: 0.72;
+    transform: translateX(0) scale(0.96);
+  }
+
+  &__nav-item--active .app-sidebar-nav-theme-slot {
+    opacity: 1;
+    transform: translateX(0) scale(1);
   }
 
   .app-sidebar-footer {

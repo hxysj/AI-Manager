@@ -2,6 +2,7 @@
   <section class="service-center">
     <header class="provider-toolbar">
       <div class="provider-tabs" aria-label="Agent 与服务商">
+        <ThemeSlot name="header.providers" />
         <button
           v-for="item in providerTabs"
           :key="item.id"
@@ -60,7 +61,9 @@
           :disabled="busy"
           @click="showCreateOptions = true"
         >
-          <Plus :size="22" />
+          <ThemeSlot name="button.providers-add">
+            <Plus :size="22" />
+          </ThemeSlot>
         </button>
       </div>
     </header>
@@ -1622,6 +1625,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from "vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   Ban,
   Bot,

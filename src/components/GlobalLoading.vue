@@ -2,7 +2,9 @@
   <Teleport to="body">
     <div v-if="loading" class="global-loading">
       <div class="global-loading__card">
-        <span class="global-loading__spinner"></span>
+        <ThemeSlot name="loading.global">
+          <span class="global-loading__spinner"></span>
+        </ThemeSlot>
         <span data-emphasis>正在处理中...</span>
       </div>
     </div>
@@ -10,7 +12,8 @@
 </template>
 
 <script setup>
-import { useGlobalLoading } from '@/utils/global-loading'
+import { useGlobalLoading } from "@/utils/global-loading"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 
 const { loading } = useGlobalLoading()
 </script>

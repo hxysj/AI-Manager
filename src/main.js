@@ -2,6 +2,7 @@ import { createApp } from "vue"
 import "./styles/app.less"
 import { installAppLogging, installRuntimeLogging } from "@/utils/app-logger"
 import { installAssistantUiControl } from "@/features/assistant/ui-control"
+import { readSavedTheme } from "@/constants/themes"
 
 // 在异步加载页面前注册，启动失败和独立窗口的异常同样能够留存。
 installRuntimeLogging()
@@ -27,8 +28,7 @@ if (new URLSearchParams(location.search).get("panel") === "screenshot") {
   document.documentElement.style.background = "transparent"
   document.body.style.background = "transparent"
   // 桌面翻译复用现有结果组件，不加载主面板、编辑器或设置页。
-  document.documentElement.dataset.theme =
-    window.localStorage.getItem("ai-manager-theme") || "light"
+  document.documentElement.dataset.theme = readSavedTheme()
   import("./components/SelectionTranslator.vue").then(
     ({ default: SelectionTranslator }) => {
       mountApp(createApp(SelectionTranslator, { desktop: true }))
@@ -39,8 +39,7 @@ if (new URLSearchParams(location.search).get("panel") === "screenshot") {
 ) {
   document.documentElement.style.background = "transparent"
   document.body.style.background = "transparent"
-  document.documentElement.dataset.theme =
-    window.localStorage.getItem("ai-manager-theme") || "light"
+  document.documentElement.dataset.theme = readSavedTheme()
   import("./features/assistant/components/DesktopInput.vue").then(
     ({ default: DesktopInput }) => {
       mountApp(createApp(DesktopInput))
@@ -49,8 +48,7 @@ if (new URLSearchParams(location.search).get("panel") === "screenshot") {
 } else if (
   new URLSearchParams(location.search).get("panel") === "quick-note-scratchpad"
 ) {
-  document.documentElement.dataset.theme =
-    window.localStorage.getItem("ai-manager-theme") || "light"
+  document.documentElement.dataset.theme = readSavedTheme()
   document.documentElement.style.background = "transparent"
   document.body.style.background = "transparent"
   import("./features/quick-notes/components/QuickNoteScratchpad.vue").then(

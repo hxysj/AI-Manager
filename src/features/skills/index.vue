@@ -3,6 +3,7 @@
     <section v-if="viewMode === 'local'" class="skills-view-local-page">
       <header class="skills-view-head">
         <div class="skills-view-title">
+          <ThemeSlot name="header.skills" />
           <h1 class="skills-view-title-text">Skills 管理</h1>
           <span
             class="skills-view-title-summary"
@@ -45,6 +46,7 @@
             >
               <Download :size="15" />
               导入
+              <ThemeSlot name="button.skills-import" />
               <ChevronDown :size="13" />
             </button>
             <div
@@ -996,6 +998,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   ArrowLeft,
   Archive,

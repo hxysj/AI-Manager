@@ -134,6 +134,7 @@ import {
   X
 } from "lucide-vue-next"
 import { quickNotesApi } from "@/api/modules/quick-notes"
+import { normalizeTheme, THEME_STORAGE_KEY } from "@/constants/themes"
 
 const editorRef = ref(null)
 const content = ref("")
@@ -301,8 +302,8 @@ function handleKeydown(event) {
 }
 
 function syncTheme(event) {
-  if (event.key !== "ai-manager-theme") return
-  document.documentElement.dataset.theme = event.newValue || "light"
+  if (event.key !== THEME_STORAGE_KEY) return
+  document.documentElement.dataset.theme = normalizeTheme(event.newValue)
 }
 
 onMounted(async () => {

@@ -19,7 +19,10 @@
 
     <section v-if="!activeTool && !pluginViewMode" class="tools-view-list-page">
       <header class="tools-view-list-head">
-        <h1 class="tools-view-title">工具中心</h1>
+        <div class="tools-view-title-wrap">
+          <ThemeSlot name="header.tools" />
+          <h1 class="tools-view-title">工具中心</h1>
+        </div>
         <div class="tools-view-plugin-actions">
           <button
             class="tools-view-plugin-btn"
@@ -32,6 +35,7 @@
               aria-hidden="true"
             />
             <span>管理插件</span>
+            <ThemeSlot name="button.tools-plugins" />
             <span
               v-if="pluginRegistry.installed.length"
               class="tools-view-plugin-badge"
@@ -185,18 +189,12 @@
           <PanelsTopLeft :size="15" />
           打开主面板
         </button>
-        <button
-          class="tools-view-theme"
-          type="button"
-          :title="themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'"
-          :aria-label="
-            themeMode === 'dark' ? '切换为亮色模式' : '切换为暗色模式'
-          "
-          @click="$emit('toggle-theme')"
-        >
-          <Sun v-if="themeMode === 'dark'" :size="17" :stroke-width="1.9" />
-          <Moon v-else :size="17" :stroke-width="1.9" />
-        </button>
+        <ThemePicker
+          :theme-mode="themeMode"
+          placement="bottom-end"
+          button-class="tools-view-theme"
+          @select="$emit('select-theme', $event)"
+        />
       </header>
 
       <PluginHost
@@ -293,7 +291,6 @@ import {
   Blocks,
   SlidersHorizontal,
   LoaderCircle,
-  Moon,
   PanelsTopLeft,
   Play,
   Info,
@@ -302,10 +299,11 @@ import {
   Search,
   ListFilter,
   MoreHorizontal,
-  Sun,
   Square,
   Trash2
 } from "lucide-vue-next"
+import ThemePicker from "@/components/ThemePicker.vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import { pluginApi, systemApi } from "@/api"
 import { createMessage } from "@/utils/message"
 import { getToolItems } from "@/features/tools/constant"
@@ -367,7 +365,7 @@ const props = defineProps({
 const emit = defineEmits([
   "add-repo",
   "detail-change",
-  "toggle-theme",
+  "select-theme",
   "tool-request-handled",
   "show-main",
   "ready"
@@ -1167,7 +1165,8 @@ onMounted(() => {
     }
   }
 
-  .tools-view-theme {
+  .tools-view-theme,
+  :deep(.tools-view-theme) {
     display: grid;
     width: 34px;
     height: 34px;
@@ -1182,13 +1181,15 @@ onMounted(() => {
     line-height: 1;
   }
 
-  .tools-view-theme:hover {
+  .tools-view-theme:hover,
+  :deep(.tools-view-theme:hover) {
     border-color: var(--color-line-strong);
     background: var(--color-primary-soft);
     color: var(--color-primary);
   }
 
-  .tools-view-theme :deep(svg) {
+  .tools-view-theme :deep(svg),
+  :deep(.tools-view-theme svg) {
     display: block;
   }
 
@@ -1312,7 +1313,8 @@ onMounted(() => {
     }
 
     .tools-view-icon-btn,
-    .tools-view-theme {
+    .tools-view-theme,
+    :deep(.tools-view-theme) {
       width: 32px;
       height: 32px;
       flex-basis: 32px;

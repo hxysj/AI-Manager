@@ -22,6 +22,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { assistantApi, pluginApi, systemApi, toolboxApi } from "@/api"
 import { sharedModelSources } from "@/features/assistant/model-options"
 import { createMessage } from "@/utils/message"
+import { getThemeBaseMode, normalizeTheme } from "@/constants/themes"
 
 const props = defineProps({
   plugin: {
@@ -118,11 +119,13 @@ function postToPlugin(message) {
 }
 
 function syncThemeToPlugin() {
+  const themeId = normalizeTheme(props.themeMode)
   postToPlugin({
     type: "mt:event",
     event: "host:theme",
     payload: {
-      theme: props.themeMode === "dark" ? "dark" : "light",
+      theme: getThemeBaseMode(themeId),
+      themeId,
       cssVars: collectThemeVars()
     }
   })

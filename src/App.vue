@@ -35,7 +35,7 @@
       @ready="markToolWindowReady"
       @show-main="openMainFromTool"
       @tool-request-handled="toolRequest = null"
-      @toggle-theme="toggleTheme"
+      @select-theme="selectTheme"
     />
     <AddRepoModal
       v-if="showAddRepo"
@@ -63,7 +63,7 @@
       :nav-items="navItems"
       :theme-mode="themeMode"
       @toggle="sidebarCollapsed = !sidebarCollapsed"
-      @toggle-theme="toggleTheme"
+      @select-theme="selectTheme"
       @select-view="activeView = $event"
       @title-click="handleSidebarTitleClick"
       @open-assistant="activeView = 'assistant'"
@@ -228,7 +228,7 @@
           @add-repo="showAddRepo = true"
           @detail-change="toolWorkspaceActive = $event"
           @tool-request-handled="toolRequest = null"
-          @toggle-theme="toggleTheme"
+          @select-theme="selectTheme"
         />
 
         <AssistantView
@@ -451,6 +451,14 @@
 
 <script setup>
 import { setTheme as setNativeTheme } from "@tauri-apps/api/app"
+import {
+  getThemeBaseMode,
+  isValidTheme,
+  normalizeTheme,
+  readSavedTheme,
+  syncThemeState,
+  THEME_STORAGE_KEY
+} from "@/constants/themes"
 import { isTauri } from "@tauri-apps/api/core"
 import {
   computed,
@@ -563,22 +571,12 @@ const baseNavItems = [
   { id: "settings", label: "设置", icon: Settings }
 ]
 
-const themeStorageKey = "ai-manager-theme"
-
-function readSavedTheme() {
-  try {
-    const savedTheme = window.localStorage.getItem(themeStorageKey)
-    return savedTheme === "dark" ? "dark" : "light"
-  } catch {
-    return "light"
-  }
-}
-
 function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme
+  const normalized = syncThemeState(theme)
+  document.documentElement.dataset.theme = normalized
 
   if (isTauri()) {
-    setNativeTheme(theme).catch(showErrorMessage)
+    setNativeTheme(getThemeBaseMode(normalized)).catch(showErrorMessage)
   }
 }
 
@@ -781,22 +779,20 @@ let unsubscribeTool = null
 let unsubscribeScreenshotError = null
 let unsubscribePlugins = null
 
-function toggleTheme() {
-  themeMode.value = themeMode.value === "dark" ? "light" : "dark"
-  applyTheme(themeMode.value)
+function selectTheme(nextTheme) {
+  const normalized = normalizeTheme(nextTheme)
+  themeMode.value = normalized
+  applyTheme(normalized)
 
   try {
-    window.localStorage.setItem(themeStorageKey, themeMode.value)
+    window.localStorage.setItem(THEME_STORAGE_KEY, normalized)
   } catch {
     // 本地存储不可用时，仍保留当前窗口的主题切换能力。
   }
 }
 
 function handleStoredThemeChange(event) {
-  if (
-    event.key !== themeStorageKey ||
-    (event.newValue !== "light" && event.newValue !== "dark")
-  ) {
+  if (event.key !== THEME_STORAGE_KEY || !isValidTheme(event.newValue)) {
     return
   }
 

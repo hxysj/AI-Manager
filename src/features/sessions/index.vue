@@ -2,6 +2,7 @@
   <section class="sessions-view">
     <header class="sessions-view-head">
       <div class="sessions-view-title">
+        <ThemeSlot name="header.sessions" />
         <h1 class="sessions-view-heading">会话管理</h1>
         <span class="sessions-view-summary">
           {{ filteredSessions.length }} / {{ sessions.length }} 个会话
@@ -37,6 +38,7 @@
         >
           <RefreshCw :size="15" />
           <span class="sessions-btn-label">刷新扫描</span>
+          <ThemeSlot name="button.sessions-refresh" />
         </button>
       </div>
     </header>
@@ -580,6 +582,7 @@
 <script setup>
 import Fuse from "fuse.js"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   ChevronDown,
   ChevronLeft,

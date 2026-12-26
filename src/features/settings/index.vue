@@ -1,7 +1,8 @@
 <template>
   <section class="settings-view">
     <header class="settings-view__header">
-      <div>
+      <div class="settings-view-title-row">
+        <ThemeSlot name="header.settings" />
         <h1>设置</h1>
       </div>
       <div class="settings-view__header-actions">
@@ -12,6 +13,7 @@
         >
           <RefreshCw :size="16" />
           <div class="text settings-btn-label">检查更新</div>
+          <ThemeSlot name="button.settings-update" />
         </button>
       </div>
     </header>
@@ -818,6 +820,7 @@
 
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from "vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   ChevronRight,
   Clock,

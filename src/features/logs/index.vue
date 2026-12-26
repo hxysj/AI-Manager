@@ -2,6 +2,7 @@
   <section class="logs-view">
     <header class="logs-view-head">
       <div class="logs-view-title">
+        <ThemeSlot name="header.logs" />
         <h1 class="logs-view-heading">日志管理</h1>
         <div class="logs-view-tabs" role="tablist" aria-label="日志类型">
           <button
@@ -38,6 +39,7 @@
         >
           <RefreshCw :size="14" />
           刷新
+          <ThemeSlot name="button.logs-refresh" />
         </button>
         <button
           class="logs-btn"
@@ -567,6 +569,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import ThemeSlot from "@/components/ThemeSlot.vue"
 import {
   ChevronLeft,
   ChevronRight,
