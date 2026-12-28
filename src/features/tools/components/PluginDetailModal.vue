@@ -208,7 +208,7 @@
           v-else-if="activeTab === 'permissions'"
           class="plugin-detail-section"
         >
-          <div v-if="detail.permissions.length" class="plugin-perm-list">
+          <div class="plugin-perm-list">
             <div
               v-for="perm in detail.permissions"
               :key="perm"
@@ -233,8 +233,6 @@
                 </span>
               </div>
             </div>
-          </div>
-          <div class="plugin-backup-permission">
             <div class="plugin-perm-item">
               <ShieldCheck :size="16" class="plugin-perm-icon" />
               <div class="plugin-perm-copy">
@@ -1085,6 +1083,12 @@ function formatInstalledAt(timestamp) {
                 font-size: var(--font-size-xs);
                 line-height: 1.5;
               }
+            }
+
+            .plugin-perm-action {
+              flex: none;
+              align-self: center;
+              white-space: nowrap;
             }
           }
         }
