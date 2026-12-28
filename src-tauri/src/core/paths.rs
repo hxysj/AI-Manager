@@ -57,6 +57,12 @@ pub struct StorageFiles {
     pub codex_active_account_id: String,
     pub gateway_config: String,
     pub gateway_request_logs: String,
+    pub workbuddy_key: String,
+    pub workbuddy_config: String,
+    pub workbuddy_accounts_index: String,
+    pub workbuddy_accounts_dir: String,
+    pub workbuddy_ai_accounts_dir: String,
+    pub workbuddy_codex_bindings: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -147,6 +153,12 @@ pub fn resolve_app_paths(user_data_path: &Path) -> AppPaths {
             codex_active_account_id: path_text(storage_dir.join("codex-active-account-id.json")),
             gateway_config: path_text(storage_dir.join("multi-protocol-gateway.json")),
             gateway_request_logs: path_text(storage_dir.join("multi-protocol-gateway-requests.json")),
+            workbuddy_key: path_text(storage_dir.join("workbuddy_key.bin")),
+            workbuddy_config: path_text(storage_dir.join("workbuddy_config.json")),
+            workbuddy_accounts_index: path_text(storage_dir.join("workbuddy_accounts.json")),
+            workbuddy_accounts_dir: path_text(storage_dir.join("workbuddy_accounts")),
+            workbuddy_ai_accounts_dir: path_text(storage_dir.join("workbuddy_ai_accounts")),
+            workbuddy_codex_bindings: path_text(storage_dir.join("workbuddy_codex_bindings.json")),
         },
     }
 }
@@ -166,6 +178,8 @@ pub async fn ensure_app_directories(paths: &AppPaths) -> Result<(), std::io::Err
         &paths.logs_dir,
         &paths.temp_dir,
         &paths.storage_dir,
+        &paths.storage_files.workbuddy_accounts_dir,
+        &paths.storage_files.workbuddy_ai_accounts_dir,
     ] {
         tokio::fs::create_dir_all(dir).await?;
     }

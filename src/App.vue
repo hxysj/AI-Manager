@@ -151,10 +151,7 @@
           :login-state="state.codexLoginState"
         />
 
-        <UsageView
-          v-else-if="activeView === 'usage'"
-          :usage="state.usage"
-        />
+        <UsageView v-else-if="activeView === 'usage'" :usage="state.usage" />
 
         <RulesView
           v-else-if="activeView === 'rules'"

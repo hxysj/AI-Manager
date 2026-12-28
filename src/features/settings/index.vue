@@ -169,6 +169,7 @@
             v-model="draft.antigravityCliPath"
             @save="(path) => saveChanges({ antigravityCliPath: path })"
           />
+          <WorkBuddySettingsSection />
           <article
             v-if="antigravityConfigDirectories.length"
             class="settings-feature-card settings-directory-card"
@@ -858,6 +859,7 @@ import AssistantExtension from "@/features/settings/components/AssistantExtensio
 import DesktopPetList from "@/features/settings/components/DesktopPetList.vue"
 import DesktopPetDetail from "@/features/settings/components/DesktopPetDetail.vue"
 import AntigravityCliSettings from "@/features/settings/components/AntigravityCliSettings.vue"
+import WorkBuddySettingsSection from "@/features/settings/components/WorkBuddySettingsSection.vue"
 import TranslationConfigModal from "./components/TranslationConfigModal.vue"
 import TranslationHistoryModal from "./components/TranslationHistoryModal.vue"
 

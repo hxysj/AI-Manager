@@ -631,7 +631,29 @@
           </div>
         </div>
       </article>
-      <div v-if="!visibleProviders.length" class="provider-empty">
+      <template v-if="providerTab === 'codex_account'">
+        <WorkBuddyOfficialCard
+          v-for="acc in wbAccounts"
+          :key="acc.id"
+          :account="acc"
+          :busy="wbBusyId === acc.id"
+          @checkin="handleWorkBuddyCheckin"
+          @config-checkin="wbCheckinAccount = $event"
+          @refresh-quota="handleWorkBuddyRefreshQuota"
+          @view-quota="wbQuotaAccount = $event"
+          @refresh-token="handleWorkBuddyRefreshToken"
+          @reauth="openWorkBuddyReauth"
+          @edit-tags="wbTagsAccount = $event"
+          @delete="handleWorkBuddyDelete"
+        />
+      </template>
+      <div
+        v-if="
+          !visibleProviders.length &&
+          !(providerTab === 'codex_account' && wbAccounts.length)
+        "
+        class="provider-empty"
+      >
         <span>{{
           disabledProviderCount && !showDisabledItems
             ? "当前服务商均已禁用，可点击右上角显示禁用项。"
@@ -1055,6 +1077,19 @@
       service-mode
       @created="completeOfficialLogin"
       @close="officialLogin = null"
+    />
+    <WorkBuddyProviderDialogs
+      :login-visible="officialLogin?.kind === 'workbuddy_account'"
+      :login-domain="officialLogin?.domain || 'workbuddy'"
+      :login-target-id="officialLogin?.targetAccountId || ''"
+      :quota-account="wbQuotaAccount"
+      :checkin-account="wbCheckinAccount"
+      :tags-account="wbTagsAccount"
+      @close-login="officialLogin = null"
+      @close-quota="wbQuotaAccount = null"
+      @close-checkin="wbCheckinAccount = null"
+      @close-tags="wbTagsAccount = null"
+      @accounts-changed="loadWorkBuddyAccounts"
     />
     <AntigravityRecoveryDialog
       :request="antigravityRecovery.activeRequest.value"
@@ -1749,7 +1784,12 @@ import ServiceGatewayManager from "./ServiceGatewayManager.vue"
 import ServiceOfficialAccountOverview from "./ServiceOfficialAccountOverview.vue"
 import ServiceOfficialAccountDetail from "./ServiceOfficialAccountDetail.vue"
 import ServiceProviderOverview from "./ServiceProviderOverview.vue"
+import WorkBuddyOfficialCard from "@/features/workbuddy/components/WorkBuddyOfficialCard.vue"
+import WorkBuddyProviderDialogs from "@/features/workbuddy/components/WorkBuddyProviderDialogs.vue"
 import { serviceProviderApi } from "@/api/modules/service-providers"
+import { workbuddyApi } from "@/api/modules/workbuddy"
+import { ElMessageBox } from "element-plus"
+import "element-plus/es/components/message-box/style/css"
 import { createMessage } from "@/utils/message"
 import {
   formatDateTime,
@@ -1826,8 +1866,20 @@ const createSources = [
     label: "Google 账号",
     icon: "google.svg",
     hint: "Google 授权登录，使用官方模型与额度"
+  },
+  {
+    kind: "workbuddy_account",
+    label: "WorkBuddy 官方账号",
+    icon: "codebuddy.svg",
+    hint: "国内版 / 国际版授权登录、本机导入、额度与自动签到"
   }
 ]
+const wbAccounts = ref([])
+const wbBusyId = ref("")
+const wbQuotaAccount = ref(null)
+const wbCheckinAccount = ref(null)
+const wbTagsAccount = ref(null)
+let wbUnlisten = null
 const showDisabledItems = ref(false)
 const showGatewayManager = ref(false)
 const managerProviderId = ref("")
@@ -2167,6 +2219,10 @@ onMounted(() => {
   }, 1000)
   document.addEventListener("click", handleDocumentClick)
   document.addEventListener("keydown", handleDocumentKeydown)
+  loadWorkBuddyAccounts()
+  wbUnlisten = workbuddyApi.onAccountsChanged(() => {
+    loadWorkBuddyAccounts()
+  })
 })
 watch(
   () => props.loginState,
@@ -2529,9 +2585,106 @@ async function refresh(refreshQuotas = false) {
     undefined,
     false
   )
+  await loadWorkBuddyAccounts()
   // 自动查询由官方标签切换触发，通用状态同步只在明确手动刷新时附带查询额度。
   if (success && refreshQuotas === true) await refreshOfficialQuotas()
   return success
+}
+
+async function loadWorkBuddyAccounts() {
+  try {
+    const res = await workbuddyApi.listAccounts()
+    wbAccounts.value = res.accounts || []
+    if (wbQuotaAccount.value) {
+      const updated = wbAccounts.value.find(
+        (a) => a.id === wbQuotaAccount.value.id
+      )
+      if (updated) wbQuotaAccount.value = updated
+    }
+    if (wbCheckinAccount.value) {
+      const updated = wbAccounts.value.find(
+        (a) => a.id === wbCheckinAccount.value.id
+      )
+      if (updated) wbCheckinAccount.value = updated
+    }
+  } catch (err) {
+    createMessage.error(err?.message || String(err))
+  }
+}
+
+function openWorkBuddyReauth(account) {
+  showCreateOptions.value = false
+  detailProviderId.value = ""
+  form.value = null
+  officialLogin.value = {
+    kind: "workbuddy_account",
+    domain: account.domain || "workbuddy",
+    targetAccountId: account.id
+  }
+}
+
+async function handleWorkBuddyCheckin(account) {
+  wbBusyId.value = account.id
+  try {
+    const res = await workbuddyApi.checkin(account.id)
+    if (res.status === "success" || res.status === "already_checked") {
+      createMessage.success(res.message || "签到完成")
+    } else if (res.status === "inactive") {
+      createMessage.warning(res.message || "活动未开启")
+    } else {
+      createMessage.error(res.message || "签到失败")
+    }
+    await loadWorkBuddyAccounts()
+  } catch (err) {
+    createMessage.error(err?.message || String(err))
+  } finally {
+    wbBusyId.value = ""
+  }
+}
+
+async function handleWorkBuddyRefreshQuota(account) {
+  wbBusyId.value = account.id
+  try {
+    await workbuddyApi.refreshQuota(account.id)
+    createMessage.success("WorkBuddy 额度已刷新")
+    await loadWorkBuddyAccounts()
+  } catch (err) {
+    createMessage.error(err?.message || String(err))
+    await loadWorkBuddyAccounts()
+  } finally {
+    wbBusyId.value = ""
+  }
+}
+
+async function handleWorkBuddyRefreshToken(account) {
+  wbBusyId.value = account.id
+  try {
+    await workbuddyApi.refreshToken(account.id)
+    createMessage.success("Token 续期成功")
+    await loadWorkBuddyAccounts()
+  } catch (err) {
+    createMessage.error(err?.message || String(err))
+    await loadWorkBuddyAccounts()
+  } finally {
+    wbBusyId.value = ""
+  }
+}
+
+async function handleWorkBuddyDelete(account) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除 WorkBuddy 账号「${account.nickname || account.email || account.id}」？此操作不可恢复。`,
+      "删除官方账号",
+      { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" }
+    )
+    await workbuddyApi.deleteAccount(account.id)
+    createMessage.success("账号已删除")
+    await loadWorkBuddyAccounts()
+  } catch (err) {
+    if (err !== "cancel" && err !== "close") {
+      createMessage.error(err?.message || String(err))
+    }
+  }
 }
 
 async function refreshOfficialQuotas() {
@@ -2754,6 +2907,10 @@ onUnmounted(() => {
   clearInterval(countdownTimer)
   document.removeEventListener("click", handleDocumentClick)
   document.removeEventListener("keydown", handleDocumentKeydown)
+  if (wbUnlisten) {
+    wbUnlisten()
+    wbUnlisten = null
+  }
   officialLoginRequest += 1
   if (officialLoginState.value?.status === "pending")
     serviceProviderApi.invoke("cancel-login").catch(() => {})

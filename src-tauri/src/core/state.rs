@@ -85,6 +85,11 @@ impl AppState {
         crate::api::quick_notes::reminders::tick(app,&paths)
     }
 
+    pub async fn tick_workbuddy_checkin(&self, app: &AppHandle) -> Result<(), ManagerError> {
+        let paths = self.manager.lock().await.paths.clone();
+        crate::api::workbuddy::scheduler::tick(app, &paths).await
+    }
+
     pub(crate) async fn assistant_context(&self) -> assistant::AssistantContext {
         let manager = self.manager.lock().await;
         assistant::AssistantContext {
@@ -352,6 +357,11 @@ impl AppState {
         if let Some(action)=channel.strip_prefix("quick-notes:") {
             let context=self.assistant_context().await;
             return self.quick_notes.dispatch(app,context,action,payload.unwrap_or_else(||json!({}))).await;
+        }
+        // WorkBuddy 网络轮询、额度查询与签到不持有全局 manager 锁，避免阻塞其他模块。
+        if let Some(action) = channel.strip_prefix("workbuddy:") {
+            let paths = self.manager.lock().await.paths.clone();
+            return crate::api::workbuddy::dispatch(&app, &paths, action, payload.unwrap_or_else(|| json!({}))).await;
         }
         // 模型运行与工具回调不持有全局业务锁，窗口和设置仍可独立响应。
         if let Some(action) = channel.strip_prefix("assistant:") {

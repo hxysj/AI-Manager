@@ -269,6 +269,16 @@ pub fn run() {
                     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 }
             });
+            // WorkBuddy 自动签到调度：启动立即检查一次，之后每 30 秒检查到期账号。
+            let workbuddy_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if let Err(error) = workbuddy_handle.state::<AppState>().tick_workbuddy_checkin(&workbuddy_handle).await {
+                        eprintln!("WorkBuddy 自动签到调度失败：{error}");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
+            });
             // 助手随应用预热会话库，未发送消息时不会请求模型服务。
             let assistant_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

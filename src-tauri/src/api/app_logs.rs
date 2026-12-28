@@ -570,6 +570,7 @@ fn is_sensitive_key(key: &str) -> bool {
                 | "setcookie"
                 | "credential"
                 | "credentials"
+                | "authraw"
                 | "rawoutput"
         )
 }

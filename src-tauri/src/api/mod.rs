@@ -32,3 +32,4 @@ pub mod skills;
 pub mod system;
 pub mod translation;
 pub mod usage;
+pub mod workbuddy;
