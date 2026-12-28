@@ -388,11 +388,18 @@ impl AppState {
         }
         // 各官方账号独立查询额度，在网络请求期间不持有应用状态锁。
         if channel == "service-provider:refresh-quota" {
-            let paths = self.manager.lock().await.paths.clone();
+            let (paths, cli_path) = {
+                let manager = self.manager.lock().await;
+                (
+                    manager.paths.clone(),
+                    manager.app_settings.antigravity_cli_path.clone(),
+                )
+            };
             let payload = payload.unwrap_or_else(|| json!({}));
-            let result = service_provider::refresh_quota(
+            let result = service_provider::refresh_quota_with_cli(
                 &paths,
                 payload["providerId"].as_str().unwrap_or(""),
+                &cli_path,
             )
             .await;
             let mut manager = self.manager.lock().await;
@@ -401,6 +408,73 @@ impl AppState {
                 manager.emit_state_changed(&app)?;
             }
             return result;
+        }
+        // AGY CLI 检测与登录交互不持有全局应用状态锁，避免等待浏览器授权时阻塞其他页面。
+        if matches!(
+            channel,
+            "service-provider:antigravity-cli-info" | "service-provider:antigravity-cli-check"
+        ) {
+            let configured = {
+                let manager = self.manager.lock().await;
+                manager.app_settings.antigravity_cli_path.clone()
+            };
+            let payload = payload.unwrap_or_else(|| json!({}));
+            let override_path = payload["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|_| channel == "service-provider:antigravity-cli-check");
+            let info = crate::api::agy::cli::inspect_cli(override_path.unwrap_or(&configured)).await;
+            return Ok(info.to_json());
+        }
+        if matches!(
+            channel,
+            "service-provider:google-login"
+                | "service-provider:google-login-state"
+                | "service-provider:google-login-submit"
+                | "service-provider:google-cancel-login"
+                | "service-provider:google-auth-status"
+        ) {
+            let (paths, cli_path, login) = {
+                let manager = self.manager.lock().await;
+                (
+                    manager.paths.clone(),
+                    manager.app_settings.antigravity_cli_path.clone(),
+                    manager.google_login.clone(),
+                )
+            };
+            let payload = payload.unwrap_or_else(|| json!({}));
+            let flow_id = payload["flowId"].as_str().filter(|s| !s.is_empty());
+            let result = match channel {
+                "service-provider:google-login" => {
+                    login.start(&app, &paths, &cli_path, payload).await?
+                }
+                "service-provider:google-login-submit" => {
+                    login
+                        .submit(
+                            payload["flowId"].as_str().unwrap_or(""),
+                            payload["input"].as_str().unwrap_or(""),
+                        )
+                        .await?
+                }
+                "service-provider:google-cancel-login" => login.cancel(flow_id).await,
+                "service-provider:google-auth-status" => {
+                    google_account::auth_status(
+                        &paths,
+                        payload["providerId"].as_str().unwrap_or(""),
+                        &cli_path,
+                    )
+                    .await?
+                }
+                _ => login.state(flow_id).await,
+            };
+            if result["status"] == "success" {
+                let mut manager = self.manager.lock().await;
+                if manager.paths.storage_files.database == paths.storage_files.database {
+                    manager.refresh_state().await?;
+                    manager.emit_state_changed(&app)?;
+                }
+            }
+            return Ok(result);
         }
         // 旧版 Google 账号入口已移除，统一通过服务商配置中心管理。
         if channel == "google-account:refresh" {
@@ -641,7 +715,13 @@ impl ManagerState {
         if let Some(action) = channel.strip_prefix("service-provider:") {
             let payload = payload.unwrap_or_else(|| json!({}));
             if matches!(action, "antigravity-open" | "antigravity-apply") {
-                return crate::api::antigravity::dispatch(&self.paths, action, &payload).await;
+                return crate::api::antigravity::dispatch(
+                    &self.paths,
+                    &self.app_settings.antigravity_cli_path,
+                    action,
+                    &payload,
+                )
+                .await;
             }
             if action == "refresh-agents" {
                 self.refresh_state().await?;
@@ -658,11 +738,24 @@ impl ManagerState {
                     .map_err(|error| ManagerError::System(error.to_string()))?;
                 return Ok(result);
             }
-            if matches!(action, "google-login" | "google-login-state" | "google-cancel-login") {
+            if matches!(action, "google-login" | "google-login-state" | "google-login-submit" | "google-cancel-login") {
+                let flow_id = payload["flowId"].as_str().filter(|s| !s.is_empty());
                 let result = match action {
-                    "google-login" => self.google_login.start(&app, &self.paths, payload).await?,
-                    "google-cancel-login" => self.google_login.cancel().await,
-                    _ => self.google_login.state().await,
+                    "google-login" => {
+                        self.google_login
+                            .start(&app, &self.paths, &self.app_settings.antigravity_cli_path, payload)
+                            .await?
+                    }
+                    "google-login-submit" => {
+                        self.google_login
+                            .submit(
+                                payload["flowId"].as_str().unwrap_or(""),
+                                payload["input"].as_str().unwrap_or(""),
+                            )
+                            .await?
+                    }
+                    "google-cancel-login" => self.google_login.cancel(flow_id).await,
+                    _ => self.google_login.state(flow_id).await,
                 };
                 if result["status"] == "success" {
                     self.refresh_state().await?;
@@ -733,9 +826,13 @@ impl ManagerState {
         if let Some(action) = channel.strip_prefix("google-account:") {
             let payload = payload.unwrap_or_else(|| json!({}));
             let mut result = match action {
-                "login" => self.google_login.start(&app, &self.paths, payload).await?,
-                "cancel" => self.google_login.cancel().await,
-                "state" => self.google_login.state().await,
+                "login" => {
+                    self.google_login
+                        .start(&app, &self.paths, &self.app_settings.antigravity_cli_path, payload)
+                        .await?
+                }
+                "cancel" => self.google_login.cancel(None).await,
+                "state" => self.google_login.state(None).await,
                 "save" => {
                     google_account::save_settings(&self.paths, &self.state["cliTargets"], &payload)
                         .await?

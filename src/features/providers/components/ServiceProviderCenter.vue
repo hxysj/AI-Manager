@@ -349,6 +349,15 @@
               }}
             </span>
             <span
+              v-if="provider.kind === 'google_account'"
+              class="provider-tag"
+              >{{
+                googleAccount(provider.id)?.metadata?.authProvider === "agy_cli"
+                  ? "统一登录"
+                  : "待重新授权"
+              }}</span
+            >
+            <span
               v-if="provider.kind !== 'api' && providerPlanLabel(provider)"
               class="provider-tag provider-plan-tag"
               >{{ providerPlanLabel(provider) }}</span
@@ -1047,6 +1056,10 @@
       @created="completeOfficialLogin"
       @close="officialLogin = null"
     />
+    <AntigravityRecoveryDialog
+      :request="antigravityRecovery.activeRequest.value"
+      :resolve-provider="resolveGoogleProviderForModal"
+    />
 
     <ServiceGatewayManager
       v-if="showGatewayManager"
@@ -1729,6 +1742,8 @@ import ProviderIconPicker from "./ProviderIconPicker.vue"
 import ProviderModelListEditor from "./ProviderModelListEditor.vue"
 import CodexAccountLoginModal from "./CodexAccountLoginModal.vue"
 import GoogleAccountModal from "./GoogleAccountModal.vue"
+import AntigravityRecoveryDialog from "./AntigravityRecoveryDialog.vue"
+import { useAntigravityRecovery } from "../composables/useAntigravityRecovery"
 import ServiceAgentModelFields from "./ServiceAgentModelFields.vue"
 import ServiceGatewayManager from "./ServiceGatewayManager.vue"
 import ServiceOfficialAccountOverview from "./ServiceOfficialAccountOverview.vue"
@@ -2231,9 +2246,10 @@ const officialAccountIssues = computed(() =>
         const requiresReauth =
           metadata.status === "reauth_required" ||
           status === 401 ||
-          /token_expired|refresh_token_(?:expired|reused|invalidated)|invalid_grant|授权已失效|访问凭据无效|凭据已过期|缺少 refresh_token/i.test(
-            raw
-          )
+          antigravityRecovery.isAntigravityReauthError(
+            metadata.errorCode ? `[${metadata.errorCode}]` : ""
+          ) ||
+          antigravityRecovery.isAntigravityReauthError(raw)
         const reason = requiresReauth
           ? /token_expired|token has expired|凭据已过期/i.test(raw)
             ? "登录凭据已过期，请重新授权。"
@@ -2243,7 +2259,9 @@ const officialAccountIssues = computed(() =>
             detail?.message ||
             (detail
               ? "官方额度刷新失败，请稍后重试。"
-              : raw.replace(/^系统调用失败[：:]\s*/, ""))
+              : raw
+                  .replace(/^系统调用失败[：:]\s*/, "")
+                  .replace(/^\[AGY_[A-Z_]+\]\s*/, ""))
         return [
           provider.id,
           {
@@ -2534,20 +2552,35 @@ async function refreshOfficialQuotas() {
 }
 
 async function refreshQuota(provider, notify = true) {
-  // 授权失效后等待重新登录，切换标签和手动刷新都不再重复请求已失效的凭据。
+  // 后台自动刷新不弹窗打扰用户；用户手动刷新 Google 账号时支持重新授权后自动恢复。
   if (
     disposed ||
     !provider.enabled ||
     !provider.hasCredential ||
-    officialAccountIssues.value[provider.id]?.requiresReauth ||
+    (!notify && officialAccountIssues.value[provider.id]?.requiresReauth) ||
     refreshingQuotaIds.value.has(provider.id)
   )
     return false
   refreshingQuotaIds.value.add(provider.id)
   try {
-    await serviceProviderApi.invoke("refresh-quota", {
-      providerId: provider.id
-    })
+    const runRefresh = () =>
+      serviceProviderApi.invoke("refresh-quota", {
+        providerId: provider.id
+      })
+    if (notify && provider.kind === "google_account") {
+      await antigravityRecovery.withAntigravityRecovery(
+        provider.id,
+        runRefresh,
+        {
+          provider: resolveGoogleProviderForModal(provider.id),
+          onRecovered: async () => {
+            if (!disposed) data.value = await serviceProviderApi.invoke("state")
+          }
+        }
+      )
+    } else {
+      await runRefresh()
+    }
     delete officialQuotaErrors.value[provider.id]
     if (!disposed) data.value = await serviceProviderApi.invoke("state")
     if (!disposed && notify) createMessage.success("官方额度已刷新")
@@ -2881,19 +2914,52 @@ function openAntigravityConfig(agent) {
       : "")
 }
 
-// 凭据写入与启动结果由原生客户端操作直接返回。
+const antigravityRecovery = useAntigravityRecovery()
+
+function resolveGoogleProviderForModal(providerId) {
+  const provider = data.value.providers.find((item) => item.id === providerId)
+  if (!provider) return null
+  const account = googleAccount(providerId)
+  return {
+    ...provider,
+    google: {
+      ...(account?.metadata || {}),
+      email: account?.email || account?.metadata?.email || ""
+    }
+  }
+}
+
+// 凭据写入与启动结果由原生客户端操作直接返回；授权失效时支持重新授权后自动继续。
 async function runAntigravity(apply) {
   if (busy.value || !antigravityClient.value) return
   if (apply && !selectedAntigravityAccount.value) return
   busy.value = true
   try {
-    const result = await serviceProviderApi.invoke(
-      apply ? "antigravity-apply" : "antigravity-open",
-      {
-        clientId: antigravityClientId.value,
-        providerId: antigravityProviderId.value
-      }
-    )
+    const invokeAction = () =>
+      serviceProviderApi.invoke(
+        apply ? "antigravity-apply" : "antigravity-open",
+        {
+          clientId: antigravityClientId.value,
+          providerId: antigravityProviderId.value
+        }
+      )
+    const result =
+      apply && antigravityProviderId.value
+        ? await antigravityRecovery.withAntigravityRecovery(
+            antigravityProviderId.value,
+            invokeAction,
+            {
+              provider: resolveGoogleProviderForModal(
+                antigravityProviderId.value
+              ),
+              onRecovered: async () => {
+                if (!disposed) {
+                  data.value = await serviceProviderApi.invoke("state")
+                }
+              }
+            }
+          )
+        : await invokeAction()
     if (apply && antigravityProviderId.value) {
       saveAntigravityLastAccount(
         antigravityClientId.value,
@@ -2903,7 +2969,9 @@ async function runAntigravity(apply) {
     antigravityClientId.value = ""
     createMessage.success(result.message)
   } catch (error) {
-    createMessage.error(error?.message || String(error))
+    createMessage.error(
+      String(error?.message || error || "").replace(/^\[AGY_[A-Z_]+\]\s*/, "")
+    )
   } finally {
     busy.value = false
   }

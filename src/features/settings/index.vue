@@ -165,6 +165,10 @@
               Data 目录已更新，重启应用后生效。
             </p>
           </article>
+          <AntigravityCliSettings
+            v-model="draft.antigravityCliPath"
+            @save="(path) => saveChanges({ antigravityCliPath: path })"
+          />
           <article
             v-if="antigravityConfigDirectories.length"
             class="settings-feature-card settings-directory-card"
@@ -853,6 +857,7 @@ import LocalModelExtension from "@/features/settings/components/LocalModelExtens
 import AssistantExtension from "@/features/settings/components/AssistantExtension.vue"
 import DesktopPetList from "@/features/settings/components/DesktopPetList.vue"
 import DesktopPetDetail from "@/features/settings/components/DesktopPetDetail.vue"
+import AntigravityCliSettings from "@/features/settings/components/AntigravityCliSettings.vue"
 import TranslationConfigModal from "./components/TranslationConfigModal.vue"
 import TranslationHistoryModal from "./components/TranslationHistoryModal.vue"
 
@@ -971,6 +976,7 @@ const draft = reactive({
     }
   },
   dataPath: "",
+  antigravityCliPath: "",
   cliConfigPaths: {
     claude: "",
     codex: ""
@@ -1174,6 +1180,7 @@ function syncDraft() {
     ...props.appSettings.agents?.assistant
   }
   nextDraft.dataPath = props.appSettings.dataPath || ""
+  nextDraft.antigravityCliPath = props.appSettings.antigravityCliPath || ""
   nextDraft.cliConfigPaths.claude =
     props.appSettings.cliConfigPaths?.claude || ""
   nextDraft.cliConfigPaths.codex = props.appSettings.cliConfigPaths?.codex || ""

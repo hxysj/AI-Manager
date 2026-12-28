@@ -114,3 +114,113 @@ pub(crate) fn sync_google_models(paths: &AppPaths, provider: &str, models: &[Val
     tx.commit()?;
     Ok(())
 }
+
+/// 一次性清理旧版自实现 OAuth 登录的 Google 账号数据（仅保留 agy_cli 统一登录账号）。
+/// 无外键引用的旧行直接删除；存在关联历史的行清空全部凭据与身份信息并软删除。
+pub(super) fn purge_legacy_google_logins(c: &Connection) -> Result<usize, ManagerError> {
+    let already_purged: Option<String> = c
+        .query_row(
+            "SELECT value FROM app_metadata WHERE key='google_auth:legacy_purged_v1'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if already_purged.as_deref() == Some("1") {
+        return Ok(0);
+    }
+
+    let rows: Vec<(String, String, String, String, String)> = {
+        let mut stmt = c.prepare(
+            "SELECT id, credentials_ciphertext, account_metadata_json, account_id, account_email
+             FROM service_provider_configs
+             WHERE kind='google_account' AND deleted_at IS NULL",
+        )?;
+        let collected = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        collected
+    };
+
+    let timestamp = now();
+    let mut purged = 0usize;
+    for (provider_id, ciphertext, meta_json, account_id, account_email) in rows {
+        // 没有凭据且没有旧身份信息的空占位记录不包含旧登录数据，跳过以免误删待登录条目。
+        let has_legacy_data =
+            !ciphertext.is_empty() || !account_id.is_empty() || !account_email.is_empty();
+        if !has_legacy_data {
+            continue;
+        }
+        let meta_is_agy = serde_json::from_str::<Value>(&meta_json)
+            .ok()
+            .and_then(|v| v["authProvider"].as_str().map(|s| s == "agy_cli"))
+            .unwrap_or(false);
+        let token_is_agy = if ciphertext.is_empty() {
+            false
+        } else {
+            decrypt_provider_key(&ciphertext)
+                .ok()
+                .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
+                .and_then(|v| v["auth_provider"].as_str().map(|s| s == "agy_cli"))
+                .unwrap_or(false)
+        };
+        if meta_is_agy && (ciphertext.is_empty() || token_is_agy) {
+            continue;
+        }
+
+        let has_refs: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_provider_keys WHERE provider_id=?1)
+                 OR EXISTS(SELECT 1 FROM service_provider_models WHERE provider_id=?1)
+                 OR EXISTS(SELECT 1 FROM service_provider_agent_bindings WHERE provider_id=?1)
+                 OR EXISTS(SELECT 1 FROM service_agent_instances WHERE provider_id=?1)
+                 OR EXISTS(SELECT 1 FROM service_gateway_attempts WHERE provider_id=?1)
+                 OR EXISTS(SELECT 1 FROM service_operations WHERE provider_id=?1)",
+            [&provider_id],
+            |row| row.get(0),
+        )?;
+        if has_refs {
+            c.execute(
+                "UPDATE service_provider_models SET enabled=0 WHERE provider_id=?1",
+                [&provider_id],
+            )?;
+            c.execute(
+                "UPDATE service_provider_configs SET
+                    account_id='',
+                    account_email='',
+                    credentials_ciphertext='',
+                    google_local_key_ciphertext='',
+                    token_expires_at=NULL,
+                    account_metadata_json='{}',
+                    refresh_status='',
+                    enabled=0,
+                    deleted_at=?2,
+                    credential_generation=credential_generation+1,
+                    revision=revision+1,
+                    account_updated_at=?2,
+                    updated_at=?2
+                 WHERE id=?1 AND kind='google_account'",
+                params![provider_id, timestamp],
+            )?;
+        } else {
+            c.execute(
+                "DELETE FROM service_provider_configs WHERE id=?1 AND kind='google_account'",
+                [&provider_id],
+            )?;
+        }
+        purged += 1;
+    }
+
+    c.execute(
+        "INSERT INTO app_metadata(key,value) VALUES('google_auth:legacy_purged_v1','1')
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [],
+    )?;
+    Ok(purged)
+}

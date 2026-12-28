@@ -7,7 +7,7 @@ pub(crate) fn installed_clients() -> Vec<Value> {
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn dispatch(_: &AppPaths, _: &str, _: &Value) -> Result<Value, ManagerError> {
+pub(crate) async fn dispatch(_: &AppPaths, _: &str, _: &str, _: &Value) -> Result<Value, ManagerError> {
     Err(ManagerError::System(
         "当前仅支持 Windows 上的 Antigravity".into(),
     ))
@@ -243,19 +243,36 @@ mod windows {
         }
     }
 
-    fn credential_json(tokens: &Value) -> Result<Vec<u8>, ManagerError> {
+    fn credential_json(tokens: &Value) -> Result<(Vec<u8>, bool), ManagerError> {
         let access = store::text(tokens, "access_token");
         let refresh = store::text(tokens, "refresh_token");
         let expiry = tokens["expires_at"]
             .as_i64()
             .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
             .filter(|date| *date > chrono::Utc::now())
-            .ok_or_else(|| store::fail("Google 登录凭据已过期，请重新授权"))?;
+            .ok_or_else(|| {
+                crate::api::agy::error::coded(
+                    crate::api::agy::error::AGY_AUTH_EXPIRED,
+                    "Google 登录凭据已过期，请重新授权",
+                )
+            })?;
         if access.is_empty() || refresh.is_empty() {
-            return Err(store::fail("Google 登录凭据不完整，请重新授权"));
+            return Err(crate::api::agy::error::coded(
+                crate::api::agy::error::AGY_LOGIN_REQUIRED,
+                "Google 登录凭据不完整，请重新授权",
+            ));
         }
+        let unified = true;
+        let auth_method = tokens["auth_method"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("consumer");
         let mut value = json!({
-            "auth_method": "consumer",
+            "auth_method": auth_method,
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "Bearer",
+            "expiry": expiry.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             "token": {
                 "access_token": access, "refresh_token": refresh, "token_type": "Bearer",
                 "expiry": expiry.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
@@ -264,10 +281,13 @@ mod windows {
         if !store::text(tokens, "id_token").is_empty() {
             value["id_token"] = tokens["id_token"].clone();
         }
-        Ok(serde_json::to_vec(&value)?)
+        if !store::text(tokens, "scope").is_empty() {
+            value["scope"] = tokens["scope"].clone();
+        }
+        Ok((serde_json::to_vec(&value)?, unified))
     }
 
-    fn write_credentials(mut bytes: Vec<u8>) -> Result<(), ManagerError> {
+    fn write_credentials(mut bytes: Vec<u8>, unified: bool) -> Result<(), ManagerError> {
         if bytes.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
             return Err(store::fail(
                 "Google 登录凭据超过 Windows 凭据管理器的容量限制",
@@ -277,8 +297,10 @@ mod windows {
         let gemini = PathBuf::from(home).join(".gemini");
         let cli = gemini.join("antigravity-cli");
         let mut files = vec![gemini.join("jetski-standalone-oauth-token")];
-        if cli.is_dir() {
-            files.push(cli.join("antigravity-oauth-token"));
+        if unified {
+            files.push(cli.join(crate::api::agy::profile::UNIFIED_TOKEN_FILE));
+        } else if cli.is_dir() {
+            files.push(cli.join(crate::api::agy::profile::LEGACY_TOKEN_FILE));
         }
         let snapshots = files
             .iter()
@@ -332,6 +354,7 @@ mod windows {
 
     pub(crate) async fn dispatch(
         paths: &AppPaths,
+        configured_cli_path: &str,
         action: &str,
         payload: &Value,
     ) -> Result<Value, ManagerError> {
@@ -355,20 +378,28 @@ mod windows {
                 return Err(store::fail("此版本请在客户端内登录 Google 账号"));
             }
             if clients_running()? {
-                return Err(store::fail(
+                return Err(crate::api::agy::error::coded(
+                    crate::api::agy::error::AGY_CLIENT_RUNNING,
                     "请先退出 Antigravity 和 Antigravity IDE，再应用 Google 账号",
                 ));
             }
-            let tokens =
-                google_account::antigravity_tokens(paths, store::text(payload, "providerId"))
-                    .await?;
+            let tokens = google_account::antigravity_tokens(
+                paths,
+                store::text(payload, "providerId"),
+                configured_cli_path,
+            )
+            .await?;
             if clients_running()? {
-                return Err(store::fail("Antigravity 已打开，请退出后重试"));
+                return Err(crate::api::agy::error::coded(
+                    crate::api::agy::error::AGY_CLIENT_RUNNING,
+                    "Antigravity 已打开，请退出后重试",
+                ));
             }
             if !path.is_file() {
                 return Err(store::fail(format!("{name} 安装路径已失效，请刷新列表")));
             }
-            write_credentials(credential_json(&tokens)?)?;
+            let (bytes, unified) = credential_json(&tokens)?;
+            write_credentials(bytes, unified)?;
         }
         let mut command = Command::new(&path);
         if let Some(dir) = path.parent() {
@@ -437,6 +468,7 @@ mod windows {
                     .block_on(google_account::antigravity_tokens(
                         &paths,
                         store::text(&provider, "id"),
+                        "",
                     ))
                     .unwrap_err();
                 assert!(error.to_string().contains(expected), "{error}");
@@ -462,15 +494,18 @@ mod windows {
                 &json!({"access_token":"a","refresh_token":"r","expires_at":1})
             )
             .is_err());
-            let bytes = credential_json(&json!({
+            let (bytes, unified) = credential_json(&json!({
                 "access_token":"a","refresh_token":"r","id_token":"i","expires_at":expiry,
-                "client_secret":"internal"
+                "auth_provider":"agy_cli","auth_mode":"unified","scope":"openid email"
             }))
             .unwrap();
+            assert!(unified);
             let value: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(value["auth_method"], "consumer");
+            assert_eq!(value["access_token"], "a");
             assert_eq!(value["token"]["token_type"], "Bearer");
             assert_eq!(value["id_token"], "i");
+            assert_eq!(value["scope"], "openid email");
             assert!(value["client_secret"].is_null());
         }
     }

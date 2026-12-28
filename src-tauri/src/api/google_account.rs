@@ -1,228 +1,16 @@
-use crate::api::{google_gateway, proxy, runtime_provider};
+use crate::api::{agy, google_gateway, proxy, runtime_provider};
 use crate::core::{database, error::ManagerError, paths::AppPaths, provider_store, service_provider_store as store};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use bytes::Bytes;
-use futures_util::FutureExt;
-use http_body_util::Full;
-use hyper::{body::Incoming, server::conn::http1, service::service_fn, Request, Response};
-use hyper_util::rt::TokioIo;
 use rusqlite::params;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{
-    convert::Infallible,
-    sync::Arc,
-    time::Duration,
-};
-use tauri_plugin_opener::OpenerExt;
-use tokio::{
-    net::TcpListener,
-    sync::{oneshot, Mutex},
-    task::{JoinHandle, JoinSet},
-};
 
-const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const ANTIGRAVITY_CLIENT_ID: &str =
-    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const ENDPOINTS: [&str; 3] = [
     "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal",
     "https://daily-cloudcode-pa.googleapis.com/v1internal",
     "https://cloudcode-pa.googleapis.com/v1internal",
 ];
 
-#[derive(Default)]
-pub struct GoogleLogin {
-    state: Arc<Mutex<Value>>,
-    task: Option<JoinHandle<()>>,
-}
-
-impl Drop for GoogleLogin {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-    }
-}
-
-impl GoogleLogin {
-    pub async fn state(&self) -> Value {
-        self.state.lock().await.clone()
-    }
-
-    pub async fn cancel(&mut self) -> Value {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
-        *self.state.lock().await = json!({"status": "cancelled", "message": "已取消 Google 登录"});
-        self.state().await
-    }
-
-    pub async fn start(
-        &mut self,
-        app: &tauri::AppHandle,
-        paths: &AppPaths,
-        payload: Value,
-    ) -> Result<Value, ManagerError> {
-        if self.task.as_ref().is_some_and(|task| !task.is_finished()) {
-            return Err(error("Google 登录正在进行中"));
-        }
-        let proxy_url = payload["proxy"].as_str().unwrap_or("").trim().to_string();
-        proxy::http_client(&proxy_url)?;
-        let target = payload["providerId"].as_str().unwrap_or("").to_string();
-        let service_mode = store::active(paths)?;
-        let mode_generation = store::generation(&database::open(paths)?)?;
-        if !target.is_empty() {
-            find_account(paths, &target)?;
-        }
-        // 使用明确的 IPv4 回环地址，避免 localhost 的 IPv4/IPv6 解析差异。
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let redirect = format!("http://{}/oauth-callback", listener.local_addr()?);
-        let mut random = [0u8; 32];
-        getrandom::getrandom(&mut random).map_err(|_| error("无法生成 OAuth 随机凭据"))?;
-        let verifier = URL_SAFE_NO_PAD.encode(random);
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let state = uuid::Uuid::new_v4().to_string();
-        let client_id = std::env::var("GOOGLE_OAUTH_CLIENT_ID")
-            .unwrap_or_else(|_| ANTIGRAVITY_CLIENT_ID.into());
-        let client_secret = std::env::var("GOOGLE_OAUTH_CLIENT_SECRET")
-            .unwrap_or_else(|_| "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".into());
-        let mut url = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap();
-        url.query_pairs_mut().extend_pairs([
-            ("client_id", client_id.as_str()), ("redirect_uri", redirect.as_str()), ("response_type", "code"),
-            ("scope", "openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"),
-            ("access_type", "offline"), ("prompt", "consent"), ("include_granted_scopes", "true"),
-            ("state", state.as_str()), ("code_challenge", challenge.as_str()), ("code_challenge_method", "S256"),
-        ]);
-        let auth_url = url.to_string();
-        *self.state.lock().await = json!({"status": "pending", "authUrl": auth_url, "message": "请在浏览器完成 Google 授权"});
-        let login_state = self.state.clone();
-        let paths = paths.clone();
-        self.task = Some(tokio::spawn(async move {
-            let result = async {
-                let code = receive_code(listener, state).await?;
-                let client = proxy::http_client(&proxy_url)?;
-                let response = client.post(TOKEN_URL).form(&[
-                    ("client_id", client_id.as_str()), ("client_secret", client_secret.as_str()),
-                    ("redirect_uri", redirect.as_str()), ("code", code.as_str()), ("code_verifier", verifier.as_str()),
-                    ("grant_type", "authorization_code"),
-                ]).send().await.map_err(|_| error("Google Token 接口连接失败，请检查网络代理"))?;
-                let mut tokens = token_json(response).await?;
-                let access = tokens["access_token"].as_str().ok_or_else(|| error("Google 未返回 access_token"))?;
-                let response = client.get("https://www.googleapis.com/oauth2/v2/userinfo").bearer_auth(access).send().await
-                    .map_err(|_| error("Google 账号信息接口连接失败"))?;
-                let info = json_response(response).await?;
-                let subject = info["id"].as_str().filter(|value| !value.is_empty()).ok_or_else(|| error("Google 未返回账号 ID"))?;
-                if store::active(&paths)? != service_mode || store::generation(&database::open(&paths)?)? != mode_generation {
-                    return Err(error("登录期间运行模式已变化，请重新登录"));
-                }
-                let old = if service_mode {
-                    let account_id = if target.is_empty() {
-                        store::query(&database::open(&paths)?,
-                            "SELECT id FROM service_provider_configs WHERE kind='google_account' AND account_id=?1",
-                            &[&subject])?.pop().map(|row|store::text(&row,"id").to_string()).unwrap_or_default()
-                    } else { target.clone() };
-                    if account_id.is_empty() { None } else {
-                        let provider = find_account(&paths, &account_id)?;
-                        let existing_subject = provider["google"]["subject"].as_str().unwrap_or("");
-                        if !existing_subject.is_empty() && existing_subject != subject {
-                            return Err(error("登录账号与待更新的 Google 账号不一致"));
-                        }
-                        Some(provider)
-                    }
-                } else {
-                    provider_store::read_providers(&paths)?.into_iter().find(|item| item["type"] == "google-account" && item["google"]["subject"] == subject)
-                };
-                let id = old.as_ref().and_then(|item| item["id"].as_str()).map(str::to_string)
-                    .unwrap_or_else(|| if service_mode { String::new() } else { uuid::Uuid::new_v4().to_string() });
-                if !target.is_empty() && target != id { return Err(error("登录账号与待更新的 Google 账号不一致")); }
-                if tokens["refresh_token"].as_str().unwrap_or("").is_empty() {
-                    if let Ok(previous) = read_tokens(&paths, &id) {
-                        // refresh_token 只能在同一 OAuth client 下复用。
-                        if previous["client_id"] == client_id { tokens["refresh_token"] = previous["refresh_token"].clone(); }
-                    }
-                    if tokens["refresh_token"].as_str().unwrap_or("").is_empty() {
-                        return Err(error("Google 未返回 refresh_token，请撤销该应用授权后重新登录"));
-                    }
-                }
-                tokens["client_id"] = json!(client_id);
-                tokens["client_secret"] = json!(client_secret);
-                tokens["expires_at"] = json!(chrono::Utc::now().timestamp() + tokens["expires_in"].as_i64().unwrap_or(3600));
-                let port = if let Some(port) = old.as_ref().and_then(|item| item["google"]["port"].as_u64()) { port as u16 } else {
-                    std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port()
-                };
-                let mut provider = old.unwrap_or_else(|| json!({"id": id, "cli": "codex", "type": "google-account", "icon": "google", "enabled": true,
-                    "runtimeConfig": {}, "headers": {}, "proxy": "", "createdAt": chrono::Utc::now().timestamp_millis()}));
-                provider["name"] = json!(info["email"].as_str().unwrap_or("Google 账号"));
-                provider["baseUrl"] = json!(format!("http://127.0.0.1:{port}/v1"));
-                provider["google"] = json!({"subject": subject, "email": info["email"], "name": info["name"], "picture": info["picture"],
-                    "proxy": proxy_url, "port": port, "status": "ready", "models": [], "message": ""});
-                // 先持久化授权，再获取额度；额度接口失败不丢失刚获得的 refresh_token。
-                let id = save_login(&paths, &provider, &tokens, mode_generation, service_mode)?;
-                let warning = if service_mode { None } else { refresh(&paths, &id).await.err().map(|error| error.to_string()) };
-                Ok::<_, ManagerError>(json!({"status": "success", "providerId": id,
-                    "message": warning.unwrap_or_else(|| if service_mode { "Google 登录完成".into() } else { "Google 登录完成，已获取模型与额度".into() })}))
-            }.await;
-            *login_state.lock().await = match result {
-                Ok(state) => state,
-                Err(error) => json!({"status": "failed", "message": error.to_string()}),
-            };
-        }));
-        // 浏览器启动失败时保留回调监听和授权链接，用户可复制链接完成登录。
-        if app.opener().open_url(auth_url, None::<&str>).is_err() {
-            self.state.lock().await["message"] = json!("浏览器未能自动打开，请复制授权链接后打开");
-        }
-        Ok(self.state().await)
-    }
-}
-
-async fn receive_code(
-    listener: TcpListener,
-    expected_state: String,
-) -> Result<String, ManagerError> {
-    let (sender, receiver) = oneshot::channel::<Result<String, String>>();
-    let sender = Arc::new(Mutex::new(Some(sender)));
-    let mut connections = JoinSet::new();
-    let expected_state = Arc::new(expected_state);
-    let deadline = tokio::time::sleep(Duration::from_secs(600)).fuse();
-    let receiver = receiver.fuse();
-    tokio::pin!(deadline);
-    tokio::pin!(receiver);
-    loop {
-        futures_util::select! {
-            result = &mut receiver => {
-                // 等待已接收回调的 HTTP 响应写回浏览器。
-                let _ = tokio::time::timeout(Duration::from_secs(2), async { while connections.join_next().await.is_some() {} }).await;
-                return result.map_err(|_| error("Google 登录已中断"))?.map_err(|message| error(&message));
-            },
-            _ = &mut deadline => return Err(error("Google 授权已过期，请重新登录")),
-            accepted = listener.accept().fuse() => {
-                let (stream, _) = accepted?;
-                let sender = sender.clone();
-                let state = expected_state.clone();
-                connections.spawn(async move {
-                    let _ = http1::Builder::new().keep_alive(false).serve_connection(TokioIo::new(stream), service_fn(move |request: Request<Incoming>| {
-                        let sender = sender.clone();
-                        let state = state.clone();
-                        async move {
-                            let url = url::Url::parse(&format!("http://127.0.0.1{}", request.uri())).unwrap();
-                            let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-                            let valid = request.method() == hyper::Method::GET && url.path() == "/oauth-callback" && query.get("state") == Some(state.as_ref());
-                            let (status, message) = if valid {
-                                let result = if query.contains_key("error") { Err("Google 授权被拒绝，请重新登录".into()) }
-                                    else { query.get("code").filter(|code| !code.is_empty()).cloned().ok_or_else(|| "Google 回调缺少授权码".into()) };
-                                if let Some(sender) = sender.lock().await.take() { let _ = sender.send(result); }
-                                (200, "已收到 Google 授权结果，请返回 Monkey Thief 查看登录状态。")
-                            } else { (400, "无效的授权回调，请从应用重新发起 Google 登录。") };
-                            Ok::<_, Infallible>(Response::builder().status(status).header("content-type", "text/plain; charset=utf-8")
-                                .body(Full::new(Bytes::from(message))).unwrap())
-                        }
-                    })).await;
-                });
-                while connections.try_join_next().is_some() {}
-            }
-        }
-    }
-}
+// Google 登录统一且仅由官方 agy CLI 驱动（临时 HOME + 文件 Token 存储）。
+pub use crate::api::agy::login::AgyLoginManager as GoogleLogin;
 
 pub(crate) fn find_account(paths: &AppPaths, id: &str) -> Result<Value, ManagerError> {
     if store::active(paths)? {
@@ -300,20 +88,163 @@ fn save_tokens(paths: &AppPaths, id: &str, tokens: &Value, expected_generation: 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_agy_login(
+    paths: &AppPaths,
+    target: &str,
+    subject: &str,
+    email: &str,
+    name: &str,
+    picture: &str,
+    proxy_url: &str,
+    auth_mode: &str,
+    cli_version: &str,
+    now_ms: i64,
+    tokens: &Value,
+    mode_generation: i64,
+    service_mode: bool,
+) -> Result<String, ManagerError> {
+    if store::active(paths)? != service_mode
+        || store::generation(&database::open(paths)?)? != mode_generation
+    {
+        return Err(error("登录期间运行模式已变化，请重新登录"));
+    }
+    let old = if service_mode {
+        let account_id = if target.is_empty() {
+            store::query(
+                &database::open(paths)?,
+                "SELECT id FROM service_provider_configs WHERE kind='google_account' AND account_id=?1",
+                &[&subject],
+            )?
+            .pop()
+            .map(|row| store::text(&row, "id").to_string())
+            .unwrap_or_default()
+        } else {
+            target.to_string()
+        };
+        if account_id.is_empty() {
+            None
+        } else {
+            let provider = find_account(paths, &account_id)?;
+            let existing_subject = provider["google"]["subject"].as_str().unwrap_or("");
+            if !existing_subject.is_empty() && existing_subject != subject {
+                return Err(agy::error::coded(
+                    agy::error::AGY_ACCOUNT_MISMATCH,
+                    "登录账号与待更新的 Google 账号不一致，已拒绝覆盖原有账号",
+                ));
+            }
+            Some(provider)
+        }
+    } else {
+        provider_store::read_providers(paths)?
+            .into_iter()
+            .find(|item| item["type"] == "google-account" && item["google"]["subject"] == subject)
+    };
+    let id = old
+        .as_ref()
+        .and_then(|item| item["id"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if service_mode {
+                String::new()
+            } else {
+                uuid::Uuid::new_v4().to_string()
+            }
+        });
+    if !target.is_empty() && target != id {
+        return Err(agy::error::coded(
+            agy::error::AGY_ACCOUNT_MISMATCH,
+            "登录账号与待更新的 Google 账号不一致，已拒绝覆盖原有账号",
+        ));
+    }
+    let port = if let Some(port) = old
+        .as_ref()
+        .and_then(|item| item["google"]["port"].as_u64())
+    {
+        port as u16
+    } else {
+        std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port()
+    };
+
+    // 重新授权时保留已有非敏感业务元数据（额度缓存、模型列表、套餐、备注等）。
+    let mut google_meta = old
+        .as_ref()
+        .and_then(|item| item["google"].as_object().cloned())
+        .unwrap_or_default();
+    google_meta.insert("subject".into(), json!(subject));
+    google_meta.insert("email".into(), json!(email));
+    google_meta.insert("name".into(), json!(name));
+    if !picture.is_empty() {
+        google_meta.insert("picture".into(), json!(picture));
+    }
+    google_meta.insert("proxy".into(), json!(proxy_url));
+    google_meta.insert("port".into(), json!(port));
+    google_meta.insert("authProvider".into(), json!("agy_cli"));
+    google_meta.insert("authMode".into(), json!(auth_mode));
+    google_meta.insert("authVersion".into(), json!(1));
+    if !cli_version.is_empty() {
+        google_meta.insert("cliVersion".into(), json!(cli_version));
+    }
+    google_meta.insert("lastLoginAt".into(), json!(now_ms));
+    google_meta.insert("lastVerifiedAt".into(), json!(now_ms));
+    google_meta.insert("status".into(), json!("ready"));
+    google_meta.insert("message".into(), json!(""));
+    google_meta.remove("errorCode");
+    google_meta
+        .entry("models".to_string())
+        .or_insert_with(|| json!([]));
+    google_meta.insert(
+        "capabilities".into(),
+        json!({
+            "antigravityLogin": true,
+            "antigravityIdeLogin": true,
+            "quota": true,
+            "modelCatalog": true,
+            "gateway": true,
+        }),
+    );
+
+    let mut provider = old.unwrap_or_else(|| {
+        json!({
+            "id": id,
+            "cli": "codex",
+            "type": "google-account",
+            "icon": "google",
+            "enabled": true,
+            "runtimeConfig": {},
+            "headers": {},
+            "proxy": proxy_url,
+            "createdAt": now_ms,
+        })
+    });
+    if provider["name"].as_str().unwrap_or("").trim().is_empty() {
+        provider["name"] = json!(if email.is_empty() { "Google 账号" } else { email });
+    }
+    provider["baseUrl"] = json!(format!("http://127.0.0.1:{port}/v1"));
+    provider["google"] = Value::Object(google_meta);
+    save_login(paths, &provider, tokens, mode_generation, service_mode)
+}
+
 pub(crate) async fn access_token(
     paths: &AppPaths,
     id: &str,
     force: bool,
 ) -> Result<String, ManagerError> {
-    Ok(usable_tokens(paths, id, force, false).await?["access_token"]
+    Ok(usable_tokens(paths, id, force, false, "").await?["access_token"]
         .as_str()
         .unwrap_or_default()
         .to_owned())
 }
 
 #[cfg(windows)]
-pub(super) async fn antigravity_tokens(paths: &AppPaths, id: &str) -> Result<Value, ManagerError> {
-    usable_tokens(paths, id, false, true).await
+pub(super) async fn antigravity_tokens(
+    paths: &AppPaths,
+    id: &str,
+    configured_cli_path: &str,
+) -> Result<Value, ManagerError> {
+    usable_tokens(paths, id, false, true, configured_cli_path).await
 }
 
 async fn usable_tokens(
@@ -321,6 +252,7 @@ async fn usable_tokens(
     id: &str,
     force: bool,
     antigravity: bool,
+    configured_cli_path: &str,
 ) -> Result<Value, ManagerError> {
     let _guard = crate::api::service_provider::lock_account_token(paths, id).await;
     let service_mode = store::active(paths)?;
@@ -341,60 +273,64 @@ async fn usable_tokens(
     } else {
         (read_tokens(paths, id)?, None)
     };
-    if antigravity && tokens["client_id"] != ANTIGRAVITY_CLIENT_ID {
-        return Err(error("此 Google 授权使用了不同的 OAuth 客户端，请使用 Antigravity 对应的 Google 授权重新登录"));
+    let is_agy_cli = tokens["auth_provider"].as_str() == Some("agy_cli");
+    if !is_agy_cli {
+        return Err(agy::error::coded(
+            agy::error::AGY_LOGIN_REQUIRED,
+            "旧版 Google OAuth 授权已废弃，请使用官方 Antigravity CLI 重新登录",
+        ));
     }
     if force || tokens["expires_at"].as_i64().unwrap_or(0) <= chrono::Utc::now().timestamp() + 900 {
-        let client = proxy::http_client(provider["google"]["proxy"].as_str().unwrap_or(""))?;
-        let response = client
-            .post(TOKEN_URL)
-            .form(&[
-                ("client_id", tokens["client_id"].as_str().unwrap_or("")),
-                (
-                    "client_secret",
-                    tokens["client_secret"].as_str().unwrap_or(""),
-                ),
-                (
-                    "refresh_token",
-                    tokens["refresh_token"].as_str().unwrap_or(""),
-                ),
-                ("grant_type", "refresh_token"),
-            ])
-            .send()
-            .await
-            .map_err(|_| error("Google Token 刷新连接失败"))?;
-        let refreshed = match token_json(response).await {
+        let proxy_url = provider["google"]["proxy"].as_str().unwrap_or("");
+        let cli_info = agy::cli::inspect_cli(configured_cli_path).await;
+        let cli_path = cli_info
+            .path
+            .clone()
+            .ok_or_else(|| agy::error::coded(agy::error::AGY_NOT_FOUND, &cli_info.message))?;
+        let expected_email = provider["google"]["email"].as_str();
+        let renewed = match agy::renewal::renew_with_cli(
+            &cli_path,
+            proxy_url,
+            &tokens,
+            expected_email,
+            agy::profile::AuthMode::Unified,
+        )
+        .await
+        {
             Ok(value) => value,
             Err(failure) => {
-                let message = failure.to_string();
-                if message.contains("invalid_grant") && store::active(paths)? == service_mode
-                    && store::generation(&database::open(paths)?)? == generation {
+                let msg = failure.to_string();
+                let code = agy::error::extract_code(&msg).unwrap_or("");
+                if agy::error::is_reauth_code(code)
+                    && store::active(paths)? == service_mode
+                    && store::generation(&database::open(paths)?)? == generation
+                {
                     update_metadata(
                         paths,
                         id,
-                        json!({"status": "reauth_required", "message": "Google 授权已失效，请重新登录"}),
+                        json!({
+                            "status": "reauth_required",
+                            "errorCode": code,
+                            "message": "Google 授权已失效，请使用官方 Antigravity CLI 重新授权"
+                        }),
                     )?;
                 }
                 return Err(failure);
             }
         };
-        if store::active(paths)? != service_mode || store::generation(&database::open(paths)?)? != generation {
+        if store::active(paths)? != service_mode
+            || store::generation(&database::open(paths)?)? != generation
+        {
             return Err(error("刷新期间运行模式已变化，请重试"));
         }
-        tokens["access_token"] = refreshed["access_token"].clone();
-        tokens["expires_at"] = json!(
-            chrono::Utc::now().timestamp() + refreshed["expires_in"].as_i64().unwrap_or(3600)
-        );
-        if refreshed["refresh_token"].is_string() {
-            tokens["refresh_token"] = refreshed["refresh_token"].clone();
-        }
-        if refreshed["id_token"].is_string() {
-            tokens["id_token"] = refreshed["id_token"].clone();
-        }
+        tokens = renewed;
         save_tokens(paths, id, &tokens, credential_generation)?;
     }
     if tokens["access_token"].as_str().unwrap_or("").is_empty() {
-        return Err(error("Google 访问凭据无效，请重新登录"));
+        return Err(agy::error::coded(
+            agy::error::AGY_LOGIN_REQUIRED,
+            "Google 访问凭据无效，请重新登录",
+        ));
     }
     Ok(tokens)
 }
@@ -447,6 +383,140 @@ pub(crate) async fn upstream(
 }
 
 pub async fn refresh(paths: &AppPaths, id: &str) -> Result<Value, ManagerError> {
+    refresh_with_cli(paths, id, "").await
+}
+
+pub async fn refresh_with_cli(
+    paths: &AppPaths,
+    id: &str,
+    configured_cli_path: &str,
+) -> Result<Value, ManagerError> {
+    refresh_account_quota(paths, id, configured_cli_path).await
+}
+
+/// 使用官方 agy CLI 刷新账号额度；查询失败保留上一次有效额度与现有模型列表。
+pub async fn refresh_account_quota(
+    paths: &AppPaths,
+    id: &str,
+    configured_cli_path: &str,
+) -> Result<Value, ManagerError> {
+    let service_mode = store::active(paths)?;
+    let generation = store::generation(&database::open(paths)?)?;
+    let provider = find_account(paths, id)?;
+    if provider["enabled"] == false {
+        return Err(error("Google 账号已禁用"));
+    }
+    let (tokens, credential_generation) = if service_mode {
+        let (tokens, credential_generation) = store::google_auth(&database::open(paths)?, id)?;
+        (tokens, Some(credential_generation))
+    } else {
+        (read_tokens(paths, id)?, None)
+    };
+    if tokens["auth_provider"].as_str() != Some("agy_cli") {
+        return Err(agy::error::coded(
+            agy::error::AGY_LOGIN_REQUIRED,
+            "旧版 Google OAuth 授权已废弃，请使用官方 Antigravity CLI 重新登录",
+        ));
+    }
+    let cli_info = agy::cli::inspect_cli(configured_cli_path).await;
+    let cli_path = cli_info
+        .path
+        .clone()
+        .ok_or_else(|| agy::error::coded(agy::error::AGY_NOT_FOUND, &cli_info.message))?;
+    let mode = agy::profile::AuthMode::Unified;
+    let proxy_url = provider["google"]["proxy"].as_str().unwrap_or("");
+    let expected_email = provider["google"]["email"].as_str();
+
+    let result = agy::quota::fetch_quota_with_cli(&cli_path, proxy_url, &tokens, mode).await;
+    if store::active(paths)? != service_mode
+        || store::generation(&database::open(paths)?)? != generation
+    {
+        return Err(error("刷新期间运行模式已变化，请重试"));
+    }
+    match result {
+        Ok(quota) => {
+            if let Some(refreshed) = quota.refreshed_tokens {
+                if let Ok(merged) = agy::renewal::merge_renewal(
+                    &tokens,
+                    &refreshed,
+                    expected_email,
+                    mode,
+                    mode,
+                ) {
+                    let _ = save_tokens(paths, id, &merged, credential_generation);
+                }
+            }
+            let mut patch = json!({
+                "quotaGroups": quota.quota_groups,
+                "quotaWarning": "",
+                "quotaSource": "agy_cli",
+                "updatedAt": chrono::Utc::now().timestamp_millis(),
+                "status": "ready",
+                "message": "",
+            });
+            patch.as_object_mut().unwrap().insert("errorCode".into(), Value::Null);
+            if let Some(plan) = quota.plan {
+                patch["plan"] = json!(plan);
+            }
+            update_metadata(paths, id, patch)?;
+            find_account(paths, id)
+        }
+        Err(failure) => {
+            let msg = failure.to_string();
+            let code = agy::error::extract_code(&msg).unwrap_or("");
+            if agy::error::is_reauth_code(code) {
+                update_metadata(
+                    paths,
+                    id,
+                    json!({
+                        "status": "reauth_required",
+                        "errorCode": code,
+                        "message": "Google 授权已失效，请重新授权",
+                    }),
+                )?;
+            } else {
+                // 额度查询失败不把剩余额度清零、不清空模型列表、不误标账号失效。
+                update_metadata(
+                    paths,
+                    id,
+                    json!({
+                        "quotaWarning": msg,
+                    }),
+                )?;
+            }
+            Err(failure)
+        }
+    }
+}
+
+pub async fn auth_status(
+    paths: &AppPaths,
+    id: &str,
+    configured_cli_path: &str,
+) -> Result<Value, ManagerError> {
+    let provider = find_account(paths, id)?;
+    let meta = &provider["google"];
+    let auth_provider = meta["authProvider"].as_str().unwrap_or("none");
+    let status = meta["status"].as_str().unwrap_or("unknown");
+    let error_code = meta["errorCode"].as_str();
+    let requires_reauth = auth_provider != "agy_cli"
+        || status == "reauth_required"
+        || error_code.is_some_and(agy::error::is_reauth_code);
+    let cli_info = agy::cli::inspect_cli(configured_cli_path).await;
+    Ok(json!({
+        "providerId": id,
+        "authProvider": auth_provider,
+        "authMode": meta["authMode"].as_str().unwrap_or("unified"),
+        "cliVersion": meta["cliVersion"],
+        "status": status,
+        "errorCode": error_code,
+        "requiresReauth": requires_reauth,
+        "capabilities": meta["capabilities"],
+        "cli": cli_info.to_json(),
+    }))
+}
+
+pub async fn refresh_account_models(paths: &AppPaths, id: &str) -> Result<Value, ManagerError> {
     let service_mode = store::active(paths)?;
     let generation = store::generation(&database::open(paths)?)?;
     let result = async {
@@ -618,30 +688,6 @@ pub(crate) fn update_metadata(
 
 fn write_provider(paths: &AppPaths, provider: &Value) -> Result<(), ManagerError> {
     provider_store::update_provider(paths, provider)
-}
-
-async fn token_json(response: reqwest::Response) -> Result<Value, ManagerError> {
-    let status = response.status();
-    let value: Value = response
-        .json()
-        .await
-        .map_err(|_| error("Google Token 返回格式无效"))?;
-    if !status.is_success() {
-        // 不把 Token 响应体或授权码写入错误、日志、前端状态。
-        let code = value["error"].as_str().unwrap_or("oauth_error");
-        let code = match code {
-            "invalid_grant" | "invalid_client" | "unauthorized_client" | "access_denied" => code,
-            _ => "oauth_error",
-        };
-        return Err(error(&format!(
-            "Google 授权失败：{code}（HTTP {}），请重新登录或检查 OAuth 客户端配置",
-            status.as_u16()
-        )));
-    }
-    if value["access_token"].as_str().unwrap_or("").is_empty() {
-        return Err(error("Google Token 响应缺少 access_token，请重新登录"));
-    }
-    Ok(value)
 }
 
 pub(crate) async fn json_response(response: reqwest::Response) -> Result<Value, ManagerError> {
@@ -830,33 +876,21 @@ mod tests {
     }
 
     #[test]
-    fn google_oauth_ignores_wrong_state_and_accepts_valid_callback() {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let task = tokio::spawn(receive_code(listener, "expected-state".into()));
-                let client = reqwest::Client::builder().no_proxy().build().unwrap();
-                let wrong = client
-                    .get(format!(
-                        "http://{address}/oauth-callback?state=wrong&code=secret"
-                    ))
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(wrong.status(), 400);
-                let valid = client
-                    .get(format!(
-                        "http://{address}/oauth-callback?state=expected-state&code=accepted-code"
-                    ))
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(valid.status(), 200);
-                assert_eq!(task.await.unwrap().unwrap(), "accepted-code");
-            });
+    fn non_agy_tokens_are_rejected_and_must_use_unified_cli_login() {
+        let root =
+            std::env::temp_dir().join(format!("google-reject-legacy-{}", uuid::Uuid::new_v4()));
+        let paths = crate::core::paths::resolve_app_paths(&root);
+        let result = store::save(&paths, &json!({"name":"OldGoogle","kind":"google_account"})).unwrap();
+        let id = store::text(&result, "id");
+        crate::api::service_provider::switch_backend(&paths, "service").unwrap();
+        let c = database::open(&paths).unwrap();
+        let generation = store::generation(&c).unwrap();
+        let provider = json!({"id":id,"google":{"subject":"old-sub","email":"old@example.test","port":34567}});
+        let legacy_tokens = json!({"access_token":"old-acc","refresh_token":"old-ref","expires_at":9999999999i64});
+        save_login(&paths, &provider, &legacy_tokens, generation, true).unwrap();
+        drop(c);
+        let err = tauri::async_runtime::block_on(access_token(&paths, id, false)).unwrap_err();
+        assert!(err.to_string().contains("AGY_LOGIN_REQUIRED"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

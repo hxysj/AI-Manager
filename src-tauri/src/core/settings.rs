@@ -136,6 +136,8 @@ pub struct AppSettings {
     pub settings_file_path: String,
     pub cli_config_paths: Value,
     pub default_cli_config_paths: Value,
+    #[serde(default)]
+    pub antigravity_cli_path: String,
     pub cloud_sync: CloudSyncSettings,
     pub koofr_sync: CloudSyncSettings,
     pub local_backup: LocalBackupSettings,
@@ -201,6 +203,7 @@ pub fn normalize_app_settings(settings_file_path: PathBuf, payload: Option<Value
           )
         }),
         default_cli_config_paths,
+        antigravity_cli_path: string_value(input.get("antigravityCliPath")),
         cloud_sync: normalize_cloud_sync_settings(&cloud_sync, "jianguoyun"),
         koofr_sync: normalize_cloud_sync_settings(&koofr_sync, "koofr"),
         local_backup: LocalBackupSettings {

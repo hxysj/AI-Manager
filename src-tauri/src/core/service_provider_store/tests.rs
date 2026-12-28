@@ -86,8 +86,8 @@ fn service_schema_four_merges_official_accounts_without_changing_legacy_or_usage
         params![text(&codex,"id"),encrypt_provider_key("old-access").unwrap(),
             encrypt_provider_key("old-refresh").unwrap(),encrypt_provider_key("old-id").unwrap()]).unwrap();
     let tokens = json!({"access_token":"google-access","refresh_token":"google-refresh",
-        "client_id":"original-client","client_secret":"original-secret","expires_at":9999999999i64});
-    let metadata = json!({"project":"project-one","plan":"pro","quotaGroups":[{"remaining":50}]});
+        "auth_provider":"agy_cli","auth_mode":"unified","expires_at":9999999999i64});
+    let metadata = json!({"authProvider":"agy_cli","authMode":"unified","project":"project-one","plan":"pro","quotaGroups":[{"remaining":50}]});
     c.execute("INSERT INTO service_google_accounts(provider_id,external_subject,email,oauth_ciphertext,local_key_ciphertext,
         expires_at,gateway_port,metadata_json,token_generation,created_at,updated_at)
         VALUES(?1,'google-identity','google@example.test',?2,?3,9999999999,34567,?4,5,11,33)",
@@ -2658,4 +2658,61 @@ fn anthropic_upstream_protocol_auth_mode_and_v8_migration() {
         config(&vc, text(&upgraded_ant, "id")).unwrap()["upstreamProtocol"],
         "anthropic"
     );
+}
+
+#[test]
+fn legacy_google_logins_are_purged_while_agy_cli_accounts_survive() {
+    let f = Fixture::new();
+    let legacy_unreferenced = save(&f.paths, &json!({"name":"OldFree","kind":"google_account"})).unwrap();
+    let legacy_referenced = save(&f.paths, &json!({"name":"OldRef","kind":"google_account"})).unwrap();
+    let agy_account = save(&f.paths, &json!({"name":"AgyUser","kind":"google_account"})).unwrap();
+    let c = database::open(&f.paths).unwrap();
+    for (row, tokens, meta) in [
+        (
+            &legacy_unreferenced,
+            json!({"access_token":"old-1","refresh_token":"old-r1","expires_at":9999999999i64}),
+            json!({"subject":"old-sub-1","email":"old1@example.test","port":34561}),
+        ),
+        (
+            &legacy_referenced,
+            json!({"access_token":"old-2","refresh_token":"old-r2","expires_at":9999999999i64}),
+            json!({"subject":"old-sub-2","email":"old2@example.test","port":34562}),
+        ),
+        (
+            &agy_account,
+            json!({"access_token":"agy-a","refresh_token":"agy-r","auth_provider":"agy_cli","auth_mode":"unified","expires_at":9999999999i64}),
+            json!({"subject":"agy-sub","email":"agy@example.test","port":34563,"authProvider":"agy_cli","authMode":"unified"}),
+        ),
+    ] {
+        save_google_credentials(&c, text(row, "id"), &meta, &tokens).unwrap();
+    }
+    save_model(
+        &c,
+        text(&legacy_referenced, "id"),
+        &json!({"upstreamModelId":"gemini-old","displayName":"Gemini Old","catalog":{},"enabled":true}),
+    ).unwrap();
+    c.execute("DELETE FROM app_metadata WHERE key='google_auth:legacy_purged_v1'", []).unwrap();
+    drop(c);
+
+    initialize(&f.paths).unwrap();
+    let c = database::open(&f.paths).unwrap();
+    assert_eq!(
+        query(&c, "SELECT id FROM service_provider_configs WHERE id=?1", &[&text(&legacy_unreferenced, "id")]).unwrap().len(),
+        0
+    );
+    let wiped = query(
+        &c,
+        "SELECT account_id,account_email,credentials_ciphertext,google_local_key_ciphertext,account_metadata_json,deleted_at,enabled
+         FROM service_provider_configs WHERE id=?1",
+        &[&text(&legacy_referenced, "id")],
+    ).unwrap().pop().unwrap();
+    assert_eq!(wiped["account_id"], "");
+    assert_eq!(wiped["account_email"], "");
+    assert_eq!(wiped["credentials_ciphertext"], "");
+    assert_eq!(wiped["google_local_key_ciphertext"], "");
+    assert_eq!(wiped["account_metadata_json"], "{}");
+    assert_eq!(wiped["enabled"], 0);
+    assert!(!wiped["deleted_at"].is_null());
+    assert_eq!(google_tokens(&c, text(&agy_account, "id")).unwrap()["auth_provider"], "agy_cli");
+    assert!(config(&c, text(&agy_account, "id")).unwrap()["deletedAt"].is_null());
 }

@@ -30,13 +30,19 @@ pub(crate) async fn lock_account_token(paths: &AppPaths, provider: &str) -> Owne
     lock.lock_owned().await
 }
 
-pub(crate) async fn refresh_quota(paths: &AppPaths, provider: &str) -> Result<Value, ManagerError> {
+pub(crate) async fn refresh_quota_with_cli(
+    paths: &AppPaths,
+    provider: &str,
+    configured_cli_path: &str,
+) -> Result<Value, ManagerError> {
     if !store::active(paths)? {
         return Err(store::fail("请先启用服务商配置中心"));
     }
     let config = store::config(&database::open(paths)?, provider)?;
     match store::text(&config, "kind") {
-        "google_account" => crate::api::google_account::refresh(paths, provider).await,
+        "google_account" => {
+            crate::api::google_account::refresh_with_cli(paths, provider, configured_cli_path).await
+        }
         "codex_account" => codex_account::refresh_service_quota(paths, provider).await,
         _ => Err(store::fail("仅官方账号支持额度刷新")),
     }

@@ -336,6 +336,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
         )?;
     }
     transaction.execute_batch(include_str!("service_provider_store/model_catalog.sql"))?;
+    google::purge_legacy_google_logins(&transaction)?;
     transaction.commit()?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     backfill_usage_costs(&mut connection)?;

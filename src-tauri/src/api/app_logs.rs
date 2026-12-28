@@ -554,6 +554,13 @@ fn is_sensitive_key(key: &str) -> bool {
         || key.ends_with("privatekey")
         || key.ends_with("accesskey")
         || key.ends_with("secretkey")
+        || key.ends_with("authurl")
+        || key.ends_with("callbackurl")
+        || key.ends_with("codeverifier")
+        || key.ends_with("codechallenge")
+        || key.ends_with("authorizationcode")
+        || key.ends_with("oauthcode")
+        || key.ends_with("authcode")
         || matches!(
             key.as_str(),
             "key"
@@ -563,6 +570,7 @@ fn is_sensitive_key(key: &str) -> bool {
                 | "setcookie"
                 | "credential"
                 | "credentials"
+                | "rawoutput"
         )
 }
 
@@ -570,11 +578,13 @@ fn redact_log_text(text: &str) -> String {
     static PATTERNS: OnceLock<Vec<regex::Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| [
         r#"(?i)(https?://)[^/\s@]+@"#,
+        r#"(?i)https://accounts\.google\.com/o/oauth2/[^\s"'<>]+"#,
+        r#"(?i)https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/oauth-callback\?[^\s"'<>]+"#,
         r#"(?i)\b(?:bearer|basic)\s+[a-z0-9._~+/\-=]+"#,
         r#"\bsk-[A-Za-z0-9_-]{8,}"#,
-        r#"(?i)["'](?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|password|client[_-]?secret|token|secret|key|authorization|cookie)["']\s*:\s*["'][^"']*["']"#,
+        r#"(?i)["'](?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|password|client[_-]?secret|auth[_-]?url|callback[_-]?url|code[_-]?verifier|authorization[_-]?code|oauth[_-]?code|auth[_-]?code|token|secret|key|authorization|cookie)["']\s*:\s*["'][^"']*["']"#,
         r#"(?im)\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*[^\r\n]+"#,
-        r#"(?i)\b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|password|client[_-]?secret|token|secret|key)\s*=\s*(?:"[^"]*"|'[^']*'|[^&\s"';#]+)"#,
+        r#"(?i)\b(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|password|client[_-]?secret|code[_-]?verifier|authorization[_-]?code|oauth[_-]?code|token|secret|key|code|state)\s*=\s*(?:"[^"]*"|'[^']*'|[^&\s"';#]+)"#,
     ].into_iter().map(|pattern| regex::Regex::new(pattern).unwrap()).collect());
     let mut text = text.to_owned();
     for (index, pattern) in patterns.iter().enumerate() {
