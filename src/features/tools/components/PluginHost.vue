@@ -36,8 +36,14 @@ const props = defineProps({
   assistantCatalog: {
     type: Object,
     default: null
+  },
+  queryParams: {
+    type: Object,
+    default: null
   }
 })
+
+const emit = defineEmits(["ready", "close-window"])
 
 const iframeRef = ref(null)
 const reloadNonce = ref(0)
@@ -53,11 +59,22 @@ let fileDropReady = null
 const frameSrc = computed(() => {
   const entryUrl = String(props.plugin?.entryUrl || "").trim()
   if (!entryUrl) return ""
+  const params = new URLSearchParams()
   // 同版本号重装时带上 installedAt，避免 WebView2 命中旧版 index.html 缓存。
-  const installedAt = props.plugin?.installedAt
-  if (!installedAt) return entryUrl
+  if (props.plugin?.installedAt) {
+    params.set("t", String(props.plugin.installedAt))
+  }
+  if (props.queryParams && typeof props.queryParams === "object") {
+    for (const [key, value] of Object.entries(props.queryParams)) {
+      if (value !== undefined && value !== null && value !== "") {
+        params.set(key, String(value))
+      }
+    }
+  }
+  const query = params.toString()
+  if (!query) return entryUrl
   const sep = entryUrl.includes("?") ? "&" : "?"
-  return `${entryUrl}${sep}t=${installedAt}`
+  return `${entryUrl}${sep}${query}`
 })
 
 const frameKey = computed(
@@ -297,6 +314,7 @@ function resolveRequiredPermission(method) {
 function handleFrameLoad() {
   syncThemeToPlugin()
   syncAiContextToPlugin()
+  emit("ready")
 }
 
 // 权限白名单：只执行插件 manifest 中已声明的能力
@@ -408,6 +426,11 @@ async function handleWindowMessage(event) {
     ensureAssistantEditorListener().catch(() => {})
     ensureBackendEventListener().catch(() => {})
     ensureFileDropListener().catch(reportFileDropError)
+    return
+  }
+
+  if (data.type === "mt:event" && data.event === "host:close-popup") {
+    emit("close-window")
     return
   }
 

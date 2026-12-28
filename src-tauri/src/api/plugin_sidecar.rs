@@ -267,6 +267,24 @@ async fn ensure_process(
                     }
                     continue;
                 }
+                if event_name == "host:popup" {
+                    if super::plugins::has_permission(&stdout_data_root, &stdout_plugin_id, "desktop.popup") {
+                        let data = &value["payload"];
+                        let mode = data.get("mode").and_then(Value::as_str).unwrap_or("");
+                        let title = data.get("title").and_then(Value::as_str);
+                        let width = data.get("width").and_then(Value::as_f64);
+                        let height = data.get("height").and_then(Value::as_f64);
+                        let _ = super::app::open_plugin_popup_window(
+                            &stdout_app,
+                            &stdout_plugin_id,
+                            mode,
+                            title,
+                            width,
+                            height,
+                        );
+                    }
+                    continue;
+                }
 
                 let _ = stdout_app.emit(
                     "plugins:backend-event",

@@ -645,6 +645,112 @@ pub fn mark_tool_window_ready(
     show_tool_window(app, &window).map(|visible| json!({ "visible": visible }))
 }
 
+fn sanitize_popup_segment(raw: &str, max_len: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || !trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+// 通用插件紧凑置顶小窗：由插件后台事件触发，不受主窗口是否隐藏或当前页面限制。
+pub fn open_plugin_popup_window(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    mode: &str,
+    title: Option<&str>,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<Value, ManagerError> {
+    let Some(plugin_id) = sanitize_popup_segment(plugin_id, 64) else {
+        return Err(ManagerError::System("插件标识无效".to_string()));
+    };
+    let default_title = tool_window_title(app, &plugin_id)?;
+    let window_title = title
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 80)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{default_title} · Monkey Thief"));
+    let _guard = QUICK_SWITCH_WINDOW_POSITION
+        .lock()
+        .map_err(|error| ManagerError::System(error.to_string()))?;
+    let label = format!("plugin-popup-{plugin_id}");
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.set_title(&window_title);
+        let _ = window.unminimize();
+        let _ = window.set_always_on_top(true);
+        window
+            .show()
+            .map_err(|error| ManagerError::System(error.to_string()))?;
+        let _ = window.set_focus();
+        return Ok(json!({ "visible": true }));
+    }
+
+    let safe_mode = sanitize_popup_segment(mode, 48);
+    let url = match safe_mode {
+        Some(mode) => format!("index.html?panel=plugin-popup&plugin={plugin_id}&mode={mode}"),
+        None => format!("index.html?panel=plugin-popup&plugin={plugin_id}"),
+    };
+    let width = width.unwrap_or(440.0).clamp(320.0, 720.0);
+    let height = height.unwrap_or(340.0).clamp(240.0, 640.0);
+    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .disable_drag_drop_handler()
+        .title(&window_title)
+        .inner_size(width, height)
+        .min_inner_size(320.0, 240.0)
+        .resizable(false)
+        .always_on_top(true)
+        .center()
+        .focused(true)
+        .visible(false)
+        .build()
+        .map_err(|error| ManagerError::System(error.to_string()))?;
+    apply_workspace_zoom(&window);
+    Ok(json!({ "visible": false }))
+}
+
+pub fn mark_plugin_popup_ready(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+) -> Result<Value, ManagerError> {
+    let Some(plugin_id) = sanitize_popup_segment(plugin_id, 64) else {
+        return Ok(json!({ "visible": false }));
+    };
+    let label = format!("plugin-popup-{plugin_id}");
+    let Some(window) = app.get_webview_window(&label) else {
+        return Ok(json!({ "visible": false }));
+    };
+    let _ = window.unminimize();
+    let _ = window.set_always_on_top(true);
+    window
+        .show()
+        .map_err(|error| ManagerError::System(error.to_string()))?;
+    let _ = window.set_focus();
+    Ok(json!({ "visible": true }))
+}
+
+pub fn close_plugin_popup(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+) -> Result<Value, ManagerError> {
+    let Some(plugin_id) = sanitize_popup_segment(plugin_id, 64) else {
+        return Ok(json!({ "closed": false }));
+    };
+    let label = format!("plugin-popup-{plugin_id}");
+    if let Some(window) = app.get_webview_window(&label) {
+        window
+            .close()
+            .map_err(|error| ManagerError::System(error.to_string()))?;
+        return Ok(json!({ "closed": true }));
+    }
+    Ok(json!({ "closed": false }))
+}
+
 fn show_tool_window(app: &tauri::AppHandle, window: &WebviewWindow) -> Result<bool, ManagerError> {
     if let Some(main) = app.get_webview_window("main") {
         if window.label() != "tool-window-assistant" && main

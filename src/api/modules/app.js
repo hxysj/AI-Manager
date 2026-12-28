@@ -19,6 +19,8 @@ export const appApi = {
   openToolWindow: (payload) => request("tool-window:open", payload),
   bootstrapToolWindow: () => request("tool-window:bootstrap"),
   markToolWindowReady: (payload) => request("tool-window:ready", payload),
+  markPluginPopupReady: (payload) => request("plugin-popup:ready", payload),
+  closePluginPopup: (payload) => request("plugin-popup:close", payload),
   // 悬浮窗只读取已有状态，监听注册完成后再通知原生窗口显示。
   bootstrapQuickSwitch: () => request("quick-switch:bootstrap"),
   markQuickSwitchReady: () => request("quick-switch:ready"),

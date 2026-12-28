@@ -5,6 +5,18 @@
     :ready="quickSwitchReady"
   />
 
+  <section v-else-if="isPluginPopupWindow" class="plugin-popup-window">
+    <PluginHost
+      v-if="popupPlugin"
+      :plugin="popupPlugin"
+      :theme-mode="themeMode"
+      :assistant-catalog="state.assistantCatalog"
+      :query-params="popupQueryParams"
+      @ready="markPluginPopupReady"
+      @close-window="closePluginPopupWindow"
+    />
+  </section>
+
   <section
     v-else-if="isToolWindow"
     class="tool-window"
@@ -522,6 +534,9 @@ const ServiceProviderCenter = defineAsyncComponent(
 const ToolsView = defineAsyncComponent(
   () => import("@/features/tools/index.vue")
 )
+const PluginHost = defineAsyncComponent(
+  () => import("@/features/tools/components/PluginHost.vue")
+)
 const CalendarView = defineAsyncComponent(
   () => import("@/features/calendar/index.vue")
 )
@@ -587,6 +602,15 @@ const queryParams = new URLSearchParams(window.location.search)
 const queryView = queryParams.get("view")
 const isQuickSwitchPanel = queryParams.get("panel") === "quick-switch"
 const isToolWindow = queryParams.get("panel") === "tool"
+const isPluginPopupWindow = queryParams.get("panel") === "plugin-popup"
+const queryPopupPluginId = queryParams.get("plugin") || ""
+const queryPopupMode = queryParams.get("mode") || ""
+const popupPlugin = computed(
+  () => state.plugins.find((item) => item.id === queryPopupPluginId) || null
+)
+const popupQueryParams = computed(() =>
+  queryPopupMode ? { mode: queryPopupMode } : null
+)
 // 浮窗读到真实配置后再展示，避免桌宠模式先闪出默认信息卡。
 const quickSwitchReady = ref(false)
 
@@ -841,6 +865,9 @@ async function bootstrap() {
     }
   })
   syncPluginsState()
+  if (isPluginPopupWindow) {
+    return
+  }
   // 预热浮窗复用内存状态，仅主页面执行完整初始化和备份加载。
   if (isQuickSwitchPanel || isToolWindow) {
     try {
@@ -908,6 +935,24 @@ async function dismissReleaseAnnouncement(options) {
 async function markToolWindowReady() {
   try {
     await appApi.markToolWindowReady({ toolId: queryTool })
+  } catch (error) {
+    showErrorMessage(error)
+  }
+}
+
+async function markPluginPopupReady() {
+  if (!queryPopupPluginId) return
+  try {
+    await appApi.markPluginPopupReady({ pluginId: queryPopupPluginId })
+  } catch (error) {
+    showErrorMessage(error)
+  }
+}
+
+async function closePluginPopupWindow() {
+  if (!queryPopupPluginId) return
+  try {
+    await appApi.closePluginPopup({ pluginId: queryPopupPluginId })
   } catch (error) {
     showErrorMessage(error)
   }
@@ -2332,7 +2377,7 @@ onMounted(() => {
   }
 
   bootstrap()
-  if (isQuickSwitchPanel || isToolWindow) return
+  if (isQuickSwitchPanel || isToolWindow || isPluginPopupWindow) return
 
   // 托盘和全局快捷键触发的截图错误统一在主面板提示。
   unsubscribeScreenshotError = appApi.onScreenshotError((message) =>
@@ -2416,6 +2461,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="less">
+.plugin-popup-window {
+  display: flex;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--color-panel);
+}
+
 .tool-window {
   width: 100vw;
   height: 100vh;

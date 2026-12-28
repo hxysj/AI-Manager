@@ -949,6 +949,18 @@ impl ManagerState {
                     app::mark_tool_window_ready(&app, tool_id)
                 }
             }
+            "plugin-popup:ready" | "plugin-popup:close" => {
+                let plugin_id = payload
+                    .as_ref()
+                    .and_then(|value| value.get("pluginId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if channel == "plugin-popup:ready" {
+                    app::mark_plugin_popup_ready(&app, plugin_id)
+                } else {
+                    app::close_plugin_popup(&app, plugin_id)
+                }
+            }
             "quick-switch:show-main" => app::show_main_panel(
                 &app,
                 payload
