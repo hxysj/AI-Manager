@@ -12,6 +12,7 @@ export default defineConfig({
     process.env.AI_MANAGER_VITE_CACHE_DIR || "node_modules/.vite/ai-manager",
   // 热更新可能早于 buildStart，提前提供同版本编译器，避免初始化窗口期为空。
   plugins: [vue({ compiler: vueCompiler })],
+  assetsInclude: ["**/*.riv"],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url))

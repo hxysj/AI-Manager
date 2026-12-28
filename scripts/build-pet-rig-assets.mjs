@@ -595,8 +595,9 @@ function buildMonkeyPetConfig(peekMeta = null) {
     id: "monkey_thief",
     name: "怪盗小猴子",
     description:
-      "招牌怪盗小猴子，支持 60fps 贴图骨骼动画、自然眨眼、视线跟随与 24 套互动动作。",
+      "招牌怪盗小猴子，支持 60fps 全身高清姿态动画、视线跟随、偷看遮挡互动与 24 套动作。",
     canvas: [240, 240],
+    previewSrc: "poses/idle.png",
     bones: calibrateBones(rawBones, petDir),
     triggers: {
       idle: "idle",
@@ -618,116 +619,137 @@ function buildMonkeyPetConfig(peekMeta = null) {
       {
         id: "idle",
         name: "待机",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/idle.png",
         tracks: {
-          head: { rot: { wave: "sin", freq: 1.6, amp: 2.2 } },
-          ribbon: { rot: { wave: "sin", freq: 3.1, amp: 6, phase: -0.6 } },
-          tail: { rot: { wave: "sin", freq: 2.6, amp: 11, phase: -0.9 } }
+          root: {
+            y: { wave: "sin", freq: 2.2, amp: 1.8 },
+            rot: { wave: "sin", freq: 1.5, amp: 1.8 },
+            scaleX: { wave: "sin", freq: 2.2, amp: -0.015, base: 1 },
+            scaleY: { wave: "sin", freq: 2.2, amp: 0.018, base: 1 }
+          }
         }
       },
       {
         id: "greeting",
         name: "打招呼",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/greeting.png",
-        slots: { head: "laugh" },
         particle: "sparkle",
         weight: 10,
         duration: [3200, 4800],
         tracks: {
-          root: { y: { wave: "absSin", freq: 5.2, amp: -4 } },
-          head: { rot: { wave: "sin", freq: 5.2, amp: 6 } },
-          arm_l: { rot: 12 },
-          arm_r: { rot: { wave: "sin", freq: 11, amp: 20, base: -118 } },
-          tail: { rot: { wave: "sin", freq: 6.4, amp: 18 } }
+          root: {
+            y: { wave: "absSin", freq: 5.4, amp: -7 },
+            rot: { wave: "sin", freq: 5.4, amp: 4.5 },
+            scaleX: { wave: "absSin", freq: 5.4, amp: -0.03, base: 1.02 },
+            scaleY: { wave: "absSin", freq: 5.4, amp: 0.035, base: 0.98 }
+          }
         }
       },
       {
         id: "steal",
         name: "偷香蕉",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/steal.png",
         weight: 11,
         duration: [3600, 5600],
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 5.6, amp: -4.5, base: 3 },
-            rot: { wave: "sin", freq: 5.6, amp: 3, base: 9 }
-          },
-          leg_l: { rot: { wave: "sin", freq: 5.6, amp: 24 } },
-          leg_r: { rot: { wave: "sin", freq: 5.6, amp: -24 } },
-          arm_l: { rot: { wave: "sin", freq: 5.6, amp: -10, base: -16 } },
-          arm_r: { rot: { wave: "sin", freq: 5.6, amp: 5, base: -46 } },
-          sack: {
-            rot: { wave: "sin", freq: 5.6, amp: 8, phase: -0.6, base: -6 }
-          },
-          head: { rot: { wave: "sin", freq: 2.8, amp: 5, base: -7 } },
-          tail: { rot: { wave: "sin", freq: 5.6, amp: 15, phase: -1 } }
+            x: { wave: "sin", freq: 2.8, amp: 4.5 },
+            y: { wave: "absSin", freq: 5.6, amp: -5, base: 2 },
+            rot: { wave: "sin", freq: 5.6, amp: 3.2, base: 3.5 },
+            scaleX: { wave: "absSin", freq: 5.6, amp: -0.025, base: 1.015 },
+            scaleY: { wave: "absSin", freq: 5.6, amp: 0.028, base: 0.985 }
+          }
         }
       },
       {
         id: "salute",
         name: "敬礼",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/salute.png",
-        slots: { head: "focus" },
         weight: 8,
         duration: [2800, 4200],
         tracks: {
-          head: { rot: -3 },
-          arm_l: { rot: 8 },
-          arm_r: { rot: { wave: "sin", freq: 2.4, amp: 2, base: -112 } },
-          tail: { rot: { wave: "sin", freq: 2.8, amp: 8 } }
+          root: {
+            y: {
+              period: 2.8,
+              keyframes: [
+                { at: 0.0, value: 0 },
+                { at: 0.1, value: 3 },
+                { at: 0.22, value: -6 },
+                { at: 0.34, value: 0 },
+                { at: 0.72, value: 0 },
+                { at: 0.85, value: -2 },
+                { at: 1.0, value: 0 }
+              ]
+            },
+            rot: {
+              period: 2.8,
+              keyframes: [
+                { at: 0.0, value: 0 },
+                { at: 0.1, value: -2 },
+                { at: 0.22, value: 2.5 },
+                { at: 0.34, value: 0 },
+                { at: 1.0, value: 0 }
+              ]
+            },
+            scaleX: {
+              period: 2.8,
+              keyframes: [
+                { at: 0.0, value: 1 },
+                { at: 0.1, value: 1.04 },
+                { at: 0.22, value: 0.96 },
+                { at: 0.34, value: 1 },
+                { at: 1.0, value: 1 }
+              ]
+            },
+            scaleY: {
+              period: 2.8,
+              keyframes: [
+                { at: 0.0, value: 1 },
+                { at: 0.1, value: 0.95 },
+                { at: 0.22, value: 1.05 },
+                { at: 0.34, value: 1 },
+                { at: 1.0, value: 1 }
+              ]
+            }
+          }
         }
       },
       {
         id: "walk",
         name: "走路",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/walk.png",
         weight: 12,
         duration: [3600, 5600],
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 7.2, amp: -5.5 },
-            rot: { wave: "sin", freq: 7.2, amp: 3.5 }
-          },
-          leg_l: { rot: { wave: "sin", freq: 7.2, amp: 26 } },
-          leg_r: { rot: { wave: "sin", freq: 7.2, amp: -26 } },
-          arm_l: { rot: { wave: "sin", freq: 7.2, amp: -24 } },
-          arm_r: { rot: { wave: "sin", freq: 7.2, amp: 24 } },
-          head: { rot: { wave: "sin", freq: 7.2, amp: -3 } },
-          ribbon: {
-            rot: { wave: "sin", freq: 7.2, amp: 12, phase: -0.8, base: -10 }
-          },
-          tail: { rot: { wave: "sin", freq: 7.2, amp: 18, phase: -1.1 } }
+            x: { wave: "sin", freq: 3.4, amp: 4 },
+            y: { wave: "absSin", freq: 6.8, amp: -7 },
+            rot: { wave: "sin", freq: 6.8, amp: 4 },
+            scaleX: { wave: "absSin", freq: 6.8, amp: -0.025, base: 1.015 },
+            scaleY: { wave: "absSin", freq: 6.8, amp: 0.03, base: 0.985 }
+          }
         }
       },
       {
         id: "run",
         name: "跑步",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/run.png",
-        slots: { head: "laugh" },
         particle: "sparkle",
         weight: 7,
         duration: [3000, 4600],
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 12.4, amp: -9 },
-            rot: { wave: "sin", freq: 12.4, amp: 4.5, base: 8 }
-          },
-          leg_l: { rot: { wave: "sin", freq: 12.4, amp: 42 } },
-          leg_r: { rot: { wave: "sin", freq: 12.4, amp: -42 } },
-          arm_l: { rot: { wave: "sin", freq: 12.4, amp: -44 } },
-          arm_r: { rot: { wave: "sin", freq: 12.4, amp: 44 } },
-          head: { rot: { wave: "sin", freq: 12.4, amp: 3, base: -6 } },
-          ribbon: {
-            rot: { wave: "sin", freq: 12.4, amp: 16, phase: -0.7, base: -22 }
-          },
-          tail: {
-            rot: { wave: "sin", freq: 12.4, amp: 24, phase: -1.1, base: -12 }
+            x: { wave: "sin", freq: 5.5, amp: 3.5 },
+            y: { wave: "absSin", freq: 11, amp: -11 },
+            rot: { wave: "sin", freq: 11, amp: 4.5, base: 6 },
+            scaleX: { wave: "absSin", freq: 11, amp: -0.04, base: 1.025 },
+            scaleY: { wave: "absSin", freq: 11, amp: 0.045, base: 0.975 }
           }
         }
       },
@@ -741,9 +763,10 @@ function buildMonkeyPetConfig(peekMeta = null) {
         duration: [3800, 5800],
         tracks: {
           root: {
-            y: { wave: "halfSin", freq: 5.8, amp: -4.5 },
-            scaleX: { wave: "halfSin", freq: 5.8, amp: 0.03, base: 0.985 },
-            scaleY: { wave: "halfSin", freq: 5.8, amp: -0.03, base: 1.015 }
+            y: { wave: "halfSin", freq: 5.8, amp: -5 },
+            rot: { wave: "sin", freq: 2.9, amp: 2 },
+            scaleX: { wave: "halfSin", freq: 5.8, amp: 0.035, base: 0.98 },
+            scaleY: { wave: "halfSin", freq: 5.8, amp: -0.035, base: 1.02 }
           }
         }
       },
@@ -756,8 +779,9 @@ function buildMonkeyPetConfig(peekMeta = null) {
         duration: [4200, 6400],
         tracks: {
           root: {
-            y: { wave: "sin", freq: 2.2, amp: 1.8 },
-            rot: { wave: "sin", freq: 2.2, amp: 1.6 }
+            y: { wave: "sin", freq: 2.2, amp: 2.2 },
+            rot: { wave: "sin", freq: 2.2, amp: 2.4 },
+            scaleY: { wave: "sin", freq: 2.2, amp: 0.015, base: 1 }
           }
         }
       },
@@ -768,7 +792,12 @@ function buildMonkeyPetConfig(peekMeta = null) {
         poseSrc: "poses/work.png",
         weight: 9,
         duration: [4400, 6800],
-        tracks: { root: { rot: { wave: "sin", freq: 2.1, amp: 1.8 } } }
+        tracks: {
+          root: {
+            y: { wave: "sin", freq: 3.4, amp: 1.6 },
+            rot: { wave: "sin", freq: 1.9, amp: 2.4 }
+          }
+        }
       },
       {
         id: "work_laptop",
@@ -777,7 +806,12 @@ function buildMonkeyPetConfig(peekMeta = null) {
         poseSrc: "poses/work_laptop.png",
         weight: 9,
         duration: [4600, 7000],
-        tracks: { root: { rot: { wave: "sin", freq: 2.4, amp: 1.6 } } }
+        tracks: {
+          root: {
+            y: { wave: "absSin", freq: 8.4, amp: -1.8 },
+            rot: { wave: "sin", freq: 2.4, amp: 2 }
+          }
+        }
       },
       {
         id: "think",
@@ -787,7 +821,30 @@ function buildMonkeyPetConfig(peekMeta = null) {
         particle: "question",
         weight: 10,
         duration: [3600, 5400],
-        tracks: { root: { rot: { wave: "sin", freq: 1.8, amp: 2.2 } } }
+        tracks: {
+          root: {
+            y: {
+              period: 3.6,
+              keyframes: [
+                { at: 0.0, value: 0 },
+                { at: 0.25, value: -2.5 },
+                { at: 0.55, value: 1 },
+                { at: 0.8, value: -2 },
+                { at: 1.0, value: 0 }
+              ]
+            },
+            rot: {
+              period: 3.6,
+              keyframes: [
+                { at: 0.0, value: 0 },
+                { at: 0.25, value: 4.5 },
+                { at: 0.55, value: 4.5 },
+                { at: 0.8, value: -3.5 },
+                { at: 1.0, value: 0 }
+              ]
+            }
+          }
+        }
       },
       peekMeta
         ? {
@@ -917,8 +974,10 @@ function buildMonkeyPetConfig(peekMeta = null) {
         duration: [2600, 3800],
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 6.4, amp: -18 },
-            rot: { wave: "sin", freq: 6.4, amp: 5 }
+            y: { wave: "absSin", freq: 6.2, amp: -20 },
+            rot: { wave: "sin", freq: 6.2, amp: 6 },
+            scaleX: { wave: "absSin", freq: 6.2, amp: -0.07, base: 1.05 },
+            scaleY: { wave: "absSin", freq: 6.2, amp: 0.08, base: 0.94 }
           }
         }
       },
@@ -930,8 +989,10 @@ function buildMonkeyPetConfig(peekMeta = null) {
         particle: "confetti",
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 7.8, amp: -14 },
-            rot: { wave: "sin", freq: 7.8, amp: 7 }
+            y: { wave: "absSin", freq: 7.4, amp: -15 },
+            rot: { wave: "sin", freq: 3.7, amp: 7.5 },
+            scaleX: { wave: "absSin", freq: 7.4, amp: -0.05, base: 1.04 },
+            scaleY: { wave: "absSin", freq: 7.4, amp: 0.06, base: 0.96 }
           }
         }
       },
@@ -948,9 +1009,9 @@ function buildMonkeyPetConfig(peekMeta = null) {
         boostWhen: ["low_energy", "late_night"],
         tracks: {
           root: {
-            y: { wave: "sin", freq: 1.4, amp: 1.6, base: 4 },
-            scaleX: { wave: "sin", freq: 1.4, amp: 0.025, base: 1 },
-            scaleY: { wave: "sin", freq: 1.4, amp: -0.022, base: 1 }
+            y: { wave: "sin", freq: 1.3, amp: 1.8, base: 4 },
+            scaleX: { wave: "sin", freq: 1.3, amp: 0.032, base: 1 },
+            scaleY: { wave: "sin", freq: 1.3, amp: -0.028, base: 1 }
           }
         }
       },
@@ -963,8 +1024,49 @@ function buildMonkeyPetConfig(peekMeta = null) {
         duration: [2600, 3400],
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 2.8, amp: -5 },
-            rot: { wave: "sin", freq: 2.8, amp: 3 }
+            y: {
+              period: 2.6,
+              keyframes: [
+                { at: 0.0, value: 4 },
+                { at: 0.2, value: 6 },
+                { at: 0.45, value: -8 },
+                { at: 0.65, value: -6 },
+                { at: 0.85, value: 1 },
+                { at: 1.0, value: 0 }
+              ]
+            },
+            rot: {
+              period: 2.6,
+              keyframes: [
+                { at: 0.0, value: 0 },
+                { at: 0.2, value: -2 },
+                { at: 0.45, value: 3 },
+                { at: 0.65, value: -3 },
+                { at: 1.0, value: 0 }
+              ]
+            },
+            scaleX: {
+              period: 2.6,
+              keyframes: [
+                { at: 0.0, value: 1.02 },
+                { at: 0.2, value: 1.06 },
+                { at: 0.45, value: 0.94 },
+                { at: 0.65, value: 0.96 },
+                { at: 0.85, value: 1.02 },
+                { at: 1.0, value: 1 }
+              ]
+            },
+            scaleY: {
+              period: 2.6,
+              keyframes: [
+                { at: 0.0, value: 0.98 },
+                { at: 0.2, value: 0.94 },
+                { at: 0.45, value: 1.09 },
+                { at: 0.65, value: 1.06 },
+                { at: 0.85, value: 0.98 },
+                { at: 1.0, value: 1 }
+              ]
+            }
           }
         }
       },
@@ -975,7 +1077,12 @@ function buildMonkeyPetConfig(peekMeta = null) {
         poseSrc: "poses/read_book.png",
         weight: 11,
         duration: [4800, 7600],
-        tracks: { root: { rot: { wave: "sin", freq: 1.7, amp: 1.6 } } }
+        tracks: {
+          root: {
+            y: { wave: "sin", freq: 1.9, amp: 1.4 },
+            rot: { wave: "sin", freq: 1.6, amp: 2.2 }
+          }
+        }
       },
       {
         id: "use_phone",
@@ -984,7 +1091,12 @@ function buildMonkeyPetConfig(peekMeta = null) {
         poseSrc: "poses/use_phone.png",
         weight: 11,
         duration: [4500, 7200],
-        tracks: { root: { rot: { wave: "sin", freq: 2, amp: 1.8 } } }
+        tracks: {
+          root: {
+            y: { wave: "sin", freq: 3.2, amp: 1.5 },
+            rot: { wave: "sin", freq: 1.8, amp: 2.4 }
+          }
+        }
       },
       {
         id: "eat_banana",
@@ -995,7 +1107,13 @@ function buildMonkeyPetConfig(peekMeta = null) {
         weight: 10,
         duration: [4200, 6400],
         boostWhen: ["low_satiety"],
-        tracks: { root: { y: { wave: "sin", freq: 7.2, amp: 2 } } }
+        tracks: {
+          root: {
+            y: { wave: "absSin", freq: 7.4, amp: -3 },
+            scaleX: { wave: "sin", freq: 7.4, amp: 0.022, base: 1 },
+            scaleY: { wave: "sin", freq: 7.4, amp: -0.02, base: 1 }
+          }
+        }
       },
       {
         id: "listen_music",
@@ -1008,8 +1126,10 @@ function buildMonkeyPetConfig(peekMeta = null) {
         duration: [4600, 7200],
         tracks: {
           root: {
-            y: { wave: "absSin", freq: 6.2, amp: -5 },
-            rot: { wave: "sin", freq: 3.1, amp: 6 }
+            y: { wave: "absSin", freq: 6.4, amp: -6.5 },
+            rot: { wave: "sin", freq: 3.2, amp: 6.5 },
+            scaleX: { wave: "absSin", freq: 6.4, amp: -0.025, base: 1.015 },
+            scaleY: { wave: "absSin", freq: 6.4, amp: 0.028, base: 0.985 }
           }
         }
       },
@@ -1021,8 +1141,9 @@ function buildMonkeyPetConfig(peekMeta = null) {
         particle: "sweat",
         tracks: {
           root: {
-            y: { wave: "sin", freq: 6.8, amp: 2.5, base: -4 },
-            rot: { wave: "sin", freq: 6.8, amp: 6 }
+            y: { wave: "sin", freq: 6.6, amp: 3, base: -4 },
+            rot: { wave: "sin", freq: 5.8, amp: 7.5 },
+            scaleY: { wave: "sin", freq: 6.6, amp: 0.02, base: 1.03 }
           }
         }
       },
@@ -1035,8 +1156,9 @@ function buildMonkeyPetConfig(peekMeta = null) {
         particle: "stars",
         tracks: {
           root: {
-            x: { wave: "sin", freq: 7.4, amp: 5 },
-            rot: { wave: "sin", freq: 7.4, amp: 9 }
+            x: { wave: "sin", freq: 7.2, amp: 6 },
+            y: { wave: "cos", freq: 3.6, amp: 3 },
+            rot: { wave: "sin", freq: 7.2, amp: 10 }
           }
         }
       },
@@ -1046,7 +1168,13 @@ function buildMonkeyPetConfig(peekMeta = null) {
         mode: "pose",
         poseSrc: "poses/shy.png",
         particle: "heart",
-        tracks: { root: { rot: { wave: "sin", freq: 4.2, amp: 4.5 } } }
+        tracks: {
+          root: {
+            rot: { wave: "sin", freq: 4.2, amp: 5.5 },
+            scaleX: { wave: "sin", freq: 4.2, amp: 0.02, base: 0.98 },
+            scaleY: { wave: "sin", freq: 4.2, amp: -0.02, base: 1.01 }
+          }
+        }
       },
       {
         id: "angry_pout",
@@ -1056,7 +1184,42 @@ function buildMonkeyPetConfig(peekMeta = null) {
         weight: 3,
         duration: [3200, 4600],
         boostWhen: ["low_mood"],
-        tracks: { root: { y: { wave: "sin", freq: 8.5, amp: 0.9 } } }
+        tracks: {
+          root: {
+            y: {
+              period: 1.8,
+              keyframes: [
+                { at: 0.0, value: 0 },
+                { at: 0.2, value: -3 },
+                { at: 0.4, value: 2 },
+                { at: 0.52, value: -4 },
+                { at: 0.65, value: 1 },
+                { at: 1.0, value: 0 }
+              ]
+            },
+            scaleX: {
+              period: 1.8,
+              keyframes: [
+                { at: 0.0, value: 1 },
+                { at: 0.25, value: 1.06 },
+                { at: 0.52, value: 0.96 },
+                { at: 0.65, value: 1.04 },
+                { at: 1.0, value: 1 }
+              ]
+            },
+            scaleY: {
+              period: 1.8,
+              keyframes: [
+                { at: 0.0, value: 1 },
+                { at: 0.25, value: 0.95 },
+                { at: 0.52, value: 1.04 },
+                { at: 0.65, value: 0.96 },
+                { at: 1.0, value: 1 }
+              ]
+            },
+            x: { wave: "sin", freq: 18, amp: 1.4 }
+          }
+        }
       }
     ]
   }

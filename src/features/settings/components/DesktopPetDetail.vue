@@ -64,6 +64,7 @@
               <DesktopPet
                 :pet="item"
                 :action="item.animations?.[0]?.id || ''"
+                static-preview
               />
             </span>
             <span class="desktop-detail-pet-copy">
@@ -92,11 +93,7 @@
               @pointermove="updateAvatarPointer"
               @pointerleave="resetAvatarPointer"
             >
-              <DesktopPet
-                :pet="pet"
-                :care="care"
-                :pointer-offset="avatarPointerOffset"
-              />
+              <DesktopPet :pet="pet" :pointer-offset="avatarPointerOffset" />
             </div>
             <div class="desktop-detail-info">
               <h3 class="desktop-detail-name">{{ pet.name }}</h3>
@@ -136,131 +133,6 @@
           </div>
         </section>
 
-        <section class="desktop-care" aria-label="桌宠养成">
-          <div v-if="care" class="desktop-care-metrics">
-            <div
-              v-for="metric in careMetrics"
-              :key="metric.id"
-              class="desktop-care-metric"
-            >
-              <span
-                >{{ metric.label }} {{ Math.floor(care[metric.id]) }}/{{
-                  care.limits[metric.id]
-                }}</span
-              >
-              <progress
-                class="desktop-care-progress"
-                :aria-label="metric.label"
-                :value="care[metric.id]"
-                :max="care.limits[metric.id]"
-              />
-            </div>
-          </div>
-          <p v-else class="desktop-care-note">
-            首次启动后会生成这只桌宠的初始数值。
-          </p>
-          <div v-if="care" class="desktop-care-actions">
-            <button
-              v-for="item in careActions"
-              :key="item.id"
-              class="desktop-care-button"
-              type="button"
-              :disabled="
-                !running ||
-                pending ||
-                savingCare ||
-                care[item.metric] < item.cost
-              "
-              @click="performCare('interact', { interaction: item.id })"
-            >
-              {{ item.label }}
-            </button>
-          </div>
-          <div v-if="daily" class="desktop-care-tasks">
-            <h4 class="desktop-care-title">
-              每日任务 · 今日用量
-              {{ daily.tokens.toLocaleString("zh-CN") }} Token
-            </h4>
-            <div
-              v-for="task in daily.tasks"
-              :key="task.item"
-              class="desktop-care-row"
-            >
-              <span
-                >{{
-                  Math.min(daily.tokens, task.goal).toLocaleString("zh-CN")
-                }}/{{ task.goal.toLocaleString("zh-CN") }} Token ·
-                {{ task.label }}</span
-              >
-              <button
-                class="desktop-care-button"
-                type="button"
-                :disabled="
-                  !running ||
-                  pending ||
-                  savingCare ||
-                  task.claimed ||
-                  daily.tokens < task.goal
-                "
-                @click="
-                  performCare('claim', { item: task.item, day: daily.day })
-                "
-              >
-                {{ task.claimed ? "已领取" : "领取" }}
-              </button>
-            </div>
-          </div>
-          <div v-if="inventory.length" class="desktop-care-tasks">
-            <h4 class="desktop-care-title">道具背包</h4>
-            <label class="desktop-care-row">
-              使用目标
-              <select v-model="targetMetric" class="desktop-care-select">
-                <option
-                  v-for="metric in careMetrics"
-                  :key="metric.id"
-                  :value="metric.id"
-                >
-                  {{ metric.label }}
-                </option>
-              </select>
-            </label>
-            <div
-              v-for="item in inventory"
-              :key="item.item"
-              class="desktop-care-row"
-            >
-              <span
-                >{{ item.label }} × {{ care.items[item.item] }} ·
-                {{ item.item === "stone" ? "上限" : "恢复" }} +{{
-                  item.effect
-                }}</span
-              >
-              <button
-                class="desktop-care-button"
-                type="button"
-                :disabled="
-                  !running ||
-                  pending ||
-                  savingCare ||
-                  (item.item !== 'stone' &&
-                    care[targetMetric] >= care.limits[targetMetric])
-                "
-                @click="
-                  performCare('use-item', {
-                    item: item.item,
-                    metric: targetMetric
-                  })
-                "
-              >
-                使用
-              </button>
-            </div>
-          </div>
-          <p v-if="careError" class="desktop-care-note" role="alert">
-            {{ careError }}
-          </p>
-        </section>
-
         <!-- 动作预览部分 -->
         <section class="desktop-detail-actions-section">
           <div class="desktop-detail-actions-header">
@@ -279,9 +151,21 @@
               v-for="animation in pet.animations"
               :key="`${pet.id}:${animation.id}`"
               class="desktop-action-card"
+              @pointerenter="hoveredActionId = animation.id"
+              @pointerleave="
+                hoveredActionId === animation.id && (hoveredActionId = '')
+              "
             >
               <div class="desktop-action-preview">
-                <DesktopPet :pet="pet" :action="animation.id" />
+                <DesktopPet
+                  :pet="pet"
+                  :action="animation.id"
+                  :static-preview="
+                    pet.renderer === 'rive' &&
+                    Boolean(pet.previewUrl) &&
+                    hoveredActionId !== animation.id
+                  "
+                />
               </div>
               <span class="desktop-action-name">{{ animation.name }}</span>
             </article>
@@ -298,7 +182,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue"
+import { reactive, ref } from "vue"
 import { FolderOpen, Info, RefreshCw, X } from "lucide-vue-next"
 import { request } from "@/api/request"
 import BaseModal from "@/components/BaseModal.vue"
@@ -309,27 +193,14 @@ import { createMessage } from "@/utils/message"
 const props = defineProps({
   pets: { type: Array, default: () => [] },
   pet: { type: Object, required: true },
-  care: { type: Object, default: null },
   runningPetId: { type: String, default: "" },
   running: { type: Boolean, default: false },
   pending: { type: Boolean, default: false }
 })
 
 const emit = defineEmits(["close", "select", "start", "stop"])
-const careMetrics = [
-  { id: "satiety", label: "饱腹" },
-  { id: "mood", label: "心情" },
-  { id: "energy", label: "精力" }
-]
-const careActions = [
-  { id: "play", label: "陪玩（消耗 8 精力）", metric: "energy", cost: 8 },
-  { id: "rest", label: "休息（消耗 5 饱腹）", metric: "satiety", cost: 5 }
-]
-const daily = ref(null)
-const targetMetric = ref("satiety")
-const savingCare = ref(false)
-const careError = ref("")
 const refreshingPets = ref(false)
+const hoveredActionId = ref("")
 const avatarPointerOffset = reactive({ x: 0, y: 0 })
 
 function updateAvatarPointer(event) {
@@ -370,54 +241,6 @@ async function reloadCustomPets() {
     refreshingPets.value = false
   }
 }
-const inventory = computed(
-  () =>
-    daily.value?.tasks.filter((task) => props.care?.items?.[task.item] > 0) ??
-    []
-)
-let careClock
-let dailyRequest = 0
-
-async function refreshDaily() {
-  if (savingCare.value) return
-  const sequence = ++dailyRequest
-  try {
-    const result = await request("desktop-pet:state")
-    if (sequence === dailyRequest) daily.value = result
-  } catch (error) {
-    if (sequence === dailyRequest)
-      careError.value = error.message || String(error)
-  }
-}
-
-// 用后端存档驱动当前值，领取奖励时使用后端返回的当日进度。
-async function performCare(action, payload) {
-  if (!props.running || props.pending || savingCare.value) return
-  ++dailyRequest
-  savingCare.value = true
-  careError.value = ""
-  try {
-    const result = await request(`desktop-pet:${action}`, {
-      petId: props.pet.id,
-      ...payload
-    })
-    if (action === "claim") daily.value = result
-  } catch (error) {
-    careError.value = error.message || String(error)
-  } finally {
-    savingCare.value = false
-  }
-}
-
-// 详情保持打开时也能刷新用量并跨日更新任务。
-onMounted(() => {
-  refreshDaily()
-  careClock = window.setInterval(refreshDaily, 60000)
-})
-onBeforeUnmount(() => {
-  ++dailyRequest
-  window.clearInterval(careClock)
-})
 
 function toggleRunning() {
   if (props.pending) return
@@ -646,104 +469,6 @@ function toggleRunning() {
       &::-webkit-scrollbar-thumb {
         border-radius: 6px;
         background: var(--color-line-strong);
-      }
-
-      .desktop-care {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        padding: 14px 16px;
-        border: 1px solid var(--color-line);
-        border-radius: 12px;
-        background: var(--color-panel);
-
-        .desktop-care-metrics {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 10px 16px;
-
-          .desktop-care-metric {
-            display: flex;
-            flex: 1 1 105px;
-            flex-direction: column;
-            gap: 5px;
-            color: var(--color-text-muted);
-            font-size: var(--font-size-sm);
-
-            .desktop-care-progress {
-              width: 100%;
-              height: 7px;
-              accent-color: var(--color-primary);
-            }
-          }
-        }
-
-        .desktop-care-actions {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 8px;
-        }
-
-        .desktop-care-tasks {
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          padding-top: 10px;
-          border-top: 1px solid var(--color-line);
-
-          .desktop-care-title {
-            margin: 0;
-            color: var(--color-text);
-            font-size: var(--font-size-sm);
-          }
-
-          .desktop-care-row {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            font-size: var(--font-size-sm);
-
-            .desktop-care-select {
-              padding: 4px 8px;
-              border: 1px solid var(--color-line);
-              border-radius: 6px;
-              background: var(--color-panel);
-              color: var(--color-text);
-              font: inherit;
-            }
-          }
-        }
-
-        .desktop-care-note {
-          margin: 0;
-          color: var(--color-text-muted);
-          font-size: var(--font-size-sm);
-        }
-
-        .desktop-care-actions,
-        .desktop-care-tasks {
-          .desktop-care-button {
-            padding: 5px 12px;
-            border: 1px solid var(--color-line);
-            border-radius: 7px;
-            background: var(--color-panel-soft);
-            color: var(--color-text);
-            font: inherit;
-            font-size: var(--font-size-sm);
-            cursor: pointer;
-
-            &:hover:not(:disabled) {
-              border-color: var(--color-primary);
-            }
-
-            &:disabled {
-              opacity: 0.55;
-              cursor: default;
-            }
-          }
-        }
       }
 
       .desktop-detail-hero {

@@ -4,17 +4,8 @@ function randomBetween(min, max) {
   return min + Math.random() * (max - min)
 }
 
-function getActiveConditions(care) {
+function getActiveConditions() {
   const active = new Set()
-  if (care && Number.isFinite(care.energy) && care.energy < 30) {
-    active.add('low_energy')
-  }
-  if (care && Number.isFinite(care.mood) && care.mood < 30) {
-    active.add('low_mood')
-  }
-  if (care && Number.isFinite(care.satiety) && care.satiety < 30) {
-    active.add('low_satiety')
-  }
   const hour = new Date().getHours()
   if (hour >= 23 || hour < 6) {
     active.add('late_night')
@@ -30,12 +21,10 @@ function isAiActiveTrigger(trigger) {
 
 export function usePetFsm(options) {
   const autoActionId = ref('')
-  const careActionId = ref('')
   const reactionActionId = ref('')
   const pokeCount = ref(0)
   const landImpulse = ref(0)
   let idleTimer = null
-  let careTimer = null
   let reactionTimer = null
   let lastAutoAction = ''
   let lastClickAt = 0
@@ -98,7 +87,7 @@ export function usePetFsm(options) {
   }
 
   function pickNextIdleAction() {
-    const conditions = getActiveConditions(options.care.value)
+    const conditions = getActiveConditions()
     const actions = options.pet.value?.animations || []
     const candidates = actions
       .filter(
@@ -145,7 +134,6 @@ export function usePetFsm(options) {
       options.action.value ||
       options.dragging.value ||
       reactionActionId.value ||
-      careActionId.value ||
       isAiActiveTrigger(options.trigger.value)
     ) {
       return
@@ -216,32 +204,6 @@ export function usePetFsm(options) {
     }
   )
 
-  // 使用保存时间同步桌面与详情预览，将照料类型映射为 care_<type> 语义触发器。
-  watch(
-    [
-      () => options.pet.value?.id,
-      () => options.care.value?.lastAction,
-      () => options.care.value?.updatedAt
-    ],
-    ([, action, updatedAt]) => {
-      clearTimeout(careTimer)
-      careActionId.value = ''
-      if (!action || !updatedAt) return
-      const remaining = 6000 - Math.max(0, Date.now() - updatedAt)
-      if (remaining <= 0) return
-      const resolved =
-        resolveTrigger(`care_${action}`, '') || resolveTrigger(action, '')
-      careActionId.value = resolved
-      if (resolved) {
-        careTimer = setTimeout(() => {
-          careActionId.value = ''
-          scheduleNextStep()
-        }, remaining)
-      }
-    },
-    { immediate: true }
-  )
-
   watch(
     () => options.pet.value?.id,
     () => {
@@ -263,15 +225,14 @@ export function usePetFsm(options) {
       () => options.paused.value,
       () => options.action.value,
       () => options.trigger.value,
-      reactionActionId,
-      careActionId
+      reactionActionId
     ],
     () => {
       scheduleNextStep()
     }
   )
 
-  // 严格优先级：显式预览动作 > 拖拽拎起 > AI 活跃态 > 彩蛋反馈 > 养成照料 > 被动环境触发器 > 自主状态机。
+  // 严格优先级：显式预览动作 > 拖拽拎起 > AI 活跃态 > 彩蛋反馈 > 被动环境触发器 > 自主状态机。
   const currentActionId = computed(() => {
     if (options.action.value) {
       return resolveAction(options.action.value)
@@ -287,9 +248,6 @@ export function usePetFsm(options) {
     if (reactionActionId.value) {
       return resolveAction(reactionActionId.value)
     }
-    if (careActionId.value) {
-      return resolveAction(careActionId.value)
-    }
     if (trigger) {
       const resolved = resolveTrigger(trigger, '')
       if (resolved) return resolved
@@ -300,7 +258,6 @@ export function usePetFsm(options) {
   onBeforeUnmount(() => {
     disposed = true
     clearTimeout(idleTimer)
-    clearTimeout(careTimer)
     clearTimeout(reactionTimer)
   })
 

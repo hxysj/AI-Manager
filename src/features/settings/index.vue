@@ -789,7 +789,6 @@
       v-if="activeTab === 'desktop' && activeDesktopPetId && selectedDesktopPet"
       :pets="desktopPets"
       :pet="selectedDesktopPet"
-      :care="appSettings.desktop?.care?.[selectedDesktopPet.id]"
       :running-pet-id="runningDesktopPet?.id || ''"
       :running="
         draft.desktop.enabled &&

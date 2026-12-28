@@ -8,7 +8,7 @@ const petConfigs = import.meta.glob("/src/assets/pets/*/pet.json", {
   import: "default"
 })
 const petAssets = import.meta.glob(
-  ["/src/assets/pets/*/**/*.{png,webp,svg}", "!/src/assets/pets/*/raw/**"],
+  ["/src/assets/pets/*/**/*.{png,webp,svg,riv}", "!/src/assets/pets/*/raw/**"],
   {
     eager: true,
     query: "?url",
@@ -110,23 +110,49 @@ function normalizeDeclarativePet(
       staticOverlaySrc: resolveAsset(act.staticOverlaySrc)
     }))
 
+  const riveSrc = resolveAsset(config?.rive?.src)
+  const previewUrl = resolveAsset(config?.previewSrc)
+  const isRive = config?.renderer === "rive" || Boolean(riveSrc)
   const hasVisual =
-    bones.some((b) => b.src) || animations.some((act) => act.poseSrc)
+    (isRive && Boolean(riveSrc)) ||
+    bones.some((b) => b.src) ||
+    animations.some((act) => act.poseSrc)
   if (!hasVisual || !animations.length) return null
 
-  return {
+  const normalized = {
     id: config?.id || dirId,
-    renderer: "pet-rig",
+    renderer: isRive ? "rive" : "pet-rig",
     source,
     name: config?.name || dirId.replace(/[_-]/g, " "),
     description:
       config?.description || "可爱的桌面宠物，会在桌面上陪伴你的日常使用。",
     canvas: Array.isArray(config?.canvas) ? config.canvas : [240, 240],
+    previewUrl,
     bones,
     triggers: config?.triggers || {},
     actionCount: animations.length,
     animations
   }
+
+  if (isRive) {
+    normalized.rive = {
+      src: riveSrc,
+      artboard: config?.rive?.artboard || "",
+      stateMachine: config?.rive?.stateMachine || "PetFSM",
+      inputs: {
+        action: "actionCode",
+        dragging: "isDragging",
+        dragTilt: "dragTilt",
+        lookX: "lookX",
+        lookY: "lookY",
+        poke: "poke",
+        land: "land",
+        ...(config?.rive?.inputs || {})
+      }
+    }
+  }
+
+  return normalized
 }
 
 // 加载声明式 pet.json 桌宠包：新增宠物只需放入目录和 JSON，无需修改框架代码。
@@ -208,7 +234,11 @@ let refreshSequence = 0
 
 function resolveCustomAssetUrl(value) {
   if (!value || typeof value !== "string") return ""
-  return /^data:image\/(png|webp|svg\+xml);base64,/.test(value) ? value : ""
+  return /^data:(image\/(png|webp|svg\+xml)|application\/octet-stream);base64,/.test(
+    value
+  )
+    ? value
+    : ""
 }
 
 function mergeDesktopPets(customList) {

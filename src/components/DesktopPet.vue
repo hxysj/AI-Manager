@@ -1,7 +1,25 @@
 <template>
   <div class="desktop-pet">
+    <img
+      v-if="staticPreview && pet.previewUrl"
+      :src="pet.previewUrl"
+      :alt="pet.name"
+      class="desktop-pet-preview-image"
+    />
+    <PetRiveRenderer
+      v-else-if="pet.renderer === 'rive'"
+      ref="riveRendererRef"
+      :pet="pet"
+      :action-id="currentActionId"
+      :dragging="dragging"
+      :drag-velocity="dragVelocity"
+      :pointer-offset="pointerOffset"
+      :land-impulse="landImpulse"
+      :paused="paused"
+      @poke="handlePoke"
+    />
     <PetRigRenderer
-      v-if="pet.renderer === 'pet-rig'"
+      v-else-if="pet.renderer === 'pet-rig'"
       :pet="pet"
       :action-id="currentActionId"
       :dragging="dragging"
@@ -72,11 +90,11 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, toRef, watch } from "vue"
 import PetRigRenderer from "@/features/desktop-pet/PetRigRenderer.vue"
+import PetRiveRenderer from "@/features/desktop-pet/PetRiveRenderer.vue"
 import { usePetFsm } from "@/features/desktop-pet/use-pet-fsm"
 
 const props = defineProps({
   pet: { type: Object, required: true },
-  care: { type: Object, default: null },
   dragging: { type: Boolean, default: false },
   dragVelocity: { type: Object, default: () => ({ x: 0, y: 0 }) },
   pointerOffset: { type: Object, default: () => ({ x: 0, y: 0 }) },
@@ -84,13 +102,14 @@ const props = defineProps({
   trigger: { type: String, default: "" },
   // 显式指定动作 ID（用于设置页预览指定动作或后端强制指令）。
   action: { type: String, default: "" },
-  paused: { type: Boolean, default: false }
+  paused: { type: Boolean, default: false },
+  // 列表场景下优先显示静态缩略图，避免同时运行过多 Rive Canvas 实例。
+  staticPreview: { type: Boolean, default: false }
 })
 
 const { currentActionId, landImpulse, handlePoke, triggerReaction } = usePetFsm(
   {
     pet: toRef(props, "pet"),
-    care: toRef(props, "care"),
     dragging: toRef(props, "dragging"),
     dragVelocity: toRef(props, "dragVelocity"),
     trigger: toRef(props, "trigger"),
@@ -99,15 +118,23 @@ const { currentActionId, landImpulse, handlePoke, triggerReaction } = usePetFsm(
   }
 )
 
+const riveRendererRef = ref(null)
+
+function handleExternalPoke() {
+  riveRendererRef.value?.firePoke?.()
+  handlePoke()
+}
+
 defineExpose({
   currentActionId,
-  handlePoke,
+  handlePoke: handleExternalPoke,
   triggerReaction
 })
 
 const frameIndex = ref(0)
 const animation = computed(() => {
-  if (props.pet.renderer === "pet-rig") return null
+  if (props.pet.renderer === "pet-rig" || props.pet.renderer === "rive")
+    return null
   if (!props.pet.animations || !props.pet.animations.length) return null
   return (
     props.pet.animations.find((item) => item.id === currentActionId.value) ||

@@ -100,7 +100,6 @@
         <DesktopPet
           ref="desktopPetRef"
           :pet="desktopPet"
-          :care="state.appSettings.desktop.care?.[desktopPet.id]"
           :dragging="drag.active"
           :drag-velocity="{ x: drag.vx, y: drag.vy }"
           :pointer-offset="petPointerOffset"
@@ -1010,6 +1009,7 @@ function handleMainClick(event) {
     if (
       desktopPet.value &&
       !event.target?.closest?.(".pet-rig-renderer") &&
+      !event.target?.closest?.(".pet-rive-renderer") &&
       !event.target?.closest?.(".desktop-pet-animation")
     ) {
       desktopPetRef.value?.handlePoke?.()
@@ -1246,7 +1246,16 @@ watch(
       if (disposed || !props.ready) return
       // 配置和 DOM 就绪不代表素材已加载；提前缓存动作，避免首次显示或敬礼切换时空白。
       if (desktopPet.value) {
-        if (desktopPet.value.renderer === "pet-rig") {
+        if (desktopPet.value.renderer === "rive") {
+          if (desktopPet.value.previewUrl) {
+            await new Promise((resolve) => {
+              const image = new Image()
+              image.onload = resolve
+              image.onerror = resolve
+              image.src = desktopPet.value.previewUrl
+            })
+          }
+        } else if (desktopPet.value.renderer === "pet-rig") {
           const urls = new Set()
           const collectBoneUrls = (bones = []) => {
             for (const bone of bones) {

@@ -612,12 +612,7 @@ impl ManagerState {
             .app_data_dir()
             .map_err(|error| ManagerError::Path(error.to_string()))?;
         let settings_file_path = PathBuf::from(DEFAULT_USER_DATA_PATH).join("app-settings.json");
-        let mut app_settings = load_app_settings(settings_file_path.clone())?;
-        if app_settings.desktop.initialize_care()? {
-            // 老版本已经启用的桌宠在第一次启动新版时补齐存档。
-            let saved = crate::core::settings::serialize_app_settings(&app_settings);
-            std::fs::write(&settings_file_path, format!("{}\n", serde_json::to_string_pretty(&saved)?))?;
-        }
+        let app_settings = load_app_settings(settings_file_path.clone())?;
         app_logs::set_enabled(app_settings.system.log_enabled);
         let user_data_path = PathBuf::from(&app_settings.data_path);
         migrate_tauri_app_data(&tauri_app_data_path, &user_data_path)?;
@@ -669,29 +664,10 @@ impl ManagerState {
         payload: Option<Value>,
     ) -> Result<Value, ManagerError> {
         if let Some(action) = channel.strip_prefix("desktop-pet:") {
-            let input = payload.unwrap_or_else(|| json!({}));
             if action == "open-custom-dir" {
                 return crate::api::desktop_pet::open_custom_dir(&app, &self.paths);
             }
-            let (result, desktop) = crate::api::desktop_pet::dispatch(
-                &self.paths,
-                &self.app_settings.desktop,
-                action,
-                &input,
-            ).await?;
-            if let Some(desktop) = desktop {
-                let mut next = self.app_settings.clone();
-                next.desktop = desktop;
-                crate::core::settings::write_json_file(
-                    Path::new(&next.settings_file_path),
-                    &crate::core::settings::serialize_app_settings(&next),
-                ).await?;
-                self.app_settings = next;
-                self.state["appSettings"] = serde_json::to_value(&self.app_settings)?;
-                app.emit("state:changed", json!({"appSettings":self.state["appSettings"]}))
-                    .map_err(|error| ManagerError::System(error.to_string()))?;
-            }
-            return Ok(result);
+            return crate::api::desktop_pet::dispatch(&self.paths, action).await;
         }
         if let Some(action) = channel.strip_prefix("service-provider:") {
             let payload = payload.unwrap_or_else(|| json!({}));

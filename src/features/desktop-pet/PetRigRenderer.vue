@@ -249,11 +249,15 @@ const stageTransform = computed(() => {
     return `translate(${anchorX.value.toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${dragTilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
   }
   const root = transforms.root || createNodeTransform()
+  // 全身姿态模式下也叠加轻柔的鼠标视线跟随倾斜，保留灵动交互反馈。
+  const isPose = Boolean(activePoseSrc.value) && !props.dragging
+  const lookX = isPose ? props.pointerOffset?.x || 0 : 0
+  const lookY = isPose ? props.pointerOffset?.y || 0 : 0
   const sx = root.scaleX * (1 + squashPhase.value * 0.14)
   const sy = root.scaleY * (1 - squashPhase.value * 0.12)
-  const rot = root.rot + dragTilt
-  const tx = root.x
-  const ty = root.y + squashPhase.value * 6
+  const rot = root.rot + dragTilt + lookX * 3.2
+  const tx = root.x + lookX * 3.0
+  const ty = root.y + squashPhase.value * 6 + lookY * 2.0
   return `translate(${(anchorX.value + tx).toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
 })
 
