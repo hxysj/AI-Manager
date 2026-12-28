@@ -1,3 +1,4 @@
+use super::checkin;
 use super::error;
 use super::identity;
 use super::quota;
@@ -514,10 +515,20 @@ pub async fn finalize_login_account(
     account.status_reason.clear();
     account.last_used = now;
 
-    // 尝试拉取初始额度（失败不影响登录保存）。
-    if let Ok(snapshot) = quota::fetch_account_quota(&account).await {
+    // 并行拉取初始额度与服务端签到状态（两项独立处理，任一失败都不影响登录保存）。
+    let checkin_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build();
+    let (quota_res, checkin_res) = tokio::join!(quota::fetch_account_quota(&account), async {
+        match checkin_client {
+            Ok(client) => checkin::fetch_remote_checkin_status(&client, &account).await,
+            Err(e) => Err((None, format!("构建 HTTP 客户端失败：{e}"))),
+        }
+    });
+    if let Ok(snapshot) = quota_res {
         quota::apply_quota_snapshot(&mut account, &snapshot);
     }
+    quota::apply_checkin_status(paths, &mut account, &checkin_res);
 
     workbuddy_store::save_account(paths, &account).await?;
     Ok(account)

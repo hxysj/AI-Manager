@@ -162,9 +162,30 @@
         <span>重新授权</span>
       </button>
       <button
+        v-else-if="checkinState === 'checked_in'"
+        class="wb-primary-btn is-checked"
+        type="button"
+        :title="checkinButtonTitle"
+        disabled
+      >
+        <CalendarCheck :size="14" />
+        <span>已签到</span>
+      </button>
+      <button
+        v-else-if="checkinState === 'inactive'"
+        class="wb-primary-btn is-inactive"
+        type="button"
+        title="签到活动未开启或不适用"
+        disabled
+      >
+        <CalendarCheck :size="14" />
+        <span>未开启</span>
+      </button>
+      <button
         v-else
         class="wb-primary-btn"
         type="button"
+        :title="checkinButtonTitle"
         :disabled="busy"
         @click="$emit('checkin', account)"
       >
@@ -404,6 +425,70 @@ const quota = computed(() => parseWorkBuddyQuota(props.account))
 const displayTitle = computed(
   () => props.account.nickname || props.account.email || props.account.id
 )
+
+function isLocalToday(ts) {
+  const value = Number(ts || 0)
+  if (!Number.isFinite(value) || value <= 0) return false
+  const date = new Date(value)
+  const now = new Date()
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  )
+}
+
+// 优先依据服务端同步回来的签到状态四态（checked_in / inactive / unchecked / unknown），本地当日时间作补充兜底。
+const checkinState = computed(() => {
+  const remote = props.account?.quotaRaw?.checkinStatus
+  const remoteToday =
+    remote &&
+    isLocalToday(remote.checkedAt || props.account?.quotaRaw?.fetchedAt)
+  if (remoteToday) {
+    if (remote.todayCheckedIn === true || remote.state === "checked_in") {
+      return "checked_in"
+    }
+    if (remote.active === false || remote.state === "inactive") {
+      return "inactive"
+    }
+    if (remote.todayCheckedIn === false || remote.state === "unchecked") {
+      return isLocalToday(props.account?.lastCheckinTime)
+        ? "checked_in"
+        : "unchecked"
+    }
+    if (isLocalToday(props.account?.lastCheckinTime)) {
+      return "checked_in"
+    }
+    return "unknown"
+  }
+  return isLocalToday(props.account?.lastCheckinTime) ? "checked_in" : "unknown"
+})
+
+const checkinButtonTitle = computed(() => {
+  const remote = props.account?.quotaRaw?.checkinStatus
+  if (checkinState.value === "checked_in") {
+    const parts = ["今日已签到"]
+    if (isLocalToday(props.account?.lastCheckinTime)) {
+      const date = new Date(Number(props.account.lastCheckinTime))
+      const hh = String(date.getHours()).padStart(2, "0")
+      const mm = String(date.getMinutes()).padStart(2, "0")
+      parts[0] = `今日已于 ${hh}:${mm} 签到`
+    }
+    const streak = Number(
+      remote?.streakDays || props.account?.checkinStreak || 0
+    )
+    if (streak > 0) parts.push(`连续签到 ${streak} 天`)
+    if (remote?.todayCredit != null)
+      parts.push(`今日奖励 ${remote.todayCredit} 积分`)
+    return parts.join(" · ")
+  }
+  if (checkinState.value === "unknown") {
+    return remote?.error
+      ? `签到状态未知（${remote.error}），可点刷新或手动签到`
+      : "签到状态未知，可点刷新或手动签到"
+  }
+  return "点击执行每日签到"
+})
 
 // 与 ServiceProviderCenter 保持同一套套餐中文标签映射。
 const planLabel = computed(() => {
@@ -896,6 +981,22 @@ function formatCountdown(raw, suffix) {
       &:disabled {
         opacity: 0.55;
         cursor: not-allowed;
+      }
+
+      &.is-checked {
+        border-color: var(--color-success-line);
+        background: var(--color-success-soft);
+        color: var(--color-success);
+        opacity: 1;
+        cursor: default;
+      }
+
+      &.is-inactive {
+        border-color: var(--color-line);
+        background: var(--color-panel-soft);
+        color: var(--color-text-muted);
+        opacity: 0.85;
+        cursor: default;
       }
     }
 

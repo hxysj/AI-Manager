@@ -4,9 +4,9 @@ use crate::core::paths::AppPaths;
 use crate::core::workbuddy_store::{
     self,
     checkin_db::{self, CheckinScheduleRow},
-    WorkBuddyDomain,
+    WorkBuddyAccount, WorkBuddyDomain,
 };
-use chrono::{Local, Timelike};
+use chrono::{Local, TimeZone, Timelike};
 use serde_json::{json, Value};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -34,6 +34,69 @@ pub fn parse_hhmm(value: &str) -> Option<i64> {
 pub fn format_hhmm(minute_of_day: i64) -> String {
     let clamped = minute_of_day.clamp(0, 1439);
     format!("{:02}:{:02}", clamped / 60, clamped % 60)
+}
+
+pub fn today_local_date() -> String {
+    Local::now().format("%Y-%m-%d").to_string()
+}
+
+pub fn is_timestamp_today(ts_ms: i64, today: &str) -> bool {
+    if ts_ms <= 0 {
+        return false;
+    }
+    Local
+        .timestamp_millis_opt(ts_ms)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d").to_string() == today)
+        .unwrap_or(false)
+}
+
+fn account_window_str(account: &WorkBuddyAccount) -> (&str, &str) {
+    let start_str = if account.auto_checkin_start.is_empty() {
+        "09:00"
+    } else {
+        account.auto_checkin_start.as_str()
+    };
+    let end_str = if account.auto_checkin_end.is_empty() {
+        "18:00"
+    } else {
+        account.auto_checkin_end.as_str()
+    };
+    (start_str, end_str)
+}
+
+/// 综合账号最后签到时间与调度表，判断本地是否已记录该账号今日签到（兼容手动与自动）。
+pub fn is_checked_in_today(paths: &AppPaths, account: &WorkBuddyAccount, today: &str) -> bool {
+    if is_timestamp_today(account.last_checkin_time, today) {
+        return true;
+    }
+    let platform = account.parsed_domain().as_str();
+    checkin_db::get_schedule(paths, platform, &account.id)
+        .ok()
+        .flatten()
+        .and_then(|row| row.last_checked_date)
+        .as_deref()
+        == Some(today)
+}
+
+/// 无论手动还是自动完成签到（成功或已签到），统一把今日状态同步写入调度表并清空重试。
+pub fn mark_checked_in_today(
+    paths: &AppPaths,
+    account: &WorkBuddyAccount,
+    status: &str,
+) -> Result<(), ManagerError> {
+    let platform = account.parsed_domain().as_str();
+    let today = today_local_date();
+    let (start_str, end_str) = account_window_str(account);
+    let start_min = parse_hhmm(start_str).unwrap_or(9 * 60);
+    let end_min = parse_hhmm(end_str).unwrap_or(18 * 60);
+    let mut row = ensure_daily_schedule(paths, platform, &account.id, &today, start_min, end_min)?;
+    row.last_checked_date = Some(today);
+    row.last_status = Some(status.to_string());
+    row.retry_count = 0;
+    row.next_retry_at = None;
+    row.updated_at = workbuddy_store::now_ms();
+    checkin_db::upsert_schedule(paths, &row)
 }
 
 /// 指数退避：5m → 10m → 20m → 40m → 最大 60m。
@@ -119,16 +182,7 @@ pub async fn tick(app: &AppHandle, paths: &AppPaths) -> Result<(), ManagerError>
             if account.status == super::error::WORKBUDDY_REAUTH_REQUIRED {
                 continue;
             }
-            let start_str = if account.auto_checkin_start.is_empty() {
-                "09:00"
-            } else {
-                account.auto_checkin_start.as_str()
-            };
-            let end_str = if account.auto_checkin_end.is_empty() {
-                "18:00"
-            } else {
-                account.auto_checkin_end.as_str()
-            };
+            let (start_str, end_str) = account_window_str(&account);
             let start_min = parse_hhmm(start_str).unwrap_or(9 * 60);
             let end_min = parse_hhmm(end_str).unwrap_or(18 * 60);
             let mut row = ensure_daily_schedule(
@@ -141,6 +195,18 @@ pub async fn tick(app: &AppHandle, paths: &AppPaths) -> Result<(), ManagerError>
             )?;
 
             if row.last_checked_date.as_deref() == Some(today.as_str()) {
+                continue;
+            }
+            // 手动签到已记录在账号本地时间中时，直接补齐调度表并跳过今日自动执行。
+            if is_timestamp_today(account.last_checkin_time, &today) {
+                row.last_checked_date = Some(today.clone());
+                if row.last_status.is_none() {
+                    row.last_status = Some("already_checked".to_string());
+                }
+                row.retry_count = 0;
+                row.next_retry_at = None;
+                row.updated_at = workbuddy_store::now_ms();
+                let _ = checkin_db::upsert_schedule(paths, &row);
                 continue;
             }
             if row.last_status.as_deref() == Some("reauth_required") {
@@ -194,20 +260,13 @@ pub fn get_account_overview(paths: &AppPaths, account_id: &str) -> Result<Value,
     let account = workbuddy_store::load_account(paths, account_id)?;
     let platform = account.parsed_domain().as_str();
     let today = Local::now().format("%Y-%m-%d").to_string();
-    let start_str = if account.auto_checkin_start.is_empty() {
-        "09:00"
-    } else {
-        account.auto_checkin_start.as_str()
-    };
-    let end_str = if account.auto_checkin_end.is_empty() {
-        "18:00"
-    } else {
-        account.auto_checkin_end.as_str()
-    };
+    let (start_str, end_str) = account_window_str(&account);
     let start_min = parse_hhmm(start_str).unwrap_or(9 * 60);
     let end_min = parse_hhmm(end_str).unwrap_or(18 * 60);
 
     let row = ensure_daily_schedule(paths, platform, &account.id, &today, start_min, end_min)?;
+    let done_today = row.last_checked_date.as_deref() == Some(today.as_str())
+        || is_timestamp_today(account.last_checkin_time, &today);
     let logs = checkin_db::list_account_logs(paths, &account.id, 50)?;
     Ok(json!({
         "accountId": account.id,
@@ -220,11 +279,11 @@ pub fn get_account_overview(paths: &AppPaths, account_id: &str) -> Result<Value,
             "scheduledDate": row.scheduled_date,
             "scheduledMinute": row.scheduled_minute,
             "scheduledTime": format_hhmm(row.scheduled_minute),
-            "lastCheckedDate": row.last_checked_date,
+            "lastCheckedDate": if done_today { Some(today.clone()) } else { row.last_checked_date },
             "lastStatus": row.last_status,
-            "retryCount": row.retry_count,
-            "nextRetryAt": row.next_retry_at,
-            "doneToday": row.last_checked_date.as_deref() == Some(today.as_str()),
+            "retryCount": if done_today { 0 } else { row.retry_count },
+            "nextRetryAt": if done_today { None } else { row.next_retry_at },
+            "doneToday": done_today,
         },
         "logs": logs,
     }))
@@ -243,6 +302,8 @@ pub fn get_platform_overview(paths: &AppPaths, platform: &str) -> Result<Value, 
         if let Ok(row) =
             ensure_daily_schedule(paths, domain.as_str(), &acc.id, &today, start_min, end_min)
         {
+            let done_today = row.last_checked_date.as_deref() == Some(today.as_str())
+                || is_timestamp_today(acc.last_checkin_time, &today);
             schedules.push(json!({
                 "accountId": row.account_id,
                 "email": acc.email,
@@ -250,11 +311,11 @@ pub fn get_platform_overview(paths: &AppPaths, platform: &str) -> Result<Value, 
                 "scheduledDate": row.scheduled_date,
                 "scheduledMinute": row.scheduled_minute,
                 "scheduledTime": format_hhmm(row.scheduled_minute),
-                "lastCheckedDate": row.last_checked_date,
+                "lastCheckedDate": if done_today { Some(today.clone()) } else { row.last_checked_date },
                 "lastStatus": row.last_status,
-                "retryCount": row.retry_count,
-                "nextRetryAt": row.next_retry_at,
-                "doneToday": row.last_checked_date.as_deref() == Some(today.as_str()),
+                "retryCount": if done_today { 0 } else { row.retry_count },
+                "nextRetryAt": if done_today { None } else { row.next_retry_at },
+                "doneToday": done_today,
             }));
         }
     }
@@ -288,5 +349,14 @@ mod tests {
             assert!((540..=1080).contains(&m));
         }
         assert_eq!(random_minute_in_window(600, 500), 600);
+    }
+
+    #[test]
+    fn timestamp_today_check_matches_local_day() {
+        let today = today_local_date();
+        let now_ms = workbuddy_store::now_ms();
+        assert!(is_timestamp_today(now_ms, &today));
+        assert!(!is_timestamp_today(0, &today));
+        assert!(!is_timestamp_today(now_ms - 48 * 3600 * 1000, &today));
     }
 }

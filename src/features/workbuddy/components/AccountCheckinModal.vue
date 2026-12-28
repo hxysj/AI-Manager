@@ -12,16 +12,6 @@
           <span class="wb-switch__track"><i></i></span>
           <span>启用此账号自动签到</span>
         </label>
-
-        <button
-          class="wb-btn wb-btn--soft"
-          type="button"
-          :disabled="checking"
-          @click="runNow"
-        >
-          <CalendarCheck :size="14" />
-          {{ checking ? "签到中…" : "立即签到" }}
-        </button>
       </div>
 
       <div class="wb-window-row">
@@ -88,7 +78,6 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from "vue"
-import { CalendarCheck } from "lucide-vue-next"
 import BaseModal from "@/components/BaseModal.vue"
 import { workbuddyApi } from "@/api"
 import { createMessage } from "@/utils/message"
@@ -101,7 +90,6 @@ const props = defineProps({
 const emit = defineEmits(["close", "changed"])
 
 const saving = ref(false)
-const checking = ref(false)
 const schedule = ref(null)
 const logs = ref([])
 const form = reactive({
@@ -151,27 +139,6 @@ async function save() {
     createMessage.error(err?.message || String(err))
   } finally {
     saving.value = false
-  }
-}
-
-async function runNow() {
-  if (!props.account?.id) return
-  checking.value = true
-  try {
-    const res = await workbuddyApi.checkin(props.account.id)
-    if (res.status === "success" || res.status === "already_checked") {
-      createMessage.success(res.message || "签到完成")
-    } else if (res.status === "inactive") {
-      createMessage.warning(res.message || "活动未开启")
-    } else {
-      createMessage.error(res.message || "签到失败")
-    }
-    await loadOverview()
-    emit("changed")
-  } catch (err) {
-    createMessage.error(err?.message || String(err))
-  } finally {
-    checking.value = false
   }
 }
 
@@ -431,12 +398,6 @@ function formatTime(ts) {
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-
-  &--soft {
-    border-color: var(--color-info-line);
-    background: var(--color-primary-soft);
-    color: var(--color-primary);
-  }
 
   &--primary {
     border-color: var(--color-primary-solid);

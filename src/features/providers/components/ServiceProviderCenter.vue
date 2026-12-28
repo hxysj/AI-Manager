@@ -2627,10 +2627,14 @@ function openWorkBuddyReauth(account) {
 
 async function handleWorkBuddyCheckin(account) {
   wbBusyId.value = account.id
+  let shouldRefreshQuota = false
   try {
     const res = await workbuddyApi.checkin(account.id)
-    if (res.status === "success" || res.status === "already_checked") {
-      createMessage.success(res.message || "签到完成")
+    if (res.status === "success") {
+      createMessage.success(res.message || "签到成功")
+      shouldRefreshQuota = true
+    } else if (res.status === "already_checked") {
+      createMessage.success(res.message || "今日已签到")
     } else if (res.status === "inactive") {
       createMessage.warning(res.message || "活动未开启")
     } else {
@@ -2642,17 +2646,21 @@ async function handleWorkBuddyCheckin(account) {
   } finally {
     wbBusyId.value = ""
   }
+  // 签到成功后静默刷新该账号额度，及时同步总余额与临期资源包。
+  if (shouldRefreshQuota) {
+    await handleWorkBuddyRefreshQuota(account, false)
+  }
 }
 
-async function handleWorkBuddyRefreshQuota(account) {
+async function handleWorkBuddyRefreshQuota(account, notify = true) {
   if (wbRefreshingIds.value.has(account.id)) return
   wbRefreshingIds.value.add(account.id)
   try {
     await workbuddyApi.refreshQuota(account.id)
-    createMessage.success("WorkBuddy 额度已刷新")
+    if (notify) createMessage.success("WorkBuddy 额度已刷新")
     await loadWorkBuddyAccounts()
   } catch (err) {
-    createMessage.error(err?.message || String(err))
+    if (notify) createMessage.error(err?.message || String(err))
     await loadWorkBuddyAccounts()
   } finally {
     wbRefreshingIds.value.delete(account.id)

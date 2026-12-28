@@ -1,6 +1,8 @@
 use super::auth;
+use super::checkin;
 use super::error;
 use super::identity;
+use super::scheduler;
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;
 use crate::core::workbuddy_store::{self, WorkBuddyAccount, WorkBuddyDomain};
@@ -446,10 +448,18 @@ pub fn apply_quota_snapshot(account: &mut WorkBuddyAccount, snapshot: &Value) {
     let resource = &snapshot["userResource"];
     let ent_usage = &snapshot["enterpriseUsage"];
     let profile = &snapshot["profile"];
+    // 若本次快照未带 checkinStatus，保留账号上已有的服务端签到状态。
+    let checkin_status = snapshot
+        .get("checkinStatus")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .or_else(|| account.quota_raw.get("checkinStatus").cloned())
+        .unwrap_or(Value::Null);
 
     account.quota_raw = json!({
         "dosage": dosage,
         "payment": payment,
+        "checkinStatus": checkin_status,
         "userResource": resource,
         "enterpriseUsage": ent_usage,
         "fetchedAt": snapshot["fetchedAt"],
@@ -491,9 +501,50 @@ pub fn apply_quota_snapshot(account: &mut WorkBuddyAccount, snapshot: &Value) {
     account.quota_query_last_error_at = 0;
 }
 
-/// 刷新单个账号额度：
-/// - 若 token 过期或返回 401，尝试通过 RefreshGuard 续期一次再重试；
-/// - 若失败，保留上一次成功额度，仅记录 quota_query_last_error 与时间戳。
+/// 将独立查询到的服务端签到状态合并写入账号（不依赖积分额度是否成功）。
+pub(crate) fn apply_checkin_status(
+    paths: &AppPaths,
+    account: &mut WorkBuddyAccount,
+    status_res: &Result<checkin::CheckinStatusResp, (Option<u16>, String)>,
+) {
+    let now = workbuddy_store::now_ms();
+    let status_json = match status_res {
+        Ok(s) => s.to_json(now),
+        Err((_, err)) => checkin::unknown_status_json(now, err),
+    };
+    if let Some(obj) = account.quota_raw.as_object_mut() {
+        obj.insert("checkinStatus".into(), status_json);
+    } else {
+        account.quota_raw = json!({ "checkinStatus": status_json });
+    }
+    if let Ok(s) = status_res {
+        if s.streak > 0 {
+            account.checkin_streak = s.streak;
+        }
+        if s.is_confirmed_checked_in() {
+            let today = scheduler::today_local_date();
+            if !scheduler::is_timestamp_today(account.last_checkin_time, &today) {
+                account.last_checkin_time = now;
+            }
+            let platform = account.parsed_domain().as_str();
+            let already_marked =
+                workbuddy_store::checkin_db::get_schedule(paths, platform, &account.id)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| row.last_checked_date)
+                    .as_deref()
+                    == Some(today.as_str());
+            if !already_marked {
+                let _ = scheduler::mark_checked_in_today(paths, account, "already_checked");
+            }
+        }
+    }
+}
+
+/// 刷新单个账号额度与服务端签到状态：
+/// - 积分余额与签到状态并行独立请求，即使积分接口返回 400 也不影响保存与展示签到状态；
+/// - 若任一侧返回 401 且存在 refresh_token，先续期一次后分别重试；
+/// - 若积分查询失败，保留上一次成功额度，仅记录 quota_query_last_error 与时间戳。
 pub async fn refresh_account_quota(
     paths: &AppPaths,
     account_id: &str,
@@ -510,23 +561,48 @@ pub async fn refresh_account_quota(
         }
     }
 
-    let snap_res = match fetch_account_quota(&account).await {
-        Ok(snap) => Ok(snap),
-        Err(err)
-            if err.to_string().contains(error::WORKBUDDY_AUTH_EXPIRED)
-                && !account.refresh_token.is_empty() =>
-        {
-            let refreshed = auth::refresh_account_token(paths, account_id).await?;
-            account = refreshed;
-            fetch_account_quota(&account).await
+    let checkin_client = http_client(20)?;
+    let (mut snap_res, mut checkin_res) = tokio::join!(
+        fetch_account_quota(&account),
+        checkin::fetch_remote_checkin_status(&checkin_client, &account),
+    );
+
+    let quota_needs_refresh = snap_res
+        .as_ref()
+        .err()
+        .is_some_and(|err| err.to_string().contains(error::WORKBUDDY_AUTH_EXPIRED));
+    let checkin_needs_refresh = matches!(checkin_res, Err((Some(401), _)));
+
+    if (quota_needs_refresh || checkin_needs_refresh) && !account.refresh_token.is_empty() {
+        match auth::refresh_account_token(paths, account_id).await {
+            Ok(refreshed) => {
+                account = refreshed;
+                if quota_needs_refresh && checkin_needs_refresh {
+                    let (q, c) = tokio::join!(
+                        fetch_account_quota(&account),
+                        checkin::fetch_remote_checkin_status(&checkin_client, &account),
+                    );
+                    snap_res = q;
+                    checkin_res = c;
+                } else if quota_needs_refresh {
+                    snap_res = fetch_account_quota(&account).await;
+                } else if checkin_needs_refresh {
+                    checkin_res =
+                        checkin::fetch_remote_checkin_status(&checkin_client, &account).await;
+                }
+            }
+            Err(err) if quota_needs_refresh => {
+                snap_res = Err(err);
+            }
+            Err(_) => {}
         }
-        Err(err) => Err(err),
-    };
+    }
 
     match snap_res {
         Ok(snapshot) => {
             let mut latest = workbuddy_store::load_account(paths, account_id).unwrap_or(account);
             apply_quota_snapshot(&mut latest, &snapshot);
+            apply_checkin_status(paths, &mut latest, &checkin_res);
             if latest.status == error::WORKBUDDY_REAUTH_REQUIRED {
                 latest.status = "active".into();
                 latest.status_reason.clear();
@@ -536,6 +612,8 @@ pub async fn refresh_account_quota(
         }
         Err(err) => {
             if let Ok(mut latest) = workbuddy_store::load_account(paths, account_id) {
+                // 即使积分接口失败（如 400），独立查询到的签到状态仍照常落盘。
+                apply_checkin_status(paths, &mut latest, &checkin_res);
                 latest.quota_query_last_error = err.to_string();
                 latest.quota_query_last_error_at = workbuddy_store::now_ms();
                 if error::is_reauth_error(&err) {

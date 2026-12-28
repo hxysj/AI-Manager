@@ -40,7 +40,13 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
     };
 
     let client_path = find_client_executable(domain, custom_client);
-    let cli_path = find_cli_executable(domain, custom_cli);
+    let cli_path = find_cli_executable(domain, custom_cli, client_path.as_deref());
+    let acp_cli_path = match domain {
+        WorkBuddyDomain::Domestic => client_path
+            .as_deref()
+            .and_then(find_domestic_acp_cli),
+        WorkBuddyDomain::International => None,
+    };
     let auth_candidates = auth_file_candidates(domain);
     let active_auth = auth_candidates
         .iter()
@@ -89,6 +95,8 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
         "cliFound": cli_path.is_some(),
         "cliPath": cli_path.as_ref().map(path_text).unwrap_or_default(),
         "cliVersion": cli_version.unwrap_or_default(),
+        "acpCliFound": acp_cli_path.is_some(),
+        "acpCliPath": acp_cli_path.as_ref().map(path_text).unwrap_or_default(),
         "running": running,
         "canImportLocal": can_import_local,
         "activeAuthPath": active_auth.map(|c| path_text(&c.path)).unwrap_or_default(),
@@ -323,7 +331,19 @@ fn is_wb_encrypted_field(value: Option<&Value>) -> bool {
         .is_some_and(|obj| obj.contains_key("$wbEncrypted") && obj.contains_key("envelope"))
 }
 
+fn find_domestic_acp_cli(client_exe: &Path) -> Option<PathBuf> {
+    let dir = client_exe.parent()?;
+    let candidate = dir
+        .join("resources")
+        .join("app.asar.unpacked")
+        .join("cli")
+        .join("dist")
+        .join("codebuddy-lite-wb.mjs");
+    candidate.is_file().then_some(candidate)
+}
+
 fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathBuf> {
+    // 1. 优先读取用户显式配置的路径。
     if !custom.trim().is_empty() {
         let p = PathBuf::from(custom.trim());
         if p.is_file() {
@@ -331,29 +351,35 @@ fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathB
         }
     }
 
+    // 2. 检查默认安装目录。
     let mut candidates = Vec::new();
     #[cfg(windows)]
     {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        let prog = std::env::var_os("ProgramFiles").map(PathBuf::from);
-        let prog86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
-        let names: &[(&str, &str)] = match domain {
+        let mut roots = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            roots.push(local.join("Programs"));
+        }
+        if let Some(prog) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            roots.push(prog);
+        }
+        if let Some(prog86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
+            roots.push(prog86);
+        }
+        let rels: &[&str] = match domain {
             WorkBuddyDomain::Domestic => &[
-                ("Programs\\WorkBuddy", "WorkBuddy.exe"),
-                ("WorkBuddy", "WorkBuddy.exe"),
-                ("Programs\\CodeBuddy", "CodeBuddy.exe"),
-                ("CodeBuddy", "CodeBuddy.exe"),
+                "WorkBuddy\\WorkBuddy.exe",
+                "CodeBuddy\\CodeBuddy.exe",
             ],
             WorkBuddyDomain::International => &[
-                ("Programs\\WorkBuddy AI", "WorkBuddy AI.exe"),
-                ("Programs\\WorkBuddyAI", "WorkBuddyAI.exe"),
-                ("WorkBuddy AI", "WorkBuddy AI.exe"),
-                ("WorkBuddy", "WorkBuddy AI.exe"),
+                "WorkBuddy AI\\WorkBuddyAI.exe",
+                "workbuddy-ai\\WorkBuddyAI.exe",
+                "WorkBuddyAI\\WorkBuddyAI.exe",
+                "WorkBuddy AI\\WorkBuddy AI.exe",
             ],
         };
-        for base in [local, prog, prog86].into_iter().flatten() {
-            for (folder, exe) in names {
-                candidates.push(base.join(folder).join(exe));
+        for root in roots {
+            for rel in rels {
+                candidates.push(root.join(rel));
             }
         }
     }
@@ -384,10 +410,19 @@ fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathB
         }
     }
 
-    candidates.into_iter().find(|p| p.exists())
+    if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
+        return Some(found);
+    }
+
+    // 3. 补充检查正在运行的客户端进程路径（支持安装在其他盘符或自定义目录）。
+    find_running_client_path(domain)
 }
 
-fn find_cli_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathBuf> {
+fn find_cli_executable(
+    domain: WorkBuddyDomain,
+    custom: &str,
+    client_path: Option<&Path>,
+) -> Option<PathBuf> {
     if !custom.trim().is_empty() {
         let p = PathBuf::from(custom.trim());
         if p.is_file() {
@@ -418,19 +453,17 @@ fn find_cli_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathBuf>
                 }
             }
         }
-        if let Some(client) = find_client_executable(domain, "") {
-            if let Some(dir) = client.parent() {
-                for rel in [
-                    "resources\\app\\node_modules\\.bin\\codebuddy.cmd",
-                    "resources\\cli\\workbuddy.exe",
-                    "resources\\cli\\codebuddy.exe",
-                    "bin\\codebuddy.cmd",
-                    "bin\\workbuddy.cmd",
-                ] {
-                    let p = dir.join(rel);
-                    if p.is_file() {
-                        return Some(p);
-                    }
+        if let Some(dir) = client_path.and_then(Path::parent) {
+            for rel in [
+                "resources\\app\\node_modules\\.bin\\codebuddy.cmd",
+                "resources\\cli\\workbuddy.exe",
+                "resources\\cli\\codebuddy.exe",
+                "bin\\codebuddy.cmd",
+                "bin\\workbuddy.cmd",
+            ] {
+                let p = dir.join(rel);
+                if p.is_file() {
+                    return Some(p);
                 }
             }
         }
@@ -492,6 +525,99 @@ fn read_binary_version(path: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
+fn process_exe_path(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32FirstW, MODULEENTRY32W, TH32CS_SNAPMODULE,
+        TH32CS_SNAPMODULE32,
+    };
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = MODULEENTRY32W {
+            dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
+            ..std::mem::zeroed()
+        };
+        let path = if Module32FirstW(snap, &mut entry) != 0 {
+            let len = entry
+                .szExePath
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExePath.len());
+            let raw = String::from_utf16_lossy(&entry.szExePath[..len]);
+            let p = PathBuf::from(raw);
+            p.is_file().then_some(p)
+        } else {
+            None
+        };
+        CloseHandle(snap);
+        path
+    }
+}
+
+#[cfg(windows)]
+fn find_running_client_path(domain: WorkBuddyDomain) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let targets: &[&str] = match domain {
+        WorkBuddyDomain::Domestic => &["workbuddy.exe", "codebuddy.exe"],
+        WorkBuddyDomain::International => &["workbuddyai.exe", "workbuddy ai.exe"],
+    };
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..std::mem::zeroed()
+        };
+        let mut found: Option<PathBuf> = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+                if targets.iter().any(|t| *t == name) {
+                    if let Some(exe_path) = process_exe_path(entry.th32ProcessID) {
+                        let lower_path = exe_path.to_string_lossy().to_lowercase();
+                        // 国际版过滤 versions\...\WorkBuddyAI-app.exe，优先取顶层 WorkBuddyAI.exe。
+                        let is_inner_version_app = domain == WorkBuddyDomain::International
+                            && lower_path.contains("\\versions\\")
+                            && lower_path.ends_with("workbuddyai-app.exe");
+                        if !is_inner_version_app {
+                            found = Some(exe_path);
+                            break;
+                        }
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn find_running_client_path(_domain: WorkBuddyDomain) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(windows)]
 fn is_desktop_client_running(domain: WorkBuddyDomain) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -501,7 +627,7 @@ fn is_desktop_client_running(domain: WorkBuddyDomain) -> bool {
 
     let targets: &[&str] = match domain {
         WorkBuddyDomain::Domestic => &["workbuddy.exe", "codebuddy.exe"],
-        WorkBuddyDomain::International => &["workbuddy ai.exe", "workbuddyai.exe"],
+        WorkBuddyDomain::International => &["workbuddyai.exe", "workbuddy ai.exe"],
     };
 
     unsafe {
