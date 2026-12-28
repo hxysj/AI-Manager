@@ -76,7 +76,6 @@ impl IsolatedProfile {
         Ok(Self { root })
     }
 
-    #[cfg(test)]
     pub(crate) fn root(&self) -> &std::path::Path {
         &self.root
     }

@@ -1405,7 +1405,18 @@ async fn load_and_apply_catalog(
         return Err(store::fail("获取模型期间服务商已发生变化，请重新获取"));
     }
     if target.kind == TargetKind::GoogleAccount {
-        crate::api::google_account::refresh(paths, &target.id).await?;
+        let models = crate::api::agy::acp::list_models(paths, &target.id).await?;
+        if !models.is_empty() {
+            store::sync_google_models(paths, &target.id, &models)?;
+            crate::api::google_account::update_metadata(
+                paths,
+                &target.id,
+                json!({
+                    "models": models,
+                    "updatedAt": chrono::Utc::now().timestamp_millis(),
+                }),
+            )?;
+        }
         if sync {
             crate::api::service_provider::sync_provider(paths, &target.id)?;
         }

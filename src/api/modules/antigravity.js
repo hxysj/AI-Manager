@@ -7,6 +7,18 @@ export const antigravityApi = {
       "antigravity-cli-check",
       path !== undefined ? { path } : undefined
     ),
+  cliInstallStart: () =>
+    serviceProviderApi.invoke("antigravity-cli-install-start"),
+  cliInstallStatus: (taskId) =>
+    serviceProviderApi.invoke(
+      "antigravity-cli-install-status",
+      taskId ? { taskId } : undefined
+    ),
+  cliInstallCancel: (taskId) =>
+    serviceProviderApi.invoke(
+      "antigravity-cli-install-cancel",
+      taskId ? { taskId } : undefined
+    ),
   login: (payload) => serviceProviderApi.invoke("google-login", payload),
   loginState: (flowId) =>
     serviceProviderApi.invoke(

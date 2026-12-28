@@ -35,20 +35,49 @@
         </div>
       </div>
 
-      <!-- CLI 不可用时仅保留一行简短提示 -->
-      <p
+      <!-- CLI 不可用时提供内联一键安装 / 升级 -->
+      <div
         v-if="
           cliInfo && (!cliInfo.installed || !cliInfo.capabilities?.unifiedLogin)
         "
-        class="google-status google-error"
+        class="google-cli-install"
         role="status"
       >
-        {{
-          !cliInfo.installed
-            ? "未检测到 agy CLI，请先在「设置 → 目录」配置。"
-            : `agy 版本不支持统一登录${cliInfo.version ? `（当前 v${cliInfo.version}）` : ""}，请升级。`
-        }}
-      </p>
+        <div class="google-cli-install-row">
+          <span class="google-cli-install-text">
+            {{
+              installing
+                ? installState.message
+                : !cliInfo.installed
+                  ? "未检测到 agy CLI"
+                  : `agy 不兼容${cliInfo.version ? `（v${cliInfo.version}）` : ""}`
+            }}
+          </span>
+          <button
+            v-if="installing"
+            class="google-pill-action"
+            type="button"
+            @click="cancelInstall"
+          >
+            取消
+          </button>
+          <button
+            v-else
+            class="google-inline-install-btn"
+            type="button"
+            :disabled="cliLoading || busy"
+            @click="startInstall"
+          >
+            {{ cliInfo.installed ? "一键升级" : "一键安装" }}
+          </button>
+        </div>
+        <div v-if="installing" class="google-progress-track">
+          <span
+            class="google-progress-fill"
+            :style="{ width: `${installState.progress || 8}%` }"
+          ></span>
+        </div>
+      </div>
 
       <!-- 初始状态：只保留代理输入 -->
       <label v-if="!waiting && status !== 'success'" class="google-field">
@@ -184,6 +213,7 @@
           type="button"
           :disabled="
             busy ||
+            installing ||
             (cliInfo &&
               (!cliInfo.installed || !cliInfo.capabilities?.unifiedLogin))
           "
@@ -203,6 +233,7 @@ import BaseModal from "@/components/BaseModal.vue"
 import AiIcon from "@/components/AiIcon.vue"
 import { systemApi } from "@/api/modules/system"
 import { useAntigravityLogin } from "../composables/useAntigravityLogin"
+import { useAntigravityCliInstall } from "../composables/useAntigravityCliInstall"
 import { createMessage } from "@/utils/message"
 
 const props = defineProps({
@@ -213,6 +244,15 @@ const props = defineProps({
 const emit = defineEmits(["close", "created"])
 
 const agyLogin = useAntigravityLogin()
+const cliInstaller = useAntigravityCliInstall({
+  onInstalled: async () => {
+    await agyLogin.detectCli()
+  }
+})
+const installState = cliInstaller.installState
+const installing = cliInstaller.installing
+const startInstall = cliInstaller.startInstall
+const cancelInstall = cliInstaller.cancelInstall
 const account = ref(props.provider)
 const proxy = ref(props.provider?.proxy || props.provider?.google?.proxy || "")
 const emittedSuccess = ref(false)
@@ -358,7 +398,7 @@ async function copyLink() {
 
 function reopenBrowser() {
   if (!loginState.value.authUrl) return
-  systemApi.openExternal(loginState.value.authUrl).catch((error) => {
+  systemApi.openExternal({ url: loginState.value.authUrl }).catch((error) => {
     createMessage.error(error?.message || String(error))
   })
 }
@@ -373,11 +413,13 @@ async function close() {
   emit("close")
 }
 
-onMounted(() => {
-  agyLogin.detectCli()
+onMounted(async () => {
+  await agyLogin.detectCli()
+  await cliInstaller.resumeIfActive()
 })
 
 onBeforeUnmount(() => {
+  cliInstaller.dispose()
   agyLogin.dispose()
 })
 </script>
@@ -581,6 +623,66 @@ onBeforeUnmount(() => {
     .google-success-warn {
       font-size: var(--font-size-xs);
       color: #b76e1f;
+    }
+  }
+
+  .google-cli-install {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: rgba(234, 67, 53, 0.07);
+    color: #c5553d;
+    font-size: var(--font-size-sm);
+
+    .google-cli-install-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .google-cli-install-text {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .google-inline-install-btn {
+      flex: none;
+      height: 26px;
+      padding: 0 10px;
+      border: 1px solid rgba(37, 99, 235, 0.28);
+      border-radius: 6px;
+      background: #eff6ff;
+      color: #2563eb;
+      font-size: var(--font-size-xs);
+      font-weight: 500;
+      cursor: pointer;
+
+      &:hover:not(:disabled) {
+        background: #dbeafe;
+      }
+
+      &:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+    }
+
+    .google-progress-track {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(37, 99, 235, 0.14);
+      overflow: hidden;
+    }
+
+    .google-progress-fill {
+      display: block;
+      height: 100%;
+      border-radius: 999px;
+      background: #2563eb;
+      transition: width 0.2s ease;
     }
   }
 

@@ -28,6 +28,7 @@ pub struct ManagerState {
     data_backup_cache: data::DataBackupCache,
     codex_login_cache: codex_account::CodexLoginCache,
     google_login: google_account::GoogleLogin,
+    agy_installer: crate::api::agy::installer::AgyInstaller,
     proxy_server_registry: proxy::ProxyServerRegistry,
     gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry,
     service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry,
@@ -428,6 +429,32 @@ impl AppState {
         }
         if matches!(
             channel,
+            "service-provider:antigravity-cli-install-start"
+                | "service-provider:antigravity-cli-install-status"
+                | "service-provider:antigravity-cli-install-cancel"
+        ) {
+            let (configured, installer) = {
+                let manager = self.manager.lock().await;
+                (
+                    manager.app_settings.antigravity_cli_path.clone(),
+                    manager.agy_installer.clone(),
+                )
+            };
+            let payload = payload.unwrap_or_else(|| json!({}));
+            let task_id = payload["taskId"].as_str().filter(|s| !s.is_empty());
+            let result = match channel {
+                "service-provider:antigravity-cli-install-start" => {
+                    installer.start(&configured).await?
+                }
+                "service-provider:antigravity-cli-install-cancel" => {
+                    installer.cancel(task_id).await
+                }
+                _ => installer.status(task_id).await,
+            };
+            return Ok(result);
+        }
+        if matches!(
+            channel,
             "service-provider:google-login"
                 | "service-provider:google-login-state"
                 | "service-provider:google-login-submit"
@@ -654,6 +681,7 @@ impl ManagerState {
             .map_err(|error| ManagerError::Path(error.to_string()))?;
         let settings_file_path = PathBuf::from(DEFAULT_USER_DATA_PATH).join("app-settings.json");
         let app_settings = load_app_settings(settings_file_path.clone())?;
+        crate::api::agy::cli::set_configured_path(&app_settings.antigravity_cli_path);
         app_logs::set_enabled(app_settings.system.log_enabled);
         let user_data_path = PathBuf::from(&app_settings.data_path);
         migrate_tauri_app_data(&tauri_app_data_path, &user_data_path)?;
@@ -684,6 +712,7 @@ impl ManagerState {
             data_backup_cache: data::DataBackupCache::new(),
             codex_login_cache: codex_account::CodexLoginCache::new(),
             google_login: google_account::GoogleLogin::default(),
+            agy_installer: crate::api::agy::installer::AgyInstaller::default(),
             proxy_server_registry: proxy::ProxyServerRegistry::new(),
             gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
             service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
@@ -914,6 +943,9 @@ impl ManagerState {
                     .await;
                     self.data_backup_cache.finish_local_backup();
                     backup_result?;
+                }
+                if payload.get("antigravityCliPath").is_some() {
+                    crate::api::agy::cli::set_configured_path(&self.app_settings.antigravity_cli_path);
                 }
                 if directories_changed {
                     self.refresh_state().await?;
@@ -2544,6 +2576,7 @@ mod tests {
             data_backup_cache: data::DataBackupCache::new(),
             codex_login_cache: codex_account::CodexLoginCache::new(),
             google_login: google_account::GoogleLogin::default(),
+            agy_installer: crate::api::agy::installer::AgyInstaller::default(),
             proxy_server_registry: proxy::ProxyServerRegistry::new(),
             gateway_server_registry: multi_protocol_gateway::GatewayServerRegistry::new(),
             service_gateway_registry: multi_protocol_gateway::GatewayServerRegistry::new(),

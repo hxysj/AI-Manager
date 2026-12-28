@@ -2050,6 +2050,7 @@ const antigravityAccounts = computed(() =>
       item.enabled &&
       item.hasCredential &&
       Boolean(googleAccount(item.id)?.subject) &&
+      googleAccount(item.id)?.metadata?.authProvider === "agy_cli" &&
       googleAccount(item.id)?.metadata?.status !== "reauth_required"
   )
 )

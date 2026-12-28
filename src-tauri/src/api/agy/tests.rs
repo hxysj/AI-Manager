@@ -236,3 +236,117 @@ fn error_code_classification_and_extraction() {
         Some(AGY_LOGIN_REQUIRED)
     );
 }
+
+#[test]
+fn acp_prefix_sanitization_and_prompt_conversion() {
+    use super::acp::{
+        responses_to_acp_prompt, responses_tools_to_mcp, sanitize_acp_request_body,
+        strip_model_prefix,
+    };
+    assert_eq!(strip_model_prefix("antigravity/gemini-2.5-pro"), "gemini-2.5-pro");
+    assert_eq!(strip_model_prefix("claude-sonnet-4-5"), "claude-sonnet-4-5");
+
+    let body = json!({
+        "model": "antigravity/gemini-2.5-pro",
+        "max_tokens": 1024,
+        "max_output_tokens": 2048,
+        "instructions": "Be concise",
+        "tools": [{
+            "type": "function",
+            "name": "search_files",
+            "description": "Search workspace",
+            "parameters": { "type": "object", "properties": { "q": { "type": "string" } } }
+        }],
+        "input": [
+            { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Hello" }] },
+            { "type": "function_call", "call_id": "call_123", "name": "search_files", "arguments": "{\"q\":\"foo\"}" },
+            { "type": "function_call_output", "call_id": "call_123", "output": "找到 3 项" },
+            { "type": "message", "role": "user", "content": [{ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }] }
+        ]
+    });
+
+    let sanitized = sanitize_acp_request_body(&body);
+    assert!(sanitized.get("max_tokens").is_none());
+    assert!(sanitized.get("max_output_tokens").is_none());
+
+    let prompt = responses_to_acp_prompt(&sanitized).unwrap();
+    assert!(prompt[0]["text"].as_str().unwrap().contains("role developer"));
+    assert!(prompt[1]["text"].as_str().unwrap().contains("Message begin role user"));
+    assert!(prompt[1]["text"].as_str().unwrap().contains("UTF8 bytes 5\nHello\nMessage end"));
+    assert!(prompt[2]["text"].as_str().unwrap().contains("do not re-execute"));
+    assert!(prompt[3]["text"].as_str().unwrap().contains("call_id=call_123"));
+    assert!(prompt[3]["text"].as_str().unwrap().contains("找到 3 项"));
+    assert_eq!(prompt[4]["type"], "image");
+    assert_eq!(prompt[4]["mimeType"], "image/png");
+
+    let mcp_tools = responses_tools_to_mcp(&body);
+    assert_eq!(mcp_tools.len(), 1);
+    assert_eq!(mcp_tools[0]["name"], "search_files");
+    assert!(mcp_tools[0]["inputSchema"].is_object());
+}
+
+#[test]
+fn acp_session_update_and_responses_mapper_emit_valid_events() {
+    use super::acp::{parse_session_update, AcpEvent, AcpResponsesMapper};
+    let events = parse_session_update(&json!({
+        "update": { "sessionUpdate": "agent_message_chunk", "content": { "text": "Hi " } }
+    }));
+    assert!(matches!(events.as_slice(), [AcpEvent::TextDelta(t)] if t == "Hi "));
+
+    let thought = parse_session_update(&json!({
+        "update": { "sessionUpdate": "agent_thought_chunk", "content": { "text": "hmm" } }
+    }));
+    assert!(matches!(thought.as_slice(), [AcpEvent::ReasoningDelta(t)] if t == "hmm"));
+
+    let mut mapper = AcpResponsesMapper::new("gemini-2.5-pro");
+    let start = mapper.start();
+    assert_eq!(start[0]["type"], "response.created");
+    let mut sse = Vec::new();
+    sse.extend(mapper.push(AcpEvent::ReasoningDelta("thinking".into())));
+    sse.extend(mapper.push(AcpEvent::TextDelta("Hello".into())));
+    sse.extend(mapper.push(AcpEvent::ToolCall {
+        call_id: "call_1".into(),
+        name: "read_file".into(),
+        arguments: "{\"path\":\"a.txt\"}".into(),
+    }));
+    sse.extend(mapper.push(AcpEvent::Usage {
+        input_tokens: 10,
+        output_tokens: 20,
+    }));
+    assert!(sse.iter().any(|e| e["type"] == "response.output_text.delta" && e["delta"] == "Hello"));
+    assert!(sse.iter().any(|e| e["type"] == "response.function_call_arguments.delta"));
+    let (terminal, turn) = mapper.finish();
+    assert_eq!(terminal.last().unwrap()["type"], "response.completed");
+    assert!(turn.has_tool_calls);
+    assert_eq!(turn.response["usage"]["total_tokens"], 30);
+    assert_eq!(turn.response["output"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn installer_validates_whitelist_manifest_and_sha512() {
+    use super::installer::{format_sha512_hex, parse_manifest, validate_download_url};
+    use sha2::{Digest, Sha512};
+
+    let valid_sha = format_sha512_hex(&Sha512::digest(b"agy-test-payload"));
+    assert_eq!(valid_sha.len(), 128);
+
+    let ok_manifest = parse_manifest(&json!({
+        "version": "1.6.4",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-123/windows-x64/cli_windows_x64.exe",
+        "sha512": valid_sha,
+    }))
+    .unwrap();
+    assert_eq!(ok_manifest.parsed_version, (1, 6, 4));
+
+    // Reject HTTP, untrusted host, wrong path, credentials, bad sha512
+    assert!(validate_download_url("http://storage.googleapis.com/antigravity-public/antigravity-cli/a.exe").is_err());
+    assert!(validate_download_url("https://evil.example.com/antigravity-public/antigravity-cli/a.exe").is_err());
+    assert!(validate_download_url("https://storage.googleapis.com/other-bucket/a.exe").is_err());
+    assert!(validate_download_url("https://user:pass@storage.googleapis.com/antigravity-public/antigravity-cli/a.exe").is_err());
+    assert!(parse_manifest(&json!({
+        "version": "1.6.4",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/a.exe",
+        "sha512": "not-a-valid-sha512",
+    }))
+    .is_err());
+}

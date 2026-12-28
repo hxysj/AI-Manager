@@ -341,6 +341,15 @@ async fn respond(
             .unwrap_or("")
             .to_string();
     }
+    model = crate::api::agy::acp::strip_model_prefix(&model).to_string();
+    if provider["google"]["status"] == "reauth_required" {
+        return failure(StatusCode::UNAUTHORIZED, "Google 授权已失效，请使用官方 Antigravity CLI 重新登录");
+    }
+    // agy_cli 统一登录账号通过 agy acp JSON-RPC 转发（供 Codex / Claude Code 使用）。
+    if provider["google"]["authProvider"].as_str() == Some("agy_cli") {
+        body["model"] = json!(model);
+        return respond_acp(body, paths, id, cache, cancel).await;
+    }
     if let Some(replacement) =
         provider["google"]["deprecatedModelIds"][&model]["newModelId"].as_str()
     {
@@ -356,9 +365,6 @@ async fn respond(
             StatusCode::BAD_REQUEST,
             "模型不在当前 Google 账号的可用列表中，请刷新模型列表后重新选择",
         );
-    }
-    if provider["google"]["status"] == "reauth_required" {
-        return failure(StatusCode::UNAUTHORIZED, "Google 授权已失效，请重新登录");
     }
     let project = provider["google"]["project"].as_str().unwrap_or("");
     if project.is_empty() {
@@ -473,6 +479,142 @@ async fn respond(
             }
             Err(message) => {
                 send_events(&sender, vec![mapper.fail(&message)]).await;
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|item| (item, receiver))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(StreamBody::new(stream).boxed_unsync())
+        .unwrap()
+}
+
+async fn respond_acp(
+    body: Value,
+    paths: &AppPaths,
+    id: &str,
+    cache: Option<ConnectionCache>,
+    cancel: CancellationToken,
+) -> Response<Body> {
+    use crate::api::agy::acp::{self, AcpEvent, AcpResponsesMapper};
+    let model = body["model"].as_str().unwrap_or("").to_string();
+    let streaming = body["stream"] == true;
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AcpEvent>();
+
+    if !streaming {
+        let task_paths = paths.clone();
+        let task_id = id.to_owned();
+        let task_body = body.clone();
+        let task_cancel = cancel.clone();
+        let run_result = acp::run_responses_turn(
+            &task_paths,
+            &task_id,
+            &task_body,
+            task_cancel,
+            event_tx,
+        )
+        .await;
+        if let Err(error) = run_result {
+            let msg = error.to_string();
+            let status = if msg.contains("AGY_AUTH_EXPIRED") || msg.contains("AGY_LOGIN_REQUIRED") {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            return failure(status, &msg);
+        }
+        let mut mapper = AcpResponsesMapper::new(&model);
+        let _ = mapper.start();
+        while let Ok(event) = event_rx.try_recv() {
+            if matches!(event, AcpEvent::Completed) {
+                break;
+            }
+            let _ = mapper.push(event);
+        }
+        let (_, turn) = mapper.finish();
+        if let Err(message) = remember(paths, id, &body, &turn.response, cache.as_ref()).await {
+            return failure(StatusCode::INTERNAL_SERVER_ERROR, &message);
+        }
+        return json_reply(StatusCode::OK, turn.response);
+    }
+
+    let (sender, receiver) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(32);
+    let paths = paths.clone();
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        let mut mapper = AcpResponsesMapper::new(&model);
+        for event in mapper.start() {
+            if sender
+                .send(Ok(Frame::data(Bytes::from(acp::format_sse(&event)))))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let task_paths = paths.clone();
+        let task_id = id.clone();
+        let task_body = body.clone();
+        let task_cancel = cancel.clone();
+        let runner = tokio::spawn(async move {
+            acp::run_responses_turn(&task_paths, &task_id, &task_body, task_cancel, event_tx).await
+        });
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    runner.abort();
+                    return;
+                }
+                maybe_event = event_rx.recv() => {
+                    match maybe_event {
+                        Some(AcpEvent::Completed) => break,
+                        Some(event) => {
+                            for sse_event in mapper.push(event) {
+                                if sender
+                                    .send(Ok(Frame::data(Bytes::from(acp::format_sse(&sse_event)))))
+                                    .await
+                                    .is_err()
+                                {
+                                    runner.abort();
+                                    return;
+                                }
+                            }
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+        let run_result = runner
+            .await
+            .unwrap_or_else(|_| Err(ManagerError::System("agy acp 执行任务异常中断".into())));
+        if let Err(error) = run_result {
+            let fail_event = mapper.fail(&error.to_string());
+            let _ = sender
+                .send(Ok(Frame::data(Bytes::from(acp::format_sse(&fail_event)))))
+                .await;
+            return;
+        }
+        let (terminal_events, turn) = mapper.finish();
+        if let Err(message) = remember(&paths, &id, &body, &turn.response, cache.as_ref()).await {
+            let fail_event = mapper.fail(&message);
+            let _ = sender
+                .send(Ok(Frame::data(Bytes::from(acp::format_sse(&fail_event)))))
+                .await;
+            return;
+        }
+        for sse_event in terminal_events {
+            if sender
+                .send(Ok(Frame::data(Bytes::from(acp::format_sse(&sse_event)))))
+                .await
+                .is_err()
+            {
+                return;
             }
         }
     });

@@ -42,6 +42,7 @@
           type="text"
           spellcheck="false"
           :placeholder="cliInfo?.path || '留空自动检测（PATH 或默认目录）'"
+          :disabled="installing"
           @change="savePath(draftPath)"
           @keydown.enter="$event.target.blur()"
         />
@@ -49,7 +50,7 @@
           <button
             class="agy-cli-btn"
             type="button"
-            :disabled="loading"
+            :disabled="loading || installing"
             @click="selectExecutable"
           >
             <FolderOpen :size="15" /><span>选择</span>
@@ -57,7 +58,7 @@
           <button
             class="agy-cli-btn"
             type="button"
-            :disabled="loading || !draftPath"
+            :disabled="loading || installing || !draftPath"
             title="恢复自动检测"
             @click="savePath('')"
           >
@@ -75,23 +76,72 @@
       </div>
     </div>
 
+    <div
+      v-if="installState?.status && installState.status !== 'idle'"
+      class="agy-install-progress"
+    >
+      <div class="agy-install-progress-head">
+        <span class="agy-install-message" role="status">
+          {{ installState.message }}
+        </span>
+        <span
+          v-if="installing && installState.progress > 0"
+          class="agy-install-pct"
+        >
+          {{ installState.progress }}%
+        </span>
+      </div>
+      <div v-if="installing" class="agy-progress-track">
+        <span
+          class="agy-progress-fill"
+          :style="{ width: `${installState.progress || 8}%` }"
+        ></span>
+      </div>
+    </div>
+
     <div class="agy-cli-footer">
-      <p v-if="cliInfo?.message" class="agy-cli-meta" role="status">
+      <p
+        v-if="
+          cliInfo?.message &&
+          (!installState?.status || installState.status === 'idle')
+        "
+        class="agy-cli-meta"
+        role="status"
+      >
         {{ cliInfo.message }}
       </p>
+      <div v-else class="agy-cli-meta"></div>
       <div class="agy-cli-buttons">
         <button
           class="agy-cli-btn"
           type="button"
-          :disabled="loading"
+          :disabled="loading || installing"
           @click="checkCli()"
         >
           <RefreshCw :size="15" :class="{ 'agy-spinning': loading }" />
           <span>{{ loading ? "检测中…" : "重新检测" }}</span>
         </button>
+        <button
+          v-if="installing"
+          class="agy-cli-btn"
+          type="button"
+          @click="cancelInstall"
+        >
+          <span>取消</span>
+        </button>
+        <button
+          v-else
+          class="agy-cli-btn agy-cli-btn-primary"
+          type="button"
+          :disabled="loading"
+          @click="startInstall"
+        >
+          <Download :size="15" />
+          <span>{{ cliInfo?.installed ? "一键升级" : "一键安装" }}</span>
+        </button>
         <button class="agy-cli-btn" type="button" @click="openInstallDocs">
           <ExternalLink :size="15" />
-          <span>{{ cliInfo?.installed ? "安装说明" : "安装 CLI" }}</span>
+          <span>文档</span>
         </button>
       </div>
     </div>
@@ -99,8 +149,9 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
+  Download,
   ExternalLink,
   FolderOpen,
   RefreshCw,
@@ -109,6 +160,7 @@ import {
 } from "lucide-vue-next"
 import { antigravityApi } from "@/api/modules/antigravity"
 import { systemApi } from "@/api/modules/system"
+import { useAntigravityCliInstall } from "@/features/providers/composables/useAntigravityCliInstall"
 import { createMessage } from "@/utils/message"
 
 const INSTALL_DOCS_URL = "https://antigravity.google/docs/cli"
@@ -121,6 +173,20 @@ const emit = defineEmits(["update:modelValue", "save"])
 const draftPath = ref(props.modelValue || "")
 const cliInfo = ref(null)
 const loading = ref(false)
+const installer = useAntigravityCliInstall({
+  onInstalled: async (result) => {
+    if (result.updatedConfiguredPath) {
+      draftPath.value = result.updatedConfiguredPath
+      emit("update:modelValue", result.updatedConfiguredPath)
+      emit("save", result.updatedConfiguredPath)
+    }
+    await checkCli(result.updatedConfiguredPath || draftPath.value)
+  }
+})
+const installState = installer.installState
+const installing = installer.installing
+const startInstall = installer.startInstall
+const cancelInstall = installer.cancelInstall
 
 watch(
   () => props.modelValue,
@@ -130,6 +196,7 @@ watch(
 )
 
 const statusLabel = computed(() => {
+  if (installing.value) return "安装中"
   if (loading.value) return "检测中"
   if (!cliInfo.value?.installed) return "未检测"
   return (
@@ -174,19 +241,24 @@ async function selectExecutable() {
 function openCliDir() {
   if (!cliInfo.value?.path) return
   const dir = cliInfo.value.path.replace(/[\\/][^\\/]+$/, "")
-  systemApi.openPath(dir).catch((error) => {
+  systemApi.openPath({ targetPath: dir }).catch((error) => {
     createMessage.error(error?.message || String(error))
   })
 }
 
 function openInstallDocs() {
-  systemApi.openExternal(INSTALL_DOCS_URL).catch((error) => {
+  systemApi.openExternal({ url: INSTALL_DOCS_URL }).catch((error) => {
     createMessage.error(error?.message || String(error))
   })
 }
 
-onMounted(() => {
-  checkCli(draftPath.value)
+onMounted(async () => {
+  await checkCli(draftPath.value)
+  await installer.resumeIfActive()
+})
+
+onBeforeUnmount(() => {
+  installer.dispose()
 })
 </script>
 
@@ -198,8 +270,16 @@ onMounted(() => {
   gap: 12px;
   padding: 18px 24px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 16px;
   background: var(--color-panel);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  transition:
+    box-shadow 0.2s ease,
+    transform 0.2s ease;
+
+  &:hover {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06);
+  }
 
   .agy-cli-heading {
     display: flex;
@@ -300,6 +380,45 @@ onMounted(() => {
     &:focus {
       border-color: var(--color-line-strong);
     }
+
+    &:disabled {
+      opacity: 0.6;
+    }
+  }
+
+  .agy-install-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    .agy-install-progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: var(--font-size-xs);
+      color: var(--color-text-muted);
+    }
+
+    .agy-install-pct {
+      font-variant-numeric: tabular-nums;
+      color: var(--color-text);
+    }
+
+    .agy-progress-track {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--color-panel-soft);
+      overflow: hidden;
+    }
+
+    .agy-progress-fill {
+      display: block;
+      height: 100%;
+      border-radius: 999px;
+      background: #2563eb;
+      transition: width 0.2s ease;
+    }
   }
 
   .agy-cli-footer {
@@ -346,6 +465,17 @@ onMounted(() => {
 
     span {
       line-height: 1;
+    }
+
+    &.agy-cli-btn-primary {
+      background: #eff6ff;
+      color: #2563eb;
+      border-color: rgba(37, 99, 235, 0.28);
+
+      &:not(:disabled):hover {
+        background: #dbeafe;
+        border-color: rgba(37, 99, 235, 0.42);
+      }
     }
 
     &:not(:disabled):hover {

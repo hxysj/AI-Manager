@@ -4,13 +4,30 @@ use std::{
     env,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::OnceLock,
+    sync::{OnceLock, RwLock},
     time::Duration,
 };
 use tokio::process::Command;
 
 pub(crate) const MIN_UNIFIED_VERSION: (u64, u64, u64) = (1, 5, 28);
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+static CONFIGURED_CLI_PATH: OnceLock<RwLock<String>> = OnceLock::new();
+
+pub(crate) fn set_configured_path(path: &str) {
+    let lock = CONFIGURED_CLI_PATH.get_or_init(|| RwLock::new(String::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = path.trim().to_string();
+    }
+}
+
+pub(crate) fn get_configured_path() -> String {
+    CONFIGURED_CLI_PATH
+        .get_or_init(|| RwLock::new(String::new()))
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResolvedCli {

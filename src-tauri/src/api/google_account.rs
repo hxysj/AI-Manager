@@ -232,7 +232,8 @@ pub(crate) async fn access_token(
     id: &str,
     force: bool,
 ) -> Result<String, ManagerError> {
-    Ok(usable_tokens(paths, id, force, false, "").await?["access_token"]
+    let configured_cli = agy::cli::get_configured_path();
+    Ok(usable_tokens(paths, id, force, false, &configured_cli).await?["access_token"]
         .as_str()
         .unwrap_or_default()
         .to_owned())
