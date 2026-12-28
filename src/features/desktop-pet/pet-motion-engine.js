@@ -1,16 +1,49 @@
 // 通用 60fps 骨骼轨道求值与物理混合引擎，不绑定任何具体角色或动作名。
 
 const CHANNELS = ["x", "y", "rot", "scaleX", "scaleY"]
+// 尾巴、飘带、背包与头部采用偏柔的弹簧参数，产生自然的滞后跟随与回弹。
+const SECONDARY_BONES = new Set(["tail", "ribbon", "sack", "head"])
 
 export function createNodeTransform() {
   return { x: 0, y: 0, rot: 0, scaleX: 1, scaleY: 1 }
+}
+
+export function createSpringState(value = 0) {
+  return { value, velocity: 0 }
+}
+
+// 半隐式欧拉二阶弹簧阻尼积分器：自带弹性过冲，限制步长避免切后台后发散。
+export function stepSpring(state, target, dt, stiffness = 180, damping = 16) {
+  const safeDt = Math.min(Math.max(dt || 0, 0), 0.033)
+  const force = (target - state.value) * stiffness
+  const dampingForce = state.velocity * damping
+  state.velocity += (force - dampingForce) * safeDt
+  state.value += state.velocity * safeDt
+  if (
+    Math.abs(target - state.value) < 0.0005 &&
+    Math.abs(state.velocity) < 0.0005
+  ) {
+    state.value = target
+    state.velocity = 0
+  }
+  return state.value
 }
 
 function defaultChannelValue(channel) {
   return channel === "scaleX" || channel === "scaleY" ? 1 : 0
 }
 
-// 评估单个声明式通道：支持常量、波形（sin/cos/absSin/halfSin）与周期关键帧。
+function applyKeyframeEase(ratio, ease) {
+  if (ease === "linear") return ratio
+  if (ease === "easeOutBack") {
+    const c1 = 1.70158
+    const c3 = c1 + 1
+    return 1 + c3 * Math.pow(ratio - 1, 3) + c1 * Math.pow(ratio - 1, 2)
+  }
+  return ratio * ratio * (3 - 2 * ratio)
+}
+
+// 评估单个声明式通道：支持常量、波形（sin/cos/absSin/halfSin）、次级谐波与周期关键帧。
 function evalChannel(spec, channel, t) {
   if (typeof spec === "number") return spec
   if (!spec || typeof spec !== "object") return defaultChannelValue(channel)
@@ -34,25 +67,30 @@ function evalChannel(spec, channel, t) {
     const span = next.at - prev.at
     if (span <= 0) return next.value
     const ratio = (p - prev.at) / span
-    const smooth = ratio * ratio * (3 - 2 * ratio)
-    return prev.value + (next.value - prev.value) * smooth
+    const eased = applyKeyframeEase(ratio, next.ease || spec.ease)
+    return prev.value + (next.value - prev.value) * eased
   }
 
   const freq = Number(spec.freq) || 0
   const amp = Number(spec.amp) || 0
   const phase = Number(spec.phase) || 0
   const angle = t * freq + phase
+  const harmonicAmp = Number(spec.harmonicAmp) || 0
+  const harmonicFreq = Number(spec.harmonicFreq) || freq * 0.43
+  const harmonic = harmonicAmp
+    ? Math.sin(t * harmonicFreq + phase * 0.7 + 0.8) * harmonicAmp
+    : 0
 
   switch (spec.wave) {
     case "cos":
-      return base + Math.cos(angle) * amp
+      return base + Math.cos(angle) * amp + harmonic
     case "absSin":
-      return base + Math.abs(Math.sin(angle)) * amp
+      return base + Math.abs(Math.sin(angle)) * amp + harmonic
     case "halfSin":
-      return base + (Math.sin(angle) + 1) * 0.5 * amp
+      return base + (Math.sin(angle) + 1) * 0.5 * amp + harmonic
     case "sin":
     default:
-      return base + Math.sin(angle) * amp
+      return base + Math.sin(angle) * amp + harmonic
   }
 }
 
@@ -72,7 +110,8 @@ export function collectBoneIds(bones = [], result = ["root"]) {
 export function sampleActionTransforms(action, boneIds, t) {
   const targets = {}
   const tracks = action?.tracks || {}
-  const breathe = Math.sin(t * 2.4)
+  // 双频正弦叠加打破纯正弦节拍感，让待机呼吸更贴近有机节奏。
+  const breathe = (Math.sin(t * 2.1) + 0.32 * Math.sin(t * 0.73 + 0.8)) * 0.78
 
   for (const id of boneIds) {
     const node = createNodeTransform()
@@ -99,17 +138,44 @@ export function sampleActionTransforms(action, boneIds, t) {
   return targets
 }
 
-// 指数阻尼插值：任意动作与任意骨骼数都在 ~220ms 内平滑融合，帧率无关。
-export function blendTransforms(currentMap, targetMap, dt) {
-  const alpha = 1 - Math.exp(-Math.min(dt, 0.05) / 0.075)
+// 骨骼变换融合：传入 velocityMap 时走二阶弹簧阻尼（带次级滞后与弹性过冲），否则回退一阶指数平滑。
+export function blendTransforms(currentMap, targetMap, dt, velocityMap = null) {
+  const safeDt = Math.min(Math.max(dt || 0, 0), 0.033)
+  if (!velocityMap) {
+    const alpha = 1 - Math.exp(-safeDt / 0.075)
+    for (const [id, target] of Object.entries(targetMap)) {
+      if (!currentMap[id]) {
+        currentMap[id] = { ...target }
+        continue
+      }
+      const cur = currentMap[id]
+      for (const ch of CHANNELS) {
+        cur[ch] += (target[ch] - cur[ch]) * alpha
+      }
+    }
+    return
+  }
+
   for (const [id, target] of Object.entries(targetMap)) {
     if (!currentMap[id]) {
       currentMap[id] = { ...target }
+      velocityMap[id] = { x: 0, y: 0, rot: 0, scaleX: 0, scaleY: 0 }
       continue
     }
+    if (!velocityMap[id]) {
+      velocityMap[id] = { x: 0, y: 0, rot: 0, scaleX: 0, scaleY: 0 }
+    }
     const cur = currentMap[id]
+    const vel = velocityMap[id]
+    const isSecondary = SECONDARY_BONES.has(id)
+    const stiffness = isSecondary ? 120 : 210
+    const damping = isSecondary ? 13 : 21
+
     for (const ch of CHANNELS) {
-      cur[ch] += (target[ch] - cur[ch]) * alpha
+      const diff = target[ch] - cur[ch]
+      const accel = diff * stiffness - vel[ch] * damping
+      vel[ch] += accel * safeDt
+      cur[ch] += vel[ch] * safeDt
     }
   }
 }

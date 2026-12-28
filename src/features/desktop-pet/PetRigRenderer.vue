@@ -146,7 +146,9 @@ import {
   collectBoneIds,
   createNodeTransform,
   createParticles,
-  sampleActionTransforms
+  createSpringState,
+  sampleActionTransforms,
+  stepSpring
 } from "./pet-motion-engine"
 
 const props = defineProps({
@@ -166,13 +168,23 @@ const transforms = reactive({ root: createNodeTransform() })
 const particles = ref([])
 const isBlinking = ref(false)
 const squashPhase = ref(0)
+const dragTilt = ref(0)
 
 let rafId = 0
 let lastTimestamp = 0
 let elapsed = 0
+let actionElapsed = 0
 let nextBlinkAt = 2.6
 let blinkUntil = 0
-let dragTilt = 0
+let velocities = {}
+const squashSpring = createSpringState(0)
+const dragTiltSpring = createSpringState(0)
+
+function triggerSquash(initial = 0.7, impulse = 2.8) {
+  squashSpring.value = Math.max(squashSpring.value, initial)
+  squashSpring.velocity = Math.max(squashSpring.velocity, impulse)
+  squashPhase.value = squashSpring.value
+}
 
 const canvas = computed(() =>
   Array.isArray(props.pet?.canvas) && props.pet.canvas.length === 2
@@ -246,7 +258,7 @@ const stageTransform = computed(() => {
     const sx = 1 + squashPhase.value * 0.14
     const sy = 1 - squashPhase.value * 0.12
     const ty = squashPhase.value * 6
-    return `translate(${anchorX.value.toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${dragTilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
+    return `translate(${anchorX.value.toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${dragTilt.value.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
   }
   const root = transforms.root || createNodeTransform()
   // 全身姿态模式下也叠加轻柔的鼠标视线跟随倾斜，保留灵动交互反馈。
@@ -255,7 +267,7 @@ const stageTransform = computed(() => {
   const lookY = isPose ? props.pointerOffset?.y || 0 : 0
   const sx = root.scaleX * (1 + squashPhase.value * 0.14)
   const sy = root.scaleY * (1 - squashPhase.value * 0.12)
-  const rot = root.rot + dragTilt + lookX * 3.2
+  const rot = root.rot + dragTilt.value + lookX * 3.2
   const tx = root.x + lookX * 3.0
   const ty = root.y + squashPhase.value * 6 + lookY * 2.0
   return `translate(${(anchorX.value + tx).toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
@@ -292,26 +304,29 @@ function tick(now) {
     : 0.016
   lastTimestamp = now
   elapsed += dt
+  actionElapsed += dt
+
+  // 拖拽水平速度通过二阶弹簧产生反向惯性摆动，松手后自带弹性回正。
+  const targetTilt = props.dragging
+    ? Math.max(-22, Math.min(22, -(props.dragVelocity?.x || 0) * 0.65))
+    : 0
+  dragTilt.value = stepSpring(dragTiltSpring, targetTilt, dt, 150, 14)
 
   const targets = sampleActionTransforms(
     currentAction.value,
     boneIds.value,
-    elapsed
+    actionElapsed
   )
-  blendTransforms(transforms, targets, dt)
-
-  // 拖拽水平速度产生反向惯性摆动，松手后阻尼回正。
-  const targetTilt = props.dragging
-    ? Math.max(-22, Math.min(22, -(props.dragVelocity?.x || 0) * 0.65))
-    : 0
-  dragTilt += (targetTilt - dragTilt) * (1 - Math.exp(-dt / 0.08))
-
-  // 落地或轻戳时的挤压拉伸回弹。
-  if (Math.abs(squashPhase.value) > 0.002) {
-    squashPhase.value *= Math.exp(-dt * 11)
-  } else {
-    squashPhase.value = 0
+  // 骨骼模式下把拖拽摆动传导到尾巴、飘带与背包，形成滞后甩尾感。
+  if (!activePoseSrc.value && Math.abs(dragTilt.value) > 0.05) {
+    if (targets.tail) targets.tail.rot -= dragTilt.value * 0.9
+    if (targets.ribbon) targets.ribbon.rot -= dragTilt.value * 0.75
+    if (targets.sack) targets.sack.rot -= dragTilt.value * 0.45
   }
+  blendTransforms(transforms, targets, dt, velocities)
+
+  // 落地、轻戳或动作切换时的二阶弹簧挤压拉伸回弹（压扁 -> 弹高过冲 -> 稳住）。
+  squashPhase.value = stepSpring(squashSpring, 0, dt, 240, 15)
 
   // 自然泊松随机眨眼，允许动作通过 blink: false 关闭（如睡觉/眩晕）。
   if (elapsed >= nextBlinkAt) {
@@ -350,10 +365,16 @@ watch(
       delete transforms[key]
     }
     transforms.root = createNodeTransform()
+    velocities = {}
     isBlinking.value = false
+    squashSpring.value = 0
+    squashSpring.velocity = 0
     squashPhase.value = 0
-    dragTilt = 0
+    dragTiltSpring.value = 0
+    dragTiltSpring.velocity = 0
+    dragTilt.value = 0
     elapsed = 0
+    actionElapsed = 0
     nextBlinkAt = 2.6
     blinkUntil = 0
     lastTimestamp = 0
@@ -361,10 +382,21 @@ watch(
   }
 )
 
+// 动作切换时重置局部计时器（避免关键帧动作从半截开播），并用轻微挤压弹跳遮掩切态硬切感。
+watch(
+  () => currentAction.value?.id,
+  (nextId, prevId) => {
+    actionElapsed = 0
+    if (prevId && nextId && nextId !== prevId) {
+      triggerSquash(0.42, 2.2)
+    }
+  }
+)
+
 watch(
   () => props.landImpulse,
   (value) => {
-    if (value > 0) squashPhase.value = 1
+    if (value > 0) triggerSquash(0.85, 3.6)
   }
 )
 
