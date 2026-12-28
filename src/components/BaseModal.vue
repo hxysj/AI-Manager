@@ -3,7 +3,10 @@
     <div class="base-modal__backdrop" @click="$emit('close')"></div>
     <div class="base-modal-frame">
       <ThemeSlot name="edge.modal" />
-      <section class="base-modal__panel">
+      <section
+        class="base-modal__panel"
+        :style="width ? { width, maxWidth: '100%' } : undefined"
+      >
         <header v-if="$slots.header || title" class="base-modal__header">
           <slot name="header">
             <div>
@@ -35,6 +38,10 @@ defineProps({
     default: ""
   },
   description: {
+    type: String,
+    default: ""
+  },
+  width: {
     type: String,
     default: ""
   }

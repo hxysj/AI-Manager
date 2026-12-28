@@ -1596,12 +1596,59 @@
 
     <BaseModal
       v-if="deleteProvider"
+      width="440px"
       title="删除服务商"
-      :description="`删除后将无法继续使用 ${deleteProvider.name}，历史用量统计会保留。若仍有 Agent 正在使用，请先停止接管。`"
       @close="deleteProvider = null"
     >
-      <div class="provider-form">
-        <div class="form-footer">
+      <template #header>
+        <div class="delete-modal-header">
+          <span class="delete-modal-icon" aria-hidden="true">
+            <Trash2 :size="18" />
+          </span>
+          <div class="delete-modal-title-group">
+            <h2>删除服务商</h2>
+            <p>确认后将移除此服务商配置</p>
+          </div>
+        </div>
+        <button
+          class="delete-modal-close"
+          type="button"
+          aria-label="关闭"
+          @click="deleteProvider = null"
+        >
+          ×
+        </button>
+      </template>
+      <div class="delete-modal-body">
+        <div class="delete-target-card">
+          <span class="delete-target-avatar">
+            <AiIcon
+              v-if="deleteProvider.icon"
+              :name="deleteProvider.icon"
+              :alt="deleteProvider.name"
+            />
+            <Server v-else :size="18" />
+          </span>
+          <div class="delete-target-info">
+            <strong class="delete-target-name">{{
+              deleteProvider.name
+            }}</strong>
+            <span class="delete-target-meta">{{
+              deleteProvider.baseUrl ||
+              (deleteProvider.kind === "codex_account"
+                ? "Codex 官方账号"
+                : deleteProvider.kind === "google_account"
+                  ? "Google 官方账号"
+                  : "未填写基础地址")
+            }}</span>
+          </div>
+        </div>
+        <ul class="delete-modal-notes">
+          <li>删除后将无法继续在各 Agent 中使用该服务商。</li>
+          <li>历史用量统计记录会继续保留。</li>
+          <li>若仍有 Agent 正在使用，请先停止接管。</li>
+        </ul>
+        <div class="delete-modal-footer">
           <button
             class="btn"
             type="button"
@@ -4753,6 +4800,125 @@ async function showBackup(id) {
     .card-actions {
       display: flex;
       gap: 10px;
+    }
+  }
+  .delete-modal-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .delete-modal-icon {
+    display: grid;
+    width: 40px;
+    height: 40px;
+    flex: none;
+    place-items: center;
+    border: 1px solid rgba(220, 38, 38, 0.2);
+    border-radius: 10px;
+    background: rgba(220, 38, 38, 0.08);
+    color: #dc2626;
+  }
+  .delete-modal-title-group {
+    min-width: 0;
+
+    h2 {
+      margin: 0;
+      font-size: var(--font-size-lg);
+      line-height: 1.3;
+    }
+
+    p {
+      margin: 3px 0 0;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+    }
+  }
+  .delete-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-top: 8px;
+  }
+  .delete-target-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-surface, rgba(148, 163, 184, 0.06));
+  }
+  .delete-target-avatar {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    place-items: center;
+    overflow: hidden;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+
+    :deep(img) {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+    }
+  }
+  .delete-target-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .delete-target-name {
+    overflow: hidden;
+    font-size: var(--font-size-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .delete-target-meta {
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs, 12px);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .delete-modal-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding-left: 18px;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+  .delete-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+    padding-top: 14px;
+    border-top: 1px solid var(--color-line);
+  }
+  .delete-modal-close {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    place-items: center;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-panel);
+    color: var(--color-text-muted);
+    cursor: pointer;
+    font-size: var(--font-size-lg);
+    line-height: 1;
+
+    &:hover {
+      color: var(--color-text);
     }
   }
 }

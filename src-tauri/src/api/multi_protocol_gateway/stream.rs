@@ -761,6 +761,8 @@ pub(super) struct Encoder {
     started: bool,
     calls: BTreeMap<usize, Value>,
     sequence: u64,
+    claude_block_index: usize,
+    claude_active_block: Option<(&'static str, usize)>,
 }
 
 impl Encoder {
@@ -777,7 +779,31 @@ impl Encoder {
             started: false,
             calls: BTreeMap::new(),
             sequence: 0,
+            claude_block_index: 0,
+            claude_active_block: None,
         }
+    }
+
+    fn switch_claude_block(&mut self, kind: &'static str) -> String {
+        if let Some((active, _)) = self.claude_active_block {
+            if active == kind {
+                return String::new();
+            }
+        }
+        let mut result = String::new();
+        if let Some((_, active_index)) = self.claude_active_block.take() {
+            result.push_str(&self.event(json!({"type":"content_block_stop","index":active_index})));
+        }
+        let index = self.claude_block_index;
+        self.claude_block_index += 1;
+        let block = if kind == "thinking" {
+            json!({"type":"thinking","thinking":""})
+        } else {
+            json!({"type":"text","text":""})
+        };
+        result.push_str(&self.event(json!({"type":"content_block_start","index":index,"content_block":block})));
+        self.claude_active_block = Some((kind, index));
+        result
     }
 
     fn event(&mut self, mut value: Value) -> String {
@@ -813,11 +839,7 @@ impl Encoder {
                 result.push_str(&self.event(json!({"type":"response.content_part.added","item_id":self.message_id,"output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}})));
                 result
             }
-            Protocol::Claude => {
-                let mut result = self.event(json!({"type":"message_start","message":{"id":self.message_id,"type":"message","role":"assistant","model":self.model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}}));
-                result.push_str(&self.event(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})));
-                result
-            }
+            Protocol::Claude => self.event(json!({"type":"message_start","message":{"id":self.message_id,"type":"message","role":"assistant","model":self.model,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}})),
             Protocol::Gemini => String::new(),
         }
     }
@@ -827,13 +849,24 @@ impl Encoder {
             Delta::Reasoning(text) => match self.protocol {
                 Protocol::Chat => self.chat(json!({"reasoning_content":text}), Value::Null),
                 Protocol::Gemini => self.event(json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":text,"thought":true}]}}],"modelVersion":self.model})),
-                // 需要内容块生命周期的协议在完成时输出独立的思考块。
-                Protocol::Responses | Protocol::Claude => String::new(),
+                Protocol::Claude => {
+                    let mut result = self.switch_claude_block("thinking");
+                    let index = self.claude_active_block.unwrap().1;
+                    result.push_str(&self.event(json!({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":text}})));
+                    result
+                }
+                // Responses 需要内容块生命周期，在完成时输出独立的思考块。
+                Protocol::Responses => String::new(),
             },
             Delta::Text(text) => match self.protocol {
                 Protocol::Chat => self.chat(json!({"content":text}), Value::Null),
                 Protocol::Responses => self.event(json!({"type":"response.output_text.delta","item_id":self.message_id,"output_index":0,"content_index":0,"delta":text})),
-                Protocol::Claude => self.event(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}})),
+                Protocol::Claude => {
+                    let mut result = self.switch_claude_block("text");
+                    let index = self.claude_active_block.unwrap().1;
+                    result.push_str(&self.event(json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}})));
+                    result
+                }
                 Protocol::Gemini => self.event(json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":text}]}}],"modelVersion":self.model})),
             },
             Delta::Tool(index, call) => {
@@ -898,17 +931,17 @@ impl Encoder {
             }
             Protocol::Claude => {
                 let snapshot = response_value(self.protocol, response, &self.model);
-                let mut result = self.event(json!({"type":"content_block_stop","index":0}));
-                let tool_offset = if response.reasoning.is_empty() {
-                    1
-                } else {
-                    result.push_str(&self.event(json!({"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}})));
-                    result.push_str(&self.event(json!({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":response.reasoning}})));
-                    result.push_str(&self.event(json!({"type":"content_block_stop","index":1})));
-                    2
-                };
-                for (index, call) in response.tool_calls.iter().enumerate() {
-                    let index = index + tool_offset;
+                let mut result = String::new();
+                if let Some((_, active_index)) = self.claude_active_block.take() {
+                    result.push_str(&self.event(json!({"type":"content_block_stop","index":active_index})));
+                } else if self.claude_block_index == 0 && response.tool_calls.is_empty() {
+                    result.push_str(&self.event(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})));
+                    result.push_str(&self.event(json!({"type":"content_block_stop","index":0})));
+                    self.claude_block_index = 1;
+                }
+                for call in &response.tool_calls {
+                    let index = self.claude_block_index;
+                    self.claude_block_index += 1;
                     result.push_str(&self.event(json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":call["id"],"name":call["function"]["name"],"input":{}}})));
                     result.push_str(&self.event(json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":call["function"]["arguments"]}})));
                     result
@@ -959,6 +992,11 @@ mod tests {
         encoded.push_str(&encoder.finish(&parser.response));
         assert!(encoded.contains(r#""thinking":"推理过程""#));
         assert!(encoded.contains(r#""text":"答复""#));
+        assert!(
+            encoded.find(r#""thinking":"推理过程""#).unwrap()
+                < encoded.find(r#""text":"答复""#).unwrap(),
+            "thinking 块必须在正文块之前输出"
+        );
         assert!(encoded.contains("event: message_stop"));
     }
 
