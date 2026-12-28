@@ -498,212 +498,25 @@ fn append_quick_switch_tray_items(
     menu: &Submenu<tauri::Wry>,
     state: &Value,
 ) -> tauri::Result<()> {
-    if state["serviceProviders"]["backend"]=="service" {
-        let service=&state["serviceProviders"];
-        // 新配置中心独立授权 Agent，Desktop 不依赖旧 Provider 的 CLI 配置模板。
-        for cli in state_array(state, "cliTargets").into_iter().filter(|v|matches!(v["id"].as_str(),Some("codex"|"claude"|"claude-desktop"))) {
-            let agent=cli["id"].as_str().unwrap_or("");
-            let cli_menu=Submenu::new(app,string_value(cli.get("name")),true)?;
-            for instance in state_array(service,"instances").into_iter().filter(|v|v["agentType"]==agent && v["status"]!="detached"
-                && !v["configPath"].as_str().unwrap_or("").starts_with("internal:") && !v["configPath"].as_str().unwrap_or("").starts_with("test:")) {
-                cli_menu.append(&MenuItem::with_id(app,format!("tray:service:detach:{}",string_value(instance.get("id"))),
-                    format!("解除接管：{}",string_value(instance.get("name"))),true,None::<&str>)?)?;
-            }
-            for provider in state_array(service,"providers").into_iter().filter(|p|p["enabled"]==1 && p["hasCredential"]==1
-                && state_array(service,"bindings").iter().any(|b|b["providerId"]==p["id"] && b["agentType"]==agent && b["enabled"]==1)) {
-                let usable=provider["kind"]=="api" || state_array(service,"models").iter()
-                    .any(|m|m["providerId"]==provider["id"] && m["enabled"]==1);
-                cli_menu.append(&MenuItem::with_id(app,format!("tray:service:switch:{agent}:{}",string_value(provider.get("id"))),
-                    format!("切换默认实例：{}",string_value(provider.get("name"))),usable,None::<&str>)?)?;
-            }
-            menu.append(&cli_menu)?;
+    let service = &state["serviceProviders"];
+    // 共享服务商配置中心独立授权 Agent，Desktop 不依赖旧 Provider 的 CLI 配置模板。
+    for cli in state_array(state, "cliTargets").into_iter().filter(|v|matches!(v["id"].as_str(),Some("codex"|"claude"|"claude-desktop"))) {
+        let agent=cli["id"].as_str().unwrap_or("");
+        let cli_menu=Submenu::new(app,string_value(cli.get("name")),true)?;
+        for instance in state_array(service,"instances").into_iter().filter(|v|v["agentType"]==agent && v["status"]!="detached"
+            && !v["configPath"].as_str().unwrap_or("").starts_with("internal:") && !v["configPath"].as_str().unwrap_or("").starts_with("test:")) {
+            cli_menu.append(&MenuItem::with_id(app,format!("tray:service:detach:{}",string_value(instance.get("id"))),
+                format!("解除接管：{}",string_value(instance.get("name"))),true,None::<&str>)?)?;
         }
-        return Ok(());
-    }
-    let cli_targets = visible_cli_targets(state);
-
-    if cli_targets.is_empty() {
-        menu.append(&MenuItem::with_id(
-            app,
-            "tray:none",
-            "暂无可用 CLI",
-            false,
-            None::<&str>,
-        )?)?;
-        return Ok(());
-    }
-
-    for cli in cli_targets {
-        let cli_id = string_value(cli.get("id"));
-        let cli_name = string_value(cli.get("name"));
-        let cli_menu = Submenu::new(
-            app,
-            format!("{}：{}", cli_name, active_cli_name(state, &cli_id)),
-            true,
-        )?;
-
-        cli_menu.append(&MenuItem::with_id(
-            app,
-            format!("tray:{}:current", cli_id),
-            format!("当前应用：{}", cli_name),
-            false,
-            None::<&str>,
-        )?)?;
-        cli_menu.append(&PredefinedMenuItem::separator(app)?)?;
-
-        if cli_id == "codex" {
-            append_codex_tray_items(app, &cli_menu, state)?;
-        } else {
-            append_provider_tray_items(app, &cli_menu, state, &cli_id)?;
+        for provider in state_array(service,"providers").into_iter().filter(|p|p["enabled"]==1 && p["hasCredential"]==1
+            && state_array(service,"bindings").iter().any(|b|b["providerId"]==p["id"] && b["agentType"]==agent && b["enabled"]==1)) {
+            let usable=provider["kind"]=="api" || state_array(service,"models").iter()
+                .any(|m|m["providerId"]==provider["id"] && m["enabled"]==1);
+            cli_menu.append(&MenuItem::with_id(app,format!("tray:service:switch:{agent}:{}",string_value(provider.get("id"))),
+                format!("切换默认实例：{}",string_value(provider.get("name"))),usable,None::<&str>)?)?;
         }
-
         menu.append(&cli_menu)?;
     }
-
-    Ok(())
-}
-
-fn append_provider_tray_items(
-    app: &tauri::AppHandle,
-    menu: &Submenu<tauri::Wry>,
-    state: &Value,
-    cli_id: &str,
-) -> tauri::Result<()> {
-    let providers = state_array(state, "providers")
-        .into_iter()
-        .filter(|provider| {
-            string_value(provider.get("cli")) == cli_id
-                && provider.get("enabled").and_then(Value::as_bool) != Some(false)
-        })
-        .collect::<Vec<_>>();
-
-    if providers.is_empty() {
-        menu.append(&MenuItem::with_id(
-            app,
-            format!("tray:{}:empty", cli_id),
-            "暂无可用 Provider",
-            false,
-            None::<&str>,
-        )?)?;
-        return Ok(());
-    }
-
-    let active_provider_id = active_provider_id(state, cli_id);
-
-    for provider in providers {
-        let provider_id = string_value(provider.get("id"));
-        let provider_name = string_value(provider.get("name"));
-        let model = runtime_model(state, provider, cli_id);
-        let active = provider_id == active_provider_id;
-        let label = if active {
-            format!("{}（已启用）", provider_name)
-        } else if model.is_empty() {
-            format!("{}（缺少模型）", provider_name)
-        } else {
-            provider_name
-        };
-        let item_id = if active {
-            format!("tray:runtime:clear:{}", cli_id)
-        } else {
-            format!("tray:runtime:switch:{}:{}", cli_id, provider_id)
-        };
-
-        menu.append(&MenuItem::with_id(
-            app,
-            item_id,
-            label,
-            active || !model.is_empty(),
-            None::<&str>,
-        )?)?;
-    }
-
-    Ok(())
-}
-
-fn append_codex_tray_items(
-    app: &tauri::AppHandle,
-    menu: &Submenu<tauri::Wry>,
-    state: &Value,
-) -> tauri::Result<()> {
-    let active_account = active_codex_account(state);
-    let proxy_enabled = state
-        .get("codexProxyState")
-        .and_then(|proxy| proxy.get("enabled"))
-        .and_then(Value::as_bool)
-        == Some(true);
-
-    menu.append(&MenuItem::with_id(
-        app,
-        "tray:codex:current",
-        format!("当前启用：{}", active_cli_name(state, "codex")),
-        false,
-        None::<&str>,
-    )?)?;
-
-    if proxy_enabled {
-        menu.append(&MenuItem::with_id(
-            app,
-            "tray:codex:proxy:disable",
-            "关闭 Proxy 接管",
-            true,
-            None::<&str>,
-        )?)?;
-    }
-
-    if let Some(account) = active_account {
-        let account_id = string_value(account.get("id"));
-
-        menu.append(&MenuItem::with_id(
-            app,
-            format!("tray:codex:account:refresh:{}", account_id),
-            "刷新当前账号额度",
-            true,
-            None::<&str>,
-        )?)?;
-        menu.append(&MenuItem::with_id(
-            app,
-            "tray:codex:account:clear",
-            "取消启用",
-            true,
-            None::<&str>,
-        )?)?;
-    } else if !active_provider_id(state, "codex").is_empty() {
-        menu.append(&MenuItem::with_id(
-            app,
-            "tray:runtime:clear:codex",
-            "取消启用",
-            true,
-            None::<&str>,
-        )?)?;
-    }
-
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    append_provider_tray_items(app, menu, state, "codex")?;
-
-    let accounts = state_array(state, "codexAccounts");
-    if !accounts.is_empty() {
-        menu.append(&PredefinedMenuItem::separator(app)?)?;
-    }
-
-    for account in accounts {
-        let account_id = string_value(account.get("id"));
-        let active = account.get("active").and_then(Value::as_bool) == Some(true);
-        let disabled = account.get("disabled").and_then(Value::as_bool) == Some(true);
-        let label = if active {
-            format!("{}（已启用）", account_label(account))
-        } else {
-            account_label(account)
-        };
-
-        menu.append(&MenuItem::with_id(
-            app,
-            format!("tray:codex:account:enable:{}", account_id),
-            label,
-            !active && !disabled,
-            None::<&str>,
-        )?)?;
-    }
-
     Ok(())
 }
 

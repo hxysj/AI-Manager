@@ -342,7 +342,12 @@ mod tests {
             std::fs::write(f.root.join("invalid.jsonl"), "not-json").unwrap();
             assert!(super::super::sync_pending_usage(&f.paths,&state).await.unwrap().is_empty());
             std::fs::remove_file(f.root.join("invalid.jsonl")).unwrap();
-            service_provider::switch_backend(&f.paths,"legacy").unwrap();
+            // 模拟历史库中已切回旧模式的状态，验证历史日志读取兼容仍保留，且运行时禁止切回 legacy。
+            assert!(service_provider::switch_backend(&f.paths,"legacy")
+                .unwrap_err().to_string().contains("旧版服务商模式已移除"));
+            let c = database::open(&f.paths).unwrap();
+            c.execute("UPDATE app_metadata SET value='legacy' WHERE key=?1", [store::MODE_KEY]).unwrap();
+            drop(c);
             super::super::sync_pending_usage(&f.paths,&state).await.unwrap();
             let scanned = usage_store::read_all_logs(&f.paths).unwrap();
             assert!(scanned.iter().any(|log|log["model"]=="fresh-model"));
@@ -387,8 +392,9 @@ mod tests {
         assert!(calls.iter().all(|call|call["alias"]=="design"));
         assert!(!json!(store::query(&c,"SELECT * FROM service_gateway_skill_events",&[]).unwrap())
             .to_string().contains("C:/skills"));
-        service_provider::switch_backend(&f.paths,"legacy").unwrap();
-        c.execute("UPDATE service_operations SET completed_at=200 WHERE operation_type='switch' AND to_backend='legacy'",[]).unwrap();
+        // 历史切换记录中仍可能存在切回旧模式的时段，验证 Skill 读取兼容按历史窗口排除副本。
+        c.execute("INSERT INTO service_operations(id,operation_type,from_backend,to_backend,generation,status,created_at,completed_at)
+            VALUES('hist-legacy','switch','service','legacy',99,'completed',200,200)",[]).unwrap();
         let retained = gateway_skills::read_legacy_calls(&f.paths).unwrap();
         assert_eq!(retained.iter().map(|call|store::text(call,"alias")).collect::<Vec<_>>(),["before","after"]);
         assert_eq!(usage_store::read_session_skill_calls(&f.paths,"all",0,0).unwrap().len(),3);
@@ -426,7 +432,8 @@ mod tests {
         assert_eq!(f.stats(json!({"providerId":"legacy","endAt":99}))["summary"]["requestCount"], 1);
         service_provider::detach(&f.paths, store::text(&instance,"instanceId")).unwrap();
         c.execute("UPDATE service_managed_files SET updated_at=200", []).unwrap();
-        service_provider::switch_backend(&f.paths, "legacy").unwrap();
+        // 模拟历史库切回旧模式后的统计视图兼容，验证历史日志与网关账本不重复计数。
+        c.execute("UPDATE app_metadata SET value='legacy' WHERE key=?1", [store::MODE_KEY]).unwrap();
         let restored = f.stats(json!({}));
         assert_eq!(restored["summary"]["requestCount"], 4);
         assert_eq!(restored["summary"]["actualTokens"], 156);

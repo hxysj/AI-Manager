@@ -236,7 +236,20 @@ const gatewayProps = vue.reactive({
     { id: "official", email: "test@example.com" },
     { id: "off", disabled: true }
   ],
-  serviceProviders: { backend: "legacy" }
+  serviceProviders: {
+    backend: "service",
+    providers: [
+      { id: "provider", name: "普通 Provider", kind: "api", enabled: 1 },
+      { id: "google", name: "google", kind: "google_account", enabled: 1 },
+      {
+        id: "account:official",
+        name: "test@example.com",
+        kind: "codex_account",
+        enabled: 1
+      },
+      { id: "disabled", kind: "api", enabled: 0 }
+    ]
+  }
 })
 const setup = gateway.component.setup(gatewayProps, { expose() {} })
 await mounted()
@@ -312,7 +325,7 @@ assert.deepEqual(
   setup.targets.value.map((target) => target.id),
   ["provider", "google", "account:official"]
 )
-// 新模式沿用同一个工具组件，只切换底层池来源，官方账号 ID 不重复加前缀。
+// 固定使用共享服务商底层池来源，官方账号 ID 不重复加前缀。
 gatewayProps.serviceProviders = {
   backend: "service",
   providers: [
@@ -357,13 +370,7 @@ const serviceHtml = await renderGateway()
 assert.ok(serviceHtml.includes("支持模型与集成"))
 assert.deepEqual(setup.draft.providerIds, ["provider", "google"])
 assert.equal(setup.draft.modelMappings.alias.model, "real-model")
-gatewayProps.serviceProviders = { backend: "legacy" }
-await vue.nextTick()
 await setup.load()
-assert.deepEqual(
-  setup.targets.value.map((target) => target.id),
-  ["provider", "google", "account:official"]
-)
 const toolsSource = readFileSync("src/features/tools/index.vue", "utf8")
 const toolsDescriptor = parse(toolsSource).descriptor
 assert.ok(!toolsDescriptor.template.content.includes("<ServiceProviderCenter"))

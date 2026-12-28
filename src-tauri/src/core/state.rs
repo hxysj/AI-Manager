@@ -359,9 +359,7 @@ impl AppState {
                 let paths = context.paths.clone();
                 let result = self.assistant.dispatch(app.clone(), context, action, payload.unwrap_or_else(|| json!({}))).await?;
                 let mut manager = self.manager.lock().await;
-                if manager.paths.storage_files.database == paths.storage_files.database
-                    && crate::core::service_provider_store::active(&paths)?
-                {
+                if manager.paths.storage_files.database == paths.storage_files.database {
                     refresh_runtime_provider_state(&paths, &mut manager.state)?;
                     manager.emit_state_changed(&app)?;
                 }
@@ -398,27 +396,15 @@ impl AppState {
             )
             .await;
             let mut manager = self.manager.lock().await;
-            if manager.paths.storage_files.database == paths.storage_files.database
-                && crate::core::service_provider_store::active(&paths)?
-            {
+            if manager.paths.storage_files.database == paths.storage_files.database {
                 refresh_runtime_provider_state(&paths, &mut manager.state)?;
                 manager.emit_state_changed(&app)?;
             }
             return result;
         }
-        // Google 额度刷新释放应用锁，外部接口较慢时不阻塞其他页面。
+        // 旧版 Google 账号入口已移除，统一通过服务商配置中心管理。
         if channel == "google-account:refresh" {
-            let paths = self.manager.lock().await.paths.clone();
-            if crate::core::service_provider_store::active(&paths)? {
-                return Err(ManagerError::System("共享网关模式已停用旧 Google 来源".into()));
-            }
-            let payload = payload.unwrap_or_else(|| json!({}));
-            let result =
-                google_account::refresh(&paths, payload["providerId"].as_str().unwrap_or("")).await;
-            let mut manager = self.manager.lock().await;
-            manager.refresh_state().await?;
-            manager.emit_state_changed(&app)?;
-            return result;
+            return Err(ManagerError::System("旧版服务商模式已移除，请使用服务商配置中心入口".into()));
         }
         if channel == "screenshot:ocr" {
             let manager = self.manager.lock().await;
@@ -560,32 +546,13 @@ impl AppState {
     pub async fn start_enabled_proxy_servers(&self) -> Result<(), ManagerError> {
         let manager = self.manager.lock().await;
 
-        if crate::core::service_provider_store::active(&manager.paths)? {
-            multi_protocol_gateway::service::start(&manager.service_gateway_registry, &manager.paths).await?;
-            return multi_protocol_gateway::start_enabled(
-                &manager.gateway_server_registry,
-                &manager.paths,
-                &manager.state["cliTargets"],
-            ).await;
-        }
-        let google_result = google_account::start_enabled(&manager.paths).await;
-        let desktop_result = manager.desktop_manager.start_enabled(&manager.paths).await;
-        let gateway_result = multi_protocol_gateway::start_enabled(
+        multi_protocol_gateway::service::start(&manager.service_gateway_registry, &manager.paths).await?;
+        multi_protocol_gateway::start_enabled(
             &manager.gateway_server_registry,
             &manager.paths,
             &manager.state["cliTargets"],
         )
-        .await;
-
-        proxy::start_enabled_servers(
-            &manager.proxy_server_registry,
-            &manager.paths,
-            &manager.state["cliTargets"],
-        )
-        .await?;
-        desktop_result?;
-        google_result?;
-        gateway_result
+        .await
     }
 
     pub async fn state_snapshot(&self) -> Value {
@@ -620,6 +587,8 @@ impl ManagerState {
         crate::core::plugin_legacy_cleanup::cleanup(&paths)?;
         crate::core::translation_store::initialize(&paths)?;
         crate::core::quick_notes_store::initialize(&paths)?;
+        // 启动时强制初始化并迁移至共享服务商模式；迁移失败则阻止启动，避免静默丢失配置。
+        service_provider::ensure_service_mode(&paths)?;
         service_provider::recover(&paths)?;
         let state = create_initial_state(&paths, &app_settings)?;
         let workspace_root = translation::workspace_root_from_current_dir()?;
@@ -690,9 +659,6 @@ impl ManagerState {
                 return Ok(result);
             }
             if matches!(action, "google-login" | "google-login-state" | "google-cancel-login") {
-                if !crate::core::service_provider_store::active(&self.paths)? {
-                    return Err(ManagerError::System("请先启用服务商配置中心".into()));
-                }
                 let result = match action {
                     "google-login" => self.google_login.start(&app, &self.paths, payload).await?,
                     "google-cancel-login" => self.google_login.cancel().await,
@@ -705,43 +671,19 @@ impl ManagerState {
                 return Ok(result);
             }
             if action == "switch-backend" {
-                if self.codex_login_cache.state().await.is_some_and(|v|v["status"]=="pending")
-                    || self.google_login.state().await["status"] == "pending" {
-                    return Err(ManagerError::System("官方登录尚未结束，请完成或取消登录后切换模式".into()));
-                }
                 let backend = payload["backend"].as_str().unwrap_or("");
-                if backend == "service" && !crate::core::service_provider_store::active(&self.paths)? {
-                    self.preserve_pending_usage_provider_bindings().await?;
+                if backend == "legacy" {
+                    return Err(ManagerError::System("旧版服务商模式已移除，应用固定使用共享服务商模式".into()));
                 }
-                let result = async {
-                if backend == "service" {
-                    multi_protocol_gateway::service::start(&self.service_gateway_registry, &self.paths).await?;
+                if backend != "service" {
+                    return Err(ManagerError::System("模式无效".into()));
                 }
-                service_provider::switch_backend(&self.paths, backend)?;
-                if backend == "service" {
-                    self.proxy_server_registry.stop("codex").await;
-                    self.proxy_server_registry.stop("claude").await;
-                    self.proxy_server_registry.stop_provider_instances().await;
-                    self.desktop_manager.stop().await;
-                    for provider in self.state["providers"].as_array().into_iter().flatten().filter(|p|p["type"]=="google-account") {
-                        crate::api::google_gateway::stop(&self.paths,provider["id"].as_str().unwrap_or("")).await;
-                    }
-                    multi_protocol_gateway::start_enabled(&self.gateway_server_registry,&self.paths,&self.state["cliTargets"]).await?;
-                } else {
-                    self.service_gateway_registry.stop().await;
-                    google_account::start_enabled(&self.paths).await?;
-                    multi_protocol_gateway::start_enabled(&self.gateway_server_registry,&self.paths,&self.state["cliTargets"]).await?;
-                    proxy::start_enabled_servers(&self.proxy_server_registry,&self.paths,&self.state["cliTargets"]).await?;
-                    self.desktop_manager.start_enabled(&self.paths).await?;
-                }
-                Ok::<_, ManagerError>(())
-                }.await;
-                if result.is_err() && backend == "service" && !crate::core::service_provider_store::active(&self.paths)? {
-                    self.service_gateway_registry.stop().await;
-                }
+                multi_protocol_gateway::service::start(&self.service_gateway_registry, &self.paths).await?;
+                service_provider::switch_backend(&self.paths, "service")?;
+                multi_protocol_gateway::start_enabled(&self.gateway_server_registry,&self.paths,&self.state["cliTargets"]).await?;
                 self.refresh_state().await?;
                 self.emit_state_changed(&app)?;
-                return result.map(|_| self.state["serviceProviders"].clone());
+                return Ok(self.state["serviceProviders"].clone());
             } else {
                 let result = service_provider::dispatch(&self.paths,&self.state["cliTargets"],action,payload).await;
                 if matches!(action,"state"|"detail"|"key-editor-detail"|"account-detail"|"file-backup"|"period-usage") { return result; }
@@ -750,11 +692,10 @@ impl ManagerState {
                 return result;
             }
         }
-        if crate::core::service_provider_store::active(&self.paths)?
-            && ["provider:","runtime:","codex-account:","codex-models:","claude-models:","google-account:",
+        if ["provider:","runtime:","codex-account:","codex-models:","claude-models:","google-account:",
                 "claude-proxy:","codex-proxy:","claude-desktop:"]
                 .iter().any(|prefix|channel.starts_with(prefix)) {
-            return Err(ManagerError::System("当前已启用服务商配置中心，请使用新配置入口；旧入口保留供回滚".into()));
+            return Err(ManagerError::System("旧版服务商模式已移除，请使用服务商配置中心入口".into()));
         }
         if let Some(action) = channel.strip_prefix("claude-desktop:") {
             if matches!(
@@ -837,7 +778,7 @@ impl ManagerState {
                 let payload = payload.unwrap_or_else(|| json!({}));
                 let directories_changed =
                     payload.get("dataPath").is_some() || payload.get("cliConfigPaths").is_some();
-                if directories_changed && crate::core::service_provider_store::active(&self.paths)?
+                if directories_changed
                     && crate::core::database::open(&self.paths)?.query_row("SELECT EXISTS(SELECT 1 FROM service_agent_instances WHERE status<>'detached')",[],|r|r.get::<_,bool>(0))? {
                     return Err(ManagerError::System("请先解除共享网关实例接管，再修改数据或客户端配置目录".into()));
                 }
@@ -2041,9 +1982,6 @@ impl ManagerState {
     }
 
     async fn preserve_pending_usage_provider_bindings(&self) -> Result<(), ManagerError> {
-        if crate::core::service_provider_store::active(&self.paths)? { return Ok(()); }
-        // Provider 变化前固化待处理请求，避免首次同步时按新 Provider 回填历史记录。
-        usage::sync_pending_usage(&self.paths, &self.state).await?;
         Ok(())
     }
 
@@ -2067,7 +2005,7 @@ impl ManagerState {
             self.emit_state_changed(&app)?;
             return result;
         }
-        if crate::core::service_provider_store::active(&self.paths)? && (item_id.starts_with("tray:runtime:") || item_id.starts_with("tray:codex:")) {
+        if item_id.starts_with("tray:runtime:") || item_id.starts_with("tray:codex:") {
             return Err(ManagerError::System("请在服务商配置中心管理 Agent 实例".into()));
         }
         let parts = item_id.split(':').collect::<Vec<_>>();

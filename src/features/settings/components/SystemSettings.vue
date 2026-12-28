@@ -7,32 +7,9 @@
           <div class="system-settings-text">
             <h3 class="system-settings-title">共享服务商模式</h3>
             <p class="system-settings-description">
-              {{
-                providerModePending
-                  ? serviceMode
-                    ? "正在保存 Agent 选择并恢复旧模式配置…"
-                    : "正在同步服务商并恢复上次的 Agent 选择…"
-                  : serviceMode
-                    ? "已启用 · 各 Agent 通过本地网关共用服务商。关闭时保存各 Agent 的服务商和模型，并恢复旧模式配置。"
-                    : "启用时同步旧 Codex 服务商与官方账号，并恢复各 Agent 上次使用的服务商和模型。"
-              }}
+              当前已固定使用共享服务商模式，各 Agent 通过本地网关共用服务商。
             </p>
           </div>
-        </div>
-        <div class="system-settings-controls">
-          <button
-            class="system-settings-switch"
-            :class="{ 'system-settings-switch--active': serviceMode }"
-            type="button"
-            role="switch"
-            aria-label="共享服务商模式"
-            :aria-checked="serviceMode"
-            :aria-busy="providerModePending"
-            :disabled="pending || providerModePending"
-            @click="toggleProviderMode"
-          >
-            <span class="system-settings-switch-thumb"></span>
-          </button>
         </div>
       </div>
     </article>
@@ -180,28 +157,10 @@ const props = defineProps({
   cliTargets: { type: Array, default: () => [] },
   plugins: { type: Array, default: () => [] },
   pending: { type: Boolean, default: false },
-  serviceProviders: { type: Object, default: () => ({}) },
-  switchProviderBackend: { type: Function, required: true },
   saveSettings: { type: Function, required: true }
 })
 
 defineEmits(["quit-app", "uninstall-without-trace"])
-
-const serviceMode = computed(() => props.serviceProviders.backend === "service")
-const providerModePending = ref(false)
-
-// 模式保存在独立存储中；切换成功前保持显示后端的实际状态。
-async function toggleProviderMode() {
-  if (props.pending || providerModePending.value) return
-  providerModePending.value = true
-  try {
-    return await props.switchProviderBackend(
-      serviceMode.value ? "legacy" : "service"
-    )
-  } finally {
-    providerModePending.value = false
-  }
-}
 
 const settingItems = [
   {

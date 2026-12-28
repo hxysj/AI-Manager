@@ -1845,23 +1845,24 @@ fn tool_gateway_keeps_pool_tokens_protocols_and_history_with_service_sources() {
                 503
             );
 
-            service_provider::switch_backend(&fixture.paths, "legacy").unwrap();
-            let response = client
-                .post(format!("{base}/v1/responses"))
-                .bearer_auth(&token)
-                .json(&json!({"model":"alias","input":"test"}))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            response.text().await.unwrap();
+            // 旧运行模式已移除，拒绝切回 legacy；验证旧网关不会绕过服务模式拦截。
+            assert!(service_provider::switch_backend(&fixture.paths, "legacy")
+                .unwrap_err().to_string().contains("旧版服务商模式已移除"));
             assert_eq!(
-                legacy_captures.recv().await.unwrap().1["authorization"],
-                "Bearer private-upstream-key"
+                client
+                    .post(format!("{base}/v1/responses"))
+                    .bearer_auth(&token)
+                    .json(&json!({"model":"alias","input":"test"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                503
             );
             fixture.registry.stop().await;
             upstream.abort();
             legacy_upstream.abort();
+            let _ = legacy_captures;
         }
     });
 }
@@ -2401,7 +2402,8 @@ fn service_gateway_cancelled_wait_does_not_block_backend_switch() {
         assert_eq!(attempt["state"], "unknown");
         assert!(attempt["input_tokens"].is_null());
         assert!(attempt["output_tokens"].is_null());
-        crate::api::service_provider::switch_backend(&fixture.paths, "legacy").unwrap();
+        assert!(crate::api::service_provider::switch_backend(&fixture.paths, "legacy")
+            .unwrap_err().to_string().contains("旧版服务商模式已移除"));
     });
 }
 

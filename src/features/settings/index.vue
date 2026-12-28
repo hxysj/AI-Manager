@@ -681,7 +681,7 @@
           <LocalModelExtension />
           <AssistantExtension
             :model-value="draft.agents.assistant"
-            :service-mode="serviceProviders.backend === 'service'"
+            :service-mode="true"
             :providers="assistantCatalog?.providers || providers"
             :codex-accounts="assistantCatalog?.codexAccounts || codexAccounts"
             :runtime-models="assistantCatalog?.runtimeModels || runtimeModels"
@@ -690,7 +690,7 @@
             @save="saveChanges({ agents: { assistant: $event } })"
           />
           <ScreenshotExtension
-            :service-mode="serviceProviders.backend === 'service'"
+            :service-mode="true"
             :providers="providers"
             :codex-accounts="codexAccounts"
             :runtime-models="runtimeModels"
@@ -779,8 +779,6 @@
         :plugins="plugins"
         :pending="pending"
         :save-settings="saveSettings"
-        :service-providers="serviceProviders"
-        :switch-provider-backend="switchProviderBackend"
         @quit-app="$emit('quit-app')"
         @uninstall-without-trace="$emit('uninstall-without-trace')"
       />
@@ -804,7 +802,7 @@
     <TranslationConfigModal
       v-if="showTranslationConfigModal"
       v-model="draft.agents.translation"
-      :service-mode="serviceProviders.backend === 'service'"
+      :service-mode="true"
       :providers="providers"
       :codex-accounts="codexAccounts"
       :runtime-models="runtimeModels"
@@ -870,7 +868,6 @@ const props = defineProps({
   runtimeModels: { type: Array, default: () => [] },
   serviceProviders: { type: Object, default: () => ({}) },
   assistantCatalog: { type: Object, default: null },
-  switchProviderBackend: { type: Function, required: true },
   cliTargets: {
     type: Array,
     required: true

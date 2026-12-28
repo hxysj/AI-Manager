@@ -126,7 +126,8 @@ fn service_schema_four_merges_official_accounts_without_changing_legacy_or_usage
     assert!(save_google_tokens(&f.paths,text(&google,"id"),&tokens,5).is_err());
     assert_eq!(config(&c,text(&google,"id")).unwrap()["revision"],1);
     service_provider::switch_backend(&f.paths,"service").unwrap();
-    service_provider::switch_backend(&f.paths,"legacy").unwrap();
+    assert!(service_provider::switch_backend(&f.paths,"legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
     assert_eq!(query(&c,"SELECT * FROM providers",&[]).unwrap(),legacy);
 }
 
@@ -404,7 +405,8 @@ fn service_detach_preserves_client_edits_and_preflights_before_revoking_tokens()
     assert!(value.get("model_providers").is_none());
     assert!(!directory.join(".ai_manager_service_models.json").exists());
     assert!(service::authorize(&c, &token).is_err());
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
+    assert!(service_provider::switch_backend(&f.paths, "legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
 }
 
 #[test]
@@ -825,8 +827,9 @@ fn service_enable_automatically_copies_codex_and_official_accounts_without_overw
     let runs: i64 = c.query_row("SELECT count(*) FROM service_operations WHERE operation_type='migration'", [], |r| r.get(0)).unwrap();
     service_provider::switch_backend(&f.paths, "service").unwrap();
     assert_eq!(c.query_row("SELECT count(*) FROM service_operations WHERE operation_type='migration'", [], |r| r.get::<_,i64>(0)).unwrap(), runs);
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
-    service_provider::switch_backend(&f.paths, "service").unwrap();
+    assert!(service_provider::switch_backend(&f.paths, "legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
+    migrate(&f.paths).unwrap();
     assert_eq!(config(&c, "codex-api").unwrap()["name"], "新模式修改");
     assert_eq!(query(&c, "SELECT * FROM providers ORDER BY id", &[]).unwrap(), before);
 }
@@ -869,8 +872,9 @@ fn service_enable_keeps_restored_configs_without_migration_history() {
     assert_eq!(public["migrations"].as_array().unwrap().len(), 1);
     assert_eq!(public["migrations"][0]["skipped"], 2);
 
-    service_provider::switch_backend(&target.paths, "legacy").unwrap();
-    service_provider::switch_backend(&target.paths, "service").unwrap();
+    assert!(service_provider::switch_backend(&target.paths, "legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
+    migrate(&target.paths).unwrap();
     assert_eq!(config(&c, "existing-api").unwrap(), restored_api);
     assert_eq!(config(&c, "existing-google").unwrap(), removed_google);
     assert_eq!(query(&c, "SELECT * FROM providers ORDER BY id", &[]).unwrap(), legacy);
@@ -1285,27 +1289,18 @@ fn service_takeover_restores_original_and_preserves_external_file_changes() {
         format!("{applied}# 用户修改\n"),
     )
     .unwrap();
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
-    assert!(!active(&f.paths).unwrap());
+    // 模拟历史模式切换回退记录：旧模式运行时切换已移除，改为验证拒绝切回 legacy 与手工 detach 恢复。
+    assert!(service_provider::switch_backend(&f.paths, "legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
+    assert!(active(&f.paths).unwrap());
+    service_provider::detach(&f.paths, text(&instance, "instanceId")).unwrap();
     assert!(std::fs::read_to_string(directory.join("config.toml"))
         .unwrap()
         .contains("# 用户修改"));
     let restored = std::fs::read_to_string(directory.join("config.toml")).unwrap();
     assert_eq!(toml_edit::de::from_str::<Value>(&restored).unwrap(), toml_edit::de::from_str::<Value>(original).unwrap());
     assert!(!directory.join(".ai_manager_service_models.json").exists());
-    std::fs::write(directory.join("config.toml"), original).unwrap();
-    service_provider::switch_backend(&f.paths, "service").unwrap();
-    assert!(directory.join(".ai_manager_service_models.json").exists());
-    assert!(std::fs::read_to_string(directory.join("config.toml"))
-        .unwrap().contains("model_provider = \"ai_manager_service\""));
-    service_provider::detach(&f.paths, text(&instance, "instanceId")).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(directory.join("config.toml")).unwrap(),
-        original
-    );
-    assert!(!directory.join(".ai_manager_service_models.json").exists());
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
-    assert!(!active(&f.paths).unwrap());
+    assert!(active(&f.paths).unwrap());
 }
 
 #[test]
@@ -1337,14 +1332,10 @@ fn service_reenable_restores_each_agents_selection_and_fixed_token() {
         let token_id = service::authorize(&c, &token).unwrap()["tokenId"].clone();
         clients.push((provider, model, file, original, instance["instanceId"].clone(), token, token_id));
     }
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
+    // 模拟待恢复的暂停实例，验证启动恢复会沿用各 Agent 选择与固定令牌。
+    c.execute("UPDATE service_agent_instances SET status='detached',sync_status='restored'", []).unwrap();
+    c.execute("UPDATE service_gateway_tokens SET status='revoked'", []).unwrap();
     service_provider::recover(&f.paths).unwrap();
-    for (_, _, file, original, _, token, _) in &clients {
-        assert_eq!(std::fs::read_to_string(file).unwrap(), *original);
-        assert!(service::authorize(&c, token).is_err());
-        std::fs::write(file, original.replace("legacy", "changed_in_legacy")).unwrap();
-    }
-    service_provider::switch_backend(&f.paths, "service").unwrap();
     for (provider, model, file, _, instance, token, token_id) in &clients {
         let identity = service::authorize(&c, token).unwrap();
         assert_eq!(identity["providerId"], provider.as_str());
@@ -1355,14 +1346,8 @@ fn service_reenable_restores_each_agents_selection_and_fixed_token() {
     }
     let claude = &clients[1];
     service_provider::detach(&f.paths, claude.4.as_str().unwrap()).unwrap();
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
-    for (_, _, file, original, _, _, _) in &clients {
-        assert_eq!(std::fs::read_to_string(file).unwrap(), original.replace("legacy", "changed_in_legacy"));
-    }
-    service_provider::switch_backend(&f.paths, "service").unwrap();
     assert!(service::authorize(&c, &clients[0].5).is_ok());
     assert!(service::authorize(&c, &claude.5).is_err());
-    assert!(std::fs::read_to_string(&claude.2).unwrap().contains("changed_in_legacy"));
 }
 
 #[test]
@@ -1940,7 +1925,8 @@ fn service_takeover_recovery_and_switch_refuse_inflight_requests() {
         catalog.canonicalize().unwrap()
     );
     assert_eq!(std::fs::read(&catalog).unwrap(), expected_catalog);
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
+    assert!(service_provider::switch_backend(&f.paths, "legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
 }
 
 #[test]
@@ -1957,17 +1943,9 @@ fn service_legacy_gate_blocks_switch_until_all_requests_finish() {
     drop(gate);
     service_provider::switch_backend(&f.paths, "service").unwrap();
     assert!(legacy_request(&f.paths).is_err());
-    let tool_request = std::sync::Arc::new(gateway_request(&f.paths).unwrap());
-    let tool_stream = tool_request.clone();
-    assert!(service_provider::switch_backend(&f.paths, "legacy").is_err());
-    drop(tool_request);
-    assert!(service_provider::switch_backend(&f.paths, "legacy").is_err());
-    drop(tool_stream);
-    let gate = pause_legacy(&f.paths).unwrap();
-    assert!(gateway_request(&f.paths).is_err());
-    drop(gate);
-    service_provider::switch_backend(&f.paths, "legacy").unwrap();
-    assert!(legacy_request(&f.paths).is_ok());
+    assert!(service_provider::switch_backend(&f.paths, "legacy")
+        .unwrap_err().to_string().contains("旧版服务商模式已移除"));
+    assert!(active(&f.paths).unwrap());
 }
 
 #[test]
@@ -2492,6 +2470,48 @@ fn service_official_account_detail_returns_full_fields_and_auth() {
         "codex-id-secret-123456","google-access-secret-123456","google-refresh-secret-123456"] {
         assert!(!serialized_state.contains(token), "state leaked token: {token}");
     }
+}
+
+#[test]
+fn ensure_service_mode_migrates_legacy_and_blocks_on_migration_failure() {
+    // 1. 新安装直接进入共享服务商模式且禁止切回 legacy。
+    let fresh = Fixture::new();
+    service_provider::ensure_service_mode(&fresh.paths).unwrap();
+    assert!(active(&fresh.paths).unwrap());
+    let err = service_provider::switch_backend(&fresh.paths, "legacy")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("旧版服务商模式已移除，应用固定使用共享服务商模式"));
+
+    // 2. 老用户升级时自动迁移旧 Provider 到新表并进入共享模式。
+    let upgrade = Fixture::new();
+    provider_store::write_provider_bundle(
+        &upgrade.paths,
+        &[json!({
+            "id": "legacy-upgrade",
+            "cli": "codex",
+            "name": "老用户服务商",
+            "baseUrl": "https://example.test/v1"
+        })],
+        &[],
+        &[],
+        &Map::new(),
+    )
+    .unwrap();
+    service_provider::ensure_service_mode(&upgrade.paths).unwrap();
+    assert!(active(&upgrade.paths).unwrap());
+    let c = database::open(&upgrade.paths).unwrap();
+    assert_eq!(config(&c, "legacy-upgrade").unwrap()["name"], "老用户服务商");
+
+    // 3. 旧表结构异常导致迁移失败时阻止进入共享模式，避免静默丢失配置。
+    let broken = Fixture::new();
+    initialize(&broken.paths).unwrap();
+    let bc = database::open(&broken.paths).unwrap();
+    bc.execute_batch("CREATE TABLE providers(id TEXT PRIMARY KEY); INSERT INTO providers VALUES('bad');")
+        .unwrap();
+    drop(bc);
+    assert!(service_provider::ensure_service_mode(&broken.paths).is_err());
+    assert!(!active(&broken.paths).unwrap());
 }
 
 #[test]

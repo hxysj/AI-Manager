@@ -628,43 +628,23 @@ const activeProfile = computed(() =>
     (profile) => profile.cli === activeCli.value?.id
   )
 )
-const activeProxy = computed(() =>
-  props.state.serviceProviders?.backend === "service"
-    ? null
-    : activeCli.value?.id === "claude"
-      ? props.state.claudeProxyState
-      : activeCli.value?.id === "codex"
-        ? props.state.codexProxyState
-        : null
-)
-const proxyTarget = computed(() =>
-  activeProxy.value?.enabled ? activeProxy.value.activeProviderId || "" : ""
-)
 const activeProvider = computed(() =>
-  (props.state.serviceProviders?.backend === "service"
-    ? props.state.serviceProviders.providers
-    : props.state.providers || []
-  ).find(
-    (provider) =>
-      provider.id === (proxyTarget.value || activeProfile.value?.providerId)
+  (props.state.serviceProviders?.providers || []).find(
+    (provider) => provider.id === activeProfile.value?.providerId
   )
 )
 const activeAccount = computed(() => {
   if (activeCli.value?.id !== "codex") return null
-  return (props.state.codexAccounts || []).find((account) =>
-    proxyTarget.value
-      ? proxyTarget.value === `account:${account.id}`
-      : account.active
-  )
+  return (props.state.codexAccounts || []).find((account) => account.active)
 })
 const activeName = computed(() => {
   if (!activeCli.value) return "你的桌面工具中心"
-  const name =
+  return (
     activeAccount.value?.email ||
     activeAccount.value?.accountId ||
     activeProvider.value?.name ||
     "未启用 Provider"
-  return proxyTarget.value ? `Proxy · ${name}` : name
+  )
 })
 const activeModel = computed(() => {
   const providerModel =
@@ -673,9 +653,8 @@ const activeModel = computed(() => {
       (model) => model.providerId === activeProvider.value?.id
     )?.name
   return (
-    (proxyTarget.value
-      ? providerModel
-      : activeProfile.value?.model || providerModel) ||
+    activeProfile.value?.model ||
+    providerModel ||
     (activeAccount.value ? "官方账号" : "未选择模型")
   )
 })
@@ -1151,7 +1130,7 @@ async function loadTodayUsage() {
   start.setHours(0, 0, 0, 0)
   const end = new Date(start)
   end.setDate(end.getDate() + 1)
-  const nextKey = `${props.state.serviceProviders?.backend || "legacy"}:${activeCli.value?.id || "all"}:${start.getTime()}`
+  const nextKey = `service:${activeCli.value?.id || "all"}:${start.getTime()}`
   if (usageKey !== nextKey) usageSummary.value = null
   usageKey = nextKey
   usageError.value = ""

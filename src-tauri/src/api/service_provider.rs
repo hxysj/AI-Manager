@@ -1428,24 +1428,61 @@ fn resume_paused_agents(paths: &AppPaths) -> Result<(), ManagerError> {
     Ok(())
 }
 
+pub(crate) fn ensure_service_mode(paths: &AppPaths) -> Result<(), ManagerError> {
+    store::initialize(paths)?;
+    if store::active(paths)? {
+        return Ok(());
+    }
+    let c = database::open(paths)?;
+    let has_legacy_data = store::table_exists(&c, "providers")?
+        && c.query_row("SELECT EXISTS(SELECT 1 FROM providers)", [], |row| {
+            row.get::<_, bool>(0)
+        })?;
+    drop(c);
+    if has_legacy_data {
+        // 首次从旧模式升级时自动迁移；失败直接返回错误，阻止在配置缺失状态下进入共享模式。
+        store::migrate(paths)?;
+    }
+    let mut c = database::open(paths)?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let next_generation = store::generation(&tx)? + 1;
+    let operation = store::id();
+    let timestamp = store::now();
+    tx.execute(
+        "INSERT INTO service_operations(id,operation_type,from_backend,to_backend,generation,status,created_at,completed_at)
+         VALUES(?1,'switch','legacy','service',?2,'completed',?3,?3)",
+        params![operation, next_generation, timestamp],
+    )?;
+    tx.execute(
+        "INSERT INTO app_metadata(key,value) VALUES(?1,'service')
+         ON CONFLICT(key) DO UPDATE SET value='service'",
+        [store::MODE_KEY],
+    )?;
+    tx.execute(
+        "INSERT INTO app_metadata(key,value) VALUES(?1,'1')
+         ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)",
+        [store::GENERATION_KEY],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub(crate) fn switch_backend(paths: &AppPaths, backend: &str) -> Result<(), ManagerError> {
-    if !["legacy", "service"].contains(&backend) {
+    if backend == "legacy" {
+        return Err(store::fail("旧版服务商模式已移除，应用固定使用共享服务商模式"));
+    }
+    if backend != "service" {
         return Err(store::fail("模式无效"));
     }
     store::initialize(paths)?;
-    let current = if store::active(paths)? {
-        "service"
-    } else {
-        "legacy"
-    };
-    if backend == current {
+    if store::active(paths)? {
         return Ok(());
     }
     let _legacy_gate = store::pause_legacy(paths)?;
     let c = database::open(paths)?;
     let operation = store::id();
     c.execute("INSERT INTO service_operations(id,operation_type,from_backend,to_backend,generation,status,created_at)
-        VALUES(?1,'switch',?2,?3,?4,'preparing',?5)",params![operation,current,backend,store::generation(&c)?+1,store::now()])?;
+        VALUES(?1,'switch','legacy','service',?2,'preparing',?3)",params![operation,store::generation(&c)?+1,store::now()])?;
     c.execute("INSERT INTO app_metadata(key,value) VALUES('service_provider:accepting','0') ON CONFLICT(key) DO UPDATE SET value='0'",[])?;
     let result = (|| {
         if active_requests(paths, None)? {
@@ -1453,32 +1490,11 @@ pub(crate) fn switch_backend(paths: &AppPaths, backend: &str) -> Result<(), Mana
                 "仍有网关请求进行中，本次切换已取消，请结束请求后重试",
             ));
         }
-        if backend == "service" {
-            // 每次从旧模式启用时幂等复制，失败时不提交模式；新表中的编辑始终保留。
-            store::migrate(paths)?;
-        }
-        if backend == "legacy" {
-            let mut remembered = std::collections::HashSet::new();
-            for instance in store::query(
-                &c,
-                "SELECT i.id,i.agent_type,(
-                    i.status='active' AND i.agent_type IN ('codex','claude','claude-desktop')
-                    AND i.config_path NOT LIKE 'internal:%' AND i.config_path NOT LIKE 'test:%'
-                    AND i.config_path NOT LIKE 'external:%'
-                ) AS resumable FROM service_agent_instances i WHERE i.status<>'detached'
-                ORDER BY EXISTS(SELECT 1 FROM service_gateway_tokens t WHERE t.instance_id=i.id AND t.status='active') DESC,
-                    i.last_synced_at DESC,i.id",
-                &[],
-            )? {
-                // 历史版本可能有多个目录，记住当前使用固定令牌的目录。
-                let remember = instance["resumable"] == 1
-                    && remembered.insert(store::text(&instance, "agent_type").to_string());
-                detach_instance(paths, store::text(&instance, "id"), remember)?;
-            }
-        }
+        // 每次从旧模式启用时幂等复制，失败时不提交模式；新表中的编辑始终保留。
+        store::migrate(paths)?;
         let mut c = database::open(paths)?;
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO app_metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![store::MODE_KEY,backend])?;
+        tx.execute("INSERT INTO app_metadata(key,value) VALUES(?1,'service') ON CONFLICT(key) DO UPDATE SET value=excluded.value",[store::MODE_KEY])?;
         tx.execute("INSERT INTO app_metadata(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)",[store::GENERATION_KEY])?;
         tx.execute(
             "UPDATE service_operations SET status='completed',completed_at=?2 WHERE id=?1 AND operation_type='switch'",
@@ -1490,7 +1506,6 @@ pub(crate) fn switch_backend(paths: &AppPaths, backend: &str) -> Result<(), Mana
     if let Err(error) = &result {
         c.execute("UPDATE service_operations SET status='failed',error_message=?2,completed_at=?3 WHERE id=?1 AND operation_type='switch'",params![operation,error.to_string(),store::now()])?;
     }
-    // 启用后恢复接管。关闭中途失败且仍为共享模式时，接回已暂停的实例。
     let resumed = if store::active(paths)? {
         resume_paused_agents(paths)
     } else {

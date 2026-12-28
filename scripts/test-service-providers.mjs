@@ -2134,70 +2134,32 @@ new Function("require", "module", "exports", settingsCode)(
   settingsModule.exports
 )
 const SystemSettings = settingsModule.exports.default
-const modeState = reactive({ backend: "legacy" })
-const modeCalls = []
-let finishMode
-let modeBindings
 const settingsProps = {
   settings: {},
   cliTargets: [],
-  serviceProviders: modeState,
   pending: false,
-  saveSettings: async () => true,
-  switchProviderBackend: (backend) => {
-    modeCalls.push(backend)
-    return new Promise((resolve) => {
-      finishMode = resolve
-    })
-  }
+  saveSettings: async () => true
 }
-const settingsApp = createSSRApp(
-  {
-    ...SystemSettings,
-    setup(props, context) {
-      modeBindings = SystemSettings.setup(props, context)
-      return modeBindings
-    }
-  },
-  settingsProps
-)
+const settingsApp = createSSRApp(SystemSettings, settingsProps)
 const settingsHtml = await renderToString(settingsApp)
 assert.ok(
   settingsHtml.includes("共享服务商模式") &&
-    settingsHtml.includes("启用时同步旧 Codex")
+    settingsHtml.includes("当前已固定使用共享服务商模式")
 )
-const enabling = modeBindings.toggleProviderMode()
-assert.equal(modeBindings.providerModePending.value, true)
-await modeBindings.toggleProviderMode()
-assert.deepEqual(modeCalls, ["service"])
-finishMode(false)
-assert.equal(await enabling, false)
-assert.equal(modeBindings.serviceMode.value, false)
-assert.equal(modeBindings.providerModePending.value, false)
-const retry = modeBindings.toggleProviderMode()
-modeState.backend = "service"
-finishMode(true)
-assert.equal(await retry, true)
-assert.equal(modeBindings.serviceMode.value, true)
-const rollback = modeBindings.toggleProviderMode()
-assert.equal(modeCalls.at(-1), "legacy")
-finishMode(false)
-assert.equal(await rollback, false)
-assert.equal(modeBindings.serviceMode.value, true)
+assert.ok(!settingsHtml.includes('aria-label="共享服务商模式"'))
 
-// 原 Usage 组件在两种模式共用，未知值不在显示层被转换成零。
+// 原 Usage 组件固定使用共享服务商模式，未知值不在显示层被转换成零。
 const appSource = readFileSync("src/App.vue", "utf8")
 assert.ok(
-  !appSource.includes("usage-only") && !appSource.includes("serviceCenterOpen")
+  !appSource.includes("usage-only") &&
+    !appSource.includes("serviceCenterOpen") &&
+    !appSource.includes("ProvidersView") &&
+    !appSource.includes("switchProviderBackend")
 )
 const usageViewSource = appSource.match(/<UsageView\b[\s\S]*?\/>/)?.[0] || ""
 assert.ok(usageViewSource.includes("v-else-if=\"activeView === 'usage'\""))
 assert.ok(usageViewSource.includes(':usage="state.usage"'))
-assert.ok(
-  usageViewSource.includes(
-    ':provider-backend="state.serviceProviders?.backend"'
-  )
-)
+assert.ok(!usageViewSource.includes(":provider-backend"))
 const formatterSource = transformSync(
   readFileSync("src/utils/formatters.js", "utf8"),
   { format: "cjs" }

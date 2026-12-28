@@ -6,7 +6,7 @@
 
 服务商配置成为共享资源。每个服务商维护一套上游地址、凭据、模型目录和价格，各 Agent 通过独立授权、默认模型和别名使用它。上游来源支持 OpenAI 兼容 API、GPT / Codex 官方账号和 Google 官方账号三类；普通 API 明确区分 Responses 和 Chat Completions。
 
-旧 `providers`、`provider_keys` 表结构、记录和旧功能实现继续保留。新模式隐藏并拦截旧配置入口，停止旧网关服务；回滚后恢复旧入口。此次没有物理删除旧实现，因为它们是回滚所需的执行路径。旧数据不会因为新配置变更而被回写。
+旧 `providers`、`provider_keys` 表结构、历史记录和迁移逻辑继续保留，用于老用户升级时的一次性数据迁移与备份兼容。运行层面已固定使用共享服务商模式，移除旧模式切换入口、旧 Provider 界面及旧 Proxy/Desktop 启动路径；调用 `service-provider:switch-backend` 传入 `legacy` 会直接拒绝。旧数据不会因为新配置变更而被回写。
 
 当前保留 14 张 `service_` 表，运行模式、代际和 schema 版本存入既有 `app_metadata`。官方账号直接存入 `service_provider_configs`，以 `kind` 区分 API、Codex 和 Google 来源，不再单独创建账号表。迁移批次、模式切换和兼容性测试统一存入 `service_operations`，以 `operation_type` 区分，当前 schema 版本为 5。服务商模式下，配置、账号凭据、路由和请求账本均从新表读取；助手、翻译和图片选择器使用新表投影，兼容原有来源 ID。
 
@@ -124,7 +124,7 @@ Desktop 空档位按现有档位顺序继承首个已配置档位的模型与 1M
 
 ## 4. 迁移规则
 
-迁移是可重复执行的单向复制。用户在“设置 → 系统设置”开启“共享服务商模式”时，后端自动执行复制，复制成功后才提交新模式；迁移失败保持旧模式。单独的 migrate 接口仍可用于诊断，复制本身不改客户端文件。
+迁移是可重复执行的单向复制。应用启动时自动初始化服务商配置中心；若检测到旧 `providers` 表存在数据且尚未处于 `service` 模式，则自动执行迁移，迁移成功后写入 `active_backend = service`、恢复接管状态并启动共享服务商网关。若迁移失败则阻止启动并向上提示错误，避免静默丢失配置。单独的 migrate 接口仍可用于诊断，复制本身不改客户端文件。
 
 1. 初始化新表，先记录一次迁移运行。
 2. 在 IMMEDIATE 事务中直接读取受支持结构的旧表；不调用旧 Provider 初始化或保存接口。
@@ -245,7 +245,7 @@ Skill 页面合并旧调用缓存与新事件。请求数、Token 和费用通�
 | src-tauri/src/core/state.rs | 生命周期、旧入口隔离与状态事件 |
 | src-tauri/src/core/database.rs 和 database/restore.rs | 业务备份范围与外键映射 |
 | src/features/providers/components/ServiceProviderCenter.vue | 新配置中心、迁移报告与网关诊断 |
-| src/features/settings/components/SystemSettings.vue | 共享服务商模式开关 |
+| src/features/settings/components/SystemSettings.vue | 共享服务商模式只读状态提示（不再提供切换开关） |
 | src-tauri/src/api/usage/service.rs | 新账本到原 Usage 的只读投影、去重与费用兼容 |
 | src-tauri/src/api/usage/gateway_skills.rs | 网关 Skill 事件识别、历史重发去重及请求关联 |
 | src/features/usage/index.vue | 继续使用原 Usage 页面、筛选和导出 |

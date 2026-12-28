@@ -738,8 +738,9 @@ mod tests {
         assert_eq!(store::query(&c,"SELECT credential_generation FROM service_provider_configs",&[]).unwrap()[0]["credential_generation"],1);
         assert!(!store::table_exists(&c,"providers").unwrap());
         assert!(!store::table_exists(&c,"provider_keys").unwrap());
-        crate::api::service_provider::switch_backend(&paths,"legacy").unwrap();
-        assert!(save_login(&paths,&provider,&tokens,generation,true).is_err());
+        assert!(crate::api::service_provider::switch_backend(&paths,"legacy")
+            .unwrap_err().to_string().contains("旧版服务商模式已移除"));
+        assert!(save_login(&paths,&provider,&tokens,generation-1,true).is_err());
         assert_eq!(store::google_tokens(&c,id).unwrap(),tokens);
         drop(c);
         std::fs::remove_dir_all(root).unwrap();

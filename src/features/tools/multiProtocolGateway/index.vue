@@ -2038,44 +2038,21 @@ const defaultBaseUrl = computed(() => {
 
 const isLanMode = computed(() => draft.host === "0.0.0.0")
 
-const targets = computed(() => {
-  if (props.serviceProviders?.backend === "service") {
-    return (props.serviceProviders.providers || [])
-      .filter((item) => item.enabled !== false && item.enabled !== 0)
-      .map((item) => ({
-        id: item.id,
-        name: formatServiceProviderName(item, props.serviceProviders),
-        cli: item.kind === "google_account" ? "google-account" : "openai",
-        type:
-          item.kind === "codex_account"
-            ? "Codex 官方账号"
-            : item.kind === "google_account"
-              ? "Gemini 官方账号"
-              : "OpenAI Provider"
-      }))
-  }
-  return [
-    ...props.providers
-      .filter((item) => item.enabled !== false)
-      .map((item) => ({
-        id: item.id,
-        name: item.name || item.id,
-        cli: item.cli || item.type,
-        type:
-          item.type === "google-account"
+const targets = computed(() =>
+  (props.serviceProviders?.providers || [])
+    .filter((item) => item.enabled !== false && item.enabled !== 0)
+    .map((item) => ({
+      id: item.id,
+      name: formatServiceProviderName(item, props.serviceProviders),
+      cli: item.kind === "google_account" ? "google-account" : "openai",
+      type:
+        item.kind === "codex_account"
+          ? "Codex 官方账号"
+          : item.kind === "google_account"
             ? "Gemini 官方账号"
-            : `${item.cli || item.type} Provider`
-      })),
-    ...props.codexAccounts
-      .filter((item) => !item.disabled)
-      .map((item) => ({
-        id: `account:${item.id}`,
-        name: item.email || item.id,
-        cli: "codex",
-        type: "Codex 官方账号"
-      }))
-  ]
-})
+            : "OpenAI Provider"
+    }))
+)
 
 function formatGroupTitle(target) {
   if (target.type === "Gemini 官方账号" || target.cli === "google-account") {
@@ -3068,7 +3045,6 @@ async function copyText(value) {
 }
 
 watch([activeTab, viewingToken], hideTokenPreviews, { flush: "sync" })
-watch(() => props.serviceProviders?.backend, load)
 onMounted(load)
 </script>
 

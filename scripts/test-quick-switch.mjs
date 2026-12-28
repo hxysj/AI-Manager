@@ -1821,7 +1821,6 @@ const settings = mount(SystemSettings, {
   settings: floatingSettings,
   cliTargets: fixture().cliTargets,
   pending: false,
-  switchProviderBackend: async () => true,
   saveSettings: async (patch) => {
     savedSettings.push(patch)
     Object.assign(
