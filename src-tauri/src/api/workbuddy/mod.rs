@@ -4,6 +4,7 @@ pub(crate) mod detect;
 pub(crate) mod error;
 pub(crate) mod identity;
 pub(crate) mod import;
+pub(crate) mod models;
 pub(crate) mod quota;
 pub(crate) mod scheduler;
 
@@ -175,6 +176,36 @@ pub async fn dispatch(
             }
             let _ = app.emit("workbuddy:accounts-changed", json!({ "batch": true }));
             Ok(json!({ "results": results }))
+        }
+
+        "cloud-models" => {
+            let id = req_str(&payload, "accountId")?;
+            models::fetch_cloud_models(paths, id).await
+        }
+
+        "model-rate-limits" => {
+            let id = req_str(&payload, "accountId")?;
+            let list: Vec<String> = payload
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            models::fetch_model_rate_limits(paths, id, list).await
+        }
+
+        "request-usage" => {
+            let id = req_str(&payload, "accountId")?;
+            let start_time = payload.get("startTime").and_then(Value::as_str);
+            let end_time = payload.get("endTime").and_then(Value::as_str);
+            let page_num = payload.get("pageNum").and_then(Value::as_u64).unwrap_or(1);
+            let page_size = payload.get("pageSize").and_then(Value::as_u64).unwrap_or(5);
+            models::fetch_request_usage(paths, id, start_time, end_time, page_num, page_size).await
         }
 
         "checkin-status" => {

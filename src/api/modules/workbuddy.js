@@ -37,6 +37,11 @@ export const workbuddyApi = {
   refreshAllQuotas: (domain = "") =>
     request("workbuddy:refresh-all-quotas", domain ? { domain } : {}),
 
+  cloudModels: (accountId) => request("workbuddy:cloud-models", { accountId }),
+  modelRateLimits: (accountId, models) =>
+    request("workbuddy:model-rate-limits", { accountId, models }),
+  requestUsage: (payload) => request("workbuddy:request-usage", payload),
+
   checkinStatus: (accountId) =>
     request("workbuddy:checkin-status", { accountId }),
   checkin: (accountId) => request("workbuddy:checkin", { accountId }),

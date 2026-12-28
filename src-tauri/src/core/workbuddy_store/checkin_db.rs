@@ -57,6 +57,19 @@ pub fn initialize(c: &Connection) -> Result<(), ManagerError> {
             reward_json TEXT NOT NULL DEFAULT '{}',
             message TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workbuddy_prompt_usage (
+            account_id TEXT NOT NULL,
+            turn_id TEXT NOT NULL,
+            prompt_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            request_id TEXT NOT NULL DEFAULT '',
+            credits TEXT,
+            source TEXT NOT NULL,
+            status TEXT NOT NULL,
+            partial INTEGER NOT NULL DEFAULT 0,
+            finished_at INTEGER NOT NULL,
+            PRIMARY KEY (account_id, turn_id, prompt_id)
         );",
     )?;
     Ok(())

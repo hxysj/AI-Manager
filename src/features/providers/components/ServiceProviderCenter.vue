@@ -637,6 +637,7 @@
           :key="acc.id"
           :account="acc"
           :busy="wbBusyId === acc.id"
+          :refreshing="wbRefreshingIds.has(acc.id)"
           @checkin="handleWorkBuddyCheckin"
           @config-checkin="wbCheckinAccount = $event"
           @refresh-quota="handleWorkBuddyRefreshQuota"
@@ -1876,6 +1877,7 @@ const createSources = [
 ]
 const wbAccounts = ref([])
 const wbBusyId = ref("")
+const wbRefreshingIds = ref(new Set())
 const wbQuotaAccount = ref(null)
 const wbCheckinAccount = ref(null)
 const wbTagsAccount = ref(null)
@@ -2643,7 +2645,8 @@ async function handleWorkBuddyCheckin(account) {
 }
 
 async function handleWorkBuddyRefreshQuota(account) {
-  wbBusyId.value = account.id
+  if (wbRefreshingIds.value.has(account.id)) return
+  wbRefreshingIds.value.add(account.id)
   try {
     await workbuddyApi.refreshQuota(account.id)
     createMessage.success("WorkBuddy 额度已刷新")
@@ -2652,7 +2655,7 @@ async function handleWorkBuddyRefreshQuota(account) {
     createMessage.error(err?.message || String(err))
     await loadWorkBuddyAccounts()
   } finally {
-    wbBusyId.value = ""
+    wbRefreshingIds.value.delete(account.id)
   }
 }
 
@@ -2687,17 +2690,32 @@ async function handleWorkBuddyDelete(account) {
   }
 }
 
+async function refreshWorkBuddyQuotasSilently() {
+  if (disposed || !wbAccounts.value.length) return
+  const ids = wbAccounts.value.map((a) => a.id)
+  for (const id of ids) wbRefreshingIds.value.add(id)
+  try {
+    await workbuddyApi.refreshAllQuotas()
+    await loadWorkBuddyAccounts()
+  } catch {
+    // 后台静默刷新失败时不弹窗打扰，错误会保存在账号卡片/明细中。
+  } finally {
+    for (const id of ids) wbRefreshingIds.value.delete(id)
+  }
+}
+
 async function refreshOfficialQuotas() {
   if (disposed || providerTab.value !== "codex_account") return
   if (officialQuotaTask) return officialQuotaTask
   // 同批次的每个账号独立刷新，额度各自返回后立即更新。
-  officialQuotaTask = Promise.all(
-    data.value.providers
+  officialQuotaTask = Promise.all([
+    ...data.value.providers
       .filter(
         (item) => item.kind !== "api" && item.enabled && item.hasCredential
       )
-      .map((provider) => refreshQuota(provider, false))
-  )
+      .map((provider) => refreshQuota(provider, false)),
+    refreshWorkBuddyQuotasSilently()
+  ])
   try {
     await officialQuotaTask
   } finally {

@@ -4,50 +4,103 @@ import {
   parseWorkBuddyQuota
 } from "../src/features/workbuddy/utils/quotaParser.js"
 
-const domestic = parseWorkBuddyQuota({
+// 1. 完整 resourceSummary.Packages：按 CycleRemainCapacity 求和，不重复累加明细。
+const summaryExact = parseWorkBuddyQuota({
   quotaRaw: {
     userResource: {
+      code: 0,
       data: {
-        CycleTotalCapacity: 1000,
-        CycleRemainCapacity: 120,
-        CycleResetTime: "2027-01-01 00:00:00"
-      }
-    },
-    fetchedAt: 1700000000000
-  },
-  dosageNotifyZh: "额度即将用尽"
-})
-
-assert.equal(domestic.hasData, true)
-assert.equal(domestic.total, 1000)
-assert.equal(domestic.remaining, 120)
-assert.equal(domestic.used, 880)
-assert.equal(domestic.isLow, true)
-assert.equal(domestic.resetAt, "2027-01-01 00:00:00")
-assert.equal(domestic.notifyZh, "额度即将用尽")
-
-const international = parseWorkBuddyQuota({
-  quotaRaw: {
-    userResource: {
-      data: {
-        packages: [
-          { name: "订阅积分", type: "subscription", total: 500, used: 100 },
-          { name: "赠送积分", type: "bonus", total: 200, remaining: 150 }
+        resourceSummary: {
+          Packages: [
+            { PackageCode: "订阅包", CycleRemainCapacity: "800.50" },
+            { PackageCode: "奖励包", CycleRemainCapacity: 120 },
+            { PackageCode: "加量包", CycleRemainCapacity: "30.25" },
+            { PackageCode: "异常负值", CycleRemainCapacity: -5 }
+          ]
+        },
+        resources: [
+          {
+            ResourceId: "r1",
+            PackageName: "订阅包",
+            CycleRemainCapacity: "800.50"
+          }
         ]
       }
     }
   }
 })
+assert.equal(summaryExact.hasData, true)
+assert.equal(summaryExact.source, "summary")
+assert.equal(summaryExact.remaining, 950.75)
+assert.equal(summaryExact.total, null)
+assert.equal(summaryExact.packages.length, 1)
 
-assert.equal(international.hasData, true)
-assert.equal(international.total, 700)
-assert.equal(international.remaining, 550)
-assert.equal(international.used, 150)
-assert.equal(international.isLow, false)
-assert.equal(international.packages.length, 2)
+// 2. 汇总缺字段时回退到有效明细（优先 SlicePeriodCapacityRemainPrecise）。
+const fallback = parseWorkBuddyQuota({
+  quotaRaw: {
+    userResource: {
+      code: 0,
+      data: {
+        resourceSummary: {
+          Packages: [{ PackageCode: "缺值包" }]
+        },
+        resources: [
+          {
+            ResourceId: "d1",
+            PackageName: "日额包",
+            SlicePeriodCapacityRemainPrecise: "12.5"
+          },
+          {
+            ResourceId: "d2",
+            PackageName: "过期包",
+            CycleRemainCapacity: "999",
+            ExpireTime: "2020-01-01 00:00:00"
+          }
+        ]
+      }
+    }
+  }
+})
+assert.equal(fallback.hasData, true)
+assert.equal(fallback.source, "resources")
+assert.equal(fallback.remaining, 12.5)
+
+// 3. 企业账号：上限 - 已用量；-1 为不限量。
+const entLimited = parseWorkBuddyQuota({
+  isEnterprise: true,
+  quotaRaw: {
+    enterpriseUsage: { data: { limit_num: 1000, used_num: 250 } }
+  }
+})
+assert.equal(entLimited.hasData, true)
+assert.equal(entLimited.unlimited, false)
+assert.equal(entLimited.remaining, 750)
+assert.equal(entLimited.total, 1000)
+
+const entUnlimited = parseWorkBuddyQuota({
+  isEnterprise: true,
+  quotaRaw: {
+    enterpriseUsage: { data: { limitNum: -1, credit: 42 } }
+  }
+})
+assert.equal(entUnlimited.hasData, true)
+assert.equal(entUnlimited.unlimited, true)
+assert.equal(entUnlimited.remaining, null)
+
+// 4. 明确 0 余额 vs 无数据（未知）。
+const zero = parseWorkBuddyQuota({
+  quotaRaw: {
+    userResource: {
+      data: { resourceSummary: { Packages: [{ CycleRemainCapacity: 0 }] } }
+    }
+  }
+})
+assert.equal(zero.hasData, true)
+assert.equal(zero.remaining, 0)
 
 const empty = parseWorkBuddyQuota({ quotaQueryLastError: "timeout" })
 assert.equal(empty.hasData, false)
+assert.equal(empty.remaining, null)
 assert.equal(empty.lastError, "timeout")
 assert.equal(formatCredits(1234.5), "1,234.5")
 assert.equal(formatCredits(null), "—")
