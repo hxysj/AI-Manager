@@ -316,7 +316,10 @@ fn prepare_service_target(paths: &AppPaths, target_id: &str, model: &str, api: &
     let config;
     let api = if client.agent_type() == "assistant" && matches!(api, "" | "auto") {
         config = store::config(&connection, &provider)?;
-        store::text(&config, "upstreamProtocol")
+        let raw = store::text(&config, "upstreamProtocol");
+        if raw == "anthropic" { "messages" } else { raw }
+    } else if api == "anthropic" {
+        "messages"
     } else {
         api
     };

@@ -346,7 +346,9 @@
                     ? "Google 账号"
                     : provider.upstreamProtocol === "chat"
                       ? "Chat"
-                      : "Responses"
+                      : provider.upstreamProtocol === "anthropic"
+                        ? "Anthropic"
+                        : "Responses"
               }}
             </span>
             <span
@@ -669,10 +671,7 @@
             :busy="busy"
             :refreshing="refreshingQuotaIds.has(detailProvider.id)"
             :issue="officialAccountIssues[detailProvider.id]"
-            :login-disabled="
-              detailProvider.kind === 'codex_account' &&
-              data.backend !== 'service'
-            "
+            :login-disabled="false"
             @refresh="refreshQuota(detailProvider)"
             @login="openOfficialLogin(detailProvider)"
             @import="openOfficialLogin(detailProvider, 'auth')"
@@ -1134,9 +1133,10 @@
             <label class="form-field">
               上游协议
               <span class="provider-select">
-                <select v-model="form.upstreamProtocol" class="input">
-                  <option value="responses">Responses</option>
-                  <option value="chat">Chat Completions</option>
+                <select v-model="form.upstreamProtocol" class="input" @change="handleProtocolChange">
+                  <option value="responses">Responses 原生（POST /v1/responses）</option>
+                  <option value="chat">Chat Completions 协议（POST /v1/chat/completions）</option>
+                  <option value="anthropic">Anthropic 协议（POST /v1/messages）</option>
                 </select>
                 <ChevronDown
                   class="provider-select-arrow"
@@ -1149,9 +1149,29 @@
               >基础地址<input
                 v-model="form.baseUrl"
                 class="input"
-                placeholder="https://example.com/v1"
+                :placeholder="form.upstreamProtocol === 'anthropic' ? 'https://api.anthropic.com 或兼容基地址' : 'https://example.com/v1'"
                 required
             /></label>
+            <label v-if="form.upstreamProtocol === 'anthropic'" class="form-field">
+              认证方式
+              <span class="provider-select">
+                <select v-model="form.authMode" class="input">
+                  <option value="x-api-key">x-api-key（Anthropic 官方及多数兼容接口）</option>
+                  <option value="bearer">Bearer Token（Authorization: Bearer）</option>
+                </select>
+                <ChevronDown class="provider-select-arrow" :size="16" aria-hidden="true" />
+              </span>
+            </label>
+            <p class="muted" style="grid-column: 1 / -1; margin: 0">
+              {{
+                form.upstreamProtocol === "anthropic"
+                  ? "Anthropic 协议调用 POST /v1/messages。本地网关会自动完成 Codex Responses ↔ Anthropic Messages 双向转换（含工具调用与流式输出），并自动携带 anthropic-version 请求头。"
+                  : form.upstreamProtocol === "chat"
+                    ? "Chat Completions 协议调用 POST /v1/chat/completions。本地网关负责与 Codex Responses、Claude Messages 之间的协议转换。"
+                    : "Responses 原生协议调用 POST /v1/responses。Codex 本身使用 Responses，上游支持时优先选择此项。"
+              }}
+              选择依据是供应商文档给出的接口路径，而不是模型名称；即使模型叫 Claude，如果只提供 /v1/chat/completions，也应选 Chat Completions。
+            </p>
           </template>
           <label class="form-field"
             >代理地址<input
@@ -2684,12 +2704,14 @@ async function editProvider(provider = {}, section = "provider") {
       icon: "",
       kind: "api",
       upstreamProtocol: "responses",
+      authMode: "bearer",
       baseUrl: "",
       proxy: "",
       note: "",
       enabled: true,
       ...provider,
       ...detail,
+      authMode: detail.authMode || provider.authMode || "bearer",
       enabled: Boolean(detail.enabled ?? provider.enabled ?? true),
       // 保留读取时的原值，用于识别是否真的更换密钥。
       keys: apiKeys.map((key) => ({
@@ -3009,7 +3031,7 @@ async function fetchEditorModels() {
       throw new Error("配置已被修改，请重新打开编辑后获取模型")
     if (
       editingActiveKey.value ||
-      ["baseUrl", "proxy", "upstreamProtocol"].some(
+      ["baseUrl", "proxy", "upstreamProtocol", "authMode"].some(
         (key) => editor[key] !== detail[key]
       ) ||
       JSON.stringify(JSON.parse(editor.headersJson)) !==
@@ -3071,6 +3093,17 @@ async function fetchEditorModels() {
   }
 }
 
+// 新建服务商切换到 Anthropic 协议时，默认使用官方常见的 x-api-key 认证头。
+function handleProtocolChange() {
+  if (!form.value) return
+  // 切换为其他协议时统一使用 Bearer Token。
+  if (form.value.upstreamProtocol === "anthropic" && !form.value.id) {
+    form.value.authMode = "x-api-key"
+  } else if (form.value.upstreamProtocol !== "anthropic") {
+    form.value.authMode = "bearer"
+  }
+}
+
 // 原值直接显示，未编辑或清空的密钥沿用已有凭据。
 function changedApiKey(key) {
   return key.apiKey === key.originalApiKey ? "" : key.apiKey.trim()
@@ -3109,6 +3142,10 @@ async function saveProvider() {
       enabled: form.value.enabled,
       upstreamProtocol:
         form.value.kind !== "api" ? "responses" : form.value.upstreamProtocol,
+      authMode:
+        form.value.kind === "api" && form.value.upstreamProtocol === "anthropic"
+          ? form.value.authMode || "x-api-key"
+          : "bearer",
       headers: JSON.parse(form.value.headersJson),
       apiKeys,
       models,

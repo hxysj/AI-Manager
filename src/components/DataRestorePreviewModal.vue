@@ -951,7 +951,9 @@ const fieldLabels = {
   expiresAt: "过期时间",
   expires_at: "过期时间",
   upstreamProtocol: "上游协议",
-  upstream_protocol: "上游协议"
+  upstream_protocol: "上游协议",
+  authMode: "认证方式",
+  auth_mode: "认证方式"
 }
 
 const conflicts = computed(() => props.preview.conflicts || [])

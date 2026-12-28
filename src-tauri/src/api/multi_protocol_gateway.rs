@@ -884,6 +884,10 @@ async fn finish_usage(
                 .unwrap_or(Value::Null);
             let usage = &response.observed_usage;
             let chat = record["upstreamProtocol"] == "chat";
+            let anthropic = matches!(
+                record["upstreamProtocol"].as_str(),
+                Some("claude" | "anthropic")
+            );
             record["measuredInput"] = usage[if chat {
                 "prompt_tokens"
             } else {
@@ -896,18 +900,26 @@ async fn finish_usage(
                 "output_tokens"
             }]
             .clone();
-            record["measuredCache"] = usage[if chat {
-                "prompt_tokens_details"
+            record["measuredCache"] = if anthropic {
+                usage["cache_read_input_tokens"].clone()
             } else {
-                "input_tokens_details"
-            }]["cached_tokens"]
-                .clone();
-            record["measuredReasoning"] = usage[if chat {
-                "completion_tokens_details"
+                usage[if chat {
+                    "prompt_tokens_details"
+                } else {
+                    "input_tokens_details"
+                }]["cached_tokens"]
+                    .clone()
+            };
+            record["measuredReasoning"] = if anthropic {
+                Value::Null
             } else {
-                "output_tokens_details"
-            }]["reasoning_tokens"]
-                .clone();
+                usage[if chat {
+                    "completion_tokens_details"
+                } else {
+                    "output_tokens_details"
+                }]["reasoning_tokens"]
+                    .clone()
+            };
             record["serviceTier"] = response
                 .native
                 .as_ref()
@@ -1118,10 +1130,26 @@ fn canonical_responses(payload: &Value) -> Result<CanonicalRequest, ManagerError
                         }));
                     }
                     "function_call_output" => {
+                        let content = match item.get("output") {
+                            Some(Value::String(text)) => text.clone(),
+                            Some(Value::Array(parts)) => {
+                                let texts: Vec<String> = parts
+                                    .iter()
+                                    .filter_map(|p| p.get("text").and_then(Value::as_str).map(str::to_owned))
+                                    .collect();
+                                if texts.len() == parts.len() && !texts.is_empty() {
+                                    texts.join("\n")
+                                } else {
+                                    serde_json::to_string(parts).unwrap_or_default()
+                                }
+                            }
+                            Some(Value::Null) | None => String::new(),
+                            Some(other) => other.to_string(),
+                        };
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": string_value(item.get("call_id")),
-                            "content": string_value(item.get("output"))
+                            "content": content
                         }));
                     }
                     _ => {} // 同协议保留原始输入项；跨协议在构建请求时验证。
@@ -1719,14 +1747,29 @@ async fn send_to_target(
     if let Some(tracking) = &mut tracking {
         tracking.finish();
     }
-    let mut body =
-        if native_protocol(request.protocol, format) {
-            parser.response.native.clone().unwrap_or_else(|| {
-                response_value(request.protocol, &parser.response, physical_model)
-            })
-        } else {
+    let mut body = if native_protocol(request.protocol, format) {
+        parser.response.native.clone().unwrap_or_else(|| {
             response_value(request.protocol, &parser.response, physical_model)
-        };
+        })
+    } else {
+        if let Err(message) = validate_tool_calls(&parser.response) {
+            finish_usage(
+                context,
+                record.clone(),
+                Some(&parser.response),
+                StatusCode::BAD_GATEWAY,
+                Some(&message),
+                started,
+            )
+            .await;
+            return Ok(json_response_with_request_id(
+                StatusCode::BAD_GATEWAY,
+                error_body(&message),
+                record["upstreamRequestId"].as_str(),
+            ));
+        }
+        response_value(request.protocol, &parser.response, physical_model)
+    };
     if context.service_mode && request.protocol == Protocol::Claude {
         body["id"] = json!(service::client_message_id(record));
     }
@@ -1780,13 +1823,13 @@ enum UpstreamFormat {
 }
 
 fn upstream_format(target: &GatewayTarget) -> UpstreamFormat {
-    if target.provider_type == "service-chat" {
-        return UpstreamFormat::OpenAiChat;
+    match target.provider_type.as_str() {
+        "service-chat" => return UpstreamFormat::OpenAiChat,
+        "service-anthropic" => return UpstreamFormat::Anthropic,
+        "service-responses" => return UpstreamFormat::OpenAiResponses,
+        _ => {}
     }
-    if target.provider_type == "service-responses"
-        || target.kind != TargetKind::Provider
-        || target.cli == "codex"
-    {
+    if target.kind != TargetKind::Provider || target.cli == "codex" {
         return UpstreamFormat::OpenAiResponses;
     }
     match target.provider_type.as_str() {
@@ -1991,7 +2034,7 @@ fn upstream_body(
         match format {
             UpstreamFormat::OpenAiChat => chat_body(model, request),
             UpstreamFormat::OpenAiResponses => responses_body(model, request),
-            UpstreamFormat::Anthropic => anthropic_body(model, request),
+            UpstreamFormat::Anthropic => anthropic_body(model, request)?,
             UpstreamFormat::Gemini => gemini_body(model, request)?,
         }
     };
@@ -2844,7 +2887,7 @@ fn responses_body(model: &str, request: &CanonicalRequest) -> Value {
     body
 }
 
-fn anthropic_body(model: &str, request: &CanonicalRequest) -> Value {
+fn anthropic_body(model: &str, request: &CanonicalRequest) -> Result<Value, ManagerError> {
     let system = request
         .messages
         .iter()
@@ -2853,34 +2896,84 @@ fn anthropic_body(model: &str, request: &CanonicalRequest) -> Value {
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    let messages = request
+    let mut messages: Vec<Value> = Vec::new();
+    let push_turn = |messages: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
+        if blocks.is_empty() {
+            return;
+        }
+        if let Some(last) = messages.last_mut() {
+            if last["role"].as_str() == Some(role) {
+                if let Some(existing) = last["content"].as_array_mut() {
+                    existing.append(&mut blocks);
+                    return;
+                }
+            }
+        }
+        messages.push(json!({"role": role, "content": blocks}));
+    };
+    for message in request
         .messages
         .iter()
         .filter(|message| message["role"] != "system" && message["role"] != "developer")
-        .map(|message| {
-            let role = string_or(message.get("role"), "user");
-            let text = content_text(message.get("content"));
-            if role == "tool" { return json!({"role":"user","content":[{"type":"tool_result","tool_use_id":message["tool_call_id"],"content":text}]}); }
-            let mut content = Vec::new();
-            if !text.is_empty() {
-                content.push(json!({"type": "text", "text": text}));
+    {
+        let role = string_or(message.get("role"), "user");
+        let text = content_text(message.get("content"));
+        if role == "tool" {
+            let tool_use_id = string_value(message.get("tool_call_id"));
+            if tool_use_id.is_empty() {
+                return Err(ManagerError::System(
+                    "工具结果缺少对应的 tool_use_id，请发送完整历史".into(),
+                ));
             }
-            for call in message["tool_calls"].as_array().into_iter().flatten() {
-                content.push(json!({
-                    "type": "tool_use",
-                    "id": string_or(call.get("id"), "call"),
-                    "name": string_value(call["function"].get("name")),
-                    "input": serde_json::from_str::<Value>(&string_or(call["function"].get("arguments"), "{}")).unwrap_or_else(|_| json!({}))
-                }));
-            }
-            let output_role = if role == "tool" {
-                "user".to_string()
+            push_turn(
+                &mut messages,
+                "user",
+                vec![json!({
+                    "type": "tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": text
+                })],
+            );
+            continue;
+        }
+        let mut content = Vec::new();
+        if !text.is_empty() {
+            content.push(json!({"type": "text", "text": text}));
+        }
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            let raw_args = call["function"]
+                .get("arguments")
+                .and_then(Value::as_str)
+                .unwrap_or("{}");
+            let parsed_input: Value = serde_json::from_str(if raw_args.trim().is_empty() {
+                "{}"
             } else {
-                role
-            };
-            json!({"role": output_role, "content": content})
-        })
-        .collect::<Vec<_>>();
+                raw_args
+            })
+            .map_err(|_| ManagerError::System("函数调用参数必须是有效的 JSON 对象".into()))?;
+            if !parsed_input.is_object() {
+                return Err(ManagerError::System(
+                    "函数调用参数必须是有效的 JSON 对象".into(),
+                ));
+            }
+            let call_id = string_value(call.get("id"));
+            if call_id.is_empty() {
+                return Err(ManagerError::System("函数调用缺少 call_id".into()));
+            }
+            content.push(json!({
+                "type": "tool_use",
+                "id": call_id,
+                "name": string_value(call["function"].get("name")),
+                "input": parsed_input
+            }));
+        }
+        let output_role = if role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        push_turn(&mut messages, output_role, content);
+    }
     let mut body = json!({
         "model": model,
         "messages": messages,
@@ -2891,11 +2984,26 @@ fn anthropic_body(model: &str, request: &CanonicalRequest) -> Value {
         body["system"] = json!(system);
     }
     if !request.tools.is_empty() {
-        body["tools"] = json!(request.tools.iter().map(|tool| json!({"name":tool["function"]["name"],"description":tool["function"]["description"].as_str().unwrap_or(""),"input_schema":tool["function"]["parameters"]})).collect::<Vec<_>>());
+        body["tools"] = json!(request
+            .tools
+            .iter()
+            .map(|tool| {
+                let schema = tool["function"]
+                    .get("parameters")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+                json!({
+                    "name": tool["function"]["name"],
+                    "description": tool["function"]["description"].as_str().unwrap_or(""),
+                    "input_schema": schema
+                })
+            })
+            .collect::<Vec<_>>());
     }
     copy_optional(&mut body, "temperature", request.temperature.clone());
     copy_optional(&mut body, "top_p", request.top_p.clone());
-    body
+    Ok(body)
 }
 
 fn gemini_body(model: &str, request: &CanonicalRequest) -> Result<Value, ManagerError> {
@@ -3122,7 +3230,7 @@ fn response_value(protocol: Protocol, response: &ModelResponse, model: &str) -> 
             for call in &response.tool_calls {
                 content.push(json!({"type":"tool_use","id":call["id"],"name":call["function"]["name"],"input":serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(Value::Null)}));
             }
-            json!({"id":format!("msg_{}",uuid::Uuid::new_v4().simple()),"type":"message","role":"assistant","model":model,"content":content,"stop_reason":if finish == "length" {"max_tokens"} else if finish == "tool_calls" {"tool_use"} else {"end_turn"},"stop_sequence":null,
+            json!({"id":format!("msg_{}",uuid::Uuid::new_v4().simple()),"type":"message","role":"assistant","model":model,"content":content,"stop_reason":if finish == "length" {"max_tokens"} else if finish == "tool_calls" {"tool_use"} else if finish == "content_filter" {"refusal"} else {"end_turn"},"stop_sequence":null,
                 "usage":{"input_tokens":response.input_tokens,"output_tokens":response.output_tokens,"cache_read_input_tokens":response.cache_read_tokens}})
         }
         Protocol::Gemini => {
@@ -3140,6 +3248,18 @@ fn response_value(protocol: Protocol, response: &ModelResponse, model: &str) -> 
                 "usageMetadata":{"promptTokenCount":response.input_tokens,"candidatesTokenCount":response.output_tokens,"totalTokenCount":response.input_tokens+response.output_tokens,"cachedContentTokenCount":response.cache_read_tokens}})
         }
     }
+}
+
+fn validate_tool_calls(response: &ModelResponse) -> Result<(), String> {
+    for call in &response.tool_calls {
+        let raw = call["function"]["arguments"].as_str().unwrap_or("{}");
+        let parsed: Value = serde_json::from_str(if raw.trim().is_empty() { "{}" } else { raw })
+            .map_err(|_| "上游返回了无效的函数调用 JSON 参数".to_string())?;
+        if !parsed.is_object() {
+            return Err("上游返回的函数调用参数不是 JSON 对象".into());
+        }
+    }
+    Ok(())
 }
 
 fn finish_reason(response: &ModelResponse) -> &str {
@@ -3570,8 +3690,14 @@ fn append_path(base: &str, path: &str) -> String {
     if base.ends_with(path) {
         return base.to_string();
     }
-    let root = url::Url::parse(base).is_ok_and(|url| url.path().is_empty() || url.path() == "/");
-    format!("{base}{}{path}", if root { "/v1" } else { "" })
+    // 剥离已知的不匹配端点后缀，避免拼出 /v1/chat/completions/messages 这类非法地址。
+    let stripped = ["/responses/compact", "/responses", "/chat/completions", "/messages"]
+        .into_iter()
+        .find_map(|suffix| base.strip_suffix(suffix))
+        .unwrap_or(base)
+        .trim_end_matches('/');
+    let root = url::Url::parse(stripped).is_ok_and(|url| url.path().is_empty() || url.path() == "/");
+    format!("{stripped}{}{path}", if root { "/v1" } else { "" })
 }
 
 fn append_gemini_path(base: &str, model: &str) -> String {

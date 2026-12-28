@@ -96,7 +96,7 @@ fn service_schema_four_merges_official_accounts_without_changing_legacy_or_usage
     initialize(&f.paths).unwrap();
     assert!(!table_exists(&c, "service_provider_accounts").unwrap());
     assert!(!table_exists(&c, "service_google_accounts").unwrap());
-    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"8");
+    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"10");
     let account = account(&c, text(&codex,"id")).unwrap();
     assert_eq!(account["accessToken"], "old-access");
     assert_eq!(account["refreshToken"], "old-refresh");
@@ -221,7 +221,7 @@ fn service_schema_five_merges_operation_history_and_preserves_typed_recovery() {
     assert_eq!(query(&c,"SELECT * FROM service_provider_configs",&[]).unwrap(),configs);
     assert_eq!(query(&c,"SELECT * FROM service_gateway_requests",&[]).unwrap(),requests);
     assert!(query(&c,"PRAGMA foreign_key_check",&[]).unwrap().is_empty());
-    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"8");
+    assert_eq!(query(&c,"SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",&[]).unwrap()[0]["value"],"10");
     let operations = query(&c,"SELECT * FROM service_operations ORDER BY id",&[]).unwrap();
     initialize(&f.paths).unwrap();
     assert_eq!(query(&c,"SELECT * FROM service_operations ORDER BY id",&[]).unwrap(),operations);
@@ -525,7 +525,7 @@ fn service_schema_recovers_transient_view_version_and_rejects_unknown_versions()
     initialize(&f.paths).unwrap();
     initialize(&f.paths).unwrap();
     assert_eq!(query(&c, "SELECT * FROM service_provider_models WHERE provider_id=?1", &[&provider]).unwrap(), models);
-    assert_eq!(query(&c, "SELECT value FROM app_metadata WHERE key='service_provider:schema_version'", &[]).unwrap()[0]["value"], "8");
+    assert_eq!(query(&c, "SELECT value FROM app_metadata WHERE key='service_provider:schema_version'", &[]).unwrap()[0]["value"], "10");
     assert_eq!(state(&f.paths).unwrap()["models"][0]["enabled"], 1);
 
     c.execute("UPDATE app_metadata SET value='9' WHERE key='service_provider:schema_version'", []).unwrap();
@@ -2492,4 +2492,150 @@ fn service_official_account_detail_returns_full_fields_and_auth() {
         "codex-id-secret-123456","google-access-secret-123456","google-refresh-secret-123456"] {
         assert!(!serialized_state.contains(token), "state leaked token: {token}");
     }
+}
+
+#[test]
+fn anthropic_upstream_protocol_auth_mode_and_v8_migration() {
+    let f = Fixture::new();
+    initialize(&f.paths).unwrap();
+
+    // 1. 支持保存 Anthropic 协议及 x-api-key / bearer 两种认证方式。
+    let x_api = save(
+        &f.paths,
+        &json!({
+            "name": "Anthropic 官方",
+            "kind": "api",
+            "upstreamProtocol": "anthropic",
+            "authMode": "x-api-key",
+            "baseUrl": "https://api.anthropic.com",
+            "apiKey": "sk-ant-test-key"
+        }),
+    )
+    .unwrap();
+    let x_api_id = text(&x_api, "id").to_string();
+    let c = database::open(&f.paths).unwrap();
+    let cfg = config(&c, &x_api_id).unwrap();
+    assert_eq!(cfg["upstreamProtocol"], "anthropic");
+    assert_eq!(cfg["authMode"], "x-api-key");
+
+    let bearer = save(
+        &f.paths,
+        &json!({
+            "name": "Anthropic 中转",
+            "kind": "api",
+            "upstreamProtocol": "anthropic",
+            "authMode": "bearer",
+            "baseUrl": "https://relay.example.test/v1",
+            "apiKey": "sk-relay-test-key"
+        }),
+    )
+    .unwrap();
+    let bearer_id = text(&bearer, "id").to_string();
+    assert_eq!(config(&c, &bearer_id).unwrap()["authMode"], "bearer");
+
+    // 2. 非法 authMode 与官方账号选择 anthropic 均被拒绝。
+    assert!(save(
+        &f.paths,
+        &json!({
+            "name": "非法认证",
+            "kind": "api",
+            "upstreamProtocol": "anthropic",
+            "authMode": "basic",
+            "baseUrl": "https://api.anthropic.com"
+        }),
+    )
+    .is_err());
+    assert!(save(
+        &f.paths,
+        &json!({
+            "name": "非法官方协议",
+            "kind": "codex_account",
+            "upstreamProtocol": "anthropic"
+        }),
+    )
+    .is_err());
+
+    // 3. 模拟 v8 老表（不含 anthropic CHECK 和 auth_mode 列），验证重建升级无损保留数据与外键。
+    let v8 = Fixture::new();
+    initialize(&v8.paths).unwrap();
+    let vc = database::open(&v8.paths).unwrap();
+    vc.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    vc.execute_batch(
+        "DROP VIEW IF EXISTS service_provider_model_catalog;
+         DROP VIEW IF EXISTS service_codex_catalog_eligibility;
+         CREATE TABLE service_provider_configs_old (
+           id TEXT PRIMARY KEY NOT NULL,
+           name TEXT NOT NULL CHECK(length(trim(name))>0),
+           icon TEXT NOT NULL DEFAULT '',
+           kind TEXT NOT NULL CHECK(kind IN ('api','codex_account','google_account')),
+           upstream_protocol TEXT NOT NULL CHECK(upstream_protocol IN ('responses','chat')),
+           base_url TEXT NOT NULL DEFAULT '',
+           proxy TEXT NOT NULL DEFAULT '',
+           headers_json TEXT NOT NULL DEFAULT '{}',
+           note TEXT NOT NULL DEFAULT '',
+           enabled INTEGER NOT NULL DEFAULT 1,
+           revision INTEGER NOT NULL DEFAULT 1,
+           deleted_at INTEGER,
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL,
+           account_id TEXT NOT NULL DEFAULT '',
+           account_email TEXT NOT NULL DEFAULT '',
+           credentials_ciphertext TEXT NOT NULL DEFAULT '',
+           token_expires_at INTEGER,
+           credential_generation INTEGER NOT NULL DEFAULT 0,
+           refresh_status TEXT NOT NULL DEFAULT '',
+           quota_json TEXT NOT NULL DEFAULT '{}',
+           account_updated_at INTEGER,
+           account_metadata_json TEXT NOT NULL DEFAULT '{}',
+           google_local_key_ciphertext TEXT NOT NULL DEFAULT '',
+           google_gateway_port INTEGER,
+           codex_catalog_models_json TEXT,
+           CHECK(kind='api' OR upstream_protocol='responses')
+         ) STRICT;
+         INSERT INTO service_provider_configs_old(id,name,kind,upstream_protocol,base_url,created_at,updated_at)
+           VALUES('old-chat','旧 Chat','api','chat','https://example.test/v1',100,200);
+         DROP TABLE service_provider_configs;
+         ALTER TABLE service_provider_configs_old RENAME TO service_provider_configs;
+         UPDATE app_metadata SET value='8' WHERE key='service_provider:schema_version';",
+    )
+    .unwrap();
+    drop(vc);
+
+    initialize(&v8.paths).unwrap();
+    let vc = database::open(&v8.paths).unwrap();
+    assert_eq!(
+        query(
+            &vc,
+            "SELECT value FROM app_metadata WHERE key='service_provider:schema_version'",
+            &[]
+        )
+        .unwrap()[0]["value"],
+        "10"
+    );
+    let migrated = config(&vc, "old-chat").unwrap();
+    assert_eq!(migrated["upstreamProtocol"], "chat");
+    assert_eq!(migrated["authMode"], "bearer");
+    assert!(query(
+        &vc,
+        "SELECT * FROM pragma_foreign_key_check WHERE \"table\" LIKE 'service_%'",
+        &[]
+    )
+    .unwrap()
+    .is_empty());
+    // 升级后可以立即写入 anthropic 配置。
+    let upgraded_ant = save(
+        &v8.paths,
+        &json!({
+            "name": "升级后 Anthropic",
+            "kind": "api",
+            "upstreamProtocol": "anthropic",
+            "authMode": "x-api-key",
+            "baseUrl": "https://api.anthropic.com"
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        config(&vc, text(&upgraded_ant, "id")).unwrap()["upstreamProtocol"],
+        "anthropic"
+    );
 }

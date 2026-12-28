@@ -121,6 +121,7 @@ fn preserve_takeover_routing(
             &[
                 "kind",
                 "upstream_protocol",
+                "auth_mode",
                 "base_url",
                 "proxy",
                 "headers_json",

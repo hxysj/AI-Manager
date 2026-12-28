@@ -141,7 +141,12 @@ impl Parser {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|block| !matches!(block["type"].as_str(), Some("text" | "tool_use"))),
+                    .any(|block| {
+                        !matches!(
+                            block["type"].as_str(),
+                            Some("text" | "tool_use" | "thinking" | "redacted_thinking")
+                        )
+                    }),
                 UpstreamFormat::Gemini => value["candidates"][0]["content"]["parts"]
                     .as_array()
                     .into_iter()
@@ -377,6 +382,8 @@ impl Parser {
                     let block = &event["content_block"];
                     match string(block.get("type")) {
                         "text" => self.text(string(block.get("text")), &mut deltas),
+                        "thinking" => self.reasoning(string(block.get("thinking")), &mut deltas),
+                        "redacted_thinking" => {}
                         "tool_use" => {
                             let args = block
                                 .get("input")
@@ -399,6 +406,10 @@ impl Parser {
                     let delta = &event["delta"];
                     match string(delta.get("type")) {
                         "text_delta" => self.text(string(delta.get("text")), &mut deltas),
+                        "thinking_delta" => {
+                            self.reasoning(string(delta.get("thinking")), &mut deltas)
+                        }
+                        "signature_delta" => {}
                         "input_json_delta" => self.tool(
                             event["index"].as_u64().unwrap_or(0) as usize,
                             "",
@@ -648,6 +659,9 @@ pub(super) async fn consume(
     }
     if let Some((sender, encoder)) = &mut output {
         if !native || !is_sse {
+            if !native {
+                validate_tool_calls(&parser.response)?;
+            }
             send(
                 sender,
                 &mut parser.client_body,
@@ -1012,5 +1026,36 @@ mod tests {
             .err()
             .unwrap()
             .contains("response.output_audio.delta"));
+    }
+
+    #[test]
+    fn anthropic_sse_with_thinking_text_and_tools_converts_to_responses_sse() {
+        let mut parser = Parser::new(UpstreamFormat::Anthropic);
+        let mut encoder = Encoder::new(Protocol::Responses, "claude-sonnet-4-20250514");
+        let mut encoded = encoder.begin();
+        for event in [
+            json!({"type":"message_start","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":10,"output_tokens":0,"cache_read_input_tokens":4}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先思考"}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"正在查询"}}),
+            json!({"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call_42","name":"get_weather","input":{}}}),
+            json!({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"深圳\"}"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}),
+            json!({"type":"message_stop"}),
+        ] {
+            for delta in parser.event(&event, false).unwrap() {
+                encoded.push_str(&encoder.delta(delta));
+            }
+        }
+        validate_tool_calls(&parser.response).unwrap();
+        encoded.push_str(&encoder.finish(&parser.response));
+        assert!(encoded.contains("response.output_text.delta"));
+        assert!(encoded.contains("response.function_call_arguments.delta"));
+        assert!(encoded.contains("response.reasoning_summary_text.delta"));
+        assert!(encoded.contains("call_42"));
+        assert!(encoded.contains("response.completed"));
+        assert_eq!(parser.response.cache_read_tokens, 4);
     }
 }

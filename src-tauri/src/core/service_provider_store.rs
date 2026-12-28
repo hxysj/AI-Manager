@@ -128,7 +128,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             |row| row.get(0),
         ).optional()
     };
-    if !matches!(read_version(&connection)?.as_deref(), Some("5" | "6" | "7" | "8" | "9")) {
+    if !matches!(read_version(&connection)?.as_deref(), Some("10")) {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -151,20 +151,20 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
     } else {
         version
     };
-    if version.as_deref().is_some_and(|v| !matches!(v, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8")) {
+    if version.as_deref().is_some_and(|v| !matches!(v, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "10")) {
         return Err(fail("服务商配置数据库版本高于当前程序支持的版本"));
     }
-    if version.as_deref() != Some("8") {
+    if version.as_deref() != Some("10") {
         transaction.execute_batch(
             "DROP VIEW IF EXISTS service_provider_model_catalog;
              DROP VIEW IF EXISTS service_codex_catalog_eligibility;",
         )?;
     }
-    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8")) {
+    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8" | "10")) {
         migration::add_account_columns(&transaction)?;
     }
     transaction.execute_batch(SCHEMA)?;
-    if !matches!(version.as_deref(), Some("2" | "3" | "4" | "5" | "6" | "7" | "8")) {
+    if !matches!(version.as_deref(), Some("2" | "3" | "4" | "5" | "6" | "7" | "8" | "10")) {
         let columns = query(
             &transaction,
             "SELECT name FROM pragma_table_info('service_provider_configs')",
@@ -197,7 +197,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             )?;
         }
     }
-    if !matches!(version.as_deref(), Some("3" | "4" | "5" | "6" | "7" | "8")) {
+    if !matches!(version.as_deref(), Some("3" | "4" | "5" | "6" | "7" | "8" | "10")) {
         let definition: String = transaction.query_row(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='service_provider_configs'",
             [], |row| row.get(0))?;
@@ -218,16 +218,16 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             return Err(fail("服务商配置升级发现关联数据不完整，已回滚升级"));
         }
     }
-    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8")) {
+    if !matches!(version.as_deref(), Some("4" | "5" | "6" | "7" | "8" | "10")) {
         migration::merge_account_storage(&transaction)?;
     }
-    if !matches!(version.as_deref(), Some("5" | "6" | "7" | "8")) {
+    if !matches!(version.as_deref(), Some("5" | "6" | "7" | "8" | "10")) {
         migration::merge_operation_storage(&transaction)?;
         if !query(&transaction, "SELECT * FROM pragma_foreign_key_check WHERE \"table\" LIKE 'service_%'", &[])?.is_empty() {
             return Err(fail("服务商操作记录升级发现关联数据不完整，已回滚升级"));
         }
     }
-    if !matches!(version.as_deref(), Some("6" | "7" | "8")) {
+    if !matches!(version.as_deref(), Some("6" | "7" | "8" | "10")) {
         for (table, column, kind) in [
             ("service_gateway_tokens", "reasoning_effort_limit", "TEXT"),
             ("service_gateway_requests", "requested_reasoning_effort", "TEXT"),
@@ -243,7 +243,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             }
         }
     }
-    if !matches!(version.as_deref(), Some("7" | "8")) {
+    if !matches!(version.as_deref(), Some("7" | "8" | "10")) {
         let exists: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('service_provider_keys') WHERE name='models_json')",
             [], |row| row.get(0),
@@ -253,7 +253,7 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
                 CHECK(models_json IS NULL OR (json_valid(models_json) AND json_type(models_json)='object'))", [])?;
         }
     }
-    if version.as_deref() != Some("8") {
+    if !matches!(version.as_deref(), Some("8" | "10")) {
         let exists: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('service_provider_configs')
              WHERE name='codex_catalog_models_json')", [], |row| row.get(0),
@@ -266,8 +266,74 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             )?;
         }
         transaction.execute_batch("DROP VIEW IF EXISTS service_provider_model_catalog;")?;
-        transaction.execute("INSERT INTO app_metadata(key,value) VALUES('service_provider:schema_version','8')
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value", [])?;
+    }
+    if version.as_deref() != Some("10") {
+        // 版本 10：为服务商配置表增加 anthropic 协议约束及 auth_mode 认证方式字段。
+        let definition: String = transaction.query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='service_provider_configs'",
+            [],
+            |row| row.get(0),
+        )?;
+        let existing_cols: Vec<String> = query(
+            &transaction,
+            "SELECT name FROM pragma_table_info('service_provider_configs')",
+            &[],
+        )?
+        .into_iter()
+        .map(|row| text(&row, "name").to_string())
+        .collect();
+        if !definition.contains("'anthropic'") || !existing_cols.iter().any(|c| c == "auth_mode") {
+            transaction.execute_batch(
+                "DROP VIEW IF EXISTS service_provider_model_catalog;
+                 DROP VIEW IF EXISTS service_codex_catalog_eligibility;",
+            )?;
+            let ddl = SCHEMA
+                .split("CREATE TABLE IF NOT EXISTS service_provider_keys")
+                .next()
+                .unwrap()
+                .replace("service_provider_configs", "service_provider_configs_v10");
+            transaction.execute_batch(&ddl)?;
+            let new_cols: Vec<String> = query(
+                &transaction,
+                "SELECT name FROM pragma_table_info('service_provider_configs_v10')",
+                &[],
+            )?
+            .into_iter()
+            .map(|row| text(&row, "name").to_string())
+            .collect();
+            let copy_cols: Vec<String> = new_cols
+                .into_iter()
+                .filter(|col| existing_cols.iter().any(|existing| existing == col))
+                .collect();
+            let cols_sql = copy_cols.join(",");
+            transaction.execute_batch(&format!(
+                "INSERT INTO service_provider_configs_v10({cols_sql})
+                 SELECT {cols_sql} FROM service_provider_configs;
+                 DROP TABLE service_provider_configs;
+                 ALTER TABLE service_provider_configs_v10 RENAME TO service_provider_configs;
+                 CREATE UNIQUE INDEX IF NOT EXISTS service_config_google_subject
+                   ON service_provider_configs(account_id)
+                   WHERE kind='google_account' AND account_id<>'';"
+            ))?;
+            if !query(
+                &transaction,
+                "SELECT * FROM pragma_foreign_key_check WHERE \"table\" LIKE 'service_%'",
+                &[],
+            )?
+            .is_empty()
+            {
+                return Err(fail("服务商配置升级发现关联数据不完整，已回滚升级"));
+            }
+        }
+        transaction.execute_batch(
+            "DROP VIEW IF EXISTS service_provider_model_catalog;
+             DROP VIEW IF EXISTS service_codex_catalog_eligibility;",
+        )?;
+        transaction.execute(
+            "INSERT INTO app_metadata(key,value) VALUES('service_provider:schema_version','10')
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )?;
     }
     transaction.execute_batch(include_str!("service_provider_store/model_catalog.sql"))?;
     transaction.commit()?;
@@ -360,7 +426,7 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
         AND m.source_id=p.id AND m.status IN ('copied','unreadable')))", [], |row| row.get::<_, bool>(0))? {
         migrate(paths)?;
     }
-    let providers = query(&c, "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,base_url AS baseUrl,proxy,
+    let providers = query(&c, "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,auth_mode AS authMode,base_url AS baseUrl,proxy,
         note,enabled,revision,created_at AS createdAt,updated_at AS updatedAt,
         CASE WHEN kind='api' THEN EXISTS(SELECT 1 FROM service_provider_keys k WHERE k.provider_id=p.id AND k.is_active=1 AND k.status='active' AND k.secret_ciphertext<>'')
         ELSE credentials_ciphertext<>'' END AS hasCredential
@@ -423,7 +489,7 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
 }
 
 pub fn config(connection: &Connection, provider_id: &str) -> Result<Value, ManagerError> {
-    query(connection, "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,base_url AS baseUrl,proxy,
+    query(connection, "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,auth_mode AS authMode,base_url AS baseUrl,proxy,
         headers_json AS headersJson,note,enabled,revision,deleted_at AS deletedAt FROM service_provider_configs WHERE id=?1", &[&provider_id])?
         .pop().ok_or_else(|| fail("服务商配置不存在"))
 }
@@ -435,7 +501,7 @@ pub fn official_account_detail(
 ) -> Result<Value, ManagerError> {
     let mut item = query(
         connection,
-        "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,base_url AS baseUrl,proxy,
+        "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,auth_mode AS authMode,base_url AS baseUrl,proxy,
         headers_json AS headersJson,note,enabled,revision,created_at AS createdAt,updated_at AS updatedAt,
         account_id AS accountId,account_email AS email,token_expires_at AS expiresAt,
         credential_generation AS credentialGeneration,refresh_status AS refreshStatus,
@@ -698,11 +764,20 @@ pub fn save(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError> {
     let kind = value["kind"].as_str().unwrap_or("api");
     let protocol = value["upstreamProtocol"].as_str().unwrap_or("responses");
     if !matches!(kind, "api" | "codex_account" | "google_account")
-        || !matches!(protocol, "chat" | "responses")
+        || !matches!(protocol, "chat" | "responses" | "anthropic")
         || (kind != "api" && protocol != "responses")
     {
         return Err(fail("服务商类型或上游协议无效"));
     }
+    let auth_mode = if protocol == "anthropic" {
+        let raw = value["authMode"].as_str().unwrap_or("bearer");
+        if !matches!(raw, "bearer" | "x-api-key") {
+            return Err(fail("Anthropic 认证方式无效，仅支持 bearer 或 x-api-key"));
+        }
+        raw
+    } else {
+        "bearer"
+    };
     if kind == "api" {
         valid_url(text(value, "baseUrl"), "上游地址")?;
     }
@@ -749,15 +824,15 @@ pub fn save(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError> {
         if text(p, "kind") != kind {
             return Err(fail("已有服务商不能改变凭据类型，请新建配置"));
         }
-        tx.execute("UPDATE service_provider_configs SET name=?2,upstream_protocol=?3,base_url=?4,proxy=?5,headers_json=?6,
-            note=?7,enabled=?8,revision=revision+1,updated_at=?9,icon=coalesce(?10,icon) WHERE id=?1",
-            params![provider_id,name,protocol,text(value,"baseUrl"),text(value,"proxy"),headers.to_string(),text(value,"note"),value["enabled"].as_bool().unwrap_or(true),now(),value["icon"].as_str()])?;
+        tx.execute("UPDATE service_provider_configs SET name=?2,upstream_protocol=?3,auth_mode=?4,base_url=?5,proxy=?6,headers_json=?7,
+            note=?8,enabled=?9,revision=revision+1,updated_at=?10,icon=coalesce(?11,icon) WHERE id=?1",
+            params![provider_id,name,protocol,auth_mode,text(value,"baseUrl"),text(value,"proxy"),headers.to_string(),text(value,"note"),value["enabled"].as_bool().unwrap_or(true),now(),value["icon"].as_str()])?;
     } else {
         if !text(value, "id").is_empty() {
             return Err(fail("配置已删除或不存在"));
         }
-        tx.execute("INSERT INTO service_provider_configs(id,name,kind,upstream_protocol,base_url,proxy,headers_json,note,enabled,created_at,updated_at,icon)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10,?11)",params![provider_id,name,kind,protocol,text(value,"baseUrl"),text(value,"proxy"),headers.to_string(),text(value,"note"),value["enabled"].as_bool().unwrap_or(true),now(),text(value,"icon")])?;
+        tx.execute("INSERT INTO service_provider_configs(id,name,kind,upstream_protocol,auth_mode,base_url,proxy,headers_json,note,enabled,created_at,updated_at,icon)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,?12)",params![provider_id,name,kind,protocol,auth_mode,text(value,"baseUrl"),text(value,"proxy"),headers.to_string(),text(value,"note"),value["enabled"].as_bool().unwrap_or(true),now(),text(value,"icon")])?;
     }
     let legacy_key = value["apiKey"].as_str().filter(|secret| !secret.is_empty()).map(|secret| {
         json!({"logicalId":value["keyLogicalId"].as_str().unwrap_or("default"),

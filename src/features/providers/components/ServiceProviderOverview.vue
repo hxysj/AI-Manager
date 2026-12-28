@@ -318,20 +318,38 @@ const enabledModelCount = computed(
   () => props.models.filter((model) => model.enabled).length
 )
 const protocolLabel = computed(() =>
-  props.provider.upstreamProtocol === "chat" ? "Chat Completions" : "Responses"
+  props.provider.upstreamProtocol === "chat"
+    ? "Chat Completions（POST /v1/chat/completions）"
+    : props.provider.upstreamProtocol === "anthropic"
+      ? "Anthropic 协议（POST /v1/messages）"
+      : "Responses 原生（POST /v1/responses）"
 )
 const metrics = computed(() => [
   { label: "已启用模型", value: enabledModelCount.value },
   { label: "可用 API Key", value: usableKeyCount.value },
   { label: "正在使用的 Agent", value: props.runningAgents.length }
 ])
-const connectionFields = computed(() => [
-  { label: "基础地址", value: props.provider.baseUrl || "尚未配置" },
-  { label: "上游协议", value: protocolLabel.value },
-  { label: "网络代理", value: props.provider.proxy || "使用系统网络设置" },
-  { label: "创建时间", value: formatDateTime(props.provider.createdAt) },
-  { label: "配置更新时间", value: formatDateTime(props.provider.updatedAt) }
-])
+const connectionFields = computed(() => {
+  const fields = [
+    { label: "基础地址", value: props.provider.baseUrl || "尚未配置" },
+    { label: "上游协议", value: protocolLabel.value }
+  ]
+  if (props.provider.upstreamProtocol === "anthropic") {
+    fields.push({
+      label: "认证方式",
+      value:
+        props.provider.authMode === "x-api-key"
+          ? "x-api-key"
+          : "Bearer Token"
+    })
+  }
+  fields.push(
+    { label: "网络代理", value: props.provider.proxy || "使用系统网络设置" },
+    { label: "创建时间", value: formatDateTime(props.provider.createdAt) },
+    { label: "配置更新时间", value: formatDateTime(props.provider.updatedAt) }
+  )
+  return fields
+})
 const priceColumns = [
   { key: "inputPriceMicros", label: "输入价格" },
   { key: "cachedInputPriceMicros", label: "缓存输入" },

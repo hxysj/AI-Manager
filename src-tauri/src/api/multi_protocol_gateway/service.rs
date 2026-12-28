@@ -128,6 +128,16 @@ fn receive(
     ))
 }
 
+fn auth_field_for_config(config: &Value) -> String {
+    if store::text(config, "upstreamProtocol") == "anthropic"
+        && store::text(config, "authMode") == "x-api-key"
+    {
+        "ANTHROPIC_API_KEY".into()
+    } else {
+        "ANTHROPIC_AUTH_TOKEN".into()
+    }
+}
+
 pub(super) fn resolve(
     paths: &AppPaths,
     identity: &Value,
@@ -172,7 +182,7 @@ pub(super) fn resolve(
             provider_type: format!("service-{}", store::text(&config, "upstreamProtocol")),
             base_url: store::text(&config, "baseUrl").into(),
             proxy: store::text(&config, "proxy").into(),
-            auth_field: String::new(),
+            auth_field: auth_field_for_config(&config),
             headers: config["headers"].clone(),
             cli: agent.into(),
             kind: match store::text(&config, "kind") {
@@ -711,7 +721,7 @@ pub(super) async fn handle_request(
             (target, model, None)
         };
         if compact && upstream_format(&target)!=UpstreamFormat::OpenAiResponses {
-            return Err(GatewayFailure{status:StatusCode::UNPROCESSABLE_ENTITY,message:"当前 Chat 上游不支持 Responses 原生压缩，请在客户端使用本地压缩或改用 Responses 服务商".into()});
+            return Err(GatewayFailure{status:StatusCode::UNPROCESSABLE_ENTITY,message:"当前 Chat 或 Anthropic 上游不支持 Responses 原生压缩，请在客户端使用本地压缩或改用 Responses 服务商".into()});
         }
         let physical=store::text(&model,"upstreamModelId");
         if requested.is_empty(){payload["model"]=json!(physical);}
@@ -1058,7 +1068,7 @@ pub(super) fn configured_target(
             base_url: store::text(&config, "baseUrl").into(),
             proxy: store::text(&config, "proxy").into(),
             headers: config["headers"].clone(),
-            auth_field: String::new(),
+            auth_field: auth_field_for_config(&config),
             cli: String::new(),
             kind: match store::text(&config, "kind") {
                 "codex_account" => TargetKind::CodexAccount,
@@ -1416,41 +1426,80 @@ async fn load_and_apply_catalog(
     let client = target_client(&target)?;
     let mut headers = HeaderMap::new();
     add_custom_headers(&mut headers, &target.headers)?;
-    let url = codex_models::models_url(&target.base_url)?;
+    let is_anthropic = target.provider_type == "service-anthropic";
+    if is_anthropic {
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+    }
+    let use_x_api_key = is_anthropic && target.auth_field == "ANTHROPIC_API_KEY";
+    let base_url = codex_models::models_url(&target.base_url)?;
     let remote_catalog = async {
-        let mut response = client
-            .get(url)
-            .headers(headers)
-            .bearer_auth(auth.token)
-            .send()
-            .await
-            .map_err(|error| store::fail(format!("无法获取模型列表：{error}")))?;
-        if !response.status().is_success() {
-            return Err(ManagerError::OpenAiRequest {
-                status_code: response.status().as_u16(),
-                message: "获取模型目录失败".into(),
-            });
-        }
         const MAX_CATALOG_SIZE: usize = 8 * 1024 * 1024;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_CATALOG_SIZE as u64)
-        {
-            return Err(store::fail("模型目录超过 8 MiB"));
-        }
-        let mut raw = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| store::fail(format!("模型目录下载中断：{error}")))?
-        {
-            if raw.len() + chunk.len() > MAX_CATALOG_SIZE {
+        const MAX_ANTHROPIC_PAGES: usize = 20;
+        let mut combined_items: Option<Vec<Value>> = None;
+        let mut after_id: Option<String> = None;
+        let mut page = 0usize;
+        let raw: Value = loop {
+            page += 1;
+            let mut request_url = base_url.clone();
+            if let Some(cursor) = after_id.as_deref() {
+                request_url.query_pairs_mut().append_pair("after_id", cursor);
+            }
+            let mut req = client.get(request_url).headers(headers.clone());
+            req = if use_x_api_key {
+                req.header("x-api-key", &auth.token)
+            } else {
+                req.bearer_auth(&auth.token)
+            };
+            let mut response = req
+                .send()
+                .await
+                .map_err(|error| store::fail(format!("无法获取模型列表：{error}")))?;
+            if !response.status().is_success() {
+                return Err(ManagerError::OpenAiRequest {
+                    status_code: response.status().as_u16(),
+                    message: "获取模型目录失败".into(),
+                });
+            }
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAX_CATALOG_SIZE as u64)
+            {
                 return Err(store::fail("模型目录超过 8 MiB"));
             }
-            raw.extend_from_slice(&chunk);
-        }
-        let raw: Value = serde_json::from_slice(&raw)
-            .map_err(|error| store::fail(format!("模型目录 JSON 无效：{error}")))?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| store::fail(format!("模型目录下载中断：{error}")))?
+            {
+                if bytes.len() + chunk.len() > MAX_CATALOG_SIZE {
+                    return Err(store::fail("模型目录超过 8 MiB"));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            let payload: Value = serde_json::from_slice(&bytes)
+                .map_err(|error| store::fail(format!("模型目录 JSON 无效：{error}")))?;
+            if !is_anthropic {
+                break payload;
+            }
+            let page_items = payload["data"].as_array().cloned().unwrap_or_default();
+            let items = combined_items.get_or_insert_with(Vec::new);
+            items.extend(page_items);
+            let has_more = payload["has_more"] == true;
+            let last_id = payload["last_id"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            if has_more && page < MAX_ANTHROPIC_PAGES {
+                if let Some(cursor) = last_id {
+                    if after_id.as_deref() != Some(cursor.as_str()) {
+                        after_id = Some(cursor);
+                        continue;
+                    }
+                }
+            }
+            break json!({"data": items.clone()});
+        };
         codex_models::validate_remote_reasoning(&raw)?;
         let items = raw.get("models").or_else(|| raw.get("data")).unwrap_or(&raw);
         if items.as_array().is_some_and(Vec::is_empty) {
@@ -1679,7 +1728,11 @@ pub async fn test(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError
             client_protocol,upstream_protocol,capability,status,evidence_json,created_at,completed_at)
             VALUES(?1,'compatibility',?2,?3,?4,?5,?6,?7,?8,'tool_roundtrip_stream',?9,?10,?11,?11)",
             params![store::id(),provider,agent,store::text(&model,"id"),model["revision"].as_i64(),store::text(value,"agentVersion"),
-                protocol,if upstream_format(&target)==UpstreamFormat::OpenAiChat{"chat"}else{"responses"},
+                protocol,match upstream_format(&target){
+                    UpstreamFormat::OpenAiChat => "chat",
+                    UpstreamFormat::Anthropic => "anthropic",
+                    _ => "responses",
+                },
                 if result.is_ok(){"passed"}else{"failed"},
                 json!({"instanceId":instance,"error":result.as_ref().err().map(ToString::to_string)}).to_string(),store::now()])?;
     }

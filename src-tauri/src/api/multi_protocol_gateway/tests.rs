@@ -3320,3 +3320,92 @@ fn usage_aggregates_cache_tokens_and_client_ips() {
     assert_eq!(lan_ip["cacheReadTokens"], 40);
     assert!(by_ip.iter().any(|item| item["key"] == "10.0.0.8"));
 }
+
+#[test]
+fn shared_anthropic_routing_url_headers_and_parallel_tool_calls() {
+    // 1. Codex 调用共享 Anthropic 服务商时，必须路由到 Anthropic 而不是 OpenAI Responses。
+    let target = GatewayTarget {
+        id: "ant-shared".into(),
+        name: "Anthropic".into(),
+        provider_type: "service-anthropic".into(),
+        base_url: "https://api.anthropic.com".into(),
+        proxy: String::new(),
+        auth_field: "ANTHROPIC_API_KEY".into(),
+        headers: json!({}),
+        cli: "codex".into(),
+        kind: TargetKind::Provider,
+        service_source: true,
+    };
+    assert_eq!(upstream_format(&target), UpstreamFormat::Anthropic);
+
+    // 2. append_path 保留自定义前缀、避免重复 /v1，并剥离不匹配的端点后缀。
+    assert_eq!(
+        append_path("https://api.anthropic.com", "/messages"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    assert_eq!(
+        append_path("https://relay.example.test/proxy/v1", "/messages"),
+        "https://relay.example.test/proxy/v1/messages"
+    );
+    assert_eq!(
+        append_path("https://relay.example.test/v1/chat/completions", "/messages"),
+        "https://relay.example.test/v1/messages"
+    );
+    assert_eq!(
+        append_path("https://relay.example.test/v1/messages", "/responses"),
+        "https://relay.example.test/v1/responses"
+    );
+
+    // 3. Responses -> Anthropic：合并 system/developer、合并并行 tool_use 与 tool_result，精确配对 call_id。
+    let req = canonical_responses(&json!({
+        "model": "claude-alias",
+        "instructions": "系统指令 A",
+        "input": [
+            {"role": "developer", "content": "系统指令 B"},
+            {"role": "user", "content": "查北京和上海天气"},
+            {"type": "function_call", "call_id": "call_1", "name": "get_weather", "arguments": "{\"city\":\"北京\"}"},
+            {"type": "function_call", "call_id": "call_2", "name": "get_weather", "arguments": "{\"city\":\"上海\"}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "晴"},
+            {"type": "function_call_output", "call_id": "call_2", "output": [{"type": "output_text", "text": "雨"}]}
+        ],
+        "tools": [
+            {"type": "function", "name": "get_weather", "description": "查天气", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}
+        ],
+        "max_output_tokens": 1024,
+        "stream": true
+    }))
+    .unwrap();
+    let body = anthropic_body("claude-sonnet-4-20250514", &req).unwrap();
+    assert_eq!(body["system"], "系统指令 A\n系统指令 B");
+    assert_eq!(body["max_tokens"], 1024);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(messages[1]["content"][0]["id"], "call_1");
+    assert_eq!(messages[1]["content"][1]["id"], "call_2");
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "call_1");
+    assert_eq!(messages[2]["content"][0]["content"], "晴");
+    assert_eq!(messages[2]["content"][1]["tool_use_id"], "call_2");
+    assert_eq!(messages[2]["content"][1]["content"], "雨");
+
+    // 4. 非法 JSON 工具参数必须报错，不能静默退化为 {}。
+    let bad_req = canonical_responses(&json!({
+        "model": "claude-alias",
+        "input": [
+            {"type": "function_call", "call_id": "call_bad", "name": "get_weather", "arguments": "{not-json"}
+        ]
+    }))
+    .unwrap();
+    assert!(anthropic_body("claude-sonnet-4-20250514", &bad_req).is_err());
+
+    // 5. validate_tool_calls 拒绝非法/非对象参数。
+    let mut bad_response = ModelResponse::default();
+    bad_response.tool_calls.push(json!({"id":"c1","type":"function","function":{"name":"f","arguments":"{broken"}}));
+    assert!(validate_tool_calls(&bad_response).is_err());
+    bad_response.tool_calls[0]["function"]["arguments"] = json!("[1,2]");
+    assert!(validate_tool_calls(&bad_response).is_err());
+}
