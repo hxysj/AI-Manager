@@ -141,7 +141,11 @@ fn validate_settings_patch(patch: &Value) -> Result<(), ManagerError> {
                 ("system", "quickSwitchTools") => value.as_object().is_some_and(|items|
                     items.iter().all(|(name, value)| name.len() <= 64 && value.is_boolean())),
                 ("desktop", "enabled") => value.is_boolean(),
-                ("desktop", "petId") => value == "monkey_animations",
+                ("desktop", "petId") => value.as_str().is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                }),
                 ("agents", "translation") => {
                     let Some(translation) = value.as_object() else {
                         return Err(ManagerError::System("翻译配置必须是对象".into()));
@@ -185,10 +189,13 @@ mod tests {
     #[test]
     fn settings_tool_rejects_unknown_fields_and_wrong_types() {
         assert!(validate_settings_patch(&json!({"system": {"quickSwitchVisible": true}})).is_ok());
+        assert!(validate_settings_patch(&json!({"desktop": {"petId": "monkey_thief"}})).is_ok());
         for patch in [
             json!({"dataPath": "elsewhere"}), json!({"cloudSync": {"password": "x"}}),
             json!({"system": {"autoLaunchEnabled": "true"}}), json!({"agents": {"assistant": {}}}),
             json!({"agents": {"translation": {"unknown": true}}}),
+            json!({"desktop": {"petId": "../bad"}}),
+            json!({"desktop": {"petId": ""}}),
         ] {
             assert!(validate_settings_patch(&patch).is_err());
         }

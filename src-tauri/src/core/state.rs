@@ -670,6 +670,9 @@ impl ManagerState {
     ) -> Result<Value, ManagerError> {
         if let Some(action) = channel.strip_prefix("desktop-pet:") {
             let input = payload.unwrap_or_else(|| json!({}));
+            if action == "open-custom-dir" {
+                return crate::api::desktop_pet::open_custom_dir(&app, &self.paths);
+            }
             let (result, desktop) = crate::api::desktop_pet::dispatch(
                 &self.paths,
                 &self.app_settings.desktop,

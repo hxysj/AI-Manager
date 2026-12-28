@@ -22,6 +22,12 @@ function getActiveConditions(care) {
   return active
 }
 
+const AI_ACTIVE_TRIGGERS = new Set(['ai_think', 'ai_reply', 'ai_work'])
+
+function isAiActiveTrigger(trigger) {
+  return AI_ACTIVE_TRIGGERS.has(trigger)
+}
+
 export function usePetFsm(options) {
   const autoActionId = ref('')
   const careActionId = ref('')
@@ -137,10 +143,10 @@ export function usePetFsm(options) {
       disposed ||
       options.paused.value ||
       options.action.value ||
-      options.trigger.value ||
       options.dragging.value ||
       reactionActionId.value ||
-      careActionId.value
+      careActionId.value ||
+      isAiActiveTrigger(options.trigger.value)
     ) {
       return
     }
@@ -239,8 +245,13 @@ export function usePetFsm(options) {
   watch(
     () => options.pet.value?.id,
     () => {
+      clearTimeout(reactionTimer)
       autoActionId.value = idleId.value
       reactionActionId.value = ''
+      pokeCount.value = 0
+      lastClickAt = 0
+      shakeAccum = 0
+      lastVxSign = 0
       lastAutoAction = ''
       scheduleNextStep()
     },
@@ -260,7 +271,7 @@ export function usePetFsm(options) {
     }
   )
 
-  // 严格优先级：显式预览动作 > 拖拽拎起 > 外部语义触发器 > 彩蛋反馈 > 养成照料 > 自主状态机。
+  // 严格优先级：显式预览动作 > 拖拽拎起 > AI 活跃态 > 彩蛋反馈 > 养成照料 > 被动环境触发器 > 自主状态机。
   const currentActionId = computed(() => {
     if (options.action.value) {
       return resolveAction(options.action.value)
@@ -268,8 +279,9 @@ export function usePetFsm(options) {
     if (options.dragging.value) {
       return resolveTrigger('drag', idleId.value)
     }
-    if (options.trigger.value) {
-      const resolved = resolveTrigger(options.trigger.value, '')
+    const trigger = options.trigger.value
+    if (isAiActiveTrigger(trigger)) {
+      const resolved = resolveTrigger(trigger, '')
       if (resolved) return resolved
     }
     if (reactionActionId.value) {
@@ -277,6 +289,10 @@ export function usePetFsm(options) {
     }
     if (careActionId.value) {
       return resolveAction(careActionId.value)
+    }
+    if (trigger) {
+      const resolved = resolveTrigger(trigger, '')
+      if (resolved) return resolved
     }
     return resolveAction(autoActionId.value)
   })

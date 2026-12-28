@@ -90,8 +90,7 @@
         v-if="desktopPet"
         class="quick-switch-pet-button"
         :class="{
-          'quick-switch-pet-mirrored':
-            screenEdge === 'right' && petTrigger === 'edge_peek'
+          'quick-switch-pet-mirrored': shouldMirrorPet
         }"
         type="button"
         :aria-label="`${desktopPet.name} · 点击打开主界面，拖动移动悬浮窗`"
@@ -99,6 +98,7 @@
         @pointerleave="resetPetPointer"
       >
         <DesktopPet
+          ref="desktopPetRef"
           :pet="desktopPet"
           :care="state.appSettings.desktop.care?.[desktopPet.id]"
           :dragging="drag.active"
@@ -305,7 +305,10 @@ import AiIcon from "@/components/AiIcon.vue"
 import DesktopPet from "@/components/DesktopPet.vue"
 import MarkdownContent from "@/components/MarkdownContent.vue"
 import AssistantChoices from "@/features/assistant/components/AssistantChoices.vue"
-import { getDesktopPet } from "@/constants/desktop-pets"
+import {
+  getDesktopPet,
+  refreshCustomDesktopPets
+} from "@/constants/desktop-pets"
 import logoUrl from "@/assets/ai-manager-logo.png?url"
 import { getToolItems } from "@/features/tools/constant"
 import { formatTokenCountParts } from "@/utils/formatters"
@@ -317,6 +320,7 @@ const props = defineProps({
 })
 const expanded = ref(false)
 const panelElement = ref(null)
+const desktopPetRef = ref(null)
 const layoutReady = ref(false)
 const windowVisible = ref(false)
 const screenEdge = ref("")
@@ -712,6 +716,27 @@ const petTrigger = computed(() => {
   }
   return ""
 })
+// 仅在贴右边且当前动作确实是 edge_peek（非拖拽、非眩晕/彩蛋/照料）时镜像。
+const shouldMirrorPet = computed(() => {
+  if (
+    screenEdge.value !== "right" ||
+    drag.active ||
+    !desktopPet.value ||
+    petTrigger.value !== "edge_peek"
+  ) {
+    return false
+  }
+  const declaredPeek = desktopPet.value.triggers?.edge_peek
+  const peekAction =
+    declaredPeek &&
+    desktopPet.value.animations?.some((item) => item.id === declaredPeek)
+      ? declaredPeek
+      : desktopPet.value.animations?.some((item) => item.id === "peek")
+        ? "peek"
+        : ""
+  if (!peekAction) return false
+  return desktopPetRef.value?.currentActionId === peekAction
+})
 const centerLayoutStyle = computed(() => ({
   "--center-x": `${centerPosition.value.x}px`,
   "--center-y": `${centerPosition.value.y}px`,
@@ -954,8 +979,43 @@ async function showMainPanel() {
   }
 }
 
+let lastDragMoveAt = 0
+let dragDecayRaf = 0
+
+function stopDragDecay() {
+  if (dragDecayRaf) {
+    window.cancelAnimationFrame(dragDecayRaf)
+    dragDecayRaf = 0
+  }
+}
+
+// 拖拽时若指针停住超过 60ms，将水平/垂直速度平滑衰减回 0，避免桌宠歪着不动。
+function tickDragDecay() {
+  if (!drag.active || disposed) {
+    dragDecayRaf = 0
+    return
+  }
+  if (performance.now() - lastDragMoveAt > 60) {
+    drag.vx *= 0.78
+    drag.vy *= 0.78
+    if (Math.abs(drag.vx) < 0.15) drag.vx = 0
+    if (Math.abs(drag.vy) < 0.15) drag.vy = 0
+  }
+  dragDecayRaf = window.requestAnimationFrame(tickDragDecay)
+}
+
 function handleMainClick(event) {
-  if (!drag.moved || event.detail === 0) showMainPanel()
+  if (!drag.moved || event.detail === 0) {
+    // 拖拽手势在父节点捕获指针，点击会直接落到 article 上；轻戳反馈同步触发且避免重复计数。
+    if (
+      desktopPet.value &&
+      !event.target?.closest?.(".pet-rig-renderer") &&
+      !event.target?.closest?.(".desktop-pet-animation")
+    ) {
+      desktopPetRef.value?.handlePoke?.()
+    }
+    showMainPanel()
+  }
 }
 
 function startDrag(event) {
@@ -971,6 +1031,9 @@ function startDrag(event) {
   drag.vy = 0
   drag.x = event.screenX
   drag.y = event.screenY
+  lastDragMoveAt = performance.now()
+  stopDragDecay()
+  dragDecayRaf = window.requestAnimationFrame(tickDragDecay)
   event.currentTarget.setPointerCapture(event.pointerId)
   window.addEventListener("pointermove", moveDrag)
   window.addEventListener("pointerup", stopDrag)
@@ -982,6 +1045,7 @@ function moveDrag(event) {
   const y = event.screenY - drag.y
   drag.x = event.screenX
   drag.y = event.screenY
+  lastDragMoveAt = performance.now()
   drag.vx = drag.vx * 0.45 + x * 0.55
   drag.vy = drag.vy * 0.45 + y * 0.55
   drag.distance += Math.abs(x) + Math.abs(y)
@@ -1013,6 +1077,7 @@ function stopDrag(event) {
   drag.active = false
   drag.vx = 0
   drag.vy = 0
+  stopDragDecay()
   window.removeEventListener("pointermove", moveDrag)
   window.removeEventListener("pointerup", stopDrag)
   window.removeEventListener("pointercancel", stopDrag)
@@ -1115,6 +1180,21 @@ watch(visibleTools, () => {
   if (!visibleTools.value.length && !desktopChatVisible.value)
     setExpanded(false)
 })
+const AI_BUSY_STATUSES = new Set(["thinking", "working", "replying"])
+watch(
+  () => activePetContext.value?.status,
+  (nextStatus, prevStatus) => {
+    if (
+      desktopPet.value &&
+      AI_BUSY_STATUSES.has(prevStatus) &&
+      !AI_BUSY_STATUSES.has(nextStatus) &&
+      !["cancelling", "cancelled", "error", "failed"].includes(nextStatus)
+    ) {
+      desktopPetRef.value?.triggerReaction?.("ai_done", 2600)
+    }
+  }
+)
+
 watch([assistantEnabled, desktopPet], () => {
   if (!assistantEnabled.value || !desktopPet.value) closeDesktopChat()
 })
@@ -1161,19 +1241,54 @@ watch(
         }
         unsubscribeVisibility = unsubscribe
       }
+      // 启动前先尝试热加载工作区外部桌宠包，确保重启后仍能找到自定义桌宠。
+      await refreshCustomDesktopPets().catch(() => {})
+      if (disposed || !props.ready) return
       // 配置和 DOM 就绪不代表素材已加载；提前缓存动作，避免首次显示或敬礼切换时空白。
       if (desktopPet.value) {
-        await Promise.all(
-          desktopPet.value.animations.map((animation) => {
-            return new Promise((resolve, reject) => {
-              const image = new Image()
-              image.onload = resolve
-              image.onerror = () =>
-                reject(new Error(`桌宠动作素材加载失败：${animation.name}`))
-              image.src = animation.url
+        if (desktopPet.value.renderer === "pet-rig") {
+          const urls = new Set()
+          const collectBoneUrls = (bones = []) => {
+            for (const bone of bones) {
+              if (bone?.src) urls.add(bone.src)
+              if (bone?.slots && typeof bone.slots === "object") {
+                for (const slotUrl of Object.values(bone.slots)) {
+                  if (slotUrl) urls.add(slotUrl)
+                }
+              }
+              if (Array.isArray(bone?.children)) collectBoneUrls(bone.children)
+            }
+          }
+          collectBoneUrls(desktopPet.value.bones)
+          for (const animation of desktopPet.value.animations || []) {
+            if (animation?.poseSrc) urls.add(animation.poseSrc)
+            if (animation?.staticOverlaySrc)
+              urls.add(animation.staticOverlaySrc)
+          }
+          await Promise.allSettled(
+            [...urls].map(
+              (src) =>
+                new Promise((resolve) => {
+                  const image = new Image()
+                  image.onload = resolve
+                  image.onerror = resolve
+                  image.src = src
+                })
+            )
+          )
+        } else {
+          await Promise.all(
+            desktopPet.value.animations.map((animation) => {
+              return new Promise((resolve, reject) => {
+                const image = new Image()
+                image.onload = resolve
+                image.onerror = () =>
+                  reject(new Error(`桌宠动作素材加载失败：${animation.name}`))
+                image.src = animation.url
+              })
             })
-          })
-        )
+          )
+        }
         if (disposed || !props.ready) return
       }
       const layout = await appApi.setQuickSwitchCollapsed({

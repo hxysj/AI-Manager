@@ -821,7 +821,7 @@
 
 <script setup>
 import ThemeSlot from "@/components/ThemeSlot.vue"
-import { computed, nextTick, reactive, ref, watch } from "vue"
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue"
 
 import {
   ChevronRight,
@@ -845,7 +845,11 @@ import {
 } from "lucide-vue-next"
 import { systemApi } from "@/api"
 import BaseModal from "@/components/BaseModal.vue"
-import { desktopPets, getDesktopPet } from "@/constants/desktop-pets"
+import {
+  desktopPets,
+  getDesktopPet,
+  refreshCustomDesktopPets
+} from "@/constants/desktop-pets"
 import SystemSettings from "@/features/settings/components/SystemSettings.vue"
 import ScreenshotExtension from "@/features/settings/components/ScreenshotExtension.vue"
 import LocalModelExtension from "@/features/settings/components/LocalModelExtension.vue"
@@ -1357,6 +1361,16 @@ watch(
   },
   { deep: true, immediate: true }
 )
+
+onMounted(() => {
+  refreshCustomDesktopPets()
+    .then(() => {
+      syncDraft()
+    })
+    .catch(() => {
+      // 外部目录不可用时保持内置桌宠列表正常展示。
+    })
+})
 </script>
 
 <style scoped lang="less">

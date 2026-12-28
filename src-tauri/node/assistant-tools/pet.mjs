@@ -5,27 +5,9 @@ export default [
   {
     id: "set_pet_action",
     description:
-      "指定桌宠动作或恢复自动播放；message 可更新桌宠气泡。仅使用用户要求的动作。",
+      "指定桌宠动作或恢复自动播放；message 可更新桌宠气泡。支持 auto、24 套常用动作以及当前桌宠 pet.json 中声明的自定义动作，仅使用用户要求的动作。",
     inputSchema: z.object({
-      action: z.enum([
-        "auto",
-        "idle",
-        "walk",
-        "greeting",
-        "jump",
-        "read_book",
-        "use_phone",
-        "sleep",
-        "think",
-        "work",
-        "work_laptop",
-        "exercise",
-        "salute",
-        "steal",
-        "peek",
-        "run",
-        "wake_up"
-      ]),
+      action: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
       message: z.string().max(160).optional()
     })
   }

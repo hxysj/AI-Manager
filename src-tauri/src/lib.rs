@@ -136,7 +136,13 @@ async fn dispatch_command(
     }
     if channel.starts_with("app-log:")
         || channel.starts_with("quick-notes:")
-        || matches!(channel, "data:cloud-preview" | "data:cloud-preview-cancel")
+        || matches!(
+            channel,
+            "data:cloud-preview"
+                | "data:cloud-preview-cancel"
+                | "desktop-pet:list-custom"
+                | "desktop-pet:open-custom-dir"
+        )
     {
         return state.dispatch(app.clone(), channel, payload).await;
     }

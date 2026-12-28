@@ -24,7 +24,30 @@
     <div class="settings-desktop-detail-body">
       <!-- 桌宠目录放在详情内，避免占用桌面管理外层空间。 -->
       <aside class="desktop-detail-pets-section" aria-label="宠物列表">
-        <h3 class="desktop-detail-pets-title">宠物列表</h3>
+        <div class="desktop-detail-pets-header">
+          <h3 class="desktop-detail-pets-title">宠物列表</h3>
+          <div class="desktop-detail-pets-tools">
+            <button
+              class="desktop-detail-tool-btn"
+              type="button"
+              title="打开外部桌宠目录"
+              @click="openCustomPetsDir"
+            >
+              <FolderOpen :size="14" />
+              <span>打开目录</span>
+            </button>
+            <button
+              class="desktop-detail-tool-btn"
+              type="button"
+              title="重新加载外部桌宠"
+              :disabled="refreshingPets"
+              @click="reloadCustomPets"
+            >
+              <RefreshCw :size="14" />
+              <span>刷新</span>
+            </button>
+          </div>
+        </div>
         <div v-if="pets.length" class="desktop-detail-pets-list">
           <button
             v-for="item in pets"
@@ -64,8 +87,16 @@
         <!-- 顶部桌宠概览卡片 -->
         <section class="desktop-detail-hero">
           <div class="desktop-detail-hero-left">
-            <div class="desktop-detail-avatar">
-              <DesktopPet :pet="pet" :care="care" />
+            <div
+              class="desktop-detail-avatar"
+              @pointermove="updateAvatarPointer"
+              @pointerleave="resetAvatarPointer"
+            >
+              <DesktopPet
+                :pet="pet"
+                :care="care"
+                :pointer-offset="avatarPointerOffset"
+              />
             </div>
             <div class="desktop-detail-info">
               <h3 class="desktop-detail-name">{{ pet.name }}</h3>
@@ -82,7 +113,7 @@
               >
                 <span class="desktop-detail-status-dot"></span>
                 <span>{{
-                  running ? "状态：已启用 · 自动轮播动作" : "状态：未启用"
+                  running ? "状态：已启用 · 智能互动状态机" : "状态：未启用"
                 }}</span>
               </div>
             </div>
@@ -267,11 +298,13 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import { Info, X } from "lucide-vue-next"
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue"
+import { FolderOpen, Info, RefreshCw, X } from "lucide-vue-next"
 import { request } from "@/api/request"
 import BaseModal from "@/components/BaseModal.vue"
 import DesktopPet from "@/components/DesktopPet.vue"
+import { refreshCustomDesktopPets } from "@/constants/desktop-pets"
+import { createMessage } from "@/utils/message"
 
 const props = defineProps({
   pets: { type: Array, default: () => [] },
@@ -296,6 +329,47 @@ const daily = ref(null)
 const targetMetric = ref("satiety")
 const savingCare = ref(false)
 const careError = ref("")
+const refreshingPets = ref(false)
+const avatarPointerOffset = reactive({ x: 0, y: 0 })
+
+function updateAvatarPointer(event) {
+  const rect = event.currentTarget?.getBoundingClientRect?.()
+  if (!rect || !rect.width || !rect.height) return
+  avatarPointerOffset.x = Math.max(
+    -1,
+    Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1)
+  )
+  avatarPointerOffset.y = Math.max(
+    -1,
+    Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1)
+  )
+}
+
+function resetAvatarPointer() {
+  avatarPointerOffset.x = 0
+  avatarPointerOffset.y = 0
+}
+
+async function openCustomPetsDir() {
+  try {
+    await request("desktop-pet:open-custom-dir")
+  } catch (error) {
+    createMessage.error(error.message || String(error))
+  }
+}
+
+async function reloadCustomPets() {
+  if (refreshingPets.value) return
+  refreshingPets.value = true
+  try {
+    await refreshCustomDesktopPets()
+    createMessage.success("已刷新桌宠列表")
+  } catch (error) {
+    createMessage.error(error.message || String(error))
+  } finally {
+    refreshingPets.value = false
+  }
+}
 const inventory = computed(
   () =>
     daily.value?.tasks.filter((task) => props.care?.items?.[task.item] > 0) ??
@@ -425,11 +499,53 @@ function toggleRunning() {
       border-radius: 12px;
       background: var(--color-panel-soft);
 
-      .desktop-detail-pets-title {
-        margin: 0 4px;
-        color: var(--color-text);
-        font-size: var(--font-size-base);
-        line-height: 1.4;
+      .desktop-detail-pets-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 0 4px;
+
+        .desktop-detail-pets-title {
+          margin: 0;
+          color: var(--color-text);
+          font-size: var(--font-size-base);
+          line-height: 1.4;
+        }
+
+        .desktop-detail-pets-tools {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+
+          .desktop-detail-tool-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            height: 26px;
+            padding: 0 8px;
+            border: 1px solid var(--color-line);
+            border-radius: 7px;
+            background: var(--color-panel);
+            color: var(--color-text-muted);
+            font: inherit;
+            font-size: 12px;
+            line-height: 1;
+            cursor: pointer;
+
+            &:hover:not(:disabled) {
+              border-color: var(--color-primary);
+              color: var(--color-primary);
+            }
+
+            &:disabled {
+              opacity: 0.55;
+              cursor: default;
+            }
+          }
+        }
       }
 
       .desktop-detail-pets-list {

@@ -2,10 +2,13 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 
-// 将 5 张原始素材图自动去白底并裁切为独立透明 PNG，输出标准声明式 pet.json（schemaVersion: 2）。
+// 将 5 张原始素材图自动去白底、按透明像素投影谷底裁切为独立透明 PNG，
+// 校准骨骼贴图真实宽高比，输出标准声明式 pet.json（schemaVersion: 2）。
 const rootDir = process.cwd()
 const petDir = path.join(rootDir, "src/assets/pets/monkey_thief")
 const rawDir = path.join(petDir, "raw")
+const legacyDir = path.join(rootDir, "src/assets/pets/monkey_animations")
+const cleanLegacy = process.argv.includes("--clean-legacy")
 
 const expectedInputs = [
   {
@@ -13,75 +16,65 @@ const expectedInputs = [
     file: "parts.png",
     mode: "components",
     outDir: "parts",
-    names: [
-      "head",
-      "ribbon",
-      "torso",
-      "arm_l",
-      "arm_r",
-      "leg_l",
-      "leg_r",
-      "tail",
-      "sack"
+    rowGroups: [
+      { names: ["head", "ribbon", "torso"], outDir: "parts" },
+      { names: ["arm_l", "arm_r", "leg_l", "leg_r"], outDir: "parts" },
+      { names: ["tail", "sack"], outDir: "parts" }
     ]
   },
   {
     key: "expressions",
     file: "expressions.png",
-    mode: "expressions_and_props"
+    mode: "expressions_and_props",
+    rowGroups: [
+      { names: ["laugh", "blink", "focus"], outDir: "expressions" },
+      { names: ["dizzy", "shy", "sleepy"], outDir: "expressions" },
+      {
+        names: ["laptop", "banana", "coffee", "notebook", "phone", "dumbbell"],
+        outDir: "props"
+      }
+    ]
   },
   {
     key: "poses1",
     file: "poses-1.png",
     mode: "grid",
-    rows: 2,
-    cols: 4,
     outDir: "poses",
-    names: [
-      "idle",
-      "greeting",
-      "steal",
-      "work_laptop",
-      "sleep",
-      "think",
-      "jump",
-      "peek"
+    rowGroups: [
+      {
+        names: ["idle", "greeting", "steal", "work_laptop"],
+        outDir: "poses"
+      },
+      { names: ["sleep", "think", "jump", "peek"], outDir: "poses" }
     ]
   },
   {
     key: "poses2",
     file: "poses-2.png",
     mode: "grid",
-    rows: 2,
-    cols: 4,
     outDir: "poses",
-    names: [
-      "walk",
-      "run",
-      "salute",
-      "wake_up",
-      "read_book",
-      "use_phone",
-      "work",
-      "exercise"
+    rowGroups: [
+      { names: ["walk", "run", "salute", "wake_up"], outDir: "poses" },
+      {
+        names: ["read_book", "use_phone", "work", "exercise"],
+        outDir: "poses"
+      }
     ]
   },
   {
     key: "poses3",
     file: "poses-3.png",
     mode: "grid",
-    rows: 2,
-    cols: 4,
     outDir: "poses",
-    names: [
-      "drag_hold",
-      "dizzy",
-      "eat_banana",
-      "drink_coffee",
-      "listen_music",
-      "celebrate",
-      "shy",
-      "angry_pout"
+    rowGroups: [
+      {
+        names: ["drag_hold", "dizzy", "eat_banana", "drink_coffee"],
+        outDir: "poses"
+      },
+      {
+        names: ["listen_music", "celebrate", "shy", "angry_pout"],
+        outDir: "poses"
+      }
     ]
   }
 ]
@@ -100,148 +93,503 @@ function resolveRawFile(baseName) {
   return ""
 }
 
-// 使用 Windows 内置 .NET System.Drawing 完成边缘泛洪去白底与紧密裁切，零额外 npm 依赖。
+// 纯 Node 读取 PNG IHDR 头中的真实宽高，零额外依赖。
+function readPngSize(filePath) {
+  if (!fs.existsSync(filePath)) return null
+  const fd = fs.openSync(filePath, "r")
+  try {
+    const header = Buffer.alloc(24)
+    const bytesRead = fs.readSync(fd, header, 0, 24, 0)
+    if (bytesRead < 24) return null
+    if (
+      header.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+      header.subarray(12, 16).toString("ascii") !== "IHDR"
+    ) {
+      return null
+    }
+    const width = header.readUInt32BE(16)
+    const height = header.readUInt32BE(20)
+    if (!width || !height) return null
+    return { width, height }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+// 依据实际裁切 PNG 宽高比等比适配原设计包围盒并保持中心不变，避免贴图拉伸变形。
+function calibrateBones(bones, baseDir) {
+  if (!Array.isArray(bones)) return []
+  return bones.map((bone) => {
+    let next = { ...bone }
+    if (bone.src) {
+      const size = readPngSize(path.join(baseDir, bone.src))
+      if (size && bone.w > 0 && bone.h > 0) {
+        const aspect = size.width / size.height
+        const boxAspect = bone.w / bone.h
+        const cx = bone.x + bone.w / 2
+        const cy = bone.y + bone.h / 2
+        const newW = aspect >= boxAspect ? bone.w : bone.h * aspect
+        const newH = aspect >= boxAspect ? bone.w / aspect : bone.h
+        next = {
+          ...next,
+          x: Math.round((cx - newW / 2) * 10) / 10,
+          y: Math.round((cy - newH / 2) * 10) / 10,
+          w: Math.round(newW * 10) / 10,
+          h: Math.round(newH * 10) / 10
+        }
+      }
+    }
+    if (Array.isArray(bone.children) && bone.children.length) {
+      next.children = calibrateBones(bone.children, baseDir)
+    }
+    return next
+  })
+}
+
+// 使用 Windows 内置 .NET System.Drawing + Add-Type 编译 C# 位图算子，毫秒级完成去白底、投影谷底切分与带安全边距紧密裁切。
 const psScript = `
 param(
   [string]$InputPath,
-  [string]$Mode,
-  [string]$OutputDir,
-  [string]$NamesCsv,
-  [int]$Rows,
-  [int]$Cols,
-  [string]$PropsDir
+  [string]$LayoutJson
 )
 Add-Type -AssemblyName System.Drawing
+$ErrorActionPreference = 'Stop'
 
-function Remove-WhiteBorderBackground([System.Drawing.Bitmap]$bmp) {
-  $w = $bmp.Width
-  $h = $bmp.Height
-  $corners = @(
-    $bmp.GetPixel(0, 0),
-    $bmp.GetPixel($w - 1, 0),
-    $bmp.GetPixel(0, $h - 1),
-    $bmp.GetPixel($w - 1, $h - 1)
-  )
-  if (($corners | Where-Object { $_.A -lt 20 }).Count -ge 2) {
-    return $bmp
+if (-not ([System.Management.Automation.PSTypeName]'PetRigImageOps').Type) {
+  Add-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+public static class PetRigImageOps {
+  public static byte[] LockAndRemoveWhiteBg(Bitmap bmp, out int stride) {
+    int w = bmp.Width;
+    int h = bmp.Height;
+    var rect = new Rectangle(0, 0, w, h);
+    BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+    stride = data.Stride;
+    int len = Math.Abs(stride) * h;
+    byte[] buf = new byte[len];
+    Marshal.Copy(data.Scan0, buf, 0, len);
+
+    int transparentCorners = 0;
+    int[,] corners = { {0, 0}, {w - 1, 0}, {0, h - 1}, {w - 1, h - 1} };
+    for (int i = 0; i < 4; i++) {
+      int off = corners[i, 1] * stride + corners[i, 0] * 4;
+      if (buf[off + 3] < 20) transparentCorners++;
+    }
+
+    if (transparentCorners < 2) {
+      bool[] visited = new bool[w * h];
+      int[] qx = new int[w * h];
+      int[] qy = new int[w * h];
+      int head = 0, tail = 0;
+
+      for (int x = 0; x < w; x++) {
+        TryPush(buf, visited, qx, qy, ref tail, w, h, stride, x, 0);
+        TryPush(buf, visited, qx, qy, ref tail, w, h, stride, x, h - 1);
+      }
+      for (int y = 0; y < h; y++) {
+        TryPush(buf, visited, qx, qy, ref tail, w, h, stride, 0, y);
+        TryPush(buf, visited, qx, qy, ref tail, w, h, stride, w - 1, y);
+      }
+
+      while (head < tail) {
+        int x = qx[head];
+        int y = qy[head];
+        head++;
+        int off = y * stride + x * 4;
+        buf[off] = 0;
+        buf[off + 1] = 0;
+        buf[off + 2] = 0;
+        buf[off + 3] = 0;
+        if (x + 1 < w) TryPush(buf, visited, qx, qy, ref tail, w, h, stride, x + 1, y);
+        if (x - 1 >= 0) TryPush(buf, visited, qx, qy, ref tail, w, h, stride, x - 1, y);
+        if (y + 1 < h) TryPush(buf, visited, qx, qy, ref tail, w, h, stride, x, y + 1);
+        if (y - 1 >= 0) TryPush(buf, visited, qx, qy, ref tail, w, h, stride, x, y - 1);
+      }
+
+      Marshal.Copy(buf, 0, data.Scan0, len);
+    }
+
+    bmp.UnlockBits(data);
+    return buf;
   }
-  $visited = New-Object 'bool[]' ($w * $h)
-  $q = New-Object 'System.Collections.Generic.Queue[int]'
-  $tryEnqueue = {
-    param($x, $y)
-    if ($x -lt 0 -or $x -ge $w -or $y -lt 0 -or $y -ge $h) { return }
-    $idx = $y * $w + $x
-    if ($visited[$idx]) { return }
-    $c = $bmp.GetPixel($x, $y)
-    if ($c.A -lt 16 -or ($c.R -ge 242 -and $c.G -ge 242 -and $c.B -ge 242)) {
-      $visited[$idx] = $true
-      $q.Enqueue($idx)
+
+  private static void TryPush(
+    byte[] buf, bool[] visited, int[] qx, int[] qy, ref int tail,
+    int w, int h, int stride, int x, int y
+  ) {
+    int idx = y * w + x;
+    if (visited[idx]) return;
+    int off = y * stride + x * 4;
+    byte b = buf[off];
+    byte g = buf[off + 1];
+    byte r = buf[off + 2];
+    byte a = buf[off + 3];
+    if (a < 16 || (r >= 242 && g >= 242 && b >= 242)) {
+      visited[idx] = true;
+      qx[tail] = x;
+      qy[tail] = y;
+      tail++;
     }
   }
-  for ($x = 0; $x -lt $w; $x++) { & $tryEnqueue $x 0; & $tryEnqueue $x ($h - 1) }
-  for ($y = 0; $y -lt $h; $y++) { & $tryEnqueue 0 $y; & $tryEnqueue ($w - 1) $y }
-  while ($q.Count -gt 0) {
-    $idx = $q.Dequeue()
-    $x = $idx % $w
-    $y = [int]($idx / $w)
-    $bmp.SetPixel($x, $y, [System.Drawing.Color]::FromArgb(0, 0, 0, 0))
-    & $tryEnqueue ($x + 1) $y
-    & $tryEnqueue ($x - 1) $y
-    & $tryEnqueue $x ($y + 1)
-    & $tryEnqueue $x ($y - 1)
-  }
-  return $bmp
-}
 
-function Crop-Tight([System.Drawing.Bitmap]$src, [int]$x0, [int]$y0, [int]$cw, [int]$ch, [string]$destPath) {
-  $minX = $x0 + $cw
-  $minY = $y0 + $ch
-  $maxX = $x0 - 1
-  $maxY = $y0 - 1
-  for ($y = $y0; $y -lt ($y0 + $ch); $y++) {
-    for ($x = $x0; $x -lt ($x0 + $cw); $x++) {
-      if ($src.GetPixel($x, $y).A -gt 16) {
-        if ($x -lt $minX) { $minX = $x }
-        if ($y -lt $minY) { $minY = $y }
-        if ($x -gt $maxX) { $maxX = $x }
-        if ($y -gt $maxY) { $maxY = $y }
+  public static int[] GetAxisProjection(byte[] buf, int stride, int x0, int y0, int x1, int y1, bool isRow) {
+    if (isRow) {
+      int len = y1 - y0;
+      int[] counts = new int[len];
+      for (int y = y0; y < y1; y++) {
+        int c = 0;
+        int rowOff = y * stride;
+        for (int x = x0; x < x1; x++) {
+          if (buf[rowOff + x * 4 + 3] > 16) c++;
+        }
+        counts[y - y0] = c;
+      }
+      return counts;
+    } else {
+      int len = x1 - x0;
+      int[] counts = new int[len];
+      for (int y = y0; y < y1; y++) {
+        int rowOff = y * stride;
+        for (int x = x0; x < x1; x++) {
+          if (buf[rowOff + x * 4 + 3] > 16) counts[x - x0]++;
+        }
+      }
+      return counts;
+    }
+  }
+
+  public static int[] FindTightBounds(byte[] buf, int stride, int imgW, int imgH, int x0, int y0, int x1, int y1, int pad) {
+    int minX = x1, minY = y1, maxX = x0 - 1, maxY = y0 - 1;
+    for (int y = y0; y < y1; y++) {
+      int rowOff = y * stride;
+      for (int x = x0; x < x1; x++) {
+        if (buf[rowOff + x * 4 + 3] > 16) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
       }
     }
+    if (maxX < minX || maxY < minY) return null;
+    int rx = Math.Max(0, minX - pad);
+    int ry = Math.Max(0, minY - pad);
+    int rw = Math.Min(imgW, maxX + 1 + pad) - rx;
+    int rh = Math.Min(imgH, maxY + 1 + pad) - ry;
+    if (rw <= 0 || rh <= 0) return null;
+    return new int[] { rx, ry, rw, rh };
   }
-  if ($maxX -lt $minX -or $maxY -lt $minY) { return $false }
-  $pad = 2
-  $rx = [Math]::Max($x0, $minX - $pad)
-  $ry = [Math]::Max($y0, $minY - $pad)
-  $rw = [Math]::Min($x0 + $cw - $rx, $maxX - $rx + 1 + $pad)
-  $rh = [Math]::Min($y0 + $ch - $ry, $maxY - $ry + 1 + $pad)
-  $rect = New-Object System.Drawing.Rectangle($rx, $ry, $rw, $rh)
-  $cropped = $src.Clone($rect, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-  $cropped.Save($destPath, [System.Drawing.Imaging.ImageFormat]::Png)
-  $cropped.Dispose()
-  return $true
+}
+'@
 }
 
+function Find-DeepestValley([int[]]$counts, [int]$start, [int]$end, [int]$target) {
+  $span = [Math]::Max(8, [int][Math]::Floor(($end - $start) * 0.28))
+  $lo = [Math]::Max($start + 2, $target - $span)
+  $hi = [Math]::Min($end - 2, $target + $span)
+  if ($lo -ge $hi) { return [int][Math]::Max($start + 1, [Math]::Min($end - 1, $target)) }
+  $bestPos = $target
+  $bestScore = [double]::PositiveInfinity
+  for ($i = $lo; $i -le $hi; $i++) {
+    $score = [double]$counts[$i] + 0.05 * [Math]::Abs($i - $target)
+    if ($score -lt $bestScore) {
+      $bestScore = $score
+      $bestPos = $i
+    }
+  }
+  return $bestPos
+}
+
+# 按透明像素投影谷底切分 1D 轴：支持噪点过滤、碎片合并以及粘连区域最深谷底拆分。
+function Split-AxisByValleys([int[]]$counts, [int]$expectedCount) {
+  $len = $counts.Length
+  if ($expectedCount -le 1) {
+    return @(, @(0, $len))
+  }
+  $maxVal = 0
+  for ($i = 0; $i -lt $len; $i++) {
+    if ($counts[$i] -gt $maxVal) { $maxVal = $counts[$i] }
+  }
+  if ($maxVal -eq 0) {
+    $fallback = @()
+    for ($k = 0; $k -lt $expectedCount; $k++) {
+      $s = [int][Math]::Floor($k * $len / $expectedCount)
+      $e = [int][Math]::Floor(($k + 1) * $len / $expectedCount)
+      $fallback += , @($s, $e)
+    }
+    return $fallback
+  }
+
+  $noiseMin = [Math]::Max(2, [int][Math]::Floor($maxVal * 0.015))
+  $rawSegs = New-Object 'System.Collections.Generic.List[object]'
+  $inSeg = $false
+  $segStart = 0
+  $segMass = 0
+  for ($i = 0; $i -lt $len; $i++) {
+    if ($counts[$i] -ge $noiseMin) {
+      if (-not $inSeg) {
+        $inSeg = $true
+        $segStart = $i
+        $segMass = 0
+      }
+      $segMass += $counts[$i]
+    } elseif ($inSeg) {
+      $rawSegs.Add(@{ Start = $segStart; End = $i; Mass = $segMass })
+      $inSeg = $false
+    }
+  }
+  if ($inSeg) {
+    $rawSegs.Add(@{ Start = $segStart; End = $len; Mass = $segMass })
+  }
+
+  # 合并极小透明缝隙（<= 2px），防止虚线/反锯齿断裂误拆。
+  $segs = New-Object 'System.Collections.Generic.List[object]'
+  foreach ($seg in $rawSegs) {
+    if ($segs.Count -gt 0 -and ($seg.Start - $segs[$segs.Count - 1].End) -le 2) {
+      $prev = $segs[$segs.Count - 1]
+      $prev.End = $seg.End
+      $prev.Mass += $seg.Mass
+    } else {
+      $segs.Add($seg)
+    }
+  }
+
+  # 过滤极小的孤立杂点。
+  $filtered = New-Object 'System.Collections.Generic.List[object]'
+  $minMass = [Math]::Max(24, [int][Math]::Floor($maxVal * 0.6))
+  foreach ($seg in $segs) {
+    $segLen = $seg.End - $seg.Start
+    if ($segLen -ge 5 -and $seg.Mass -ge $minMass) {
+      $filtered.Add($seg)
+    }
+  }
+  if ($filtered.Count -gt 0) {
+    $segs = $filtered
+  }
+
+  # 段数多于预期时，优先合并缝隙最小或含极小碎片的相邻段（如漂浮装饰/音符）。
+  while ($segs.Count -gt $expectedCount) {
+    $bestIdx = 0
+    $bestCost = [double]::PositiveInfinity
+    for ($i = 0; $i -lt ($segs.Count - 1); $i++) {
+      $gap = $segs[$i + 1].Start - $segs[$i].End
+      $smallMass = [Math]::Min($segs[$i].Mass, $segs[$i + 1].Mass)
+      $cost = $gap + ($smallMass / [Math]::Max(1.0, $maxVal * 12.0))
+      if ($cost -lt $bestCost) {
+        $bestCost = $cost
+        $bestIdx = $i
+      }
+    }
+    $merged = @{
+      Start = $segs[$bestIdx].Start
+      End = $segs[$bestIdx + 1].End
+      Mass = $segs[$bestIdx].Mass + $segs[$bestIdx + 1].Mass
+    }
+    $segs[$bestIdx] = $merged
+    $segs.RemoveAt($bestIdx + 1)
+  }
+
+  # 段数少于预期时，在最宽段内的预期比例附近寻找最深投影谷底进行拆分。
+  while ($segs.Count -lt $expectedCount) {
+    $widestIdx = 0
+    $widestLen = -1
+    for ($i = 0; $i -lt $segs.Count; $i++) {
+      $segLen = $segs[$i].End - $segs[$i].Start
+      if ($segLen -gt $widestLen) {
+        $widestLen = $segLen
+        $widestIdx = $i
+      }
+    }
+    if ($widestLen -lt 8) { break }
+    $target = [int][Math]::Floor(($segs[$widestIdx].Start + $segs[$widestIdx].End) / 2)
+    $cut = Find-DeepestValley $counts $segs[$widestIdx].Start $segs[$widestIdx].End $target
+    $leftMass = 0
+    for ($p = $segs[$widestIdx].Start; $p -lt $cut; $p++) { $leftMass += $counts[$p] }
+    $rightMass = 0
+    for ($p = $cut; $p -lt $segs[$widestIdx].End; $p++) { $rightMass += $counts[$p] }
+    $left = @{ Start = $segs[$widestIdx].Start; End = $cut; Mass = $leftMass }
+    $right = @{ Start = $cut; End = $segs[$widestIdx].End; Mass = $rightMass }
+    $segs[$widestIdx] = $left
+    $segs.Insert($widestIdx + 1, $right)
+  }
+
+  $ranges = @()
+  for ($i = 0; $i -lt $segs.Count; $i++) {
+    $rStart = if ($i -eq 0) { 0 } else { [int][Math]::Floor(($segs[$i - 1].End + $segs[$i].Start) / 2) }
+    $rEnd = if ($i -eq ($segs.Count - 1)) { $len } else { [int][Math]::Floor(($segs[$i].End + $segs[$i + 1].Start) / 2) }
+    $ranges += , @($rStart, $rEnd)
+  }
+  return $ranges
+}
+
+$layout = $LayoutJson | ConvertFrom-Json
 $raw = [System.Drawing.Bitmap]::FromFile($InputPath)
 $bmp = New-Object System.Drawing.Bitmap($raw.Width, $raw.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.DrawImage($raw, 0, 0, $raw.Width, $raw.Height)
 $g.Dispose()
 $raw.Dispose()
-$bmp = Remove-WhiteBorderBackground $bmp
 
-if ($Mode -eq 'grid') {
-  $names = $NamesCsv.Split(',')
-  $cellW = [int]([Math]::Floor($bmp.Width / $Cols))
-  $cellH = [int]([Math]::Floor($bmp.Height / $Rows))
-  $i = 0
-  for ($r = 0; $r -lt $Rows; $r++) {
-    for ($c = 0; $c -lt $Cols; $c++) {
-      if ($i -ge $names.Length) { break }
-      $dest = Join-Path $OutputDir ($names[$i] + '.png')
-      Crop-Tight $bmp ($c * $cellW) ($r * $cellH) $cellW $cellH $dest | Out-Null
-      $i++
-    }
-  }
-} elseif ($Mode -eq 'expressions_and_props') {
-  $exprNames = @('laugh', 'blink', 'focus', 'dizzy', 'shy', 'sleepy')
-  $propNames = @('laptop', 'banana', 'coffee', 'notebook', 'phone', 'dumbbell')
-  $exprH = [int]([Math]::Floor($bmp.Height * 0.72))
-  $rowH = [int]([Math]::Floor($exprH / 2))
-  $colW = [int]([Math]::Floor($bmp.Width / 3))
-  $i = 0
-  for ($r = 0; $r -lt 2; $r++) {
-    for ($c = 0; $c -lt 3; $c++) {
-      $dest = Join-Path $OutputDir ($exprNames[$i] + '.png')
-      Crop-Tight $bmp ($c * $colW) ($r * $rowH) $colW $rowH $dest | Out-Null
-      $i++
-    }
-  }
-  $propY = $exprH
-  $propH = $bmp.Height - $propY
-  $propW = [int]([Math]::Floor($bmp.Width / 6))
-  for ($c = 0; $c -lt 6; $c++) {
-    $dest = Join-Path $PropsDir ($propNames[$c] + '.png')
-    Crop-Tight $bmp ($c * $propW) $propY $propW $propH $dest | Out-Null
-  }
-} elseif ($Mode -eq 'components') {
-  $rowBands = @(
-    @{ y0 = 0; y1 = [int]($bmp.Height * 0.37); cols = 3; names = @('head', 'ribbon', 'torso') },
-    @{ y0 = [int]($bmp.Height * 0.37); y1 = [int]($bmp.Height * 0.69); cols = 4; names = @('arm_l', 'arm_r', 'leg_l', 'leg_r') },
-    @{ y0 = [int]($bmp.Height * 0.69); y1 = $bmp.Height; cols = 2; names = @('tail', 'sack') }
-  )
-  foreach ($band in $rowBands) {
-    $bandH = $band.y1 - $band.y0
-    $bandW = [int]([Math]::Floor($bmp.Width / $band.cols))
-    for ($c = 0; $c -lt $band.cols; $c++) {
-      $dest = Join-Path $OutputDir ($band.names[$c] + '.png')
-      Crop-Tight $bmp ($c * $bandW) $band.y0 $bandW $bandH $dest | Out-Null
+[int]$stride = 0
+$buf = [PetRigImageOps]::LockAndRemoveWhiteBg($bmp, [ref]$stride)
+
+$rowCounts = [PetRigImageOps]::GetAxisProjection($buf, $stride, 0, 0, $bmp.Width, $bmp.Height, $true)
+$rowBands = Split-AxisByValleys $rowCounts $layout.rowGroups.Count
+
+for ($r = 0; $r -lt $layout.rowGroups.Count; $r++) {
+  $group = $layout.rowGroups[$r]
+  $band = $rowBands[$r]
+  $y0 = $band[0]
+  $y1 = $band[1]
+  $colCounts = [PetRigImageOps]::GetAxisProjection($buf, $stride, 0, $y0, $bmp.Width, $y1, $false)
+  $colBands = Split-AxisByValleys $colCounts $group.names.Count
+  for ($c = 0; $c -lt $group.names.Count; $c++) {
+    $cell = $colBands[$c]
+    $bounds = [PetRigImageOps]::FindTightBounds($buf, $stride, $bmp.Width, $bmp.Height, $cell[0], $y0, $cell[1], $y1, 4)
+    if ($null -ne $bounds) {
+      $rect = New-Object System.Drawing.Rectangle($bounds[0], $bounds[1], $bounds[2], $bounds[3])
+      $cropped = $bmp.Clone($rect, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+      $dest = Join-Path $group.outputDir ($group.names[$c] + '.png')
+      $cropped.Save($dest, [System.Drawing.Imaging.ImageFormat]::Png)
+      $cropped.Dispose()
     }
   }
 }
+
 $bmp.Dispose()
 `
 
-function buildMonkeyPetConfig() {
+function buildMonkeyPetConfig(peekMeta = null) {
+  const rawBones = [
+    {
+      id: "tail",
+      src: "parts/tail.png",
+      x: 132,
+      y: 122,
+      w: 86,
+      h: 78,
+      px: 142,
+      py: 168
+    },
+    {
+      id: "sack",
+      src: "parts/sack.png",
+      x: 22,
+      y: 88,
+      w: 94,
+      h: 86,
+      px: 102,
+      py: 128,
+      showIn: ["steal"]
+    },
+    {
+      id: "leg_l",
+      src: "parts/leg_l.png",
+      x: 84,
+      y: 156,
+      w: 40,
+      h: 56,
+      px: 106,
+      py: 162
+    },
+    {
+      id: "leg_r",
+      src: "parts/leg_r.png",
+      x: 118,
+      y: 156,
+      w: 42,
+      h: 56,
+      px: 132,
+      py: 162
+    },
+    {
+      id: "arm_l",
+      src: "parts/arm_l.png",
+      x: 64,
+      y: 114,
+      w: 44,
+      h: 66,
+      px: 96,
+      py: 126
+    },
+    {
+      id: "torso",
+      src: "parts/torso.png",
+      x: 82,
+      y: 110,
+      w: 76,
+      h: 74,
+      px: 120,
+      py: 146
+    },
+    {
+      id: "arm_r",
+      src: "parts/arm_r.png",
+      x: 132,
+      y: 112,
+      w: 48,
+      h: 64,
+      px: 144,
+      py: 126
+    },
+    {
+      id: "head",
+      src: "parts/head.png",
+      x: 62,
+      y: 20,
+      w: 116,
+      h: 106,
+      px: 120,
+      py: 112,
+      lookAt: { x: 4.5, y: 3, rot: 5 },
+      slots: {
+        laugh: "expressions/laugh.png",
+        blink: "expressions/blink.png",
+        focus: "expressions/focus.png",
+        dizzy: "expressions/dizzy.png",
+        shy: "expressions/shy.png",
+        sleepy: "expressions/sleepy.png"
+      },
+      children: [
+        {
+          id: "ribbon",
+          src: "parts/ribbon.png",
+          x: 46,
+          y: 52,
+          w: 44,
+          h: 36,
+          px: 82,
+          py: 70,
+          behindParent: true
+        }
+      ]
+    },
+    {
+      id: "prop",
+      src: "",
+      x: 148,
+      y: 136,
+      w: 54,
+      h: 48,
+      px: 174,
+      py: 160,
+      showIn: ["exercise", "drink_coffee"],
+      slots: {
+        laptop: "props/laptop.png",
+        banana: "props/banana.png",
+        coffee: "props/coffee.png",
+        notebook: "props/notebook.png",
+        phone: "props/phone.png",
+        dumbbell: "props/dumbbell.png"
+      }
+    }
+  ]
+
   return {
     schemaVersion: 2,
     id: "monkey_thief",
@@ -249,126 +597,7 @@ function buildMonkeyPetConfig() {
     description:
       "招牌怪盗小猴子，支持 60fps 贴图骨骼动画、自然眨眼、视线跟随与 24 套互动动作。",
     canvas: [240, 240],
-    bones: [
-      {
-        id: "tail",
-        src: "parts/tail.png",
-        x: 132,
-        y: 122,
-        w: 86,
-        h: 78,
-        px: 142,
-        py: 168
-      },
-      {
-        id: "sack",
-        src: "parts/sack.png",
-        x: 22,
-        y: 88,
-        w: 94,
-        h: 86,
-        px: 102,
-        py: 128,
-        showIn: ["steal"]
-      },
-      {
-        id: "leg_l",
-        src: "parts/leg_l.png",
-        x: 84,
-        y: 156,
-        w: 40,
-        h: 56,
-        px: 106,
-        py: 162
-      },
-      {
-        id: "leg_r",
-        src: "parts/leg_r.png",
-        x: 118,
-        y: 156,
-        w: 42,
-        h: 56,
-        px: 132,
-        py: 162
-      },
-      {
-        id: "arm_l",
-        src: "parts/arm_l.png",
-        x: 64,
-        y: 114,
-        w: 44,
-        h: 66,
-        px: 96,
-        py: 126
-      },
-      {
-        id: "torso",
-        src: "parts/torso.png",
-        x: 82,
-        y: 110,
-        w: 76,
-        h: 74,
-        px: 120,
-        py: 146
-      },
-      {
-        id: "arm_r",
-        src: "parts/arm_r.png",
-        x: 132,
-        y: 112,
-        w: 48,
-        h: 64,
-        px: 144,
-        py: 126
-      },
-      {
-        id: "head",
-        src: "parts/head.png",
-        x: 62,
-        y: 20,
-        w: 116,
-        h: 106,
-        px: 120,
-        py: 112,
-        lookAt: { x: 4.5, y: 3, rot: 5 },
-        slots: {
-          laugh: "expressions/laugh.png",
-          blink: "expressions/blink.png",
-          focus: "expressions/focus.png",
-          dizzy: "expressions/dizzy.png",
-          shy: "expressions/shy.png",
-          sleepy: "expressions/sleepy.png"
-        },
-        children: [
-          {
-            id: "ribbon",
-            src: "parts/ribbon.png",
-            x: 46,
-            y: 52,
-            w: 44,
-            h: 36,
-            px: 82,
-            py: 70,
-            behindParent: true
-          }
-        ]
-      },
-      {
-        id: "prop",
-        src: "",
-        x: 148,
-        y: 136,
-        w: 54,
-        h: 48,
-        px: 174,
-        py: 160,
-        showIn: ["exercise", "drink_coffee"],
-        slots: {
-          dumbbell: "props/dumbbell.png",
-          coffee: "props/coffee.png"
-        }
-      }
-    ],
+    bones: calibrateBones(rawBones, petDir),
     triggers: {
       idle: "idle",
       drag: "drag_hold",
@@ -505,33 +734,31 @@ function buildMonkeyPetConfig() {
       {
         id: "exercise",
         name: "锻炼",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/exercise.png",
-        slots: { head: "laugh", prop: "dumbbell" },
         particle: "sweat",
         weight: 8,
         duration: [3800, 5800],
         tracks: {
-          root: { y: { wave: "halfSin", freq: 5.8, amp: -4 } },
-          arm_l: { rot: { wave: "halfSin", freq: 5.8, amp: -68, base: -28 } },
-          arm_r: { rot: { wave: "halfSin", freq: 5.8, amp: -68, base: -28 } },
-          prop: { y: { wave: "halfSin", freq: 5.8, amp: -16 } },
-          head: { rot: { wave: "sin", freq: 5.8, amp: 4 } },
-          tail: { rot: { wave: "sin", freq: 5.8, amp: 16, phase: -0.8 } }
+          root: {
+            y: { wave: "halfSin", freq: 5.8, amp: -4.5 },
+            scaleX: { wave: "halfSin", freq: 5.8, amp: 0.03, base: 0.985 },
+            scaleY: { wave: "halfSin", freq: 5.8, amp: -0.03, base: 1.015 }
+          }
         }
       },
       {
         id: "drink_coffee",
         name: "喝咖啡",
-        mode: "rig",
+        mode: "pose",
         poseSrc: "poses/drink_coffee.png",
-        slots: { prop: "coffee" },
         weight: 9,
         duration: [4200, 6400],
         tracks: {
-          arm_r: { rot: { wave: "sin", freq: 2.2, amp: 8, base: -36 } },
-          head: { rot: { wave: "sin", freq: 2.2, amp: 3, base: 4 } },
-          prop: { y: { wave: "sin", freq: 2.2, amp: 3 } }
+          root: {
+            y: { wave: "sin", freq: 2.2, amp: 1.8 },
+            rot: { wave: "sin", freq: 2.2, amp: 1.6 }
+          }
         }
       },
       {
@@ -562,18 +789,124 @@ function buildMonkeyPetConfig() {
         duration: [3600, 5400],
         tracks: { root: { rot: { wave: "sin", freq: 1.8, amp: 2.2 } } }
       },
-      {
-        id: "peek",
-        name: "偷看",
-        mode: "pose",
-        poseSrc: "poses/peek.png",
-        tracks: {
-          root: {
-            x: { wave: "sin", freq: 1.9, amp: 3 },
-            rot: { wave: "sin", freq: 1.9, amp: 2.5 }
+      peekMeta
+        ? {
+            id: "peek",
+            name: "偷看",
+            mode: "pose",
+            poseSrc: "poses/peek_actor.png",
+            staticOverlaySrc: "poses/peek_wall.png",
+            overlaySize: [peekMeta.width, peekMeta.height],
+            overlayClipX: peekMeta.splitX,
+            tracks: {
+              root: {
+                // 卡通探头节奏：蓄力轻晃 → 缩身躲藏 → 半露偷瞄 → 弹性探出回弹 → 好奇张望
+                x: {
+                  period: 5.4,
+                  keyframes: [
+                    { at: 0.0, value: 0 },
+                    { at: 0.08, value: 0 },
+                    { at: 0.14, value: 9 },
+                    {
+                      at: 0.28,
+                      value: -(peekMeta.width - peekMeta.splitX + 16)
+                    },
+                    {
+                      at: 0.42,
+                      value: -(peekMeta.width - peekMeta.splitX + 16)
+                    },
+                    { at: 0.5, value: -56 },
+                    { at: 0.57, value: -52 },
+                    { at: 0.65, value: 12 },
+                    { at: 0.72, value: -3 },
+                    { at: 0.8, value: 0 },
+                    { at: 0.9, value: 5 },
+                    { at: 1.0, value: 0 }
+                  ]
+                },
+                y: {
+                  period: 5.4,
+                  keyframes: [
+                    { at: 0.0, value: 0 },
+                    { at: 0.08, value: -2 },
+                    { at: 0.14, value: 5 },
+                    { at: 0.28, value: 14 },
+                    { at: 0.42, value: 14 },
+                    { at: 0.5, value: 6 },
+                    { at: 0.57, value: 4 },
+                    { at: 0.65, value: -6 },
+                    { at: 0.72, value: 2 },
+                    { at: 0.8, value: 0 },
+                    { at: 0.9, value: -3.5 },
+                    { at: 1.0, value: 0 }
+                  ]
+                },
+                rot: {
+                  period: 5.4,
+                  keyframes: [
+                    { at: 0.0, value: 2 },
+                    { at: 0.08, value: 2.5 },
+                    { at: 0.14, value: 5.5 },
+                    { at: 0.28, value: -14 },
+                    { at: 0.42, value: -14 },
+                    { at: 0.5, value: -4.5 },
+                    { at: 0.57, value: -1.5 },
+                    { at: 0.65, value: 6.5 },
+                    { at: 0.72, value: -1.5 },
+                    { at: 0.8, value: 2 },
+                    { at: 0.9, value: 4.5 },
+                    { at: 1.0, value: 2 }
+                  ]
+                },
+                scaleX: {
+                  period: 5.4,
+                  keyframes: [
+                    { at: 0.0, value: 1 },
+                    { at: 0.08, value: 1 },
+                    { at: 0.14, value: 0.96 },
+                    { at: 0.28, value: 0.88 },
+                    { at: 0.42, value: 0.88 },
+                    { at: 0.5, value: 0.96 },
+                    { at: 0.57, value: 0.98 },
+                    { at: 0.65, value: 1.06 },
+                    { at: 0.72, value: 0.98 },
+                    { at: 0.8, value: 1 },
+                    { at: 0.9, value: 1.02 },
+                    { at: 1.0, value: 1 }
+                  ]
+                },
+                scaleY: {
+                  period: 5.4,
+                  keyframes: [
+                    { at: 0.0, value: 1 },
+                    { at: 0.08, value: 1.01 },
+                    { at: 0.14, value: 1.04 },
+                    { at: 0.28, value: 1.05 },
+                    { at: 0.42, value: 1.05 },
+                    { at: 0.5, value: 1.02 },
+                    { at: 0.57, value: 1.01 },
+                    { at: 0.65, value: 0.95 },
+                    { at: 0.72, value: 1.02 },
+                    { at: 0.8, value: 1 },
+                    { at: 0.9, value: 0.99 },
+                    { at: 1.0, value: 1 }
+                  ]
+                }
+              }
+            }
           }
-        }
-      },
+        : {
+            id: "peek",
+            name: "偷看",
+            mode: "pose",
+            poseSrc: "poses/peek.png",
+            tracks: {
+              root: {
+                x: { wave: "sin", freq: 1.9, amp: 3 },
+                rot: { wave: "sin", freq: 1.9, amp: 2.5 }
+              }
+            }
+          },
       {
         id: "jump",
         name: "开心",
@@ -729,9 +1062,40 @@ function buildMonkeyPetConfig() {
   }
 }
 
+function collectMissingAssets(config, baseDir) {
+  const missing = []
+  const checkRel = (relPath) => {
+    if (!relPath) return
+    const full = path.join(baseDir, relPath)
+    if (!fs.existsSync(full)) missing.push(relPath)
+  }
+  const walkBones = (bones = []) => {
+    for (const bone of bones) {
+      checkRel(bone.src)
+      if (bone.slots && typeof bone.slots === "object") {
+        for (const rel of Object.values(bone.slots)) checkRel(rel)
+      }
+      if (Array.isArray(bone.children)) walkBones(bone.children)
+    }
+  }
+  walkBones(config.bones)
+  for (const act of config.actions || []) {
+    checkRel(act.poseSrc)
+    checkRel(act.staticOverlaySrc)
+  }
+  return missing
+}
+
 function runSlice(inputPath, item) {
   const tmpScript = path.join(petDir, ".slice-tmp.ps1")
-  fs.writeFileSync(tmpScript, psScript, "utf8")
+  const layout = {
+    rowGroups: item.rowGroups.map((group) => ({
+      names: group.names,
+      outputDir: path.join(petDir, group.outDir)
+    }))
+  }
+  // 写入 UTF-8 BOM，避免 Windows PowerShell 5.1 按系统默认编码误读中文注释。
+  fs.writeFileSync(tmpScript, `\uFEFF${psScript}`, "utf8")
   try {
     const args = [
       "-NoProfile",
@@ -741,22 +1105,177 @@ function runSlice(inputPath, item) {
       tmpScript,
       "-InputPath",
       inputPath,
-      "-Mode",
-      item.mode,
-      "-OutputDir",
-      item.mode === "expressions_and_props"
-        ? path.join(petDir, "expressions")
-        : path.join(petDir, item.outDir),
-      "-NamesCsv",
-      (item.names || []).join(","),
-      "-Rows",
-      String(item.rows || 0),
-      "-Cols",
-      String(item.cols || 0),
-      "-PropsDir",
-      path.join(petDir, "props")
+      "-LayoutJson",
+      JSON.stringify(layout)
     ]
     execFileSync("powershell", args, { stdio: "inherit" })
+  } finally {
+    if (fs.existsSync(tmpScript)) fs.unlinkSync(tmpScript)
+  }
+}
+
+function splitPeekAssets() {
+  const peekSrc = path.join(petDir, "poses", "peek.png")
+  if (!fs.existsSync(peekSrc)) return null
+  const wallPath = path.join(petDir, "poses", "peek_wall.png")
+  const actorPath = path.join(petDir, "poses", "peek_actor.png")
+  const tmpScript = path.join(petDir, ".split-peek-tmp.ps1")
+  const splitScript = `
+param([string]$Src, [string]$Wall, [string]$Actor)
+Add-Type -AssemblyName System.Drawing
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+public static class PeekSplitter {
+  public static int[] Split(string srcPath, string wallPath, string actorPath) {
+    using (var raw = new Bitmap(srcPath)) {
+      int w = raw.Width;
+      int h = raw.Height;
+      using (var wall = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+      using (var actor = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+        using (var gw = Graphics.FromImage(wall)) gw.DrawImage(raw, 0, 0, w, h);
+        using (var ga = Graphics.FromImage(actor)) ga.DrawImage(raw, 0, 0, w, h);
+        var rect = new Rectangle(0, 0, w, h);
+        var dw = wall.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        var da = actor.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        int len = Math.Abs(dw.Stride) * h;
+        byte[] bw = new byte[len];
+        byte[] ba = new byte[len];
+        Marshal.Copy(dw.Scan0, bw, 0, len);
+        Marshal.Copy(da.Scan0, ba, 0, len);
+
+        var edges = new List<int>();
+        for (int y = 0; y < h; y++) {
+          bool cleanRow = (y >= 10 && y <= Math.Min(55, h / 4)) || (y >= Math.Max(h - 35, h * 3 / 4) && y <= h - 6);
+          if (!cleanRow) continue;
+          int rowOff = y * dw.Stride;
+          int started = -1;
+          for (int x = 0; x < w / 2; x++) {
+            if (bw[rowOff + x * 4 + 3] > 200) { started = x; break; }
+          }
+          if (started < 0) continue;
+          for (int x = started + 20; x < w * 3 / 5; x++) {
+            if (bw[rowOff + x * 4 + 3] < 40) { edges.Add(x); break; }
+          }
+        }
+        int splitX = (int)Math.Round(w * 0.364);
+        if (edges.Count > 0) {
+          edges.Sort();
+          splitX = Math.Max(1, edges[edges.Count / 2] - 1);
+        }
+
+        // 先按 splitX 拆分两层：墙面层保留 [0, splitX)，角色层保留 [splitX + 1, w)，避免角色层带上墙边 1px 残线。
+        int actorStart = Math.Min(w - 1, splitX + 1);
+        for (int y = 0; y < h; y++) {
+          int rowOff = y * dw.Stride;
+          for (int x = 0; x < w; x++) {
+            int off = rowOff + x * 4;
+            if (x >= splitX) {
+              bw[off] = 0; bw[off + 1] = 0; bw[off + 2] = 0; bw[off + 3] = 0;
+            }
+            if (x < actorStart) {
+              ba[off] = 0; ba[off + 1] = 0; ba[off + 2] = 0; ba[off + 3] = 0;
+            }
+          }
+        }
+
+        // 若墙面层右侧出现扒墙手指（浅杏色高亮像素），按砖墙约 60px 双层周期整行克隆上方干净砖墙覆盖，避免产生竖向拼接色差。
+        int fingerScanLeft = Math.Max(0, splitX - 30);
+        int patchLeft = 0;
+        int patchRight = splitX;
+        int minFingerY = h;
+        int maxFingerY = -1;
+        for (int y = (int)(h * 0.30); y < (int)(h * 0.78); y++) {
+          int rowOff = y * dw.Stride;
+          for (int x = fingerScanLeft; x < Math.Max(fingerScanLeft, splitX - 5); x++) {
+            int off = rowOff + x * 4;
+            if (bw[off + 3] > 128 && bw[off + 2] > 198 && bw[off + 1] > 158 && bw[off] > 105) {
+              if (y < minFingerY) minFingerY = y;
+              if (y > maxFingerY) maxFingerY = y;
+            }
+          }
+        }
+        if (maxFingerY >= minFingerY) {
+          // 自动检测砖缝周期（默认 60px 双层交错砖墙）
+          int period = 60;
+          int cloneStartY = Math.Max(0, minFingerY - 6);
+          int cloneEndY = Math.Min(h - 1, maxFingerY + 6);
+          int srcBaseY = cloneStartY - period;
+          while (srcBaseY < 10) srcBaseY += period;
+          byte[] snapshot = (byte[])bw.Clone();
+          for (int y = cloneStartY; y <= cloneEndY; y++) {
+            int sy = srcBaseY + ((y - cloneStartY) % period);
+            if (sy >= cloneStartY) sy = Math.Max(0, sy - period);
+            int dRowOff = y * dw.Stride;
+            int sRowOff = sy * dw.Stride;
+            for (int x = patchLeft; x < patchRight; x++) {
+              int dOff = dRowOff + x * 4;
+              int sOff = sRowOff + x * 4;
+              bw[dOff] = snapshot[sOff];
+              bw[dOff + 1] = snapshot[sOff + 1];
+              bw[dOff + 2] = snapshot[sOff + 2];
+              bw[dOff + 3] = snapshot[sOff + 3];
+            }
+          }
+        }
+
+        // 确保角色层在贴墙边处没有孤立的深棕竖线残影（上下无角色紧邻的孤立暗像素）。
+        for (int y = 0; y < h; y++) {
+          int rowOff = y * dw.Stride;
+          for (int x = actorStart; x < Math.Min(w, actorStart + 2); x++) {
+            int nextX = Math.Min(w - 1, x + 2);
+            int off = rowOff + x * 4;
+            int nOff = rowOff + nextX * 4;
+            if (ba[off + 3] > 20 && ba[nOff + 3] < 40) {
+              ba[off] = 0; ba[off + 1] = 0; ba[off + 2] = 0; ba[off + 3] = 0;
+            }
+          }
+        }
+        Marshal.Copy(bw, 0, dw.Scan0, len);
+        Marshal.Copy(ba, 0, da.Scan0, len);
+        wall.UnlockBits(dw);
+        actor.UnlockBits(da);
+        wall.Save(wallPath, ImageFormat.Png);
+        actor.Save(actorPath, ImageFormat.Png);
+        return new int[] { w, h, splitX };
+      }
+    }
+  }
+}
+'@
+$res = [PeekSplitter]::Split($Src, $Wall, $Actor)
+Write-Output "$($res[0]),$($res[1]),$($res[2])"
+`
+  fs.writeFileSync(tmpScript, `\uFEFF${splitScript}`, "utf8")
+  try {
+    const out = execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        tmpScript,
+        "-Src",
+        peekSrc,
+        "-Wall",
+        wallPath,
+        "-Actor",
+        actorPath
+      ],
+      { encoding: "utf8" }
+    ).trim()
+    const [width, height, splitX] = out.split(",").map(Number)
+    if (!width || !height || !splitX) return null
+    console.log(
+      `已拆分偷看图层：poses/peek_wall.png + poses/peek_actor.png (${width}x${height}, splitX=${splitX})`
+    )
+    return { width, height, splitX }
   } finally {
     if (fs.existsSync(tmpScript)) fs.unlinkSync(tmpScript)
   }
@@ -782,14 +1301,25 @@ function main() {
   }
 
   if (processed > 0) {
-    fs.writeFileSync(
-      path.join(petDir, "pet.json"),
-      `${JSON.stringify(buildMonkeyPetConfig(), null, 2)}\n`,
-      "utf8"
-    )
+    const peekMeta = splitPeekAssets()
+    const config = buildMonkeyPetConfig(peekMeta)
+    const configPath = path.join(petDir, "pet.json")
+    fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8")
     console.log(
       `已完成 ${processed} 张素材切图，并生成 src/assets/pets/monkey_thief/pet.json`
     )
+
+    if (cleanLegacy) {
+      const missing = collectMissingAssets(config, petDir)
+      if (missing.length > 0) {
+        console.warn(
+          `跳过清理旧版目录：pet.json 引用的素材尚未齐全（缺少 ${missing.length} 项：${missing.slice(0, 6).join(", ")}）`
+        )
+      } else if (fs.existsSync(legacyDir)) {
+        fs.rmSync(legacyDir, { recursive: true, force: true })
+        console.log("已清理旧版 src/assets/pets/monkey_animations/ 目录")
+      }
+    }
   } else {
     console.log(
       "未在 src/assets/pets/monkey_thief/raw/ 找到原始素材，请先放入 parts.png、expressions.png、poses-1.png、poses-2.png、poses-3.png 后重新执行本脚本。"

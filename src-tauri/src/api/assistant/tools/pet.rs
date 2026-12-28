@@ -6,13 +6,14 @@ use tauri::{AppHandle, Manager};
 // 此模块只处理对应能力，任务身份和工具开关由统一入口校验。
 pub(super) async fn execute(service: &AssistantService, app: &AppHandle, args: &Value) -> Result<Value, ManagerError> {
     let state = app.state::<AppState>();
-    let action = args["action"].as_str().unwrap_or("");
-    if ![
-        "auto", "idle", "walk", "greeting", "jump", "read_book", "use_phone",
-        "sleep", "think", "work", "work_laptop", "exercise", "salute",
-        "steal", "peek", "run", "wake_up",
-    ].contains(&action) {
-        return Err(ManagerError::System("桌宠动作不存在".into()));
+    let action = args["action"].as_str().unwrap_or("").trim();
+    if action.is_empty()
+        || action.len() > 64
+        || !action
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(ManagerError::System("桌宠动作标识不合法".into()));
     }
     let snapshot = state.state_snapshot().await;
     if snapshot["appSettings"]["desktop"]["enabled"] != true {

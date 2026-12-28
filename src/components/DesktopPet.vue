@@ -87,14 +87,22 @@ const props = defineProps({
   paused: { type: Boolean, default: false }
 })
 
-const { currentActionId, landImpulse, handlePoke } = usePetFsm({
-  pet: toRef(props, "pet"),
-  care: toRef(props, "care"),
-  dragging: toRef(props, "dragging"),
-  dragVelocity: toRef(props, "dragVelocity"),
-  trigger: toRef(props, "trigger"),
-  action: toRef(props, "action"),
-  paused: toRef(props, "paused")
+const { currentActionId, landImpulse, handlePoke, triggerReaction } = usePetFsm(
+  {
+    pet: toRef(props, "pet"),
+    care: toRef(props, "care"),
+    dragging: toRef(props, "dragging"),
+    dragVelocity: toRef(props, "dragVelocity"),
+    trigger: toRef(props, "trigger"),
+    action: toRef(props, "action"),
+    paused: toRef(props, "paused")
+  }
+)
+
+defineExpose({
+  currentActionId,
+  handlePoke,
+  triggerReaction
 })
 
 const frameIndex = ref(0)

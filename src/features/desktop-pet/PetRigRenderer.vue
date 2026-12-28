@@ -16,10 +16,52 @@
         :opacity="shadowOpacity"
       />
 
-      <g :transform="rootTransform">
+      <g :transform="stageTransform">
+        <!-- 分层姿态（如偷看）：静态前景遮挡层不动，角色层按裁剪边界躲藏再探出 -->
+        <svg
+          v-if="hasStaticOverlay"
+          :x="poseRect.x"
+          :y="poseRect.y"
+          :width="poseRect.w"
+          :height="poseRect.h"
+          :viewBox="`0 0 ${overlaySize.w} ${overlaySize.h}`"
+          preserveAspectRatio="xMidYMax meet"
+        >
+          <defs>
+            <clipPath :id="peekClipId">
+              <rect
+                :x="overlayClipX"
+                y="0"
+                :width="Math.max(0, overlaySize.w - overlayClipX)"
+                :height="overlaySize.h"
+              />
+            </clipPath>
+          </defs>
+          <g :clip-path="`url(#${peekClipId})`">
+            <g :transform="overlayActorTransform">
+              <image
+                class="pet-rig-layer"
+                :href="activePoseSrc"
+                x="0"
+                y="0"
+                :width="overlaySize.w"
+                :height="overlaySize.h"
+              />
+            </g>
+          </g>
+          <image
+            class="pet-rig-layer"
+            :href="currentAction.staticOverlaySrc"
+            x="0"
+            y="0"
+            :width="overlaySize.w"
+            :height="overlaySize.h"
+          />
+        </svg>
+
         <!-- 特殊大透视全身姿态叠加 60fps 呼吸与弹性轨迹 -->
         <image
-          v-if="activePoseSrc"
+          v-else-if="activePoseSrc"
           class="pet-rig-layer"
           :href="activePoseSrc"
           :x="poseRect.x"
@@ -92,6 +134,10 @@
   </div>
 </template>
 
+<script>
+let peekClipUid = 0
+</script>
+
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
 import PetBoneNode from "./PetBoneNode.vue"
@@ -115,6 +161,7 @@ const props = defineProps({
 
 const emit = defineEmits(["poke"])
 
+const peekClipId = `pet-rig-clip-${++peekClipUid}`
 const transforms = reactive({ root: createNodeTransform() })
 const particles = ref([])
 const isBlinking = ref(false)
@@ -151,6 +198,33 @@ const activePoseSrc = computed(() => {
   return ""
 })
 
+const hasStaticOverlay = computed(() =>
+  Boolean(activePoseSrc.value && currentAction.value?.staticOverlaySrc)
+)
+
+const overlaySize = computed(() => {
+  const size = currentAction.value?.overlaySize
+  if (Array.isArray(size) && size.length === 2 && size[0] > 0 && size[1] > 0) {
+    return { w: Number(size[0]), h: Number(size[1]) }
+  }
+  return { w: canvasWidth.value, h: canvasHeight.value }
+})
+
+const overlayClipX = computed(() => {
+  const explicit = Number(currentAction.value?.overlayClipX)
+  if (Number.isFinite(explicit) && explicit >= 0) {
+    return explicit <= 1 ? explicit * overlaySize.value.w : explicit
+  }
+  return 0
+})
+
+const overlayActorTransform = computed(() => {
+  const root = transforms.root || createNodeTransform()
+  const px = overlayClipX.value
+  const py = overlaySize.value.h * 0.85
+  return `translate(${(px + root.x).toFixed(2)} ${(py + root.y).toFixed(2)}) rotate(${root.rot.toFixed(2)}) scale(${root.scaleX.toFixed(3)} ${root.scaleY.toFixed(3)}) translate(${(-px).toFixed(2)} ${(-py).toFixed(2)})`
+})
+
 const poseRect = computed(() => {
   const padX = canvasWidth.value * 0.09
   const padY = canvasHeight.value * 0.09
@@ -166,7 +240,14 @@ const anchorX = computed(() => canvasWidth.value * 0.5)
 const anchorY = computed(() => canvasHeight.value * 0.87)
 const shadowY = computed(() => canvasHeight.value * 0.89)
 
-const rootTransform = computed(() => {
+// 分层遮挡动作下，外层仅响应拖拽倾斜与轻戳弹跳，角色位移留在裁剪区内避免带动墙面。
+const stageTransform = computed(() => {
+  if (hasStaticOverlay.value) {
+    const sx = 1 + squashPhase.value * 0.14
+    const sy = 1 - squashPhase.value * 0.12
+    const ty = squashPhase.value * 6
+    return `translate(${anchorX.value.toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${dragTilt.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
+  }
   const root = transforms.root || createNodeTransform()
   const sx = root.scaleX * (1 + squashPhase.value * 0.14)
   const sy = root.scaleY * (1 - squashPhase.value * 0.12)
@@ -177,13 +258,24 @@ const rootTransform = computed(() => {
 })
 
 const shadowRx = computed(() =>
-  Math.max(20, canvasWidth.value * 0.2 + (transforms.root?.y || 0) * 0.55)
+  Math.max(
+    20,
+    canvasWidth.value * 0.2 +
+      (hasStaticOverlay.value ? 0 : (transforms.root?.y || 0) * 0.55)
+  )
 )
 const shadowRy = computed(() =>
-  Math.max(4, canvasHeight.value * 0.038 + (transforms.root?.y || 0) * 0.12)
+  Math.max(
+    4,
+    canvasHeight.value * 0.038 +
+      (hasStaticOverlay.value ? 0 : (transforms.root?.y || 0) * 0.12)
+  )
 )
 const shadowOpacity = computed(() =>
-  Math.max(0.08, 0.18 + (transforms.root?.y || 0) * 0.003)
+  Math.max(
+    0.08,
+    0.18 + (hasStaticOverlay.value ? 0 : (transforms.root?.y || 0) * 0.003)
+  )
 )
 
 function tick(now) {
@@ -246,7 +338,7 @@ function stopLoop() {
   rafId = 0
 }
 
-// 切换不同桌宠时重置骨骼变换缓存，防止旧宠物的节点状态残留。
+// 切换不同桌宠时重置骨骼变换与动画运行时状态，防止旧宠物的状态残留。
 watch(
   () => props.pet?.id,
   () => {
@@ -254,6 +346,14 @@ watch(
       delete transforms[key]
     }
     transforms.root = createNodeTransform()
+    isBlinking.value = false
+    squashPhase.value = 0
+    dragTilt = 0
+    elapsed = 0
+    nextBlinkAt = 2.6
+    blinkUntil = 0
+    lastTimestamp = 0
+    particles.value = []
   }
 )
 

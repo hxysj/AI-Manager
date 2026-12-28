@@ -1,13 +1,20 @@
+import { shallowReactive } from "vue"
+import { isTauri } from "@tauri-apps/api/core"
+import { request } from "@/api/request"
+
 // 通用桌宠目录加载器：扫描 */pet.json（声明式 60fps 骨骼/姿态包），并向下兼容 */manifest.json（精灵图）。
 const petConfigs = import.meta.glob("/src/assets/pets/*/pet.json", {
   eager: true,
   import: "default"
 })
-const petAssets = import.meta.glob("/src/assets/pets/*/**/*.{png,webp,svg}", {
-  eager: true,
-  query: "?url",
-  import: "default"
-})
+const petAssets = import.meta.glob(
+  ["/src/assets/pets/*/**/*.{png,webp,svg}", "!/src/assets/pets/*/raw/**"],
+  {
+    eager: true,
+    query: "?url",
+    import: "default"
+  }
+)
 const legacyManifests = import.meta.glob("/src/assets/pets/*/manifest.json", {
   eager: true,
   import: "default"
@@ -65,7 +72,7 @@ function resolvePetAsset(directory, relPath) {
   return petAssets[`${directory}/${normalized}`] || ""
 }
 
-function hydrateBones(bones, directory) {
+function hydrateBones(bones, resolveAsset) {
   if (!Array.isArray(bones)) return []
   return bones
     .filter((bone) => bone && bone.id)
@@ -73,17 +80,53 @@ function hydrateBones(bones, directory) {
       const slots = {}
       if (bone.slots && typeof bone.slots === "object") {
         for (const [slotKey, relPath] of Object.entries(bone.slots)) {
-          const url = resolvePetAsset(directory, relPath)
+          const url = resolveAsset(relPath)
           if (url) slots[slotKey] = url
         }
       }
       return {
         ...bone,
-        src: resolvePetAsset(directory, bone.src),
+        src: resolveAsset(bone.src),
         slots,
-        children: hydrateBones(bone.children, directory)
+        children: hydrateBones(bone.children, resolveAsset)
       }
     })
+}
+
+function normalizeDeclarativePet(
+  config,
+  dirId,
+  resolveAsset,
+  source = "builtin"
+) {
+  const bones = hydrateBones(config?.bones, resolveAsset)
+  const rawActions = Array.isArray(config?.actions) ? config.actions : []
+  const animations = rawActions
+    .filter((act) => act && act.id)
+    .map((act) => ({
+      ...act,
+      name: act.name || act.id.replace(/[_-]/g, " "),
+      poseSrc: resolveAsset(act.poseSrc),
+      staticOverlaySrc: resolveAsset(act.staticOverlaySrc)
+    }))
+
+  const hasVisual =
+    bones.some((b) => b.src) || animations.some((act) => act.poseSrc)
+  if (!hasVisual || !animations.length) return null
+
+  return {
+    id: config?.id || dirId,
+    renderer: "pet-rig",
+    source,
+    name: config?.name || dirId.replace(/[_-]/g, " "),
+    description:
+      config?.description || "可爱的桌面宠物，会在桌面上陪伴你的日常使用。",
+    canvas: Array.isArray(config?.canvas) ? config.canvas : [240, 240],
+    bones,
+    triggers: config?.triggers || {},
+    actionCount: animations.length,
+    animations
+  }
 }
 
 // 加载声明式 pet.json 桌宠包：新增宠物只需放入目录和 JSON，无需修改框架代码。
@@ -92,32 +135,12 @@ const declarativePets = Object.entries(petConfigs)
   .map(([configPath, config]) => {
     const directory = configPath.slice(0, configPath.lastIndexOf("/"))
     const dirId = directory.split("/").at(-1)
-    const bones = hydrateBones(config?.bones, directory)
-    const rawActions = Array.isArray(config?.actions) ? config.actions : []
-    const animations = rawActions
-      .filter((act) => act && act.id)
-      .map((act) => ({
-        ...act,
-        name: act.name || act.id.replace(/[_-]/g, " "),
-        poseSrc: resolvePetAsset(directory, act.poseSrc)
-      }))
-
-    const hasVisual =
-      bones.some((b) => b.src) || animations.some((act) => act.poseSrc)
-    if (!hasVisual || !animations.length) return null
-
-    return {
-      id: config?.id || dirId,
-      renderer: "pet-rig",
-      name: config?.name || dirId.replace(/[_-]/g, " "),
-      description:
-        config?.description || "可爱的桌面宠物，会在桌面上陪伴你的日常使用。",
-      canvas: Array.isArray(config?.canvas) ? config.canvas : [240, 240],
-      bones,
-      triggers: config?.triggers || {},
-      actionCount: animations.length,
-      animations
-    }
+    return normalizeDeclarativePet(
+      config,
+      dirId,
+      (relPath) => resolvePetAsset(directory, relPath),
+      "builtin"
+    )
   })
   .filter(Boolean)
 
@@ -163,6 +186,7 @@ const legacySpritePets = Object.entries(legacyManifests)
     return {
       id,
       renderer: "sprite",
+      source: "builtin",
       name:
         id === "monkey_animations"
           ? "小猴子（经典帧动画）"
@@ -175,8 +199,52 @@ const legacySpritePets = Object.entries(legacyManifests)
   })
   .filter((pet) => pet.animations.length)
 
-// 优先展示声明式 pet.json 桌宠，同时保留经典精灵图桌宠供随时切换。
-export const desktopPets = [...declarativePets, ...legacySpritePets]
+const builtInDesktopPets = [...declarativePets, ...legacySpritePets]
+
+// 使用 shallowReactive 数组保证现有 desktopPets 消费方无需改用 .value 即可响应热加载更新。
+export const desktopPets = shallowReactive([...builtInDesktopPets])
+
+let refreshSequence = 0
+
+function resolveCustomAssetUrl(value) {
+  if (!value || typeof value !== "string") return ""
+  return /^data:image\/(png|webp|svg\+xml);base64,/.test(value) ? value : ""
+}
+
+function mergeDesktopPets(customList) {
+  const merged = builtInDesktopPets.map((pet) => pet)
+  const indexById = new Map(merged.map((pet, idx) => [pet.id, idx]))
+
+  for (const raw of customList) {
+    const normalized = normalizeDeclarativePet(
+      raw,
+      raw?.id || "custom_pet",
+      resolveCustomAssetUrl,
+      "custom"
+    )
+    if (!normalized) continue
+    if (indexById.has(normalized.id)) {
+      // 外部与内置同 id 时，由外部桌宠包覆盖内置版本。
+      merged[indexById.get(normalized.id)] = normalized
+    } else {
+      indexById.set(normalized.id, merged.length)
+      merged.push(normalized)
+    }
+  }
+
+  desktopPets.splice(0, desktopPets.length, ...merged)
+  return desktopPets
+}
+
+// 扫描工作区 pets/*/pet.json 并合并进响应式桌宠列表，实现零重启热加载。
+export async function refreshCustomDesktopPets() {
+  if (!isTauri()) return desktopPets
+  const sequence = ++refreshSequence
+  const result = await request("desktop-pet:list-custom")
+  if (sequence !== refreshSequence) return desktopPets
+  const list = Array.isArray(result) ? result : []
+  return mergeDesktopPets(list)
+}
 
 // 上次选择失效或首次启用时，统一回到目录中的第一只桌宠。
 export function getDesktopPet(id) {
