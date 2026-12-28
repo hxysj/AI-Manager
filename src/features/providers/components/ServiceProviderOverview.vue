@@ -12,7 +12,7 @@
           <Server v-else :size="26" />
         </div>
         <div class="service-identity-text">
-          <span class="service-caption">OpenAI 兼容服务商</span>
+          <span class="service-caption">{{ providerTypeLabel }}</span>
           <h3 class="service-name">{{ provider.name }}</h3>
           <span class="service-endpoint">{{
             provider.baseUrl || "尚未配置基础地址"
@@ -317,6 +317,11 @@ const usableKeyCount = computed(
 const enabledModelCount = computed(
   () => props.models.filter((model) => model.enabled).length
 )
+const providerTypeLabel = computed(() =>
+  props.provider.upstreamProtocol === "anthropic"
+    ? "Anthropic 协议服务商"
+    : "OpenAI 兼容服务商"
+)
 const protocolLabel = computed(() =>
   props.provider.upstreamProtocol === "chat"
     ? "Chat Completions（POST /v1/chat/completions）"
@@ -338,9 +343,7 @@ const connectionFields = computed(() => {
     fields.push({
       label: "认证方式",
       value:
-        props.provider.authMode === "x-api-key"
-          ? "x-api-key"
-          : "Bearer Token"
+        props.provider.authMode === "x-api-key" ? "x-api-key" : "Bearer Token"
     })
   }
   fields.push(

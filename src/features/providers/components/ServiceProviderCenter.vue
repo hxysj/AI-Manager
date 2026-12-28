@@ -2,7 +2,6 @@
   <section class="service-center">
     <header class="provider-toolbar">
       <div class="provider-tabs" aria-label="Agent 与服务商">
-
         <button
           v-for="item in providerTabs"
           :key="item.id"
@@ -65,9 +64,7 @@
           :disabled="busy"
           @click="showCreateOptions = true"
         >
-
-            <Plus :size="22" />
-
+          <Plus :size="22" />
         </button>
       </div>
     </header>
@@ -1110,17 +1107,16 @@
             类型
             <span class="provider-select">
               <select
-                v-model="form.kind"
+                v-if="form.kind === 'api'"
+                v-model="apiProviderCategory"
                 class="input"
-                :disabled="Boolean(form.id)"
               >
-                <option value="api">OpenAI 兼容服务商</option>
-                <option v-if="form.id" value="codex_account">
-                  Codex 官方账号
-                </option>
-                <option v-if="form.id" value="google_account">
-                  Google 官方账号
-                </option>
+                <option value="openai">OpenAI 兼容服务商</option>
+                <option value="anthropic">Anthropic 协议服务商</option>
+              </select>
+              <select v-else v-model="form.kind" class="input" disabled>
+                <option value="codex_account">Codex 官方账号</option>
+                <option value="google_account">Google 官方账号</option>
               </select>
               <ChevronDown
                 class="provider-select-arrow"
@@ -1130,13 +1126,26 @@
             </span>
           </label>
           <template v-if="form.kind === 'api'">
-            <label class="form-field">
+            <label v-if="apiProviderCategory === 'openai'" class="form-field">
               上游协议
               <span class="provider-select">
-                <select v-model="form.upstreamProtocol" class="input" @change="handleProtocolChange">
-                  <option value="responses">Responses 原生（POST /v1/responses）</option>
-                  <option value="chat">Chat Completions 协议（POST /v1/chat/completions）</option>
-                  <option value="anthropic">Anthropic 协议（POST /v1/messages）</option>
+                <select v-model="form.upstreamProtocol" class="input">
+                  <option value="responses">Responses 原生</option>
+                  <option value="chat">Chat Completions</option>
+                </select>
+                <ChevronDown
+                  class="provider-select-arrow"
+                  :size="16"
+                  aria-hidden="true"
+                />
+              </span>
+            </label>
+            <label v-else class="form-field">
+              认证方式
+              <span class="provider-select">
+                <select v-model="form.authMode" class="input">
+                  <option value="x-api-key">x-api-key（官方默认）</option>
+                  <option value="bearer">Bearer Token</option>
                 </select>
                 <ChevronDown
                   class="provider-select-arrow"
@@ -1149,20 +1158,14 @@
               >基础地址<input
                 v-model="form.baseUrl"
                 class="input"
-                :placeholder="form.upstreamProtocol === 'anthropic' ? 'https://api.anthropic.com 或兼容基地址' : 'https://example.com/v1'"
+                :placeholder="
+                  form.upstreamProtocol === 'anthropic'
+                    ? 'https://api.anthropic.com 或兼容基地址'
+                    : 'https://example.com/v1'
+                "
                 required
             /></label>
-            <label v-if="form.upstreamProtocol === 'anthropic'" class="form-field">
-              认证方式
-              <span class="provider-select">
-                <select v-model="form.authMode" class="input">
-                  <option value="x-api-key">x-api-key（Anthropic 官方及多数兼容接口）</option>
-                  <option value="bearer">Bearer Token（Authorization: Bearer）</option>
-                </select>
-                <ChevronDown class="provider-select-arrow" :size="16" aria-hidden="true" />
-              </span>
-            </label>
-            <p class="muted" style="grid-column: 1 / -1; margin: 0">
+            <p class="muted" style="flex: 1 1 100%; margin: 0">
               {{
                 form.upstreamProtocol === "anthropic"
                   ? "Anthropic 协议调用 POST /v1/messages。本地网关会自动完成 Codex Responses ↔ Anthropic Messages 双向转换（含工具调用与流式输出），并自动携带 anthropic-version 请求头。"
@@ -1170,7 +1173,8 @@
                     ? "Chat Completions 协议调用 POST /v1/chat/completions。本地网关负责与 Codex Responses、Claude Messages 之间的协议转换。"
                     : "Responses 原生协议调用 POST /v1/responses。Codex 本身使用 Responses，上游支持时优先选择此项。"
               }}
-              选择依据是供应商文档给出的接口路径，而不是模型名称；即使模型叫 Claude，如果只提供 /v1/chat/completions，也应选 Chat Completions。
+              选择依据是供应商文档给出的接口路径，而不是模型名称；即使模型叫
+              Claude，如果只提供 /v1/chat/completions，也应选 Chat Completions。
             </p>
           </template>
           <label class="form-field"
@@ -3093,16 +3097,24 @@ async function fetchEditorModels() {
   }
 }
 
-// 新建服务商切换到 Anthropic 协议时，默认使用官方常见的 x-api-key 认证头。
-function handleProtocolChange() {
-  if (!form.value) return
-  // 切换为其他协议时统一使用 Bearer Token。
-  if (form.value.upstreamProtocol === "anthropic" && !form.value.id) {
-    form.value.authMode = "x-api-key"
-  } else if (form.value.upstreamProtocol !== "anthropic") {
-    form.value.authMode = "bearer"
+// 按服务商大类切换：OpenAI 兼容下可选 Responses / Chat，Anthropic 协议固定为 /v1/messages。
+const apiProviderCategory = computed({
+  get() {
+    return form.value?.upstreamProtocol === "anthropic" ? "anthropic" : "openai"
+  },
+  set(category) {
+    if (!form.value || form.value.kind !== "api") return
+    if (category === "anthropic") {
+      form.value.upstreamProtocol = "anthropic"
+      if (!form.value.id) form.value.authMode = "x-api-key"
+    } else {
+      if (form.value.upstreamProtocol === "anthropic") {
+        form.value.upstreamProtocol = "responses"
+      }
+      form.value.authMode = "bearer"
+    }
   }
-}
+})
 
 // 原值直接显示，未编辑或清空的密钥沿用已有凭据。
 function changedApiKey(key) {
@@ -4520,6 +4532,9 @@ async function showBackup(id) {
           min-width: 0;
 
           .input {
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
             padding-right: 40px;
             appearance: none;
             text-overflow: ellipsis;
@@ -4639,6 +4654,9 @@ async function showBackup(id) {
         min-width: 0;
 
         .input {
+          width: 100%;
+          min-width: 0;
+          box-sizing: border-box;
           padding-right: 40px;
           appearance: none;
           text-overflow: ellipsis;
