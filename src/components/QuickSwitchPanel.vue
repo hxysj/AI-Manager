@@ -1287,8 +1287,17 @@ watch(
         centerPosition.value = { x: layout.centerX, y: layout.centerY }
       screenEdge.value = layout?.edge || ""
       layoutReady.value = true
-      // 先提交首帧节点，再允许原生窗口显示，首次切换也不会闪出错误布局。
+      // 先提交首帧节点并等一帧透明合成（附超时兜底，防止隐藏窗口节流 rAF），再允许原生窗口显示。
       await nextTick()
+      await new Promise((resolve) => {
+        const timer = window.setTimeout(resolve, 64)
+        window.requestAnimationFrame(() =>
+          window.requestAnimationFrame(() => {
+            window.clearTimeout(timer)
+            resolve()
+          })
+        )
+      })
       if (!disposed && props.ready) {
         const sequence = visibilitySequence
         const status = await appApi.markQuickSwitchReady()

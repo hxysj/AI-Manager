@@ -57,6 +57,12 @@ if (new URLSearchParams(location.search).get("panel") === "screenshot") {
     }
   )
 } else {
+  // 悬浮窗在异步挂载 App.vue 前先置透明，避免首次加载闪出白底方块。
+  if (new URLSearchParams(location.search).get("panel") === "quick-switch") {
+    document.documentElement.classList.add("quick-switch-html")
+    document.documentElement.style.background = "transparent"
+    document.body.style.background = "transparent"
+  }
   Promise.all([
     import("./App.vue"),
     import("element-plus"),
