@@ -268,13 +268,49 @@ pub async fn get_skill_usage_stats(
         .into_iter()
         .filter(|log| match_log_filters(log, &filters))
         .collect::<Vec<_>>();
-    let filtered_invocations = invocations
+    let mut filtered_invocations = invocations
         .iter()
         .enumerate()
         .filter(|(_, item)| match_invocation_filters(item, &filters))
         .map(|(index, item)| (index, item.clone()))
         .collect::<Vec<_>>();
-    let matched_logs = match_invocation_logs(&filtered_invocations, &usage_logs);
+    let mut matched_logs = match_invocation_logs(&filtered_invocations, &usage_logs);
+
+    // 只读采集 WorkBuddy（国内版 / 国际版）与 Antigravity 本地会话中的 Skill 调用。
+    let ext_calls =
+        crate::api::sessions_ext::collect_external_skill_calls(&cli_targets, &alias_map);
+    for call in ext_calls {
+        let inv_index = invocations.len();
+        let inv = SkillInvocation {
+            skill_name: call.skill_name.clone(),
+            cli: call.cli.clone(),
+            raw_path: call.raw_path.clone(),
+            created_at: call.created_at,
+            request_ids: vec![call.request_id.clone()],
+        };
+        let passes = match_invocation_filters(&inv, &filters);
+        invocations.push(inv.clone());
+        if passes {
+            filtered_invocations.push((inv_index, inv));
+            if call.actual_tokens > 0 || !call.model.is_empty() {
+                matched_logs.entry(inv_index).or_default().push(json!({
+                    "requestId": call.request_id,
+                    "appType": call.cli,
+                    "providerId": call.cli,
+                    "providerName": call.provider_name,
+                    "model": call.model,
+                    "inputTokens": call.input_tokens,
+                    "outputTokens": call.output_tokens,
+                    "cacheReadTokens": call.cache_read_tokens,
+                    "cacheCreationTokens": 0,
+                    "actualTokens": call.actual_tokens,
+                    "totalCostUsd": 0.0,
+                    "createdAt": call.created_at
+                }));
+            }
+        }
+    }
+
     let rows = create_skill_rows(&skills, &invocations, &matched_logs, &filters);
     let trends = create_skill_trend_stats(
         &filtered_invocations
@@ -328,7 +364,7 @@ pub async fn get_skill_usage_stats(
         "skills": rows,
         "trends": trends,
         "filters": {
-          "clis": cli_filter_options(&cli_targets)
+          "clis": skill_cli_filter_options(&cli_targets)
         },
         "diagnostics": diagnostics
       },
@@ -3889,6 +3925,32 @@ fn merge_summary(mut base: Map<String, Value>, summary: Value) -> Value {
     }
 
     Value::Object(base)
+}
+
+fn skill_cli_filter_options(cli_targets: &[Value]) -> Vec<Value> {
+    let mut options = cli_filter_options(cli_targets);
+    let mut seen: HashMap<String, bool> = options
+        .iter()
+        .map(|item| (string_value(item.get("id")), true))
+        .collect();
+    for item in cli_targets {
+        let raw_id = get_cli_type(item);
+        let (id, name) = match raw_id.as_str() {
+            "workbuddy" => ("workbuddy", "WorkBuddy"),
+            "workbuddy-ai" => ("workbuddy-ai", "WorkBuddy AI"),
+            "antigravity" | "antigravity-cli" => ("antigravity", "Antigravity"),
+            _ => continue,
+        };
+        if seen.contains_key(id) {
+            continue;
+        }
+        seen.insert(id.to_string(), true);
+        options.push(json!({
+            "id": id,
+            "name": name
+        }));
+    }
+    options
 }
 
 fn cli_filter_options(cli_targets: &[Value]) -> Vec<Value> {

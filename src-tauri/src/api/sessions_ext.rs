@@ -1101,6 +1101,429 @@ pub(crate) fn parse_antigravity_transcript_messages(content: &str) -> (Vec<Value
     (messages, files_list)
 }
 
+// ======================= Skill 使用分析采集 =======================
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalSkillCall {
+    pub(crate) skill_name: String,
+    pub(crate) cli: String,
+    pub(crate) raw_path: String,
+    pub(crate) created_at: u64,
+    pub(crate) request_id: String,
+    pub(crate) model: String,
+    pub(crate) provider_name: String,
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) cache_read_tokens: u64,
+    pub(crate) actual_tokens: u64,
+}
+
+/// 从 WorkBuddy（国内版 / 国际版）与 Antigravity 本地会话日志中只读提取 Skill 调用记录。
+pub(crate) fn collect_external_skill_calls(
+    cli_targets: &[Value],
+    alias_map: &HashMap<String, String>,
+) -> Vec<ExternalSkillCall> {
+    if alias_map.is_empty() {
+        return Vec::new();
+    }
+    let target_ids: HashSet<String> = cli_targets
+        .iter()
+        .map(|item| string_value(item.get("id")))
+        .filter(|id| !id.is_empty())
+        .collect();
+    let include_wb_domestic = target_ids.contains("workbuddy");
+    let include_wb_intl = target_ids.contains("workbuddy-ai");
+    let include_antigravity =
+        target_ids.contains("antigravity") || target_ids.contains("antigravity-cli");
+
+    let mut calls = Vec::new();
+    if include_wb_domestic {
+        calls.extend(collect_workbuddy_skill_calls(
+            WorkBuddyDomain::Domestic,
+            "workbuddy",
+            "WorkBuddy",
+            alias_map,
+        ));
+    }
+    if include_wb_intl {
+        calls.extend(collect_workbuddy_skill_calls(
+            WorkBuddyDomain::International,
+            "workbuddy-ai",
+            "WorkBuddy AI",
+            alias_map,
+        ));
+    }
+    if include_antigravity {
+        calls.extend(collect_antigravity_skill_calls(alias_map));
+    }
+    calls
+}
+
+fn collect_workbuddy_skill_calls(
+    domain: WorkBuddyDomain,
+    cli: &str,
+    provider_name: &str,
+    alias_map: &HashMap<String, String>,
+) -> Vec<ExternalSkillCall> {
+    let mut calls = Vec::new();
+    let mut seen_files = HashSet::new();
+
+    for (_label, root) in collect_workbuddy_roots(domain) {
+        let mut session_models: HashMap<String, String> = HashMap::new();
+        let db_path = root.join("workbuddy.db");
+        if db_path.is_file() {
+            if let Ok(conn) = open_readonly_sqlite(&db_path) {
+                if table_exists(&conn, "sessions") {
+                    let cols = table_columns(&conn, "sessions");
+                    if cols.contains("id") && cols.contains("model") {
+                        if let Ok(mut stmt) = conn.prepare("SELECT id, model FROM sessions") {
+                            if let Ok(rows) = stmt.query_map([], |row| {
+                                Ok((
+                                    row.get::<_, String>(0).unwrap_or_default(),
+                                    row.get::<_, Option<String>>(1)
+                                        .unwrap_or(None)
+                                        .unwrap_or_default(),
+                                ))
+                            }) {
+                                for (id, model) in rows.flatten() {
+                                    if !id.is_empty() && !model.trim().is_empty() {
+                                        session_models.insert(id, model.trim().to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (session_id, path) in index_workbuddy_jsonl_files(&root) {
+            let key = path.to_string_lossy().to_ascii_lowercase();
+            if !seen_files.insert(key) {
+                continue;
+            }
+            let Ok(content) = read_text_bounded(&path) else {
+                continue;
+            };
+            let fallback_model = session_models
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_default();
+            let raw_path = path.to_string_lossy().to_string();
+            calls.extend(extract_workbuddy_skill_calls_from_jsonl(
+                &content,
+                cli,
+                provider_name,
+                &session_id,
+                &raw_path,
+                &fallback_model,
+                alias_map,
+            ));
+        }
+    }
+    calls
+}
+
+pub(crate) fn extract_workbuddy_skill_calls_from_jsonl(
+    content: &str,
+    cli: &str,
+    provider_name: &str,
+    session_id: &str,
+    raw_path: &str,
+    default_model: &str,
+    alias_map: &HashMap<String, String>,
+) -> Vec<ExternalSkillCall> {
+    let mut calls = Vec::new();
+    let mut seen_in_session: HashSet<(usize, String)> = HashSet::new();
+
+    for (line_idx, line) in content.lines().enumerate() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let ts = parse_rfc3339_ms(record.get("timestamp"));
+        let record_type = record.get("type").and_then(Value::as_str).unwrap_or("");
+        match record_type {
+            "function_call" => {
+                let args_text = match record.get("arguments") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => continue,
+                };
+                let matched = find_skill_md_matches(&args_text, alias_map);
+                if matched.is_empty() {
+                    continue;
+                }
+                let usage = record.pointer("/message/usage");
+                let input_tokens = usage
+                    .and_then(|u| u.get("input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output_tokens = usage
+                    .and_then(|u| u.get("output_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cache_read_tokens = usage
+                    .and_then(|u| u.get("cache_read_input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let actual_tokens = usage
+                    .and_then(|u| u.get("total_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| input_tokens + output_tokens);
+                for skill_name in matched {
+                    if !seen_in_session.insert((line_idx, skill_name.clone())) {
+                        continue;
+                    }
+                    calls.push(ExternalSkillCall {
+                        skill_name,
+                        cli: cli.to_string(),
+                        raw_path: raw_path.to_string(),
+                        created_at: ts,
+                        request_id: format!("ext:{cli}:{session_id}:{line_idx}"),
+                        model: default_model.to_string(),
+                        provider_name: provider_name.to_string(),
+                        input_tokens,
+                        output_tokens,
+                        cache_read_tokens,
+                        actual_tokens,
+                    });
+                }
+            }
+            "message" => {
+                let role = record
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if role != "user" {
+                    continue;
+                }
+                let text = extract_workbuddy_content_text(record.get("content"));
+                for skill_name in find_explicit_skill_mentions(&text, alias_map) {
+                    if !seen_in_session.insert((line_idx, skill_name.clone())) {
+                        continue;
+                    }
+                    calls.push(ExternalSkillCall {
+                        skill_name,
+                        cli: cli.to_string(),
+                        raw_path: raw_path.to_string(),
+                        created_at: ts,
+                        request_id: format!("ext:{cli}:{session_id}:{line_idx}"),
+                        model: default_model.to_string(),
+                        provider_name: provider_name.to_string(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        actual_tokens: 0,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+fn collect_antigravity_skill_calls(
+    alias_map: &HashMap<String, String>,
+) -> Vec<ExternalSkillCall> {
+    let home = home_path();
+    let roots = [
+        ("Antigravity", home.join(".gemini").join("antigravity")),
+        (
+            "Antigravity CLI",
+            home.join(".gemini").join("antigravity-cli"),
+        ),
+    ];
+    let mut calls = Vec::new();
+    let mut seen_sessions = HashSet::new();
+
+    for (provider_name, root) in roots {
+        let brain_dir = root.join("brain");
+        let Ok(entries) = fs::read_dir(&brain_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let conv_dir = entry.path();
+            if !conv_dir.is_dir() {
+                continue;
+            }
+            let Some(session_id) = conv_dir.file_name().and_then(|v| v.to_str()) else {
+                continue;
+            };
+            if !seen_sessions.insert(session_id.to_string()) {
+                continue;
+            }
+            let Some(transcript) = find_antigravity_transcript(&conv_dir) else {
+                continue;
+            };
+            let Ok(content) = read_text_bounded(&transcript) else {
+                continue;
+            };
+            let raw_path = transcript.to_string_lossy().to_string();
+            calls.extend(extract_antigravity_skill_calls_from_transcript(
+                &content,
+                provider_name,
+                session_id,
+                &raw_path,
+                alias_map,
+            ));
+        }
+    }
+    calls
+}
+
+pub(crate) fn extract_antigravity_skill_calls_from_transcript(
+    content: &str,
+    provider_name: &str,
+    session_id: &str,
+    raw_path: &str,
+    alias_map: &HashMap<String, String>,
+) -> Vec<ExternalSkillCall> {
+    let mut calls = Vec::new();
+    let mut seen: HashSet<(usize, String)> = HashSet::new();
+    let mut last_model = String::new();
+
+    for (line_idx, line) in content.lines().enumerate() {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let ts = parse_rfc3339_ms(record.get("created_at"));
+        match record.get("type").and_then(Value::as_str).unwrap_or("") {
+            "PLANNER_RESPONSE" => {
+                let model = record
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| last_model.clone());
+                if !model.is_empty() {
+                    last_model = model.clone();
+                }
+                let Some(tool_calls) = record.get("tool_calls").and_then(Value::as_array) else {
+                    continue;
+                };
+                let input_tokens = record
+                    .get("input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let output_tokens = record
+                    .get("output_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let cache_read_tokens = record
+                    .get("cache_read_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let actual_tokens = input_tokens + output_tokens;
+
+                for tool in tool_calls {
+                    let args_text = tool
+                        .get("args")
+                        .map(|v| {
+                            if let Some(s) = v.as_str() {
+                                s.to_string()
+                            } else {
+                                v.to_string()
+                            }
+                        })
+                        .unwrap_or_default();
+                    for skill_name in find_skill_md_matches(&args_text, alias_map) {
+                        if !seen.insert((line_idx, skill_name.clone())) {
+                            continue;
+                        }
+                        calls.push(ExternalSkillCall {
+                            skill_name,
+                            cli: "antigravity".to_string(),
+                            raw_path: raw_path.to_string(),
+                            created_at: ts,
+                            request_id: format!("ext:antigravity:{session_id}:{line_idx}"),
+                            model: model.clone(),
+                            provider_name: provider_name.to_string(),
+                            input_tokens,
+                            output_tokens,
+                            cache_read_tokens,
+                            actual_tokens,
+                        });
+                    }
+                }
+            }
+            "USER_INPUT" => {
+                let text = record.get("content").and_then(Value::as_str).unwrap_or("");
+                for skill_name in find_explicit_skill_mentions(text, alias_map) {
+                    if !seen.insert((line_idx, skill_name.clone())) {
+                        continue;
+                    }
+                    calls.push(ExternalSkillCall {
+                        skill_name,
+                        cli: "antigravity".to_string(),
+                        raw_path: raw_path.to_string(),
+                        created_at: ts,
+                        request_id: format!("ext:antigravity:{session_id}:{line_idx}"),
+                        model: last_model.clone(),
+                        provider_name: provider_name.to_string(),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        actual_tokens: 0,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// 匹配路径中的 `<skill>/SKILL.md`（兼容正反斜杠与 JSON 双重转义）。
+fn find_skill_md_matches(text: &str, alias_map: &HashMap<String, String>) -> Vec<String> {
+    if !text.to_ascii_lowercase().contains("skill.md") {
+        return Vec::new();
+    }
+    let normalized = text.replace("\\\\", "/").replace('\\', "/");
+    static SKILL_MD_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = SKILL_MD_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)([a-z0-9._\-]+)/skill\.md\b").unwrap()
+    });
+    let mut matched = Vec::new();
+    for caps in re.captures_iter(&normalized) {
+        let Some(dir_name) = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()) else {
+            continue;
+        };
+        if let Some(skill_name) = alias_map.get(&dir_name) {
+            if !matched.iter().any(|existing| existing == skill_name) {
+                matched.push(skill_name.clone());
+            }
+        }
+    }
+    matched
+}
+
+/// 匹配用户输入中的显式 `/skill-name` 或 `$skill-name` 调用（仅命中 alias_map）。
+fn find_explicit_skill_mentions(text: &str, alias_map: &HashMap<String, String>) -> Vec<String> {
+    if !text.contains('/') && !text.contains('$') {
+        return Vec::new();
+    }
+    static MENTION_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = MENTION_RE.get_or_init(|| {
+        regex::Regex::new(r"(?:^|[\s(\[])[/$]([a-zA-Z0-9][a-zA-Z0-9._\-]{1,80})(?:$|[\s)\],.;:!？。，])")
+            .unwrap()
+    });
+    let mut matched = Vec::new();
+    for caps in re.captures_iter(text) {
+        let Some(raw) = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()) else {
+            continue;
+        };
+        if let Some(skill_name) = alias_map.get(&raw) {
+            if !matched.iter().any(|existing| existing == skill_name) {
+                matched.push(skill_name.clone());
+            }
+        }
+    }
+    matched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,5 +1569,50 @@ mod tests {
         assert_eq!(messages[1]["model"], "gemini-4-hydrogen-tiered-high");
         assert_eq!(messages[1]["toolCalls"][0]["name"], "read_file");
         assert_eq!(files[0], "d:/repo/src/lib.rs");
+    }
+
+    #[test]
+    fn extracts_skill_calls_from_workbuddy_and_antigravity() {
+        let mut alias_map = HashMap::new();
+        alias_map.insert("browser-skill".to_string(), "browser-skill".to_string());
+        alias_map.insert("using-persona-system".to_string(), "using-persona-system".to_string());
+
+        let wb_jsonl = [
+            r#"{"type":"message","role":"user","content":[{"type":"text","text":"请使用 /browser-skill 帮我查一下"}],"timestamp":1797036019094}"#,
+            r#"{"type":"function_call","callId":"c1","name":"read_file","arguments":"{\"path\":\"C:\\\\Users\\\\a\\\\.workbuddy\\\\skills\\\\using-persona-system\\\\SKILL.md\"}","timestamp":1797036020000,"message":{"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}"#,
+        ]
+        .join("\n");
+        let wb_calls = extract_workbuddy_skill_calls_from_jsonl(
+            &wb_jsonl,
+            "workbuddy",
+            "WorkBuddy",
+            "sess-1",
+            "C:\\wb\\sess-1.jsonl",
+            "fast-model",
+            &alias_map,
+        );
+        assert_eq!(wb_calls.len(), 2);
+        assert_eq!(wb_calls[0].skill_name, "browser-skill");
+        assert_eq!(wb_calls[1].skill_name, "using-persona-system");
+        assert_eq!(wb_calls[1].actual_tokens, 120);
+        assert_eq!(wb_calls[1].model, "fast-model");
+
+        let agy_transcript = [
+            r#"{"type":"USER_INPUT","content":"运行 $browser-skill","created_at":"2026-12-29T07:00:00Z"}"#,
+            r#"{"type":"PLANNER_RESPONSE","model":"gemini-4-helium-high","input_tokens":300,"output_tokens":50,"tool_calls":[{"name":"read_file","args":{"Path":"C:\\Users\\a\\.gemini\\config\\skills\\using-persona-system\\SKILL.md"}}],"created_at":"2026-12-29T07:00:05Z"}"#,
+        ]
+        .join("\n");
+        let agy_calls = extract_antigravity_skill_calls_from_transcript(
+            &agy_transcript,
+            "Antigravity",
+            "conv-1",
+            "C:\\agy\\transcript.jsonl",
+            &alias_map,
+        );
+        assert_eq!(agy_calls.len(), 2);
+        assert_eq!(agy_calls[0].skill_name, "browser-skill");
+        assert_eq!(agy_calls[1].skill_name, "using-persona-system");
+        assert_eq!(agy_calls[1].actual_tokens, 350);
+        assert_eq!(agy_calls[1].model, "gemini-4-helium-high");
     }
 }
