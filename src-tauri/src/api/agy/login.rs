@@ -117,10 +117,7 @@ impl AgyLoginManager {
     }
 
     pub async fn submit(&self, flow_id: &str, input: &str) -> Result<Value, ManagerError> {
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Err(ManagerError::System("请先粘贴官方返回的授权码或回调地址".into()));
-        }
+        let trimmed = validate_authorization_input(input)?;
         let tx = {
             let guard = self.inner.lock().await;
             let active = guard
@@ -142,7 +139,7 @@ impl AgyLoginManager {
             drop(snap);
             tx
         };
-        tx.send(trimmed.to_owned())
+        tx.send(trimmed)
             .await
             .map_err(|_| coded(AGY_LOGIN_CANCELLED, "官方 CLI 登录进程已结束，请重新发起授权"))?;
         Ok(self.state(Some(flow_id).filter(|s| !s.is_empty())).await)
@@ -355,32 +352,17 @@ async fn run_login_flow(
 
     let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
     if let Some(stdout) = stdout {
-        let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
-                    break;
-                }
-            }
-        });
+        spawn_bounded_line_reader(stdout, line_tx.clone());
     }
     if let Some(stderr) = stderr {
-        let tx = line_tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if tx.send(line).await.is_err() {
-                    break;
-                }
-            }
-        });
+        spawn_bounded_line_reader(stderr, line_tx.clone());
     }
     drop(line_tx);
 
     let mut ready_tx = Some(ready_tx);
     let mut auth_url_opened = false;
     let mut recent_lines: Vec<String> = Vec::new();
+    let mut recent_bytes: usize = 0;
     let deadline = tokio::time::sleep(Duration::from_secs(LOGIN_TIMEOUT_SECS));
     tokio::pin!(deadline);
 
@@ -405,10 +387,6 @@ async fn run_login_flow(
             }
             maybe_line = line_rx.recv() => {
                 if let Some(line) = maybe_line {
-                    if recent_lines.len() >= 40 {
-                        recent_lines.remove(0);
-                    }
-                    recent_lines.push(line.clone());
                     if !auth_url_opened {
                         if let Some(url) = extract_auth_url(&line) {
                             auth_url_opened = true;
@@ -427,6 +405,7 @@ async fn run_login_flow(
                             }
                         }
                     }
+                    push_recent_line(&mut recent_lines, &mut recent_bytes, line);
                 }
             }
             status = child.wait() => {
@@ -445,10 +424,7 @@ async fn run_login_flow(
 
     // 排空少量残留输出用于错误判断（不记录任何授权 URL/Token）。
     while let Ok(line) = line_rx.try_recv() {
-        if recent_lines.len() >= 40 {
-            recent_lines.remove(0);
-        }
-        recent_lines.push(line);
+        push_recent_line(&mut recent_lines, &mut recent_bytes, line);
     }
 
     if !exit_status.success() {
@@ -485,23 +461,44 @@ async fn run_login_flow(
         ));
     }
 
+    if detected_mode != auth_mode || tokens.get("unified").and_then(Value::as_bool) == Some(false)
+    {
+        return Err(coded(
+            AGY_LOGIN_REQUIRED,
+            "Antigravity CLI 未生成统一登录凭据，请升级 CLI 后重新授权",
+        ));
+    }
+    let now_secs = chrono::Utc::now().timestamp();
+    if let Some(exp) = tokens.get("expires_at").and_then(Value::as_i64) {
+        if exp <= now_secs {
+            return Err(coded(
+                super::error::AGY_AUTH_EXPIRED,
+                "Antigravity CLI 生成的凭据已过期，请重新授权",
+            ));
+        }
+    }
+
     let jwt = tokens["id_token"]
         .as_str()
         .map(decode_id_token)
         .unwrap_or_default();
-    let status_email = check_login_status(&cli_path, &profile, detected_mode, &proxy_url)
-        .await
-        .ok();
+    let id_token_email = tokens["id_token_email"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let candidate_email = jwt.email.or(id_token_email);
+    let status_email = check_login_status(&cli_path, &profile, detected_mode, &proxy_url).await?;
     verify_identity_match(
-        status_email.as_deref(),
-        jwt.email.as_deref(),
+        Some(&status_email),
+        candidate_email.as_deref(),
         expected_email.as_deref(),
     )?;
 
     // 优先使用 id_token 中的稳定 Google subject；若缺失则补充查询一次 userinfo，确保唯一索引稳定。
     let (mut subject, mut email, mut name, mut picture) = (
         jwt.subject,
-        jwt.email.or(status_email.clone()),
+        candidate_email.or_else(|| Some(status_email.clone())),
         jwt.name,
         jwt.picture,
     );
@@ -554,7 +551,7 @@ async fn run_login_flow(
         }
     }
     verify_identity_match(
-        status_email.as_deref(),
+        Some(&status_email),
         email.as_deref(),
         expected_email.as_deref(),
     )?;
@@ -627,12 +624,103 @@ async fn run_login_flow(
     }))
 }
 
-fn extract_auth_url(line: &str) -> Option<String> {
+const MAX_OUTPUT_LINE_BYTES: usize = 16 * 1024;
+const MAX_RECENT_OUTPUT_LINES: usize = 40;
+const MAX_RECENT_OUTPUT_BYTES: usize = 64 * 1024;
+const MAX_TOTAL_STREAM_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) fn validate_authorization_input(input: &str) -> Result<String, ManagerError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(ManagerError::System("请先粘贴官方返回的授权码或回调地址".into()));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(coded(
+            super::error::AGY_CODE_REJECTED,
+            "授权结果包含非法换行或控制字符，请仅粘贴单行授权码或回调地址",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn spawn_bounded_line_reader<R>(reader: R, tx: mpsc::Sender<String>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        let mut total_bytes: usize = 0;
+        while let Ok(Some(line)) = lines.next_line().await {
+            if total_bytes >= MAX_TOTAL_STREAM_BYTES {
+                // 持续排空输出但不再保留，避免子进程阻塞在管道写端。
+                continue;
+            }
+            total_bytes = total_bytes.saturating_add(line.len().saturating_add(1));
+            let bounded = truncate_utf8_bytes(&line, MAX_OUTPUT_LINE_BYTES);
+            if tx.send(bounded).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn push_recent_line(recent_lines: &mut Vec<String>, recent_bytes: &mut usize, line: String) {
+    let line = truncate_utf8_bytes(&line, MAX_OUTPUT_LINE_BYTES);
+    *recent_bytes = recent_bytes.saturating_add(line.len());
+    recent_lines.push(line);
+    while recent_lines.len() > MAX_RECENT_OUTPUT_LINES || *recent_bytes > MAX_RECENT_OUTPUT_BYTES {
+        if recent_lines.len() <= 1 {
+            break;
+        }
+        let removed = recent_lines.remove(0);
+        *recent_bytes = recent_bytes.saturating_sub(removed.len());
+    }
+}
+
+pub(crate) fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    input[..end].to_owned()
+}
+
+pub(crate) fn extract_auth_url(line: &str) -> Option<String> {
     static URL_RE: OnceLock<Regex> = OnceLock::new();
     let re = URL_RE
         .get_or_init(|| Regex::new(r#"https://accounts\.google\.com/[^\s"'<>]+"#).unwrap());
-    let raw = re.find(line)?.as_str();
-    Some(raw.trim_end_matches(&[')', ']', '.', ',', ';'][..]).to_string())
+    for m in re.find_iter(line) {
+        let candidate = m.as_str().trim_end_matches(&[')', ']', '.', ',', ';'][..]);
+        let Ok(parsed) = url::Url::parse(candidate) else {
+            continue;
+        };
+        if parsed.scheme() != "https" {
+            continue;
+        }
+        if parsed.host_str() != Some("accounts.google.com") {
+            continue;
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            continue;
+        }
+        if !matches!(parsed.path(), "/o/oauth2/auth" | "/o/oauth2/v2/auth") {
+            continue;
+        }
+        let has_sensitive_param = parsed.query_pairs().any(|(k, _)| {
+            matches!(
+                k.to_ascii_lowercase().as_str(),
+                "access_token" | "refresh_token" | "id_token" | "client_secret"
+            )
+        });
+        if has_sensitive_param {
+            continue;
+        }
+        return Some(candidate.to_string());
+    }
+    None
 }
 
 fn strip_code_prefix(message: &str) -> &str {

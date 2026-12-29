@@ -1,7 +1,12 @@
 use super::{
     cli::{parse_capabilities, parse_cli_version, resolve_cli, MIN_UNIFIED_VERSION},
-    error::{classify_cli_auth_error, extract_code, is_reauth_code, AGY_AUTH_EXPIRED, AGY_LOGIN_REQUIRED},
+    error::{
+        classify_cli_auth_error, extract_code, is_reauth_code, AGY_ACCESS_DENIED,
+        AGY_AUTH_EXPIRED, AGY_CODE_REJECTED, AGY_LOGIN_REQUIRED, AGY_NETWORK_ERROR,
+        AGY_REGION_UNSUPPORTED, AGY_VERIFICATION_REQUIRED,
+    },
     identity::{decode_id_token, parse_login_status_email, verify_identity_match},
+    login::{extract_auth_url, truncate_utf8_bytes, validate_authorization_input},
     profile::{
         format_cli_token_payload, normalize_token_json, AuthMode, IsolatedProfile,
         LEGACY_TOKEN_FILE, UNIFIED_TOKEN_FILE,
@@ -70,6 +75,17 @@ fn isolated_profile_uses_file_token_storage_and_cleans_up() {
         assert_eq!(normalized["id_token"], "jwt-1");
         assert_eq!(normalized["scope"], "openid email");
         assert_eq!(normalized["expires_at"], 1_900_000_000i64);
+
+        let seed_path = profile
+            .seed_refresh_token(AuthMode::Unified, "seed-ref-1", Some("seed-jwt-1"))
+            .unwrap();
+        let seed_raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&seed_path).unwrap()).unwrap();
+        assert_eq!(seed_raw["auth_method"], "consumer");
+        assert_eq!(seed_raw["unified"], true);
+        assert_eq!(seed_raw["token"]["refresh_token"], "seed-ref-1");
+        assert!(seed_raw.get("access_token").is_none());
+        assert!(seed_raw["token"].get("access_token").is_none());
         assert!(root.is_dir());
         root
     };
@@ -81,6 +97,8 @@ fn normalize_token_supports_nested_and_flat_formats() {
     let nested = normalize_token_json(&json!({
         "auth_method": "consumer",
         "id_token": "id-nested",
+        "id_token_email": "nested@example.com",
+        "unified": true,
         "token": {
             "access_token": "a-nested",
             "refresh_token": "r-nested",
@@ -91,6 +109,8 @@ fn normalize_token_supports_nested_and_flat_formats() {
     assert_eq!(nested["access_token"], "a-nested");
     assert_eq!(nested["refresh_token"], "r-nested");
     assert_eq!(nested["id_token"], "id-nested");
+    assert_eq!(nested["id_token_email"], "nested@example.com");
+    assert_eq!(nested["unified"], true);
     assert_eq!(nested["auth_method"], "consumer");
     assert!(nested["expires_at"].as_i64().unwrap() > 1_800_000_000);
 }
@@ -100,15 +120,44 @@ fn identity_parses_jwt_and_status_and_enforces_match() {
     let jwt = fake_jwt(&json!({
         "sub": "google-sub-123",
         "email": "User@Example.com",
+        "email_verified": true,
         "name": "Example User"
     }));
     let identity = decode_id_token(&jwt);
     assert_eq!(identity.subject.as_deref(), Some("google-sub-123"));
     assert_eq!(identity.email.as_deref(), Some("User@Example.com"));
 
+    // Unverified or missing email_verified must not trust JWT email.
+    let unverified_jwt = fake_jwt(&json!({
+        "sub": "google-sub-123",
+        "email": "unverified@example.com",
+        "email_verified": false
+    }));
+    assert_eq!(decode_id_token(&unverified_jwt).email, None);
+    let missing_verified_jwt = fake_jwt(&json!({
+        "sub": "google-sub-123",
+        "email": "unknown@example.com"
+    }));
+    assert_eq!(decode_id_token(&missing_verified_jwt).email, None);
+
     assert_eq!(
         parse_login_status_email("Signed in as user@example.com (Google OAuth)."),
         Some("user@example.com".into())
+    );
+    assert_eq!(
+        parse_login_status_email("  Signed in as user@example.com.\n"),
+        Some("user@example.com".into())
+    );
+    // Reject loose non-matching lines and ambiguous multiple matches.
+    assert_eq!(
+        parse_login_status_email("You are logged in as fake@example.com"),
+        None
+    );
+    assert_eq!(
+        parse_login_status_email(
+            "Signed in as a@example.com (Google OAuth).\nSigned in as b@example.com (Google OAuth)."
+        ),
+        None
     );
     assert!(verify_identity_match(
         Some("user@example.com"),
@@ -133,8 +182,8 @@ fn identity_parses_jwt_and_status_and_enforces_match() {
 #[test]
 fn renewal_merge_validates_expiry_mode_and_email() {
     let now = chrono::Utc::now().timestamp();
-    let id_a = fake_jwt(&json!({"sub": "1", "email": "a@example.com"}));
-    let id_b = fake_jwt(&json!({"sub": "2", "email": "b@example.com"}));
+    let id_a = fake_jwt(&json!({"sub": "1", "email": "a@example.com", "email_verified": true}));
+    let id_b = fake_jwt(&json!({"sub": "2", "email": "b@example.com", "email_verified": true}));
     let previous = json!({
         "access_token": "old-acc",
         "refresh_token": "old-ref",
@@ -226,7 +275,11 @@ fn error_code_classification_and_extraction() {
     assert_eq!(extract_code("[AGY_AUTH_EXPIRED] 授权已失效"), Some(AGY_AUTH_EXPIRED));
     assert!(is_reauth_code(AGY_AUTH_EXPIRED));
     assert!(is_reauth_code(AGY_LOGIN_REQUIRED));
-    assert!(!is_reauth_code("AGY_NETWORK_ERROR"));
+    assert!(!is_reauth_code(AGY_NETWORK_ERROR));
+    assert!(!is_reauth_code(AGY_CODE_REJECTED));
+    assert!(!is_reauth_code(AGY_ACCESS_DENIED));
+    assert!(!is_reauth_code(AGY_REGION_UNSUPPORTED));
+    assert!(!is_reauth_code(AGY_VERIFICATION_REQUIRED));
     assert_eq!(
         classify_cli_auth_error("oauth error: invalid_grant").map(|(c, _)| c),
         Some(AGY_AUTH_EXPIRED)
@@ -235,6 +288,65 @@ fn error_code_classification_and_extraction() {
         classify_cli_auth_error("User is not signed in. Please run `agy login`.").map(|(c, _)| c),
         Some(AGY_LOGIN_REQUIRED)
     );
+    assert_eq!(
+        classify_cli_auth_error("Error: invalid authorization code received").map(|(c, _)| c),
+        Some(AGY_CODE_REJECTED)
+    );
+    assert_eq!(
+        classify_cli_auth_error("OAuth error: access_denied").map(|(c, _)| c),
+        Some(AGY_ACCESS_DENIED)
+    );
+    assert_eq!(
+        classify_cli_auth_error("Service is not available in your country").map(|(c, _)| c),
+        Some(AGY_REGION_UNSUPPORTED)
+    );
+    assert_eq!(
+        classify_cli_auth_error("Verification required: please verify your account").map(|(c, _)| c),
+        Some(AGY_VERIFICATION_REQUIRED)
+    );
+    assert_eq!(
+        classify_cli_auth_error("dial tcp 142.250.0.1:443: context deadline exceeded").map(|(c, _)| c),
+        Some(AGY_NETWORK_ERROR)
+    );
+}
+
+#[test]
+fn login_url_and_callback_input_validation() {
+    assert_eq!(
+        extract_auth_url("Open: https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=1)."),
+        Some("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&state=1".into())
+    );
+    assert_eq!(
+        extract_auth_url("https://accounts.google.com/o/oauth2/auth?response_type=code"),
+        Some("https://accounts.google.com/o/oauth2/auth?response_type=code".into())
+    );
+    // Reject non-OAuth path, HTTP, userinfo, and sensitive token params.
+    assert_eq!(extract_auth_url("https://accounts.google.com/signin/v2/identifier"), None);
+    assert_eq!(extract_auth_url("http://accounts.google.com/o/oauth2/auth?a=1"), None);
+    assert_eq!(
+        extract_auth_url("https://user:pass@accounts.google.com/o/oauth2/auth?a=1"),
+        None
+    );
+    assert_eq!(
+        extract_auth_url("https://accounts.google.com/o/oauth2/auth?access_token=secret"),
+        None
+    );
+    assert_eq!(
+        extract_auth_url("https://accounts.google.com/o/oauth2/auth?refresh_token=secret"),
+        None
+    );
+
+    assert_eq!(
+        validate_authorization_input("  4/0AbCdEf  ").unwrap(),
+        "4/0AbCdEf"
+    );
+    assert!(validate_authorization_input("   ").is_err());
+    assert!(validate_authorization_input("line1\nline2").is_err());
+    assert!(validate_authorization_input("line1\rline2").is_err());
+    assert!(validate_authorization_input("code\0tail").is_err());
+
+    assert_eq!(truncate_utf8_bytes("你好世界", 7), "你好");
+    assert_eq!(truncate_utf8_bytes("abcdef", 10), "abcdef");
 }
 
 #[test]

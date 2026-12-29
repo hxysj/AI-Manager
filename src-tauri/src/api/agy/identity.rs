@@ -39,33 +39,57 @@ pub(crate) fn decode_id_token(id_token: &str) -> JwtIdentity {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
+    let email_verified = value["email_verified"].as_bool().unwrap_or(false)
+        || value["email_verified"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("true"));
     JwtIdentity {
         subject: non_empty("sub"),
-        email: non_empty("email"),
+        email: if email_verified {
+            non_empty("email")
+        } else {
+            None
+        },
         name: non_empty("name"),
         picture: non_empty("picture"),
     }
 }
 
 pub(crate) fn parse_login_status_email(output: &str) -> Option<String> {
-    static SIGNED_IN_RE: OnceLock<Regex> = OnceLock::new();
-    let re = SIGNED_IN_RE
-        .get_or_init(|| Regex::new(r"(?i)signed\s+in\s+as\s+([^\s()]+@[^\s()]+)").unwrap());
-    if let Some(caps) = re.captures(output) {
-        return caps.get(1).map(|m| m.as_str().trim().to_ascii_lowercase());
+    static SIGNED_IN_LINE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SIGNED_IN_LINE_RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*signed\s+in\s+as\s+([^\s()]+@[^\s()]*[^\s().])(?:\s*\([^)]*\))?\.?\s*$")
+            .unwrap()
+    });
+    let mut matched: Option<String> = None;
+    for line in output.lines() {
+        let Some(caps) = re.captures(line) else {
+            continue;
+        };
+        let Some(raw_email) = caps.get(1).map(|m| m.as_str().trim().to_ascii_lowercase()) else {
+            continue;
+        };
+        if !is_valid_email_shape(&raw_email) {
+            return None;
+        }
+        // 必须存在唯一的 "Signed in as <email>" 行，避免多账号或伪造输出误判。
+        if matched.is_some() {
+            return None;
+        }
+        matched = Some(raw_email);
     }
-    static EMAIL_RE: OnceLock<Regex> = OnceLock::new();
-    let email_re =
-        EMAIL_RE.get_or_init(|| Regex::new(r"(?i)([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,})").unwrap());
-    if output.to_ascii_lowercase().contains("signed in")
-        || output.to_ascii_lowercase().contains("logged in")
-    {
-        return email_re
-            .captures(output)
-            .and_then(|caps| caps.get(1))
-            .map(|m| m.as_str().trim().to_ascii_lowercase());
-    }
-    None
+    matched
+}
+
+fn is_valid_email_shape(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 pub(crate) async fn check_login_status(

@@ -99,6 +99,9 @@ impl IsolatedProfile {
         command
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
+            .env("TMPDIR", &self.root)
+            .env("TMP", &self.root)
+            .env("TEMP", &self.root)
             .env("GEMINI_HOME", self.gemini_home())
             .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -148,33 +151,21 @@ impl IsolatedProfile {
         refresh_token: &str,
         id_token: Option<&str>,
     ) -> Result<PathBuf, ManagerError> {
-        let mut inner = json!({
-            "refresh_token": refresh_token,
-            "token_type": "Bearer",
-        });
-        if let Some(id_token) = id_token.filter(|s| !s.is_empty()) {
-            let mut value = json!({
-                "access_token": "",
-                "refresh_token": refresh_token,
-                "token_type": "Bearer",
-                "id_token": id_token,
-                "token": inner,
-            });
-            value["expiry"] = json!("1970-01-01T00:00:00Z");
-            inner["expiry"] = json!("1970-01-01T00:00:00Z");
-            value["token"] = inner;
-            return self.write_token_file(mode, &value);
-        }
-        let value = json!({
+        let is_unified = mode == AuthMode::Unified;
+        let inner = json!({
             "refresh_token": refresh_token,
             "token_type": "Bearer",
             "expiry": "1970-01-01T00:00:00Z",
-            "token": {
-                "refresh_token": refresh_token,
-                "token_type": "Bearer",
-                "expiry": "1970-01-01T00:00:00Z",
-            }
         });
+        let mut value = json!({
+            "token": inner,
+            "auth_method": "consumer",
+            "unified": is_unified,
+            "expiry": "1970-01-01T00:00:00Z",
+        });
+        if let Some(id_token) = id_token.filter(|s| !s.is_empty()) {
+            value["id_token"] = json!(id_token);
+        }
         self.write_token_file(mode, &value)
     }
 
@@ -255,9 +246,14 @@ pub(crate) fn normalize_token_json(raw: &Value) -> Value {
     let access_token = pick_str("access_token").unwrap_or_default();
     let refresh_token = pick_str("refresh_token").unwrap_or_default();
     let id_token = pick_str("id_token").unwrap_or_default();
+    let id_token_email = pick_str("id_token_email").unwrap_or_default();
     let scope = pick_str("scope").unwrap_or_default();
     let token_type = pick_str("token_type").unwrap_or_else(|| "Bearer".to_string());
     let auth_method = pick_str("auth_method").unwrap_or_default();
+    let unified = raw
+        .get("unified")
+        .and_then(Value::as_bool)
+        .or_else(|| nested.and_then(|obj| obj.get("unified")).and_then(Value::as_bool));
     let expires_at = parse_expiry_seconds(raw).or_else(|| nested.and_then(parse_expiry_seconds));
 
     let mut value = json!({
@@ -271,11 +267,17 @@ pub(crate) fn normalize_token_json(raw: &Value) -> Value {
     if !id_token.is_empty() {
         value["id_token"] = json!(id_token);
     }
+    if !id_token_email.is_empty() {
+        value["id_token_email"] = json!(id_token_email);
+    }
     if !scope.is_empty() {
         value["scope"] = json!(scope);
     }
     if !auth_method.is_empty() {
         value["auth_method"] = json!(auth_method);
+    }
+    if let Some(unified) = unified {
+        value["unified"] = json!(unified);
     }
     value
 }
