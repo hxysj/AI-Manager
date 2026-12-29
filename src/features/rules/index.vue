@@ -2,50 +2,49 @@
   <section class="rules-view">
     <header class="rules-view-head">
       <div class="rules-view-title">
-        <h1 class="rules-view-heading">规则管理</h1>
-        <div class="rules-view-tabs" role="tablist" aria-label="规则范围">
-          <button
-            v-for="cli in ruleTabs"
-            :key="cli.id"
-            class="rules-view-tab"
-            :class="{ 'is-active': activeCli === cli.id }"
-            type="button"
-            role="tab"
-            :aria-selected="activeCli === cli.id"
-            @click="selectCli(cli.id)"
-          >
-            <AiIcon
-              v-if="cli.icon"
-              class="rules-view-tab-icon"
-              :name="cli.icon"
-              :alt="`${cli.name} 图标`"
-            />
-            <span class="rules-view-tab-label">{{ cli.name }}</span>
-            <span class="rules-view-tab-badge">
-              <span class="rules-view-tab-badge-count">
-                {{ promptCountByCli(cli.id) }}
-              </span>
-            </span>
-          </button>
-        </div>
+        <span class="rules-view-heading">规则管理</span>
+        <span class="rules-view-count">{{ scopedPrompts.length }} 条</span>
       </div>
 
       <div class="rules-view-actions">
-        <button
-          class="rules-btn"
-          type="button"
-          :disabled="pending || !activeRuntimeCli || isCommonTab"
-          title="读取当前 CLI 全局 Prompt 文件并导入管理器"
-          @click="openImportDialog"
+        <div
+          v-if="visibleCliTargets.length"
+          class="rules-import-wrap"
+          @click.stop
         >
-          <Download :size="15" />
-          <span class="rules-btn-label">导入全局</span>
-        </button>
+          <button
+            class="rules-btn"
+            type="button"
+            :disabled="pending"
+            title="从 CLI 全局 Prompt 文件导入"
+            @click="showImportMenu = !showImportMenu"
+          >
+            <Download :size="15" />
+            <span class="rules-btn-label">导入全局</span>
+          </button>
+          <div v-if="showImportMenu" class="rules-import-menu">
+            <button
+              v-for="cli in visibleCliTargets"
+              :key="cli.id"
+              class="rules-import-menu-item"
+              type="button"
+              @click="openImportDialog(cli.id)"
+            >
+              <AiIcon
+                v-if="cli.icon"
+                class="rules-import-menu-icon"
+                :name="cli.icon"
+                alt=""
+              />
+              <span class="rules-import-menu-label">{{ cli.name }}</span>
+            </button>
+          </div>
+        </div>
         <button
           class="rules-btn is-primary"
           type="button"
-          :disabled="pending || !activeCli"
-          title="新建 Prompt 规则"
+          :disabled="pending"
+          title="新建通用 Prompt 规则"
           @click="openCreatePrompt"
         >
           <Plus :size="15" />
@@ -53,50 +52,6 @@
         </button>
       </div>
     </header>
-
-    <section class="rules-runtime-bar">
-      <div class="rules-runtime-info">
-        <span class="rules-runtime-label">{{ runtimeTitle }}</span>
-        <span class="rules-runtime-path" :title="runtimePathText">
-          {{ runtimePathText }}
-        </span>
-      </div>
-
-      <div class="rules-runtime-right">
-        <button
-          v-if="!isCommonTab && runtimePath"
-          class="rules-runtime-link"
-          type="button"
-          title="打开全局 Prompt 文件"
-          @click="emit('open-path', runtimePath)"
-        >
-          <FolderOpen :size="14" />
-          <span class="rules-btn-label">打开文件</span>
-        </button>
-        <button
-          v-if="!isCommonTab && isModifiedExternally && activePromptInScope"
-          class="rules-runtime-compare"
-          type="button"
-          :disabled="pending"
-          @click="
-            openCompareDialog({
-              prompt: activePromptInScope,
-              cli: activeRuntimeCli
-            })
-          "
-        >
-          <GitCompareArrows :size="14" />
-          <span class="rules-btn-label">对比差异</span>
-        </button>
-        <span
-          v-if="!isCommonTab"
-          class="rules-runtime-status"
-          :class="`is-${runtimeStatus}`"
-        >
-          {{ runtimeStatusText }}
-        </span>
-      </div>
-    </section>
 
     <section class="rules-list-shell">
       <div class="rules-list-bar">
@@ -565,7 +520,9 @@ const { withGlobalLoading } = useGlobalLoading()
 const COMMON_PROMPT_CLI = "common"
 const commonPromptTab = { id: COMMON_PROMPT_CLI, name: "通用" }
 
-const activeCli = ref("")
+const activeCli = ref(COMMON_PROMPT_CLI)
+const showImportMenu = ref(false)
+const importTargetCli = ref("")
 const drawerPromptId = ref("")
 const confirmingDeleteId = ref("")
 const showEditor = ref(false)
@@ -762,8 +719,8 @@ function closeDrawer() {
 }
 
 function ensureActiveCli() {
-  if (ruleTabs.value.find((item) => item.id === activeCli.value)) return
-  activeCli.value = visibleCliTargets.value[0]?.id || ""
+  // 规则页统一使用通用 Prompt，通过右侧 CLI 图标直接挂载
+  activeCli.value = COMMON_PROMPT_CLI
 }
 
 function hasDuplicatePromptName(name, cli, promptId = "") {
@@ -950,13 +907,14 @@ function togglePromptTarget({ prompt, cli }) {
   })
 }
 
-async function openImportDialog() {
-  if (isCommonTab.value) return
+async function openImportDialog(targetCli) {
+  showImportMenu.value = false
+  const cli = typeof targetCli === "string" && targetCli ? targetCli : ""
+  if (!cli) return
+  importTargetCli.value = cli
   await withGlobalLoading(async () => {
     try {
-      const result = await ruleApi.previewImportGlobalRule({
-        cli: activeCli.value
-      })
+      const result = await ruleApi.previewImportGlobalRule({ cli })
       if (result.status === "SAME_CONTENT") {
         createMessage.warning(
           `当前全局 Prompt 已存在于「${result.prompt.name}」，无需重复导入`
@@ -967,7 +925,7 @@ async function openImportDialog() {
         openImportDiffDialog(result)
         return
       }
-      importDraft.name = `${activeCliName.value} Global Prompt`
+      importDraft.name = `${cliNameMap.value[cli] || cli} Global Prompt`
       importDraft.description = ""
       showImport.value = true
     } catch (error) {
@@ -977,16 +935,18 @@ async function openImportDialog() {
 }
 
 function submitImport() {
+  const cli = importTargetCli.value || visibleCliTargets.value[0]?.id || ""
+  if (!cli) return
   if (!importDraft.name.trim()) {
     createMessage.error("请输入规则名称")
     return
   }
-  if (hasDuplicatePromptName(importDraft.name, activeCli.value)) {
+  if (hasDuplicatePromptName(importDraft.name, cli)) {
     createMessage.error("当前 CLI 已存在同名规则")
     return
   }
   emit("import-rule", {
-    cli: activeCli.value,
+    cli,
     name: importDraft.name,
     description: importDraft.description
   })
@@ -1020,7 +980,8 @@ async function openCompareDialog({ prompt, cli }) {
 async function openImportDiffDialog(result) {
   diffMode.value = "import"
   diffPrompt.value = result.prompt
-  diffTargetCli.value = activeCli.value
+  diffTargetCli.value =
+    importTargetCli.value || visibleCliTargets.value[0]?.id || ""
   diffRuntimeContent.value = result.runtimeContent || ""
   diffRuntimePath.value = result.runtimePath || ""
   diffSimilarity.value = result.similarity || 0
@@ -1154,12 +1115,18 @@ watch(
   { deep: true, immediate: true }
 )
 
+function closeImportMenu() {
+  showImportMenu.value = false
+}
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown)
+  window.addEventListener("click", closeImportMenu)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleKeydown)
+  window.removeEventListener("click", closeImportMenu)
   if (diffEditor) diffEditor.dispose()
 })
 </script>
@@ -1277,7 +1244,71 @@ onBeforeUnmount(() => {
       flex: none;
       align-items: center;
       gap: 8px;
+
+      .rules-import-wrap {
+        position: relative;
+
+        .rules-import-menu {
+          position: absolute;
+          top: calc(100% + 6px);
+          right: 0;
+          z-index: 20;
+          display: flex;
+          min-width: 140px;
+          flex-direction: column;
+          padding: 4px;
+          border: 1px solid var(--color-line);
+          border-radius: 8px;
+          background: var(--color-panel);
+          box-shadow: var(--shadow-panel);
+
+          .rules-import-menu-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 10px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: var(--color-text);
+            font: inherit;
+            font-size: var(--font-size-sm);
+            text-align: left;
+            cursor: pointer;
+
+            &:hover {
+              background: var(--color-panel-soft);
+              color: var(--color-primary);
+            }
+
+            .rules-import-menu-icon {
+              display: block;
+              flex: none;
+              width: 14px;
+              height: 14px;
+              object-fit: contain;
+            }
+
+            .rules-import-menu-label {
+              white-space: nowrap;
+            }
+          }
+        }
+      }
     }
+  }
+
+  .rules-view-count {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border: 1px solid var(--color-line);
+    border-radius: 999px;
+    background: var(--color-panel-soft);
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1;
+    white-space: nowrap;
   }
 
   .rules-btn {
