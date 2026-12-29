@@ -1,15 +1,16 @@
 use super::{
     cli::{parse_capabilities, parse_cli_version, resolve_cli, MIN_UNIFIED_VERSION},
     error::{
-        classify_cli_auth_error, extract_code, is_reauth_code, AGY_ACCESS_DENIED,
-        AGY_AUTH_EXPIRED, AGY_CODE_REJECTED, AGY_LOGIN_REQUIRED, AGY_NETWORK_ERROR,
-        AGY_REGION_UNSUPPORTED, AGY_VERIFICATION_REQUIRED,
+        classify_cli_auth_error, extract_code, is_reauth_code, redact_proxy_url,
+        sanitize_cli_error_detail, strip_code_prefix, AGY_ACCESS_DENIED, AGY_AUTH_EXPIRED,
+        AGY_CODE_REJECTED, AGY_LOGIN_REQUIRED, AGY_NETWORK_ERROR, AGY_REGION_UNSUPPORTED,
+        AGY_VERIFICATION_REQUIRED,
     },
     identity::{decode_id_token, parse_login_status_email, verify_identity_match},
     login::{extract_auth_url, truncate_utf8_bytes, validate_authorization_input},
     profile::{
-        format_cli_token_payload, normalize_token_json, AuthMode, IsolatedProfile,
-        LEGACY_TOKEN_FILE, UNIFIED_TOKEN_FILE,
+        format_cli_token_payload, normalize_token_json, parse_windows_proxy_server, AuthMode,
+        IsolatedProfile, LEGACY_TOKEN_FILE, UNIFIED_TOKEN_FILE,
     },
     quota::parse_usage_groups,
     renewal::merge_renewal,
@@ -347,6 +348,45 @@ fn login_url_and_callback_input_validation() {
 
     assert_eq!(truncate_utf8_bytes("你好世界", 7), "你好");
     assert_eq!(truncate_utf8_bytes("abcdef", 10), "abcdef");
+
+    // ManagerError::System prefix must be handled cleanly.
+    assert_eq!(
+        extract_code("系统调用失败：[AGY_NETWORK_ERROR] 连接失败"),
+        Some(AGY_NETWORK_ERROR)
+    );
+    assert_eq!(
+        strip_code_prefix("系统调用失败：[AGY_NETWORK_ERROR] 连接失败"),
+        "连接失败"
+    );
+
+    let detail = sanitize_cli_error_detail(
+        "Open this URL in a browser\nPost \"https://oauth2.googleapis.com/token\": proxyconnect tcp: dial tcp 127.0.0.1:7897: connectex: No connection, code=4/0AbCdEf&state=xyz&access_token=ya29.secret http://user:pass@127.0.0.1:7897",
+    )
+    .unwrap();
+    assert!(detail.contains("dial tcp 127.0.0.1:7897"));
+    assert!(!detail.contains("4/0AbCdEf"));
+    assert!(!detail.contains("ya29.secret"));
+    assert!(!detail.contains("user:pass"));
+    assert!(!detail.contains("state=xyz"));
+
+    assert_eq!(
+        redact_proxy_url("http://user:pass@127.0.0.1:7897"),
+        "http://***@127.0.0.1:7897"
+    );
+
+    assert_eq!(
+        parse_windows_proxy_server("127.0.0.1:7897"),
+        Some("http://127.0.0.1:7897".into())
+    );
+    assert_eq!(
+        parse_windows_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7897"),
+        Some("http://127.0.0.1:7897".into())
+    );
+    assert_eq!(
+        parse_windows_proxy_server("socks=127.0.0.1:7898"),
+        Some("socks5://127.0.0.1:7898".into())
+    );
+    assert_eq!(parse_windows_proxy_server("   "), None);
 }
 
 #[test]

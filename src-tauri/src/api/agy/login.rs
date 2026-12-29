@@ -1,12 +1,12 @@
 use super::{
     cli::{configure_background_command, inspect_cli},
     error::{
-        classify_cli_auth_error, coded, extract_code, AGY_ACCOUNT_MISMATCH, AGY_LOGIN_CANCELLED,
-        AGY_LOGIN_REQUIRED, AGY_LOGIN_TIMEOUT, AGY_NETWORK_ERROR, AGY_NOT_FOUND,
-        AGY_VERSION_UNSUPPORTED,
+        classify_cli_auth_error, coded, extract_code, redact_proxy_url, sanitize_cli_error_detail,
+        strip_code_prefix, AGY_ACCOUNT_MISMATCH, AGY_LOGIN_CANCELLED, AGY_LOGIN_REQUIRED,
+        AGY_LOGIN_TIMEOUT, AGY_NETWORK_ERROR, AGY_NOT_FOUND, AGY_VERSION_UNSUPPORTED,
     },
     identity::{check_login_status, decode_id_token, verify_identity_match},
-    profile::{AuthMode, IsolatedProfile},
+    profile::{effective_proxy_label, AuthMode, IsolatedProfile},
 };
 use crate::api::{google_account, proxy};
 use crate::core::{database, error::ManagerError, paths::AppPaths, service_provider_store as store};
@@ -135,6 +135,7 @@ impl AgyLoginManager {
             drop(guard);
             let mut snap = snapshot.lock().await;
             snap["status"] = json!("verifying");
+            snap["codeSubmitted"] = json!(true);
             snap["message"] = json!("正在向官方 CLI 提交授权结果并验证账号…");
             drop(snap);
             tx
@@ -269,14 +270,28 @@ impl AgyLoginManager {
                     } else {
                         "failed"
                     };
-                    json!({
+                    let (previous_step, submitted_code, previous_detail) = {
+                        let prev = task_snapshot.lock().await;
+                        (
+                            prev["status"].as_str().unwrap_or("").to_string(),
+                            prev["codeSubmitted"].as_bool().unwrap_or(false),
+                            prev["errorDetail"].as_str().map(str::to_owned),
+                        )
+                    };
+                    let mut snap = json!({
                         "flowId": task_flow_id,
                         "generation": generation,
                         "authMode": auth_mode.as_str(),
                         "status": status,
+                        "failedStep": previous_step,
+                        "codeSubmitted": submitted_code,
                         "errorCode": code,
                         "message": strip_code_prefix(&msg),
-                    })
+                    });
+                    if let Some(detail) = previous_detail {
+                        snap["errorDetail"] = json!(detail);
+                    }
+                    snap
                 }
             };
             *task_snapshot.lock().await = final_snapshot.clone();
@@ -429,6 +444,19 @@ async fn run_login_flow(
 
     if !exit_status.success() {
         let combined = recent_lines.join("\n");
+        let sanitized_detail = sanitize_cli_error_detail(&combined);
+        let proxy_label = effective_proxy_label(&proxy_url);
+        let redacted_proxy = proxy_label.map(|(url, src)| format!("{src} {}", redact_proxy_url(&url)));
+        let detail = match (sanitized_detail, redacted_proxy) {
+            (Some(cli_detail), Some(p)) => Some(format!("{cli_detail}（{p}）")),
+            (Some(cli_detail), None) => Some(format!("{cli_detail}（未使用代理/直连）")),
+            (None, Some(p)) => Some(format!("退出码 {:?}（{p}）", exit_status.code())),
+            (None, None) => Some(format!("退出码 {:?}（未使用代理/直连）", exit_status.code())),
+        };
+        if let Some(ref detail_text) = detail {
+            let mut snap = snapshot.lock().await;
+            snap["errorDetail"] = json!(detail_text);
+        }
         if let Some((code, msg)) = classify_cli_auth_error(&combined) {
             return Err(coded(code, msg));
         }
@@ -721,13 +749,4 @@ pub(crate) fn extract_auth_url(line: &str) -> Option<String> {
         return Some(candidate.to_string());
     }
     None
-}
-
-fn strip_code_prefix(message: &str) -> &str {
-    if let Some(rest) = message.strip_prefix('[') {
-        if let Some(idx) = rest.find("] ") {
-            return &rest[idx + 2..];
-        }
-    }
-    message
 }

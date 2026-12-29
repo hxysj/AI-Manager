@@ -79,34 +79,37 @@
         </div>
       </div>
 
-      <!-- 初始状态：只保留代理输入 -->
+      <!-- 初始 / 失败重试状态：保留代理输入便于直接调整 -->
       <label v-if="!waiting && status !== 'success'" class="google-field">
         <span class="google-field-label">代理（可选）</span>
         <input
           v-model="proxy"
           class="google-input"
-          placeholder="http://127.0.0.1:7890（留空走系统网络）"
+          placeholder="留空自动读取系统代理（如 http://127.0.0.1:7897）"
           spellcheck="false"
           :disabled="busy || waiting"
         />
       </label>
 
-      <!-- 等待授权状态 -->
-      <template v-if="waiting">
-        <div class="google-steps">
-          <span
-            v-for="step in loginSteps"
-            :key="step.key"
-            class="google-step"
-            :class="{
-              'google-step-done': step.done,
-              'google-step-active': step.active
-            }"
-          >
-            {{ step.done ? "✓" : step.active ? "●" : "○" }} {{ step.label }}
-          </span>
-        </div>
+      <!-- 等待授权 / 失败诊断步骤条（失败时不直接跳回空白页） -->
+      <div v-if="showSteps" class="google-steps">
+        <span
+          v-for="step in loginSteps"
+          :key="step.key"
+          class="google-step"
+          :class="{
+            'google-step-done': step.done,
+            'google-step-active': step.active,
+            'google-step-failed': step.failed
+          }"
+        >
+          {{ step.failed ? "✕" : step.done ? "✓" : step.active ? "●" : "○" }}
+          {{ step.label }}
+        </span>
+      </div>
 
+      <!-- 等待授权输入区 -->
+      <template v-if="waiting">
         <div v-if="loginState.authUrl" class="google-auth-box">
           <div class="google-field">
             <span class="google-field-label">授权链接</span>
@@ -163,14 +166,23 @@
       </div>
 
       <!-- 错误 / 状态提示 -->
-      <p
+      <div
         v-if="message && status !== 'success'"
         class="google-status"
         :class="{ 'google-error': failed }"
         role="status"
       >
-        {{ message }}
-      </p>
+        <div>{{ message }}</div>
+        <div v-if="failed && errorDetail" class="google-error-detail">
+          {{ errorDetail }}
+        </div>
+        <div
+          v-if="failed && codeSubmitted"
+          class="google-error-hint"
+        >
+          本次授权码已随失败会话失效，请重新发起授权获取新链接。
+        </div>
+      </div>
       <p
         v-if="account?.google?.message && status !== 'success' && !message"
         class="google-status google-error"
@@ -220,7 +232,13 @@
           @click="login"
         >
           <AiIcon class="google-button-icon" name="google" alt="" />
-          {{ account?.id ? "重新授权" : "使用 Google 登录" }}
+          {{
+            status === "failed" || status === "expired"
+              ? "重新发起授权"
+              : account?.id
+                ? "重新授权"
+                : "使用 Google 登录"
+          }}
         </button>
       </div>
     </section>
@@ -262,6 +280,10 @@ const cliLoading = computed(() => agyLogin.cliLoading.value)
 const loginState = computed(() => agyLogin.loginState.value)
 const status = computed(() => agyLogin.status.value)
 const waiting = computed(() => agyLogin.waiting.value)
+const showSteps = computed(() => agyLogin.showSteps.value)
+const errorDetail = computed(() => agyLogin.errorDetail.value)
+const codeSubmitted = computed(() => agyLogin.codeSubmitted.value)
+const failedStep = computed(() => agyLogin.failedStep.value)
 const showManualSubmit = computed(() => agyLogin.showManualSubmit.value)
 const manualInput = agyLogin.manualInput
 const busy = computed(() => agyLogin.busy.value)
@@ -307,37 +329,44 @@ const loginSteps = computed(() => {
     "verifying",
     "saving"
   ]
-  const currentIdx = order.indexOf(status.value)
+  const isTerminalFail = status.value === "failed" || status.value === "expired"
+  const activeKey = isTerminalFail ? failedStep.value || "verifying" : status.value
+  const currentIdx = Math.max(0, order.indexOf(activeKey))
   return [
     {
       key: "cli",
       label: "检测 CLI",
       done: currentIdx > 0,
-      active: currentIdx === 0
+      active: !isTerminalFail && currentIdx === 0,
+      failed: isTerminalFail && currentIdx === 0
     },
     {
       key: "url",
       label: "生成链接",
       done: currentIdx > 1,
-      active: currentIdx === 1
+      active: !isTerminalFail && currentIdx === 1,
+      failed: isTerminalFail && currentIdx === 1
     },
     {
       key: "auth",
       label: "浏览器授权",
       done: currentIdx > 2,
-      active: currentIdx === 2
+      active: !isTerminalFail && currentIdx === 2,
+      failed: isTerminalFail && currentIdx === 2
     },
     {
       key: "verify",
       label: "验证身份",
       done: currentIdx > 3,
-      active: currentIdx === 3
+      active: !isTerminalFail && currentIdx === 3,
+      failed: isTerminalFail && currentIdx === 3
     },
     {
       key: "save",
       label: "保存账号",
       done: status.value === "success",
-      active: currentIdx === 4
+      active: !isTerminalFail && currentIdx === 4,
+      failed: isTerminalFail && currentIdx === 4
     }
   ]
 })
@@ -582,6 +611,11 @@ onBeforeUnmount(() => {
       color: var(--color-text);
       font-weight: 500;
     }
+
+    .google-step-failed {
+      color: #c5553d;
+      font-weight: 500;
+    }
   }
 
   .google-auth-box {
@@ -698,6 +732,24 @@ onBeforeUnmount(() => {
     &.google-error {
       color: #c5553d;
       background: rgba(234, 67, 53, 0.07);
+    }
+
+    .google-error-detail {
+      margin-top: 6px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.65);
+      color: #8f3a29;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: var(--font-size-xs);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .google-error-hint {
+      margin-top: 6px;
+      color: #8a5612;
+      font-size: var(--font-size-xs);
     }
   }
 

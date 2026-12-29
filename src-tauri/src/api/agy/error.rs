@@ -1,4 +1,6 @@
 use crate::core::error::ManagerError;
+use regex::Regex;
+use std::sync::OnceLock;
 
 pub(crate) const AGY_NOT_FOUND: &str = "AGY_NOT_FOUND";
 pub(crate) const AGY_VERSION_UNSUPPORTED: &str = "AGY_VERSION_UNSUPPORTED";
@@ -21,8 +23,15 @@ pub(crate) fn coded(code: &str, message: impl AsRef<str>) -> ManagerError {
     ManagerError::System(format!("[{code}] {}", message.as_ref()))
 }
 
+fn strip_manager_prefix(message: &str) -> &str {
+    message
+        .strip_prefix("系统调用失败：")
+        .or_else(|| message.strip_prefix("系统调用失败: "))
+        .unwrap_or(message)
+}
+
 pub(crate) fn extract_code(message: &str) -> Option<&str> {
-    let rest = message.strip_prefix('[')?;
+    let rest = strip_manager_prefix(message).strip_prefix('[')?;
     let end = rest.find(']')?;
     let candidate = &rest[..end];
     if candidate.starts_with("AGY_") && candidate.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
@@ -31,6 +40,132 @@ pub(crate) fn extract_code(message: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+pub(crate) fn strip_code_prefix(message: &str) -> &str {
+    let stripped = strip_manager_prefix(message);
+    if let Some(rest) = stripped.strip_prefix('[') {
+        if let Some(idx) = rest.find("] ") {
+            return &rest[idx + 2..];
+        }
+    }
+    stripped
+}
+
+pub(crate) fn sanitize_cli_error_detail(text: &str) -> Option<String> {
+    static SECRET_KV_RE: OnceLock<Regex> = OnceLock::new();
+    static PROXY_CRED_RE: OnceLock<Regex> = OnceLock::new();
+    static OAUTH_URL_RE: OnceLock<Regex> = OnceLock::new();
+    static GOOGLE_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let secret_kv = SECRET_KV_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(access_token|refresh_token|id_token|client_secret|authorization_code|code|state|token)=[^\s&'\x22)]+",
+        )
+        .unwrap()
+    });
+    let proxy_cred = PROXY_CRED_RE
+        .get_or_init(|| Regex::new(r"(?i)(https?|socks5h?)://[^@\s/:]+:[^@\s]+@").unwrap());
+    let oauth_url =
+        OAUTH_URL_RE.get_or_init(|| Regex::new(r#"https://accounts\.google\.com/[^\s"'<>]+"#).unwrap());
+    let google_token = GOOGLE_TOKEN_RE
+        .get_or_init(|| Regex::new(r"\b(ya29\.[A-Za-z0-9._\-]+|1//[A-Za-z0-9._\-]+|4/[A-Za-z0-9._\-]+)").unwrap());
+
+    let mut meaningful = Vec::new();
+    let mut fallback = Vec::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("open this url")
+            || lower.contains("visit the following")
+            || lower.contains("paste the authorization code")
+            || lower.contains("enter the authorization code")
+            || lower == "https://accounts.google.com/o/oauth2/auth"
+        {
+            continue;
+        }
+        if lower.starts_with("https://accounts.google.com/") && !lower.contains("error") {
+            continue;
+        }
+        let redacted = oauth_url.replace_all(trimmed, "[oauth-url]");
+        let redacted = proxy_cred.replace_all(&redacted, "$1://***@");
+        let redacted = secret_kv.replace_all(&redacted, "$1=***");
+        let redacted = google_token.replace_all(&redacted, "***");
+        let cleaned = redacted.trim().to_string();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let is_err_line = [
+            "error",
+            "fail",
+            "denied",
+            "invalid",
+            "expired",
+            "timeout",
+            "timed out",
+            "deadline",
+            "dial tcp",
+            "proxy",
+            "eof",
+            "refused",
+            "reset",
+            "no such host",
+            "status",
+            "verification",
+            "verify your",
+            "country",
+            "region",
+            "appeal",
+            "unauth",
+            "forbidden",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw));
+        if is_err_line {
+            meaningful.push(cleaned);
+        } else {
+            fallback.push(cleaned);
+        }
+    }
+
+    let picked = if !meaningful.is_empty() {
+        let start = meaningful.len().saturating_sub(2);
+        meaningful[start..].join(" | ")
+    } else if !fallback.is_empty() {
+        let start = fallback.len().saturating_sub(2);
+        fallback[start..].join(" | ")
+    } else {
+        return None;
+    };
+
+    let max_bytes = 280;
+    if picked.len() <= max_bytes {
+        Some(picked)
+    } else {
+        let mut end = max_bytes;
+        while end > 0 && !picked.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(format!("{}…", &picked[..end]))
+    }
+}
+
+pub(crate) fn redact_proxy_url(proxy: &str) -> String {
+    let trimmed = proxy.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(None);
+        }
+        return parsed.to_string().trim_end_matches('/').to_string();
+    }
+    trimmed.to_string()
 }
 
 pub(crate) fn is_reauth_code(code: &str) -> bool {

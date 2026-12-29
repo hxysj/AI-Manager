@@ -40,6 +40,15 @@ export function useAntigravityLogin() {
       "saving"
     ].includes(status.value)
   )
+  const showSteps = computed(
+    () =>
+      waiting.value ||
+      status.value === "failed" ||
+      status.value === "expired"
+  )
+  const errorDetail = computed(() => loginState.value?.errorDetail || "")
+  const codeSubmitted = computed(() => Boolean(loginState.value?.codeSubmitted))
+  const failedStep = computed(() => loginState.value?.failedStep || "")
   const showManualSubmit = computed(
     () =>
       status.value === "waiting_authorization" &&
@@ -207,6 +216,10 @@ export function useAntigravityLogin() {
     message,
     manualInput,
     waiting,
+    showSteps,
+    errorDetail,
+    codeSubmitted,
+    failedStep,
     showManualSubmit,
     detectCli,
     start,

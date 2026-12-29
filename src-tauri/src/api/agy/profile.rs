@@ -109,17 +109,21 @@ impl IsolatedProfile {
             .env("AGY_UNIFIED_LOGIN", mode.unified_env_value())
             .current_dir(&self.root);
 
-        let proxy = proxy_url.trim();
-        if !proxy.is_empty() {
+        let explicit = proxy_url.trim();
+        let resolved = resolve_effective_proxy(explicit);
+        if let Some((proxy, is_auto_system)) = resolved {
             command
-                .env("HTTP_PROXY", proxy)
-                .env("HTTPS_PROXY", proxy)
-                .env("ALL_PROXY", proxy)
-                .env("http_proxy", proxy)
-                .env("https_proxy", proxy)
-                .env("all_proxy", proxy);
-        } else {
-            // 显式清空空代理时保留系统环境即可；不额外覆盖。
+                .env("HTTP_PROXY", &proxy)
+                .env("HTTPS_PROXY", &proxy)
+                .env("ALL_PROXY", &proxy)
+                .env("http_proxy", &proxy)
+                .env("https_proxy", &proxy)
+                .env("all_proxy", &proxy);
+            if is_auto_system || std::env::var_os("NO_PROXY").is_none() {
+                command
+                    .env("NO_PROXY", "localhost,127.0.0.1,::1")
+                    .env("no_proxy", "localhost,127.0.0.1,::1");
+            }
         }
     }
 
@@ -325,5 +329,122 @@ pub(crate) fn parse_expiry_seconds(value: &Value) -> Option<i64> {
     if let Some(expires_in) = value.get("expires_in").and_then(Value::as_i64) {
         return Some(chrono::Utc::now().timestamp() + expires_in);
     }
+    None
+}
+
+/// 返回 (代理地址, 是否来自自动检测的 Windows 系统代理)。
+/// 若用户已显式传入代理则优先使用；若当前进程环境变量已配置代理则返回 None 交给子进程继承。
+pub(crate) fn resolve_effective_proxy(explicit_proxy: &str) -> Option<(String, bool)> {
+    let explicit = explicit_proxy.trim();
+    if !explicit.is_empty() {
+        return Some((explicit.to_string(), false));
+    }
+    if has_env_proxy() {
+        return None;
+    }
+    read_windows_system_proxy().map(|proxy| (proxy, true))
+}
+
+/// 用于报错诊断中显示实际生效的代理来源（不包含账号密码）。
+pub(crate) fn effective_proxy_label(explicit_proxy: &str) -> Option<(String, &'static str)> {
+    let explicit = explicit_proxy.trim();
+    if !explicit.is_empty() {
+        return Some((explicit.to_string(), "手动代理"));
+    }
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some((trimmed.to_string(), "环境代理"));
+            }
+        }
+    }
+    read_windows_system_proxy().map(|proxy| (proxy, "系统代理"))
+}
+
+fn has_env_proxy() -> bool {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| {
+        std::env::var_os(key)
+            .and_then(|v| v.into_string().ok())
+            .is_some_and(|v| !v.trim().is_empty())
+    })
+}
+
+pub(crate) fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') && !trimmed.contains(';') {
+        return normalize_proxy_endpoint(trimmed, "http");
+    }
+    let mut https_proxy = None;
+    let mut http_proxy = None;
+    let mut socks_proxy = None;
+    for entry in trimmed.split(';') {
+        let Some((scheme, addr)) = entry.split_once('=') else {
+            continue;
+        };
+        match scheme.trim().to_ascii_lowercase().as_str() {
+            "https" => https_proxy = normalize_proxy_endpoint(addr, "http"),
+            "http" => http_proxy = normalize_proxy_endpoint(addr, "http"),
+            "socks" | "socks5" => socks_proxy = normalize_proxy_endpoint(addr, "socks5"),
+            _ => {}
+        }
+    }
+    https_proxy.or(http_proxy).or(socks_proxy)
+}
+
+fn normalize_proxy_endpoint(raw: &str, default_scheme: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("{default_scheme}://{trimmed}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") {
+        return None;
+    }
+    parsed.host_str()?;
+    Some(candidate)
+}
+
+#[cfg(windows)]
+fn read_windows_system_proxy() -> Option<String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let settings = hkcu
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    let enabled: u32 = settings.get_value("ProxyEnable").ok()?;
+    if enabled == 0 {
+        return None;
+    }
+    let server: String = settings.get_value("ProxyServer").ok()?;
+    parse_windows_proxy_server(&server)
+}
+
+#[cfg(not(windows))]
+fn read_windows_system_proxy() -> Option<String> {
     None
 }
