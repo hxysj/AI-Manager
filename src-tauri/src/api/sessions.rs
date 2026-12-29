@@ -20,9 +20,13 @@ pub async fn refresh_sessions_state(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let mut previous_ext_map = HashMap::new();
     let previous_session_map = previous_sessions
         .into_iter()
         .filter_map(|session| {
+            if let Some(ext_key) = crate::api::sessions_ext::session_cache_key(&session) {
+                previous_ext_map.insert(ext_key, session.clone());
+            }
             let raw_path = string_value(session.get("rawPath"));
             (!raw_path.is_empty()).then_some((raw_path, session))
         })
@@ -86,6 +90,13 @@ pub async fn refresh_sessions_state(
             })),
         }
     }
+
+    sessions.extend(crate::api::sessions_ext::collect_external_sessions(
+        paths,
+        &cli_targets,
+        &previous_ext_map,
+        &mut diagnostics,
+    ));
 
     sessions.sort_by(|left, right| {
         right
@@ -460,6 +471,10 @@ pub async fn search_sessions(paths: &AppPaths, payload: Value) -> Result<Value, 
             string_value(session.get("projectPath")),
             string_value(session.get("model")),
             string_value(session.get("cliName")),
+            string_value(session.get("externalSessionId")),
+            string_value(session.get("accountUid")),
+            string_value(session.get("sourceInstance")),
+            string_value(session.get("sessionType")),
         ]
         .join(" ")
         .to_lowercase();
@@ -541,6 +556,13 @@ pub async fn delete_session(
     if cli == "claude-desktop" {
         return Err(ManagerError::System(
             "Desktop 会话包含关联文件，请在 Claude Desktop 中删除".to_string(),
+        ));
+    }
+    if session.get("readOnly").and_then(Value::as_bool) == Some(true)
+        || crate::api::sessions_ext::is_external_readonly_cli(&cli)
+    {
+        return Err(ManagerError::System(
+            "该来源会话当前为只读浏览模式，请在官方客户端中管理删除".to_string(),
         ));
     }
     let cli_target = cli_targets
@@ -697,6 +719,9 @@ async fn load_messages_for_session(session: &Value) -> Result<Vec<Value>, Manage
 async fn parse_session_file(session: &Value) -> Result<(Vec<Value>, Vec<Value>), ManagerError> {
     let raw_path = string_value(session.get("rawPath"));
     let cli = string_value(session.get("cli"));
+    if crate::api::sessions_ext::is_external_readonly_cli(&cli) {
+        return crate::api::sessions_ext::load_external_session_messages(session);
+    }
     let content = if cli == "claude-desktop" {
         usage::read_session_content(&cli, &raw_path)?
     } else {

@@ -1128,7 +1128,7 @@ const emit = defineEmits([
 
 const viewMode = ref("local")
 const searchQuery = ref("")
-const statusFilter = ref("all")
+const statusFilter = ref("installed")
 const groupFilter = ref("all")
 const selectedSkillIds = ref([])
 const showImportMenu = ref(false)
@@ -1155,7 +1155,9 @@ const skillById = computed(() => {
 })
 
 const installedCliTargets = computed(() => {
-  return props.cliTargets.filter((cli) => cli.installed && Boolean(cli.skillsPath))
+  return props.cliTargets.filter(
+    (cli) => cli.installed && Boolean(cli.skillsPath)
+  )
 })
 
 const selectedSkillNames = computed(() => {
@@ -1251,7 +1253,7 @@ const totalInstalledCount = computed(() => {
 const hasActiveFilters = computed(() => {
   return Boolean(
     searchQuery.value ||
-    statusFilter.value !== "all" ||
+    statusFilter.value !== "installed" ||
     groupFilter.value !== "all"
   )
 })
@@ -1562,7 +1564,7 @@ watch(
 
 function resetFilters() {
   searchQuery.value = ""
-  statusFilter.value = "all"
+  statusFilter.value = "installed"
   groupFilter.value = "all"
 }
 

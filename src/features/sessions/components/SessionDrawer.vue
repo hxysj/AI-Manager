@@ -331,6 +331,14 @@
                 <dt>模型</dt>
                 <dd>{{ session.model || "未识别" }}</dd>
               </div>
+              <div v-if="session.sessionType" class="session-meta-cell">
+                <dt>会话类型</dt>
+                <dd>{{ session.sessionType }}</dd>
+              </div>
+              <div v-if="session.tokenCount > 0" class="session-meta-cell">
+                <dt>Token 用量</dt>
+                <dd>{{ Number(session.tokenCount).toLocaleString() }}</dd>
+              </div>
               <div class="session-meta-cell">
                 <dt>消息数</dt>
                 <dd>{{ session.messageCount }}</dd>
@@ -348,6 +356,74 @@
                 <dd>{{ formatDateTime(session.updatedAt) }}</dd>
               </div>
             </dl>
+
+            <article v-if="session.externalSessionId" class="session-info-card">
+              <div class="session-info-head">
+                <span class="session-info-label">会话 ID</span>
+                <button
+                  class="session-section-copy"
+                  type="button"
+                  @click="copyText('session-id', session.externalSessionId)"
+                >
+                  <Check v-if="copiedKey === 'session-id'" :size="13" />
+                  <Copy v-else :size="13" />
+                  {{ copiedKey === "session-id" ? "已复制" : "复制" }}
+                </button>
+              </div>
+              <p class="session-info-text session-info-mono">
+                {{ session.externalSessionId }}
+              </p>
+            </article>
+
+            <article v-if="session.parentSessionId" class="session-info-card">
+              <div class="session-info-head">
+                <span class="session-info-label">父会话 ID</span>
+                <button
+                  class="session-section-copy"
+                  type="button"
+                  @click="copyText('parent-id', session.parentSessionId)"
+                >
+                  <Check v-if="copiedKey === 'parent-id'" :size="13" />
+                  <Copy v-else :size="13" />
+                  {{ copiedKey === "parent-id" ? "已复制" : "复制" }}
+                </button>
+              </div>
+              <p class="session-info-text session-info-mono">
+                {{ session.parentSessionId }}
+              </p>
+            </article>
+
+            <article v-if="session.accountUid" class="session-info-card">
+              <div class="session-info-head">
+                <span class="session-info-label">账号 UID</span>
+                <button
+                  class="session-section-copy"
+                  type="button"
+                  @click="copyText('account-uid', session.accountUid)"
+                >
+                  <Check v-if="copiedKey === 'account-uid'" :size="13" />
+                  <Copy v-else :size="13" />
+                  {{ copiedKey === "account-uid" ? "已复制" : "复制" }}
+                </button>
+              </div>
+              <p class="session-info-text session-info-mono">
+                {{ session.accountUid }}
+              </p>
+            </article>
+
+            <article
+              v-if="session.instances?.length || session.sourceInstance"
+              class="session-info-card"
+            >
+              <span class="session-info-label">数据实例</span>
+              <p class="session-info-text">
+                {{
+                  session.instances?.length
+                    ? session.instances.join("、")
+                    : session.sourceInstance
+                }}
+              </p>
+            </article>
 
             <article class="session-info-card">
               <div class="session-info-head">
@@ -517,7 +593,7 @@ const props = defineProps({
 
 const emit = defineEmits(["close", "open-path", "filter-project"])
 
-const activeTab = ref("messages")
+const activeTab = ref("overview")
 const messageKeyword = ref("")
 const roleFilter = ref("all")
 const activeMessageIndex = ref(null)
@@ -539,10 +615,10 @@ const toolCalls = computed(() =>
 )
 
 const tabs = computed(() => [
+  { id: "overview", label: "概览与信息", count: null },
   { id: "messages", label: "对话消息", count: props.messages.length },
   { id: "files", label: "引用文件", count: files.value.length },
-  { id: "tools", label: "工具调用", count: toolCalls.value.length },
-  { id: "overview", label: "概览与信息", count: null }
+  { id: "tools", label: "工具调用", count: toolCalls.value.length }
 ])
 
 const roleFilterOptions = computed(() => {
@@ -808,7 +884,7 @@ async function copyAllMessages() {
 watch(
   () => props.session?.id,
   () => {
-    activeTab.value = "messages"
+    activeTab.value = "overview"
     messageKeyword.value = ""
     roleFilter.value = "all"
     activeMessageIndex.value = null
@@ -1493,6 +1569,13 @@ onBeforeUnmount(() => {
               font-size: var(--font-size-sm);
               line-height: 1.6;
               overflow-wrap: anywhere;
+
+              &.session-info-mono {
+                font-family:
+                  ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: var(--font-size-xs);
+                color: var(--color-text-muted);
+              }
             }
 
             .session-path-link {

@@ -51,7 +51,7 @@
             class="sessions-search-input"
             type="text"
             aria-label="搜索会话"
-            placeholder="搜索标题、消息内容、项目、工具调用或文件…（按 / 或 Ctrl+K 聚焦）"
+            placeholder="搜索标题、内容、项目或工具…"
             @keydown.enter="searchRemoteSessions"
           />
           <button
@@ -158,6 +158,12 @@
             :aria-pressed="cliFilter === tab.id"
             @click="cliFilter = tab.id"
           >
+            <AiIcon
+              v-if="tab.icon"
+              class="sessions-cli-pill-icon"
+              :name="tab.icon"
+              alt=""
+            />
             <span class="sessions-cli-pill-label">{{ tab.label }}</span>
             <span class="sessions-cli-pill-count">{{ tab.count }}</span>
           </button>
@@ -167,114 +173,194 @@
           name="page.accent"
           :context="{ viewId: 'sessions', align: 'end' }"
         />
-        <span class="sessions-filter-hint">
-          点击会话查看详情，回车可立即全文检索
-        </span>
       </div>
     </section>
 
     <section class="sessions-list-shell">
       <div class="sessions-list-bar">
         <span class="sessions-list-bar-title">会话列表</span>
-        <span class="sessions-list-bar-count">
-          显示 {{ pageStart }}-{{ pageEnd }} / {{ filteredSessions.length }} 条
-        </span>
+        <div class="sessions-list-bar-right">
+          <button
+            v-if="groupByProject && groupedSessions.length > 1"
+            class="sessions-group-toggle"
+            type="button"
+            @click="toggleAllWorkspaces"
+          >
+            {{ allWorkspacesCollapsed ? "全部展开" : "全部折叠" }}
+          </button>
+          <button
+            class="sessions-group-toggle"
+            :class="{ 'is-active': groupByProject }"
+            type="button"
+            :aria-pressed="groupByProject"
+            @click="toggleGroupByProject"
+          >
+            按工作区分组
+          </button>
+          <span class="sessions-list-bar-count">
+            {{
+              groupByProject
+                ? `${groupedSessions.length} 个工作区 · ${filteredSessions.length} 条`
+                : `显示 ${pageStart}-${pageEnd} / ${filteredSessions.length} 条`
+            }}
+          </span>
+        </div>
       </div>
 
       <div v-if="filteredSessions.length" ref="listRef" class="sessions-list">
-        <article
-          v-for="session in pagedSessions"
-          :key="session.id"
-          :data-session-id="session.id"
-          class="session-row"
-          :class="{ 'is-selected': selectedSession?.id === session.id }"
-          role="button"
-          tabindex="0"
-          @click="selectSession(session)"
-          @keydown.enter.prevent="selectSession(session)"
+        <section
+          v-for="section in renderSections"
+          :key="section.key"
+          class="sessions-workspace-group"
         >
-          <div class="session-row-main">
-            <div class="session-row-title-line">
-              <AiIcon
-                v-if="iconMap[session.cli]"
-                class="session-row-cli-icon"
-                :name="iconMap[session.cli]"
-                :alt="`${session.cliName || session.cli} 图标`"
-              />
-              <span class="session-row-title" :title="session.title">
-                {{ session.title }}
-              </span>
-              <span class="session-row-tag">
-                {{ session.cliName || session.cli }}
-              </span>
-            </div>
-
-            <p class="session-row-summary">
-              {{ session.summary || "暂无摘要，点击查看会话消息。" }}
-            </p>
-
-            <div class="session-row-meta">
-              <span
-                class="session-row-meta-item"
-                :title="session.projectPath || '未识别项目'"
-              >
-                {{ session.projectName || "未识别项目" }}
-              </span>
-              <span>·</span>
-              <span class="session-row-meta-item">
-                {{ session.model || "未识别模型" }}
-              </span>
-              <span>·</span>
-              <span>{{ session.messageCount }} 条消息</span>
-              <span>·</span>
-              <span>{{ formatDateTime(session.updatedAt) }}</span>
-            </div>
-          </div>
-
-          <div class="session-row-actions" @click.stop>
-            <button
-              class="session-row-icon-btn"
-              type="button"
-              title="查看详情"
-              aria-label="查看详情"
-              @click="selectSession(session)"
+          <button
+            v-if="!section.isFlat"
+            class="sessions-workspace-header"
+            :class="{ 'is-collapsed': isWorkspaceCollapsed(section.key) }"
+            type="button"
+            :aria-expanded="!isWorkspaceCollapsed(section.key)"
+            @click="toggleWorkspace(section.key)"
+          >
+            <ChevronRight
+              v-if="isWorkspaceCollapsed(section.key)"
+              :size="14"
+              class="sessions-workspace-chevron"
+            />
+            <ChevronDown v-else :size="14" class="sessions-workspace-chevron" />
+            <FolderOpen :size="14" class="sessions-workspace-icon" />
+            <span class="sessions-workspace-name" :title="section.path">
+              {{ section.name }}
+            </span>
+            <span
+              v-if="section.path && section.path !== section.name"
+              class="sessions-workspace-path"
+              :title="section.path"
             >
-              <Eye :size="15" />
-            </button>
+              {{ section.path }}
+            </span>
+            <span class="sessions-workspace-count">
+              {{ section.items.length }}
+            </span>
+          </button>
 
-            <template v-if="!session.readOnly">
-              <div
-                v-if="confirmingDeleteId === session.id"
-                class="session-row-delete-confirm"
-              >
-                <button
-                  class="session-row-confirm-btn"
-                  type="button"
-                  @click="confirmingDeleteId = ''"
-                >
-                  <span class="sessions-btn-label">取消</span>
-                </button>
-                <button
-                  class="session-row-confirm-btn is-danger"
-                  type="button"
-                  @click="confirmDeleteSession(session)"
-                >
-                  <span class="sessions-btn-label">移入回收站</span>
-                </button>
+          <template v-if="section.isFlat || !isWorkspaceCollapsed(section.key)">
+            <article
+              v-for="session in section.items"
+              :key="session.id"
+              :data-session-id="session.id"
+              class="session-row"
+              :class="{ 'is-selected': selectedSession?.id === session.id }"
+              role="button"
+              tabindex="0"
+              @click="selectSession(session)"
+              @keydown.enter.prevent="selectSession(session)"
+            >
+              <div class="session-row-main">
+                <div class="session-row-title-line">
+                  <AiIcon
+                    v-if="iconMap[session.cli]"
+                    class="session-row-cli-icon"
+                    :name="iconMap[session.cli]"
+                    :alt="`${session.cliName || session.cli} 图标`"
+                  />
+                  <span class="session-row-title" :title="session.title">
+                    {{ session.title }}
+                  </span>
+                  <span class="session-row-tag">
+                    {{ session.cliName || session.cli }}
+                  </span>
+                  <span
+                    v-if="
+                      session.sessionType && session.sessionType !== 'local'
+                    "
+                    class="session-row-tag is-subtle"
+                  >
+                    {{ session.sessionType }}
+                  </span>
+                  <span
+                    v-if="session.readOnly"
+                    class="session-row-tag is-readonly"
+                  >
+                    只读
+                  </span>
+                </div>
+
+                <p class="session-row-summary">
+                  {{ session.summary || "暂无摘要，点击查看会话消息。" }}
+                </p>
+
+                <div class="session-row-meta">
+                  <template v-if="section.isFlat">
+                    <span
+                      class="session-row-meta-item"
+                      :title="session.projectPath || '未识别项目'"
+                    >
+                      {{ session.projectName || "未识别项目" }}
+                    </span>
+                    <span>·</span>
+                  </template>
+                  <span class="session-row-meta-item">
+                    {{ session.model || "未识别模型" }}
+                  </span>
+                  <span>·</span>
+                  <span>{{ session.messageCount }} 条消息</span>
+                  <template v-if="session.tokenCount > 0">
+                    <span>·</span>
+                    <span
+                      >{{ formatTokenCount(session.tokenCount) }} tokens</span
+                    >
+                  </template>
+                  <span>·</span>
+                  <span>{{ formatDateTime(session.updatedAt) }}</span>
+                </div>
               </div>
-              <button
-                v-else
-                class="session-row-icon-btn is-danger"
-                type="button"
-                title="移动到回收站"
-                aria-label="移动到回收站"
-                @click="confirmingDeleteId = session.id"
-              >
-                <Trash2 :size="15" />
-              </button>
-            </template>
-          </div>
-        </article>
+
+              <div class="session-row-actions" @click.stop>
+                <button
+                  class="session-row-icon-btn"
+                  type="button"
+                  title="查看详情"
+                  aria-label="查看详情"
+                  @click="selectSession(session)"
+                >
+                  <Eye :size="15" />
+                </button>
+
+                <template v-if="!session.readOnly">
+                  <div
+                    v-if="confirmingDeleteId === session.id"
+                    class="session-row-delete-confirm"
+                  >
+                    <button
+                      class="session-row-confirm-btn"
+                      type="button"
+                      @click="confirmingDeleteId = ''"
+                    >
+                      <span class="sessions-btn-label">取消</span>
+                    </button>
+                    <button
+                      class="session-row-confirm-btn is-danger"
+                      type="button"
+                      @click="confirmDeleteSession(session)"
+                    >
+                      <span class="sessions-btn-label">移入回收站</span>
+                    </button>
+                  </div>
+                  <button
+                    v-else
+                    class="session-row-icon-btn is-danger"
+                    type="button"
+                    title="移动到回收站"
+                    aria-label="移动到回收站"
+                    @click="confirmingDeleteId = session.id"
+                  >
+                    <Trash2 :size="15" />
+                  </button>
+                </template>
+              </div>
+            </article>
+          </template>
+        </section>
       </div>
 
       <div v-else class="sessions-list-empty">
@@ -293,7 +379,10 @@
         </button>
       </div>
 
-      <footer v-if="filteredSessions.length" class="sessions-pagination">
+      <footer
+        v-if="filteredSessions.length && !groupByProject"
+        class="sessions-pagination"
+      >
         <span class="sessions-page-range">
           第 {{ currentPage }} / {{ pageCount }} 页 · {{ pageStart }}-{{
             pageEnd
@@ -621,7 +710,10 @@ const emit = defineEmits(["delete-session", "open-path", "refresh"])
 const iconMap = {
   claude: "claude.svg",
   "claude-desktop": "claude.svg",
-  codex: "codex.svg"
+  codex: "codex.svg",
+  workbuddy: "codebuddy.svg",
+  "workbuddy-ai": "codebuddy.svg",
+  antigravity: "antigravity.svg"
   // 当前版本暂不启用 Gemini 和 OpenCode。
   // gemini: 'geminicli.svg',
   // opencode: 'opencode.svg'
@@ -651,6 +743,8 @@ const recyclePageSize = ref(20)
 const confirmingPurgeId = ref("")
 const currentPage = ref(1)
 const pageSize = ref(20)
+const groupByProject = ref(false)
+const collapsedWorkspaces = ref(new Set())
 
 const listRef = ref(null)
 const searchInputRef = ref(null)
@@ -672,7 +766,11 @@ const searchedSessions = computed(() => {
       "projectName",
       "projectPath",
       "model",
-      "cliName"
+      "cliName",
+      "externalSessionId",
+      "accountUid",
+      "sourceInstance",
+      "sessionType"
     ],
     threshold: 0.36
   })
@@ -684,13 +782,30 @@ const cliTabs = computed(() => {
   const counts = new Map()
   for (const item of searchedSessions.value) {
     const label = item.cliName || item.cli
-    counts.set(label, (counts.get(label) || 0) + 1)
+    const existing = counts.get(label)
+    if (existing) {
+      existing.count += 1
+    } else {
+      counts.set(label, {
+        label,
+        count: 1,
+        icon: iconMap[item.cli] || ""
+      })
+    }
   }
   const tabs = [
-    { id: "all", label: "全部", count: searchedSessions.value.length }
+    { id: "all", label: "全部", count: searchedSessions.value.length, icon: "" }
   ]
-  for (const [label, count] of counts.entries()) {
-    tabs.push({ id: label, label, count })
+  const sorted = Array.from(counts.values()).sort(
+    (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+  )
+  for (const item of sorted) {
+    tabs.push({
+      id: item.label,
+      label: item.label,
+      count: item.count,
+      icon: item.icon
+    })
   }
   return tabs
 })
@@ -771,6 +886,86 @@ const pageEnd = computed(() =>
 const pagedSessions = computed(() =>
   filteredSessions.value.slice(pageStart.value - 1, pageEnd.value)
 )
+
+const groupedSessions = computed(() => {
+  const map = new Map()
+  for (const session of filteredSessions.value) {
+    const key = getProjectFilterValue(session)
+    const path = session.projectPath || ""
+    const name = resolveProjectName(path)
+    const existing = map.get(key)
+    if (existing) {
+      existing.items.push(session)
+    } else {
+      map.set(key, { key, name, path, items: [session], isFlat: false })
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => (b.items[0]?.updatedAt || 0) - (a.items[0]?.updatedAt || 0)
+  )
+})
+
+const renderSections = computed(() =>
+  groupByProject.value
+    ? groupedSessions.value
+    : [{ key: "__flat__", isFlat: true, items: pagedSessions.value }]
+)
+
+const allWorkspacesCollapsed = computed(
+  () =>
+    groupedSessions.value.length > 0 &&
+    groupedSessions.value.every((group) =>
+      collapsedWorkspaces.value.has(group.key)
+    )
+)
+
+function isWorkspaceCollapsed(key) {
+  // 搜索时自动展开命中分组，避免结果被折叠隐藏。
+  if (searchQuery.value.trim()) return false
+  return collapsedWorkspaces.value.has(key)
+}
+
+function toggleWorkspace(key) {
+  const next = new Set(collapsedWorkspaces.value)
+  if (next.has(key)) {
+    next.delete(key)
+  } else {
+    next.add(key)
+  }
+  collapsedWorkspaces.value = next
+}
+
+function toggleAllWorkspaces() {
+  if (allWorkspacesCollapsed.value) {
+    collapsedWorkspaces.value = new Set()
+  } else {
+    collapsedWorkspaces.value = new Set(
+      groupedSessions.value.map((group) => group.key)
+    )
+  }
+}
+
+function toggleGroupByProject() {
+  groupByProject.value = !groupByProject.value
+  if (groupByProject.value) {
+    // 默认仅展开最近活跃的前 3 个工作区，减少首屏滚动负担。
+    const groups = groupedSessions.value
+    collapsedWorkspaces.value =
+      groups.length > 5
+        ? new Set(groups.slice(3).map((group) => group.key))
+        : new Set()
+  }
+  nextTick(() => {
+    if (listRef.value) listRef.value.scrollTop = 0
+  })
+}
+
+function formatTokenCount(value) {
+  const num = Number(value || 0)
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`
+  return String(num)
+}
 
 const recycleCliOptions = computed(() =>
   Array.from(
@@ -1521,6 +1716,8 @@ onBeforeUnmount(() => {
 
       .sessions-cli-pills {
         display: flex;
+        flex: 1;
+        min-width: 0;
         flex-wrap: wrap;
         align-items: center;
         gap: 6px;
@@ -1528,15 +1725,16 @@ onBeforeUnmount(() => {
         .sessions-cli-pill {
           display: inline-flex;
           align-items: center;
-          gap: 6px;
-          height: 30px;
-          padding: 0 12px;
+          gap: 5px;
+          height: 28px;
+          padding: 0 10px;
           border: 1px solid var(--color-line);
           border-radius: 999px;
           background: var(--color-panel);
           color: var(--color-text-muted);
           cursor: pointer;
-          font-size: var(--font-size-sm);
+          font-size: var(--font-size-xs);
+          line-height: 1;
           white-space: nowrap;
           transition:
             background-color 0.15s ease,
@@ -1554,21 +1752,19 @@ onBeforeUnmount(() => {
             color: #ffffff;
           }
 
+          .sessions-cli-pill-icon {
+            width: 13px;
+            height: 13px;
+            flex: none;
+            object-fit: contain;
+          }
+
           .sessions-cli-pill-count {
             font-size: var(--font-size-xs);
             font-variant-numeric: tabular-nums;
             opacity: 0.85;
           }
         }
-      }
-
-      .sessions-filter-hint {
-        min-width: 0;
-        overflow: hidden;
-        color: var(--color-text-soft);
-        font-size: var(--font-size-sm);
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
     }
   }
@@ -1679,11 +1875,124 @@ onBeforeUnmount(() => {
         font-size: var(--font-size-sm);
       }
 
+      .sessions-list-bar-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .sessions-group-toggle {
+        height: 24px;
+        padding: 0 9px;
+        border: 1px solid var(--color-line);
+        border-radius: 6px;
+        background: var(--color-panel);
+        color: var(--color-text-muted);
+        font: inherit;
+        font-size: var(--font-size-xs);
+        cursor: pointer;
+        transition:
+          border-color 0.14s ease,
+          background-color 0.14s ease,
+          color 0.14s ease;
+
+        &:hover {
+          border-color: var(--color-line-strong);
+          color: var(--color-text);
+        }
+
+        &.is-active {
+          border-color: color-mix(
+            in srgb,
+            var(--color-primary) 45%,
+            transparent
+          );
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+          font-weight: 500;
+        }
+      }
+
       .sessions-list-bar-count {
         color: var(--color-text-muted);
         font-size: var(--font-size-sm);
         font-variant-numeric: tabular-nums;
       }
+    }
+
+    .sessions-workspace-group {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .sessions-workspace-header {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      display: flex;
+      width: 100%;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 16px;
+      border: 0;
+      border-bottom: 1px solid var(--color-line);
+      background: var(--color-panel-soft);
+      color: var(--color-text);
+      font: inherit;
+      font-size: var(--font-size-xs);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.14s ease;
+
+      &:hover {
+        background: color-mix(
+          in srgb,
+          var(--color-primary-soft) 60%,
+          var(--color-panel-soft)
+        );
+      }
+
+      &.is-collapsed {
+        background: var(--color-panel);
+      }
+    }
+
+    .sessions-workspace-chevron,
+    .sessions-workspace-icon {
+      flex: none;
+      color: var(--color-text-muted);
+    }
+
+    .sessions-workspace-icon {
+      color: var(--color-primary);
+      opacity: 0.82;
+    }
+
+    .sessions-workspace-name {
+      flex: none;
+      font-weight: 600;
+      color: var(--color-text);
+    }
+
+    .sessions-workspace-path {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--color-text-soft);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sessions-workspace-count {
+      flex: none;
+      margin-left: auto;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--color-panel);
+      border: 1px solid var(--color-line);
+      color: var(--color-text-muted);
+      font-variant-numeric: tabular-nums;
     }
 
     .sessions-list {
@@ -1756,14 +2065,37 @@ onBeforeUnmount(() => {
             }
 
             .session-row-tag {
+              display: inline-flex;
               flex: none;
-              padding: 1px 8px;
+              align-items: center;
+              justify-content: center;
+              padding: 3px 8px;
               border: 1px solid var(--color-line);
               border-radius: 999px;
               background: var(--color-panel-soft);
               color: var(--color-text-muted);
               font-size: var(--font-size-xs);
+              line-height: 1;
               white-space: nowrap;
+
+              &.is-subtle {
+                background: color-mix(
+                  in srgb,
+                  var(--color-primary) 8%,
+                  var(--color-panel)
+                );
+                border-color: color-mix(
+                  in srgb,
+                  var(--color-primary) 22%,
+                  transparent
+                );
+                color: var(--color-primary);
+              }
+
+              &.is-readonly {
+                background: var(--color-panel);
+                color: var(--color-text-soft);
+              }
             }
           }
 
