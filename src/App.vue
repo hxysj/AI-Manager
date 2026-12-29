@@ -317,6 +317,8 @@
     <AppUpdateModal
       :dialog="updateDialog"
       @close="closeUpdateDialog"
+      @minimize="minimizeUpdateDialog"
+      @restore="restoreUpdateDialog"
       @download="downloadAppUpdate"
       @install="installAppUpdate"
     />
@@ -713,6 +715,7 @@ const releaseAnnouncement = ref(null)
 const announcementSaving = ref(false)
 const updateDialog = reactive({
   open: false,
+  minimized: false,
   phase: "idle",
   message: "",
   version: "",
@@ -1175,6 +1178,7 @@ function applyUpdateStatus(status = {}) {
 
   if (updateDialog.phase === "idle" || isQuickSwitchPanel) {
     updateDialog.open = false
+    updateDialog.minimized = false
     return
   }
 
@@ -1213,6 +1217,7 @@ function saveSettings(payload) {
 }
 
 async function checkForAppUpdates() {
+  updateDialog.minimized = false
   applyUpdateStatus({
     phase: "checking",
     message: "正在检查更新...",
@@ -1231,6 +1236,8 @@ async function checkForAppUpdates() {
 }
 
 async function downloadAppUpdate() {
+  // 点击下载后自动最小化到右下角悬浮条，不阻塞主界面操作。
+  updateDialog.minimized = true
   applyUpdateStatus({
     ...updateDialog,
     phase: "downloading",
@@ -1270,12 +1277,25 @@ async function installAppUpdate() {
   }
 }
 
+function minimizeUpdateDialog() {
+  updateDialog.minimized = true
+}
+
+function restoreUpdateDialog() {
+  updateDialog.minimized = false
+}
+
 async function closeUpdateDialog() {
-  if (["checking", "downloading", "installing"].includes(updateDialog.phase)) {
+  if (updateDialog.phase === "downloading") {
+    updateDialog.minimized = true
+    return
+  }
+  if (["checking", "installing"].includes(updateDialog.phase)) {
     return
   }
 
   updateDialog.open = false
+  updateDialog.minimized = false
   // “稍后”只暂缓本次运行中的同一版本，手动检查和后续新版本仍正常提示。
   if (updateDialog.phase === "available") {
     dismissedUpdateVersion = updateDialog.version

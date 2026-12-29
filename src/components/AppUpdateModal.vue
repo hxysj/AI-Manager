@@ -1,11 +1,12 @@
 <template>
   <BaseModal
-    v-if="dialog.open"
+    v-if="dialog.open && !dialog.minimized"
     class="app-update-modal"
     role="dialog"
     aria-modal="true"
     aria-labelledby="app-update-title"
     :aria-describedby="updateMessage ? 'app-update-message' : undefined"
+    @close="handleModalClose"
   >
     <template #header>
       <div class="app-update-banner">
@@ -39,11 +40,13 @@
         <button
           class="app-update-icon-button"
           type="button"
-          aria-label="关闭更新面板"
-          :disabled="isRunning"
-          @click="emit('close')"
+          :aria-label="isMinimizable ? '最小化到右下角' : '关闭更新面板'"
+          :title="isMinimizable ? '最小化到右下角' : '关闭'"
+          :disabled="isRunning && !isMinimizable"
+          @click="handleModalClose"
         >
-          <X :size="17" />
+          <Minus v-if="isMinimizable" :size="17" />
+          <X v-else :size="17" />
         </button>
       </div>
     </template>
@@ -123,6 +126,90 @@
       </button>
     </footer>
   </BaseModal>
+
+  <!-- 后台下载与就绪右下角悬浮进度条 -->
+  <aside
+    v-else-if="dialog.open && dialog.minimized"
+    class="app-update-float"
+    role="status"
+    aria-live="polite"
+  >
+    <div class="app-update-float-head">
+      <div
+        class="app-update-float-mark"
+        :class="{
+          'is-success': isSuccessful,
+          'is-error': dialog.phase === 'error'
+        }"
+        aria-hidden="true"
+      >
+        <component :is="updateIcon" :size="16" />
+      </div>
+
+      <div class="app-update-float-info" @click="emit('restore')">
+        <div class="app-update-float-title-row">
+          <span class="app-update-float-title">{{ floatTitle }}</span>
+          <span
+            v-if="dialog.phase === 'downloading' && dialog.total"
+            class="app-update-float-percent"
+          >
+            {{ updatePercent.toFixed(1) }}%
+          </span>
+        </div>
+        <span
+          v-if="dialog.phase === 'downloading'"
+          class="app-update-float-sub"
+        >
+          {{ updateTransferText }}
+        </span>
+      </div>
+
+      <div class="app-update-float-actions">
+        <button
+          v-if="dialog.phase === 'downloaded'"
+          class="app-update-float-restart"
+          type="button"
+          @click="emit('install')"
+        >
+          <RotateCw :size="13" aria-hidden="true" />
+          <span class="app-update-float-btn-label">立即重启</span>
+        </button>
+        <button
+          class="app-update-float-icon-btn"
+          type="button"
+          title="展开更新详情"
+          aria-label="展开更新详情"
+          @click="emit('restore')"
+        >
+          <Maximize2 :size="13" />
+        </button>
+        <button
+          v-if="!isRunning"
+          class="app-update-float-icon-btn"
+          type="button"
+          title="关闭"
+          aria-label="关闭"
+          @click="emit('close')"
+        >
+          <X :size="13" />
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="dialog.phase === 'downloading'"
+      class="app-update-float-track"
+      role="progressbar"
+      aria-label="更新下载进度"
+      :aria-valuenow="dialog.total ? updatePercent : undefined"
+    >
+      <div
+        class="app-update-float-bar"
+        :class="{ 'is-indeterminate': !dialog.total }"
+        :style="dialog.total ? { width: `${updatePercent}%` } : undefined"
+      ></div>
+    </div>
+  </aside>
 </template>
 
 <script setup>
@@ -133,6 +220,8 @@ import {
   CloudDownload,
   Download,
   Info,
+  Maximize2,
+  Minus,
   RotateCw,
   X
 } from "lucide-vue-next"
@@ -146,7 +235,13 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(["close", "download", "install"])
+const emit = defineEmits([
+  "close",
+  "minimize",
+  "restore",
+  "download",
+  "install"
+])
 
 const runningPhases = [
   "checking",
@@ -155,12 +250,40 @@ const runningPhases = [
   "installer-opened"
 ]
 const isRunning = computed(() => runningPhases.includes(props.dialog.phase))
+const isMinimizable = computed(() => props.dialog.phase === "downloading")
 const canDefer = computed(() =>
   ["available", "downloaded"].includes(props.dialog.phase)
 )
 const isSuccessful = computed(() =>
   ["downloaded", "not-available"].includes(props.dialog.phase)
 )
+
+// 下载中关闭弹窗改为最小化到右下角，不中断下载
+function handleModalClose() {
+  if (isMinimizable.value) {
+    emit("minimize")
+    return
+  }
+  emit("close")
+}
+
+// 悬浮条标题精简展示状态与版本号
+const floatTitle = computed(() => {
+  const version = props.dialog.version ? `v${props.dialog.version}` : ""
+  if (props.dialog.phase === "downloading") {
+    return version ? `正在下载 ${version}` : "正在下载更新"
+  }
+  if (props.dialog.phase === "downloaded") {
+    return version ? `${version} 已就绪` : "更新已就绪"
+  }
+  if (["installing", "installer-opened"].includes(props.dialog.phase)) {
+    return "正在安装更新…"
+  }
+  if (props.dialog.phase === "error") {
+    return "更新失败"
+  }
+  return updateTitle.value
+})
 
 // 用状态图标区分下载、完成和异常。
 const updateIcon = computed(() => {
@@ -260,8 +383,12 @@ function formatUpdateBytes(value) {
     backdrop-filter: blur(3px);
   }
 
-  :deep(.base-modal__panel) {
+  :deep(.base-modal-frame) {
     width: min(100%, 600px);
+  }
+
+  :deep(.base-modal__panel) {
+    width: 100%;
     max-height: calc(100vh - 2 * var(--update-edge));
     border-radius: 14px;
     box-shadow: 0 20px 56px rgba(15, 23, 42, 0.24);
@@ -514,6 +641,163 @@ function formatUpdateBytes(value) {
         &:hover {
           filter: brightness(1.1);
         }
+      }
+    }
+  }
+}
+
+.app-update-float {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 82;
+  display: flex;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-panel);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+
+  .app-update-float-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    .app-update-float-mark {
+      display: grid;
+      flex: none;
+      width: 30px;
+      height: 30px;
+      place-items: center;
+      border: 1px solid var(--color-info-line);
+      border-radius: 8px;
+      background: var(--color-primary-soft);
+      color: var(--color-primary);
+
+      &.is-success {
+        border-color: var(--color-success-line);
+        background: var(--color-success-soft);
+        color: var(--color-success);
+      }
+
+      &.is-error {
+        border-color: var(--color-danger-line);
+        background: var(--color-danger-soft);
+        color: var(--color-danger);
+      }
+    }
+
+    .app-update-float-info {
+      display: flex;
+      min-width: 0;
+      flex: 1;
+      flex-direction: column;
+      gap: 2px;
+      cursor: pointer;
+
+      .app-update-float-title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+
+        .app-update-float-title {
+          overflow: hidden;
+          color: var(--color-text);
+          font-size: var(--font-size-sm);
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .app-update-float-percent {
+          flex: none;
+          color: var(--color-primary);
+          font-size: var(--font-size-xs);
+          font-variant-numeric: tabular-nums;
+        }
+      }
+
+      .app-update-float-sub {
+        color: var(--color-text-muted);
+        font-size: var(--font-size-xs);
+        font-variant-numeric: tabular-nums;
+      }
+    }
+
+    .app-update-float-actions {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: 4px;
+
+      .app-update-float-restart {
+        display: inline-flex;
+        height: 28px;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        padding: 0 10px;
+        border: 1px solid var(--color-primary-solid);
+        border-radius: 7px;
+        background: var(--color-primary-solid);
+        color: #ffffff;
+        font: inherit;
+        font-size: var(--font-size-xs);
+        line-height: 1;
+        white-space: nowrap;
+        cursor: pointer;
+
+        &:hover {
+          filter: brightness(1.06);
+        }
+
+        .app-update-float-btn-label {
+          display: inline-flex;
+          align-items: center;
+          line-height: 1;
+        }
+      }
+
+      .app-update-float-icon-btn {
+        display: grid;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        place-items: center;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--color-text-muted);
+        cursor: pointer;
+
+        &:hover {
+          border-color: var(--color-line);
+          background: var(--color-panel-soft);
+          color: var(--color-text);
+        }
+      }
+    }
+  }
+
+  .app-update-float-track {
+    height: 6px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--color-primary-soft);
+
+    .app-update-float-bar {
+      height: 100%;
+      border-radius: inherit;
+      background: var(--color-primary-solid);
+      transition: width 0.2s ease;
+
+      &.is-indeterminate {
+        width: 36%;
+        animation: app-update-indeterminate 1.45s ease-in-out infinite;
       }
     }
   }

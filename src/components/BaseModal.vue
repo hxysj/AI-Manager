@@ -68,6 +68,7 @@ defineEmits(["close"])
   .base-modal-frame {
     position: relative;
     display: flex;
+    justify-content: center;
     max-width: 100%;
     max-height: calc(100vh - 48px);
   }
