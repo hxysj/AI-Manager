@@ -53,6 +53,7 @@ fn read_snapshot(
         coalesce(a.provider_name,p.name,'未路由请求') AS providerName,p.kind AS providerKind,
         a.actual_model AS actualModel,a.upstream_model AS model,a.upstream_response_id AS responseId,
         a.input_tokens AS inputTokens,a.output_tokens AS outputTokens,a.cached_input_tokens AS cacheReadTokens,
+        a.credits AS credits,
         a.credential_id AS apiKeyId,a.credential_fingerprint AS apiKeyHash,
         a.estimated_cost_micros AS estimatedCostMicros,a.currency,
         a.price_snapshot_json AS servicePricingJson,i.config_path AS configPath,i.name AS instanceName

@@ -120,6 +120,13 @@
               <span class="metric-label"
                 >计价请求均次 {{ formatCost(averageCost) }}</span
               >
+              <span
+                v-if="summary.totalCredits != null"
+                class="metric-label"
+                :title="`共 ${formatCount(summary.creditsCount || 0)} 次积分计费请求`"
+              >
+                消耗积分 {{ formatCredits(summary.totalCredits) }}
+              </span>
             </div>
             <div class="cost-metric" :title="savingsNote">
               <span class="metric-label">缓存节省</span>
@@ -190,7 +197,7 @@
                 >{{ percent(entry.share) }} ·
                 {{ formatCount(entry.requests) }} 次</span
               >
-              <span>{{ formatCost(entry.cost) }}</span>
+              <span>{{ formatRankingCost(entry) }}</span>
             </div>
           </button>
         </div>
@@ -450,12 +457,15 @@ const ranking = computed(() => {
       name: name || "未识别",
       tokens: null,
       requests: 0,
-      cost: null
+      cost: null,
+      credits: null
     }
     if (item.actualTokens != null)
       group.tokens = (group.tokens || 0) + item.actualTokens
     if (item.totalCostUsd != null)
       group.cost = (group.cost || 0) + item.totalCostUsd
+    if (item.totalCredits != null)
+      group.credits = (group.credits || 0) + item.totalCredits
     group.requests += item.requestCount
     groups.set(key, group)
   }
@@ -478,6 +488,23 @@ const averageCost = computed(() => {
     ? totalCostUsd / knownCount
     : null
 })
+
+function formatCredits(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num < 0) return ""
+  const formatted = num.toFixed(num >= 100 ? 2 : 4).replace(/\.?0+$/, "")
+  return `${formatted || "0"} 积分`
+}
+
+function formatRankingCost(entry) {
+  if (entry.cost != null && entry.credits != null) {
+    return `${props.formatCost(entry.cost)} · ${formatCredits(entry.credits)}`
+  }
+  if (entry.credits != null) {
+    return formatCredits(entry.credits)
+  }
+  return props.formatCost(entry.cost)
+}
 const averageTokens = computed(() => {
   const { requestCount, actualTokens, unknownFields } = props.summary
   const knownCount = requestCount - (unknownFields?.actualTokens || 0)

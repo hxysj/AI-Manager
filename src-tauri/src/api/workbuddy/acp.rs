@@ -4,7 +4,7 @@ use super::{
 };
 use crate::api::agy::acp::{
     parse_session_update, responses_to_acp_prompt, responses_tools_to_mcp,
-    sanitize_acp_request_body, start_mcp_bridge, AcpEvent,
+    sanitize_acp_request_body, start_mcp_bridge, AcpEvent, AcpUsageAccumulator,
 };
 use crate::core::{
     database, error::ManagerError, paths::AppPaths, service_provider_store as store,
@@ -239,10 +239,14 @@ impl WorkBuddyAcpProcess {
                     });
                     if resp_id.as_deref() == Some(id.as_str()) {
                         if let Some(err) = msg.get("error") {
-                            let err_text = err["message"]
+                            let base_text = err["message"]
                                 .as_str()
                                 .unwrap_or("WorkBuddy ACP 返回错误");
-                            if looks_auth_error(err_text) {
+                            let err_text = match err.get("data").filter(|v| !v.is_null()) {
+                                Some(data) => format!("{method}: {base_text} ({data})"),
+                                None => format!("{method}: {base_text}"),
+                            };
+                            if looks_auth_error(&err_text) {
                                 return Err(error::coded(error::WORKBUDDY_AUTH_EXPIRED, err_text));
                             }
                             return Err(error::coded(error::WORKBUDDY_NETWORK_ERROR, err_text));
@@ -442,6 +446,16 @@ pub(crate) async fn list_models(
     ))
 }
 
+/// 构造符合 ACP v1 `McpServerHttp` schema 的条目（`headers` 为必填数组字段）。
+fn http_mcp_server_entry(port: u16) -> Value {
+    json!({
+        "name": "client-tools",
+        "type": "http",
+        "url": format!("http://127.0.0.1:{port}/mcp"),
+        "headers": [],
+    })
+}
+
 /// 通过隔离 WorkBuddy CLI 执行单轮 Responses 请求，向网关逐段推送 AcpEvent。
 pub(crate) async fn run_responses_turn(
     paths: &AppPaths,
@@ -482,13 +496,7 @@ pub(crate) async fn run_responses_turn(
     };
     let mcp_servers = bridge
         .as_ref()
-        .map(|b| {
-            vec![json!({
-                "name": "client-tools",
-                "type": "http",
-                "url": format!("http://127.0.0.1:{}/mcp", b.port),
-            })]
-        })
+        .map(|b| vec![http_mcp_server_entry(b.port)])
         .unwrap_or_default();
 
     let mut process = None;
@@ -591,43 +599,69 @@ pub(crate) async fn run_responses_turn(
             .await;
     }
 
-    let prompt_future = process.send_rpc(
-        "session/prompt",
-        json!({
-            "sessionId": session_id,
-            "prompt": prompt_blocks,
-        }),
-        RPC_PROMPT_TIMEOUT,
-        &cancel,
-        |params| {
-            for event in parse_session_update(params) {
-                let _ = event_tx.send(event);
-            }
-        },
-    );
+    let usage_acc = Arc::new(std::sync::Mutex::new(AcpUsageAccumulator::default()));
+    let usage_seen = Arc::new(tokio::sync::Notify::new());
+    let update_acc = usage_acc.clone();
+    let update_seen = usage_seen.clone();
 
-    let result = tokio::select! {
-        res = prompt_future => res,
-        _ = &mut tool_rx => Ok(Value::Null),
+    let result = {
+        let prompt_future = process.send_rpc(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": prompt_blocks,
+            }),
+            RPC_PROMPT_TIMEOUT,
+            &cancel,
+            |params| {
+                let update = params.get("update").unwrap_or(params);
+                let kind = update["sessionUpdate"]
+                    .as_str()
+                    .or_else(|| update["type"].as_str())
+                    .unwrap_or("");
+                if matches!(kind, "usage_update" | "usage") {
+                    if let Ok(mut acc) = update_acc.lock() {
+                        if let Some(ev) = acc.observe_update(params) {
+                            let _ = event_tx.send(ev);
+                            update_seen.notify_waiters();
+                        }
+                    }
+                    return;
+                }
+                for event in parse_session_update(params) {
+                    let _ = event_tx.send(event);
+                }
+            },
+        );
+        tokio::pin!(prompt_future);
+
+        let (result, stopped_for_tool) = tokio::select! {
+            res = &mut prompt_future => (res, false),
+            _ = &mut tool_rx => (Ok(Value::Null), true),
+        };
+        // WorkBuddy ACP 会对 usage_update 做 250ms 节流；工具调用触发提前结束时若尚未收到用量，短暂等待补齐。
+        let has_usage = usage_acc.lock().map(|acc| acc.has_usage()).unwrap_or(false);
+        if stopped_for_tool && !has_usage {
+            let grace = tokio::time::sleep(Duration::from_millis(350));
+            tokio::pin!(grace);
+            tokio::select! {
+                _ = &mut prompt_future => {}
+                _ = usage_seen.notified() => {}
+                _ = &mut grace => {}
+            }
+        }
+        result
     };
     process.shutdown().await;
     drop(bridge);
 
     let value = result?;
-    if let Some(usage) = value.get("usage") {
-        let input_tokens = usage["inputTokens"]
-            .as_u64()
-            .or_else(|| usage["input_tokens"].as_u64())
-            .unwrap_or(0);
-        let output_tokens = usage["outputTokens"]
-            .as_u64()
-            .or_else(|| usage["output_tokens"].as_u64())
-            .unwrap_or(0);
-        if input_tokens > 0 || output_tokens > 0 {
-            let _ = event_tx.send(AcpEvent::Usage {
-                input_tokens,
-                output_tokens,
-            });
+    if let Ok(mut acc) = usage_acc.lock() {
+        if !value.is_null() {
+            let _ = acc.observe_prompt_result(&value);
+        }
+        if let Some(ev) = acc.to_event() {
+            let _ = event_tx.send(ev);
         }
     }
     let _ = event_tx.send(AcpEvent::Completed);
@@ -669,5 +703,14 @@ mod tests {
 
         let intl = parse_discovered_models(WorkBuddyDomain::International, &session);
         assert_eq!(intl[0]["id"], "workbuddy-ai/deepseek-v4");
+    }
+
+    #[test]
+    fn http_mcp_server_entry_includes_required_headers_array() {
+        let entry = http_mcp_server_entry(12345);
+        assert_eq!(entry["name"], "client-tools");
+        assert_eq!(entry["type"], "http");
+        assert_eq!(entry["url"], "http://127.0.0.1:12345/mcp");
+        assert_eq!(entry["headers"], json!([]));
     }
 }

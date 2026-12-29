@@ -35,6 +35,8 @@ struct Summary {
     cache_hit_base_tokens: u64,
     actual_tokens: u64,
     total_cost_usd: f64,
+    total_credits: f64,
+    credits_count: u64,
     last_used_at: u64,
     unknown_fields: HashMap<String, u64>,
 }
@@ -1863,6 +1865,10 @@ fn append_usage_summary(summary: &mut Summary, log: &Value) {
     append_cache_hit_sample(summary, log, input, cached, cache_creation);
     summary.actual_tokens += to_actual_tokens(log);
     summary.total_cost_usd += price_number(log.get("totalCostUsd"), 0.0);
+    if let Some(credits) = log.get("credits").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0) {
+        summary.total_credits += credits;
+        summary.credits_count += 1;
+    }
     if log["dataSource"] == "service-gateway" {
         for field in ["inputTokens", "outputTokens", "cacheReadTokens", "actualTokens", "totalCostUsd"] {
             let unknown = log[field].is_null()
@@ -1941,6 +1947,8 @@ fn finalize_summary(summary: Summary) -> Value {
       "actualTokens": summary.actual_tokens,
       "cacheHitRate": cache_hit_rate,
       "totalCostUsd": round_to(summary.total_cost_usd, 8),
+      "totalCredits": (summary.credits_count > 0).then(|| round_to(summary.total_credits, 6)),
+      "creditsCount": summary.credits_count,
       "lastUsedAt": summary.last_used_at
     });
     // 汇总保留已知小计；全部未知时返回 NULL，并附缺失数量供原界面解释统计口径。
@@ -3863,6 +3871,8 @@ fn create_empty_summary() -> Summary {
         cache_hit_base_tokens: 0,
         actual_tokens: 0,
         total_cost_usd: 0.0,
+        total_credits: 0.0,
+        credits_count: 0,
         last_used_at: 0,
         unknown_fields: HashMap::new(),
     }

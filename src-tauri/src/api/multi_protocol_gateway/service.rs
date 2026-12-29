@@ -1061,13 +1061,16 @@ pub(crate) fn settle(paths: &AppPaths, record: &Value) -> Result<(), ManagerErro
         .unwrap_or(json!({}))["price"]
             .clone();
         let cost = store::estimate_request_cost(input, output, cached, &price);
+        let credits = record["measuredCredits"]
+            .as_f64()
+            .filter(|v| v.is_finite() && *v >= 0.0);
         tx.execute("UPDATE service_gateway_attempts SET state=?2,status_code=?3,upstream_request_id=?4,upstream_response_id=?5,
             actual_model=?6,usage_source=?7,input_tokens=?8,output_tokens=?9,cached_input_tokens=?10,
-            estimated_cost_micros=?11,error_message=?12,finished_at=?13,reasoning_tokens=?14,service_tier=?15 WHERE id=?1 AND finished_at IS NULL",
+            estimated_cost_micros=?11,error_message=?12,finished_at=?13,reasoning_tokens=?14,service_tier=?15,credits=?16 WHERE id=?1 AND finished_at IS NULL",
             params![attempt,if success{"succeeded"}else if cancelled{"cancelled"}else{"failed"},record["upstreamStatusCode"].as_i64().or(record["statusCode"].as_i64()),
                 store::text(record,"upstreamRequestId"),store::text(record,"upstreamResponseId"),store::text(record,"upstreamModel"),
                 if known{"upstream"}else{"unknown"},input,output,cached,cost,store::text(record,"errorMessage"),store::now(),
-                record["measuredReasoning"].as_i64(),store::text(record,"serviceTier")])?;
+                record["measuredReasoning"].as_i64(),store::text(record,"serviceTier"),credits])?;
     }
     tx.execute("UPDATE service_gateway_requests SET state=?2,status_code=?3,error_message=?4,requested_model=?5,finished_at=?6,
         requested_reasoning_effort=?7

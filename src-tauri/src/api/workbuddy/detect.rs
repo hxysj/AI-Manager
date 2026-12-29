@@ -462,30 +462,237 @@ pub(crate) fn resolve_acp_runtime_and_cli(
     }
 }
 
+fn is_valid_client_for_domain(domain: WorkBuddyDomain, path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let is_node = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"));
+    if is_node {
+        return false;
+    }
+    let expect_intl = domain == WorkBuddyDomain::International;
+    #[cfg(target_os = "windows")]
+    let resolved = match domain {
+        WorkBuddyDomain::Domestic => {
+            versioned_electron_executable(path, "WorkBuddy.exe", "WorkBuddy-app.exe")
+        }
+        WorkBuddyDomain::International => {
+            versioned_electron_executable(path, "WorkBuddyAI.exe", "WorkBuddyAI-app.exe")
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let resolved = path.to_path_buf();
+    is_install_international(&resolved).map_or(true, |is_intl| is_intl == expect_intl)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_launcher_rels(domain: WorkBuddyDomain) -> &'static [&'static str] {
+    match domain {
+        WorkBuddyDomain::Domestic => &[
+            "WorkBuddy\\WorkBuddy.exe",
+            "CodeBuddy\\CodeBuddy.exe",
+        ],
+        WorkBuddyDomain::International => &[
+            "WorkBuddy AI\\WorkBuddyAI.exe",
+            "workbuddy-ai\\WorkBuddyAI.exe",
+            "WorkBuddyAI\\WorkBuddyAI.exe",
+            "WorkBuddy AI\\WorkBuddy AI.exe",
+        ],
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_launcher_names(domain: WorkBuddyDomain) -> &'static [&'static str] {
+    match domain {
+        WorkBuddyDomain::Domestic => &["WorkBuddy.exe", "CodeBuddy.exe"],
+        WorkBuddyDomain::International => &["WorkBuddyAI.exe", "WorkBuddy AI.exe"],
+    }
+}
+
+/// 解析 Windows 注册表 `DisplayIcon` / `UninstallString` / `InstallLocation` 中包含的可执行路径。
+#[cfg(any(target_os = "windows", test))]
+fn extract_path_from_registry_value(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let extracted = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("").trim()
+    } else if let Some(idx) = trimmed.to_ascii_lowercase().find(".exe") {
+        trimmed[..idx + 4].trim()
+    } else {
+        trimmed.split(',').next().unwrap_or("").trim()
+    };
+    let cleaned = extracted.trim_matches('"').trim();
+    (!cleaned.is_empty()).then(|| PathBuf::from(cleaned))
+}
+
+/// 若路径指向 `versions\<ver>\WorkBuddy-app.exe` 等内部版本程序，优先回溯到顶层 launcher。
+#[cfg(any(target_os = "windows", test))]
+fn resolve_launcher_from_versioned_app(domain: WorkBuddyDomain, exe_path: &Path) -> PathBuf {
+    let lower = exe_path.to_string_lossy().to_ascii_lowercase();
+    let app_name = match domain {
+        WorkBuddyDomain::Domestic => "workbuddy-app.exe",
+        WorkBuddyDomain::International => "workbuddyai-app.exe",
+    };
+    if lower.ends_with(app_name) {
+        if let Some(version_dir) = exe_path.parent() {
+            if let Some(versions_root) = version_dir.parent() {
+                let is_versions_dir = versions_root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("versions"));
+                if is_versions_dir {
+                    if let Some(install_root) = versions_root.parent() {
+                        for launcher in windows_launcher_names(domain) {
+                            let candidate = install_root.join(launcher);
+                            if candidate.is_file() {
+                                return candidate;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    exe_path.to_path_buf()
+}
+
+#[cfg(windows)]
+fn registry_client_candidates(domain: WorkBuddyDomain) -> Vec<PathBuf> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    let mut candidates = Vec::new();
+    let launchers = windows_launcher_names(domain);
+    let expect_intl = domain == WorkBuddyDomain::International;
+
+    let uninstall_roots = [
+        (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ];
+
+    for (hive, subkey_path) in uninstall_roots {
+        let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(subkey_path, KEY_READ) else {
+            continue;
+        };
+        for name in root.enum_keys().flatten() {
+            let Ok(entry) = root.open_subkey_with_flags(&name, KEY_READ) else {
+                continue;
+            };
+            let display_name: String = entry.get_value("DisplayName").unwrap_or_default();
+            let lower_name = display_name.to_ascii_lowercase();
+            let is_wb_family =
+                lower_name.contains("workbuddy") || lower_name.contains("codebuddy");
+            if !is_wb_family {
+                continue;
+            }
+            let name_looks_intl =
+                lower_name.contains("workbuddy ai") || lower_name.contains("workbuddyai");
+            if name_looks_intl != expect_intl {
+                continue;
+            }
+
+            if let Ok(icon_raw) = entry.get_value::<String, _>("DisplayIcon") {
+                if let Some(p) = extract_path_from_registry_value(&icon_raw) {
+                    let is_uninstall = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.to_ascii_lowercase().starts_with("uninstall"));
+                    if !is_uninstall {
+                        candidates.push(p);
+                    }
+                }
+            }
+            if let Ok(install_raw) = entry.get_value::<String, _>("InstallLocation") {
+                if let Some(dir) = extract_path_from_registry_value(&install_raw) {
+                    for launcher in launchers {
+                        candidates.push(dir.join(launcher));
+                    }
+                }
+            }
+            if let Ok(uninstall_raw) = entry.get_value::<String, _>("UninstallString") {
+                if let Some(uninst) = extract_path_from_registry_value(&uninstall_raw) {
+                    if let Some(dir) = uninst.parent() {
+                        for launcher in launchers {
+                            candidates.push(dir.join(launcher));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for launcher in launchers {
+            let key_path = format!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{launcher}"
+            );
+            if let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(&key_path, KEY_READ) {
+                if let Ok(val) = key.get_value::<String, _>("") {
+                    if let Some(p) = extract_path_from_registry_value(&val) {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+    }
+
+    candidates
+}
+
+#[cfg(windows)]
+fn fixed_drive_client_candidates(domain: WorkBuddyDomain) -> Vec<PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+
+    let mut candidates = Vec::new();
+    let rels = windows_launcher_rels(domain);
+    let subdirs = [
+        "",
+        "Programs",
+        "Program Files",
+        "Program Files (x86)",
+        "Software",
+        "Apps",
+        "Tools",
+    ];
+    let mask = unsafe { GetLogicalDrives() };
+    for idx in 0..26u32 {
+        if (mask & (1 << idx)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + idx as u8) as char;
+        let root_str = format!("{letter}:\\");
+        let wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+        if unsafe { GetDriveTypeW(wide.as_ptr()) } != DRIVE_FIXED {
+            continue;
+        }
+        let root = PathBuf::from(&root_str);
+        for sub in subdirs {
+            let base = if sub.is_empty() {
+                root.clone()
+            } else {
+                root.join(sub)
+            };
+            for rel in rels {
+                candidates.push(base.join(rel));
+            }
+        }
+    }
+    candidates
+}
+
 pub(crate) fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathBuf> {
     // 1. 优先读取用户显式配置的路径，过滤误填 node.exe 或跨版本客户端。
     if !custom.trim().is_empty() {
         let p = PathBuf::from(custom.trim());
-        let is_node = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"));
-        if p.is_file() && !is_node {
-            let expect_intl = domain == WorkBuddyDomain::International;
-            #[cfg(target_os = "windows")]
-            let resolved = match domain {
-                WorkBuddyDomain::Domestic => {
-                    versioned_electron_executable(&p, "WorkBuddy.exe", "WorkBuddy-app.exe")
-                }
-                WorkBuddyDomain::International => {
-                    versioned_electron_executable(&p, "WorkBuddyAI.exe", "WorkBuddyAI-app.exe")
-                }
-            };
-            #[cfg(not(target_os = "windows"))]
-            let resolved = p.clone();
-            if is_install_international(&resolved).map_or(true, |is_intl| is_intl == expect_intl) {
-                return Some(p);
-            }
+        if is_valid_client_for_domain(domain, &p) {
+            return Some(p);
         }
     }
 
@@ -496,6 +703,7 @@ pub(crate) fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> O
         let mut roots = Vec::new();
         if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             roots.push(local.join("Programs"));
+            roots.push(local);
         }
         if let Some(prog) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
             roots.push(prog);
@@ -503,23 +711,14 @@ pub(crate) fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> O
         if let Some(prog86) = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from) {
             roots.push(prog86);
         }
-        let rels: &[&str] = match domain {
-            WorkBuddyDomain::Domestic => &[
-                "WorkBuddy\\WorkBuddy.exe",
-                "CodeBuddy\\CodeBuddy.exe",
-            ],
-            WorkBuddyDomain::International => &[
-                "WorkBuddy AI\\WorkBuddyAI.exe",
-                "workbuddy-ai\\WorkBuddyAI.exe",
-                "WorkBuddyAI\\WorkBuddyAI.exe",
-                "WorkBuddy AI\\WorkBuddy AI.exe",
-            ],
-        };
+        let rels = windows_launcher_rels(domain);
         for root in roots {
             for rel in rels {
                 candidates.push(root.join(rel));
             }
         }
+        // 3. Windows 注册表（Uninstall / App Paths），覆盖自定义盘符与目录安装。
+        candidates.extend(registry_client_candidates(domain));
     }
     #[cfg(target_os = "macos")]
     {
@@ -548,12 +747,30 @@ pub(crate) fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> O
         }
     }
 
-    if let Some(found) = candidates.into_iter().find(|p| p.exists()) {
+    if let Some(found) = candidates
+        .into_iter()
+        .find(|p| is_valid_client_for_domain(domain, p))
+    {
         return Some(found);
     }
 
-    // 3. 补充检查正在运行的客户端进程路径（支持安装在其他盘符或自定义目录）。
-    find_running_client_path(domain)
+    // 4. 补充检查正在运行的客户端进程路径（含 versions/<ver>/*-app.exe）。
+    if let Some(running) = find_running_client_path(domain) {
+        if is_valid_client_for_domain(domain, &running) {
+            return Some(running);
+        }
+    }
+
+    // 5. 最后浅层扫描其他本地磁盘常见安装目录（兼容无注册表的便携版）。
+    #[cfg(windows)]
+    if let Some(found) = fixed_drive_client_candidates(domain)
+        .into_iter()
+        .find(|p| is_valid_client_for_domain(domain, p))
+    {
+        return Some(found);
+    }
+
+    None
 }
 
 fn find_cli_executable(
@@ -591,17 +808,36 @@ fn find_cli_executable(
                 }
             }
         }
-        if let Some(dir) = client_path.and_then(Path::parent) {
-            for rel in [
-                "resources\\app\\node_modules\\.bin\\codebuddy.cmd",
-                "resources\\cli\\workbuddy.exe",
-                "resources\\cli\\codebuddy.exe",
-                "bin\\codebuddy.cmd",
-                "bin\\workbuddy.cmd",
-            ] {
-                let p = dir.join(rel);
-                if p.is_file() {
-                    return Some(p);
+        if let Some(client) = client_path {
+            let mut dirs = Vec::new();
+            if let Some(dir) = client.parent() {
+                dirs.push(dir.to_path_buf());
+            }
+            let versioned = match domain {
+                WorkBuddyDomain::Domestic => {
+                    versioned_electron_executable(client, "WorkBuddy.exe", "WorkBuddy-app.exe")
+                }
+                WorkBuddyDomain::International => {
+                    versioned_electron_executable(client, "WorkBuddyAI.exe", "WorkBuddyAI-app.exe")
+                }
+            };
+            if let Some(dir) = versioned.parent() {
+                if !dirs.iter().any(|existing| existing == dir) {
+                    dirs.push(dir.to_path_buf());
+                }
+            }
+            for dir in dirs {
+                for rel in [
+                    "resources\\app\\node_modules\\.bin\\codebuddy.cmd",
+                    "resources\\cli\\workbuddy.exe",
+                    "resources\\cli\\codebuddy.exe",
+                    "bin\\codebuddy.cmd",
+                    "bin\\workbuddy.cmd",
+                ] {
+                    let p = dir.join(rel);
+                    if p.is_file() {
+                        return Some(p);
+                    }
                 }
             }
         }
@@ -697,6 +933,16 @@ fn process_exe_path(pid: u32) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
+fn running_process_targets(domain: WorkBuddyDomain) -> &'static [&'static str] {
+    match domain {
+        WorkBuddyDomain::Domestic => &["workbuddy.exe", "workbuddy-app.exe", "codebuddy.exe"],
+        WorkBuddyDomain::International => {
+            &["workbuddyai.exe", "workbuddyai-app.exe", "workbuddy ai.exe"]
+        }
+    }
+}
+
+#[cfg(windows)]
 fn find_running_client_path(domain: WorkBuddyDomain) -> Option<PathBuf> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -704,10 +950,7 @@ fn find_running_client_path(domain: WorkBuddyDomain) -> Option<PathBuf> {
         TH32CS_SNAPPROCESS,
     };
 
-    let targets: &[&str] = match domain {
-        WorkBuddyDomain::Domestic => &["workbuddy.exe", "codebuddy.exe"],
-        WorkBuddyDomain::International => &["workbuddyai.exe", "workbuddy ai.exe"],
-    };
+    let targets = running_process_targets(domain);
 
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -729,13 +972,9 @@ fn find_running_client_path(domain: WorkBuddyDomain) -> Option<PathBuf> {
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
                 if targets.iter().any(|t| *t == name) {
                     if let Some(exe_path) = process_exe_path(entry.th32ProcessID) {
-                        let lower_path = exe_path.to_string_lossy().to_lowercase();
-                        // 国际版过滤 versions\...\WorkBuddyAI-app.exe，优先取顶层 WorkBuddyAI.exe。
-                        let is_inner_version_app = domain == WorkBuddyDomain::International
-                            && lower_path.contains("\\versions\\")
-                            && lower_path.ends_with("workbuddyai-app.exe");
-                        if !is_inner_version_app {
-                            found = Some(exe_path);
+                        let resolved = resolve_launcher_from_versioned_app(domain, &exe_path);
+                        if is_valid_client_for_domain(domain, &resolved) {
+                            found = Some(resolved);
                             break;
                         }
                     }
@@ -763,10 +1002,7 @@ fn is_desktop_client_running(domain: WorkBuddyDomain) -> bool {
         TH32CS_SNAPPROCESS,
     };
 
-    let targets: &[&str] = match domain {
-        WorkBuddyDomain::Domestic => &["workbuddy.exe", "codebuddy.exe"],
-        WorkBuddyDomain::International => &["workbuddyai.exe", "workbuddy ai.exe"],
-    };
+    let targets = running_process_targets(domain);
 
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -857,5 +1093,58 @@ mod tests {
         assert_eq!(cli_i.as_deref(), Some(i_cli.as_path()));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_registry_values_and_resolves_launcher_from_versioned_app() {
+        assert_eq!(
+            extract_path_from_registry_value(r"D:\WorkBuddy\WorkBuddy.exe,0"),
+            Some(PathBuf::from(r"D:\WorkBuddy\WorkBuddy.exe"))
+        );
+        assert_eq!(
+            extract_path_from_registry_value(
+                r#""D:\WorkBuddy AI\Uninstall WorkBuddyAI.exe" /currentuser"#
+            ),
+            Some(PathBuf::from(r"D:\WorkBuddy AI\Uninstall WorkBuddyAI.exe"))
+        );
+        assert_eq!(
+            extract_path_from_registry_value(r"D:\WorkBuddy\WorkBuddy.exe /arg"),
+            Some(PathBuf::from(r"D:\WorkBuddy\WorkBuddy.exe"))
+        );
+        assert_eq!(extract_path_from_registry_value("   "), None);
+
+        let root = std::env::temp_dir().join(format!(
+            "monkey-thief-wb-launcher-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let launcher = root.join("WorkBuddy.exe");
+        let app = root.join("versions/5.13.2/WorkBuddy-app.exe");
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, b"stub").unwrap();
+        std::fs::write(&app, b"stub").unwrap();
+
+        assert_eq!(
+            resolve_launcher_from_versioned_app(WorkBuddyDomain::Domestic, &app),
+            launcher
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_detects_installed_workbuddy_clients_without_manual_path() {
+        let domestic = find_client_executable(WorkBuddyDomain::Domestic, "");
+        let intl = find_client_executable(WorkBuddyDomain::International, "");
+        if Path::new(r"D:\WorkBuddy\WorkBuddy.exe").is_file() {
+            assert!(domestic.is_some(), "domestic WorkBuddy should be auto-detected");
+            let (rt, kind, cli) =
+                resolve_acp_runtime_and_cli(WorkBuddyDomain::Domestic, domestic.as_deref(), None);
+            assert_eq!(kind, "electron");
+            assert!(rt.is_some());
+            assert!(cli.is_some());
+        }
+        if Path::new(r"D:\WorkBuddyAI\WorkBuddyAI.exe").is_file() {
+            assert!(intl.is_some(), "international WorkBuddy AI should be auto-detected");
+        }
     }
 }

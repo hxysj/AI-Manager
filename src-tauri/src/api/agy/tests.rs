@@ -312,6 +312,9 @@ fn acp_session_update_and_responses_mapper_emit_valid_events() {
     sse.extend(mapper.push(AcpEvent::Usage {
         input_tokens: 10,
         output_tokens: 20,
+        cache_read_tokens: 4,
+        tokens_known: true,
+        credits: Some(0.25),
     }));
     assert!(sse.iter().any(|e| e["type"] == "response.output_text.delta" && e["delta"] == "Hello"));
     assert!(sse.iter().any(|e| e["type"] == "response.function_call_arguments.delta"));
@@ -319,7 +322,132 @@ fn acp_session_update_and_responses_mapper_emit_valid_events() {
     assert_eq!(terminal.last().unwrap()["type"], "response.completed");
     assert!(turn.has_tool_calls);
     assert_eq!(turn.response["usage"]["total_tokens"], 30);
+    assert_eq!(turn.response["usage"]["input_tokens_details"]["cached_tokens"], 4);
+    assert_eq!(turn.response["usage"]["credits"], 0.25);
     assert_eq!(turn.response["output"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn acp_usage_accumulator_parses_workbuddy_meta_usage_and_credits() {
+    use super::acp::{AcpEvent, AcpUsageAccumulator};
+    let mut acc = AcpUsageAccumulator::default();
+    // 同一 messageId 的重复更新应覆盖，不重复累加。
+    let ev1 = acc
+        .observe_update(&json!({
+            "update": {
+                "sessionUpdate": "usage_update",
+                "used": 1000,
+                "size": 128000,
+                "cost": { "amount": 0.12, "currency": "" },
+                "_meta": {
+                    "codebuddy.ai/requestId": "req-1",
+                    "codebuddy.ai/messageId": "msg-1",
+                    "codebuddy.ai/requestCredits": { "req-1": 0.12 },
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 25,
+                        "cache_read_input_tokens": 40
+                    }
+                }
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        ev1,
+        AcpEvent::Usage {
+            input_tokens: 140,
+            output_tokens: 25,
+            cache_read_tokens: 40,
+            tokens_known: true,
+            credits: Some(c),
+        } if (c - 0.12).abs() < 1e-6
+    ));
+
+    // 不同 messageId 的多步调用应累加 Token，积分使用 cumulative requestCredits。
+    let ev2 = acc
+        .observe_update(&json!({
+            "update": {
+                "sessionUpdate": "usage_update",
+                "used": 1500,
+                "size": 128000,
+                "cost": { "amount": 0.08, "currency": "" },
+                "_meta": {
+                    "codebuddy.ai/requestId": "req-1",
+                    "codebuddy.ai/messageId": "msg-2",
+                    "codebuddy.ai/requestCredits": { "req-1": 0.20 },
+                    "usage": {
+                        "prompt_tokens": 200,
+                        "completion_tokens": 30,
+                        "prompt_tokens_details": { "cached_tokens": 50 }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        ev2,
+        AcpEvent::Usage {
+            input_tokens: 340,
+            output_tokens: 55,
+            cache_read_tokens: 90,
+            tokens_known: true,
+            credits: Some(c),
+        } if (c - 0.20).abs() < 1e-6
+    ));
+
+    // 仅含积分更新不应把 tokens_known 置为 true 或清空已有 Token。
+    let mut credits_only = AcpUsageAccumulator::default();
+    let ev3 = credits_only
+        .observe_update(&json!({
+            "update": {
+                "sessionUpdate": "usage_update",
+                "cost": { "amount": 0.05, "currency": "" },
+                "_meta": { "codebuddy.ai/requestId": "req-2" }
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        ev3,
+        AcpEvent::Usage {
+            tokens_known: false,
+            credits: Some(c),
+            ..
+        } if (c - 0.05).abs() < 1e-6
+    ));
+
+    // 同一 requestId 连续累计值（0.10 -> 0.20 -> 0.30）只保留最后一次；跨 requestId 求和（0.30 + 0.45 = 0.75）。
+    let mut multi_req = AcpUsageAccumulator::default();
+    for val in [0.10, 0.20, 0.30] {
+        multi_req.observe_update(&json!({
+            "update": {
+                "sessionUpdate": "usage_update",
+                "_meta": { "codebuddy.ai/requestCredits": { "req-a": val } }
+            }
+        }));
+    }
+    let multi_ev = multi_req
+        .observe_update(&json!({
+            "update": {
+                "sessionUpdate": "usage_update",
+                "_meta": { "codebuddy.ai/requestCredits": { "req-b": 0.45 } }
+            }
+        }))
+        .unwrap();
+    assert!(matches!(
+        multi_ev,
+        AcpEvent::Usage { credits: Some(c), .. } if (c - 0.75).abs() < 1e-6
+    ));
+
+    // 最终 session/prompt 结果中的 usage.credit（包括明确返回的 0）优先于 requestCredits 和步骤积分。
+    let final_zero = multi_req
+        .observe_prompt_result(&json!({
+            "usage": { "credit": 0 }
+        }))
+        .unwrap();
+    assert!(matches!(
+        final_zero,
+        AcpEvent::Usage { credits: Some(c), .. } if c == 0.0
+    ));
 }
 
 #[test]

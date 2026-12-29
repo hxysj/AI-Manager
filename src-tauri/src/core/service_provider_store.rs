@@ -400,6 +400,17 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
         }
     }
     transaction.execute_batch(include_str!("service_provider_store/model_catalog.sql"))?;
+    let has_credits_col: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('service_gateway_attempts') WHERE name='credits')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_credits_col {
+        transaction.execute(
+            "ALTER TABLE service_gateway_attempts ADD COLUMN credits REAL CHECK(credits IS NULL OR credits>=0)",
+            [],
+        )?;
+    }
     google::purge_legacy_google_logins(&transaction)?;
     transaction.commit()?;
     connection.pragma_update(None, "foreign_keys", "ON")?;

@@ -921,6 +921,11 @@ async fn finish_usage(
                 }]["reasoning_tokens"]
                     .clone()
             };
+            record["measuredCredits"] = usage["credits"]
+                .as_f64()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| json!(v))
+                .unwrap_or(Value::Null);
             record["serviceTier"] = response
                 .native
                 .as_ref()

@@ -416,13 +416,9 @@
               </span>
               <span
                 class="usage-cell-num"
-                :title="costMissingLabel(item) || undefined"
+                :title="costCellTitle(item) || undefined"
               >
-                {{
-                  item.totalCostUsd === null
-                    ? costMissingLabel(item) || "未知"
-                    : formatCost(item.totalCostUsd)
-                }}
+                {{ formatLogCost(item) }}
               </span>
             </div>
             <div
@@ -923,6 +919,7 @@ const usageLogCsvColumns = [
   // 数值列保留空值和原始金额，币种单列，方便表格筛选和求和。
   ["费用", (item) => costInDisplayCurrency(item.totalCostUsd)],
   ["费用币种", () => displayCurrency.value],
+  ["积分", (item) => item.credits ?? ""],
   ["费用缺失原因", (item) => costMissingLabel(item)]
 ]
 const defaultDateTimeRange = [
@@ -2992,6 +2989,37 @@ function usageMissingReason(item) {
   if (item.state === "failed") return "请求失败，未获取完整用量"
   if (item.state === "cancelled") return "请求已取消，未获取完整用量"
   return "网关未获取完整用量"
+}
+
+function formatCredits(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num < 0) return ""
+  const formatted = num.toFixed(num >= 100 ? 2 : 4).replace(/\.?0+$/, "")
+  return `${formatted || "0"} 积分`
+}
+
+function formatLogCost(item) {
+  const hasCost = item.totalCostUsd !== null && item.totalCostUsd !== undefined
+  const hasCredits = item.credits !== null && item.credits !== undefined
+  if (hasCost && hasCredits) {
+    return `${formatCost(item.totalCostUsd)} · ${formatCredits(item.credits)}`
+  }
+  if (hasCredits) {
+    return formatCredits(item.credits)
+  }
+  if (!hasCost) {
+    return costMissingLabel(item) || "未知"
+  }
+  return formatCost(item.totalCostUsd)
+}
+
+function costCellTitle(item) {
+  const parts = []
+  const missing = costMissingLabel(item)
+  if (missing && item.credits == null) parts.push(missing)
+  if (item.credits != null)
+    parts.push(`WorkBuddy 实际消耗 ${formatCredits(item.credits)}`)
+  return parts.join(" · ")
 }
 
 function costMissingLabel(item) {

@@ -254,6 +254,7 @@ CREATE TABLE IF NOT EXISTS service_gateway_attempts (
   output_tokens INTEGER CHECK(output_tokens>=0),
   cached_input_tokens INTEGER CHECK(cached_input_tokens>=0),
   reasoning_tokens INTEGER CHECK(reasoning_tokens>=0),
+  credits REAL CHECK(credits IS NULL OR credits>=0),
   price_snapshot_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(price_snapshot_json)),
   estimated_cost_micros INTEGER CHECK(estimated_cost_micros>=0),
   currency TEXT NOT NULL DEFAULT 'USD',

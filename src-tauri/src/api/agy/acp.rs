@@ -234,6 +234,9 @@ pub(crate) enum AcpEvent {
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        cache_read_tokens: u64,
+        tokens_known: bool,
+        credits: Option<f64>,
     },
     Completed,
 }
@@ -266,7 +269,9 @@ pub(crate) struct AcpResponsesMapper {
     tool_calls: Vec<Value>,
     input_tokens: u64,
     output_tokens: u64,
+    cache_read_tokens: u64,
     usage_known: bool,
+    credits: Option<f64>,
 }
 
 impl AcpResponsesMapper {
@@ -286,7 +291,9 @@ impl AcpResponsesMapper {
             tool_calls: Vec::new(),
             input_tokens: 0,
             output_tokens: 0,
+            cache_read_tokens: 0,
             usage_known: false,
+            credits: None,
         }
     }
 
@@ -305,12 +312,24 @@ impl AcpResponsesMapper {
             "model": self.model,
             "output": output,
         });
-        if self.usage_known {
-            resp["usage"] = json!({
-                "input_tokens": self.input_tokens,
-                "output_tokens": self.output_tokens,
-                "total_tokens": self.input_tokens + self.output_tokens,
-            });
+        if self.usage_known || self.credits.is_some() {
+            let mut usage = serde_json::Map::new();
+            if self.usage_known {
+                usage.insert("input_tokens".into(), json!(self.input_tokens));
+                usage.insert("output_tokens".into(), json!(self.output_tokens));
+                usage.insert(
+                    "total_tokens".into(),
+                    json!(self.input_tokens + self.output_tokens),
+                );
+                usage.insert(
+                    "input_tokens_details".into(),
+                    json!({ "cached_tokens": self.cache_read_tokens }),
+                );
+            }
+            if let Some(credits) = self.credits {
+                usage.insert("credits".into(), json!(credits));
+            }
+            resp["usage"] = Value::Object(usage);
         }
         resp
     }
@@ -450,10 +469,19 @@ impl AcpResponsesMapper {
             AcpEvent::Usage {
                 input_tokens,
                 output_tokens,
+                cache_read_tokens,
+                tokens_known,
+                credits,
             } => {
-                self.usage_known = true;
-                self.input_tokens = input_tokens;
-                self.output_tokens = output_tokens;
+                if tokens_known {
+                    self.usage_known = true;
+                    self.input_tokens = input_tokens;
+                    self.output_tokens = output_tokens;
+                    self.cache_read_tokens = cache_read_tokens;
+                }
+                if credits.is_some() {
+                    self.credits = credits;
+                }
             }
             _ => {}
         }
@@ -542,6 +570,245 @@ impl AcpResponsesMapper {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct UsageStep {
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    tokens_known: bool,
+    step_credit: Option<f64>,
+}
+
+/// 按 `messageId` 去重累计 ACP 轮次的 Token，并严格按三级优先级取积分（只取一种，不叠加）：
+/// 1. 最终 `session/prompt` 结果中的 `usage.credit`（含明确返回的 `0`）
+/// 2. `_meta["codebuddy.ai/requestCredits"]`：同一 requestId 保留最后一次累计值，跨 requestId 求和
+/// 3. 按 `messageId` 去重汇总 `cost.amount` / `usage.credit`
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AcpUsageAccumulator {
+    steps: std::collections::HashMap<String, UsageStep>,
+    request_credits: std::collections::HashMap<String, f64>,
+    final_credit: Option<f64>,
+}
+
+fn round_credits(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+impl AcpUsageAccumulator {
+    pub(crate) fn has_usage(&self) -> bool {
+        self.final_credit.is_some()
+            || !self.request_credits.is_empty()
+            || self
+                .steps
+                .values()
+                .any(|s| s.tokens_known || s.step_credit.is_some())
+    }
+
+    fn merge_request_credits(&mut self, meta: Option<&Value>) -> bool {
+        let Some(rc_map) = meta
+            .and_then(|m| m.get("codebuddy.ai/requestCredits"))
+            .and_then(Value::as_object)
+        else {
+            return false;
+        };
+        let mut changed = false;
+        for (req_id, raw_val) in rc_map {
+            if let Some(c) = finite_non_negative_f64(raw_val) {
+                self.request_credits.insert(req_id.clone(), c);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn observe_update(&mut self, params: &Value) -> Option<AcpEvent> {
+        let update = params.get("update").unwrap_or(params);
+        let kind = update["sessionUpdate"]
+            .as_str()
+            .or_else(|| update["type"].as_str())
+            .unwrap_or("");
+        if !matches!(kind, "usage_update" | "usage") {
+            return None;
+        }
+        let meta = update.get("_meta");
+        let message_key = meta
+            .and_then(|m| m.get("codebuddy.ai/messageId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("__default__")
+            .to_string();
+
+        let mut changed = self.merge_request_credits(meta);
+
+        let raw_usage = meta
+            .and_then(|m| m.get("usage"))
+            .filter(|v| v.is_object())
+            .unwrap_or(update);
+        if let Some((input, output, cached)) = extract_normalized_tokens(raw_usage) {
+            let entry = self.steps.entry(message_key.clone()).or_default();
+            entry.input_tokens = input;
+            entry.output_tokens = output;
+            entry.cache_read_tokens = cached;
+            entry.tokens_known = true;
+            changed = true;
+        }
+
+        let step_credit = update
+            .get("cost")
+            .and_then(|c| c.get("amount"))
+            .and_then(finite_non_negative_f64)
+            .or_else(|| raw_usage.get("credit").and_then(finite_non_negative_f64))
+            .or_else(|| raw_usage.get("credits").and_then(finite_non_negative_f64));
+        if let Some(c) = step_credit {
+            let entry = self.steps.entry(message_key).or_default();
+            entry.step_credit = Some(c);
+            changed = true;
+        }
+
+        if changed { self.to_event() } else { None }
+    }
+
+    pub(crate) fn observe_prompt_result(&mut self, value: &Value) -> Option<AcpEvent> {
+        let mut changed = false;
+        if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
+            if let Some((input, output, cached)) = extract_normalized_tokens(usage) {
+                let entry = self.steps.entry("__prompt_result__".into()).or_default();
+                entry.input_tokens = input;
+                entry.output_tokens = output;
+                entry.cache_read_tokens = cached;
+                entry.tokens_known = true;
+                changed = true;
+            }
+            if let Some(c) = usage
+                .get("credit")
+                .or_else(|| usage.get("credits"))
+                .and_then(finite_non_negative_f64)
+            {
+                self.final_credit = Some(c);
+                changed = true;
+            }
+        }
+        changed |= self.merge_request_credits(value.get("_meta"));
+        if changed { self.to_event() } else { None }
+    }
+
+    pub(crate) fn to_event(&self) -> Option<AcpEvent> {
+        let mut input_tokens = 0u64;
+        let mut output_tokens = 0u64;
+        let mut cache_read_tokens = 0u64;
+        let mut tokens_known = false;
+        let mut credit_sum = 0.0f64;
+        let mut has_step_credit = false;
+
+        // 若已收到带真实 messageId 的步骤用量，避免与 __prompt_result__ 重复相加。
+        let has_step_tokens = self
+            .steps
+            .iter()
+            .any(|(k, s)| k != "__prompt_result__" && s.tokens_known);
+        for (key, step) in &self.steps {
+            if step.tokens_known && (!has_step_tokens || key != "__prompt_result__") {
+                input_tokens += step.input_tokens;
+                output_tokens += step.output_tokens;
+                cache_read_tokens += step.cache_read_tokens;
+                tokens_known = true;
+            }
+            if let Some(c) = step.step_credit {
+                credit_sum += c;
+                has_step_credit = true;
+            }
+        }
+        let credits = if let Some(c) = self.final_credit {
+            Some(round_credits(c))
+        } else if !self.request_credits.is_empty() {
+            Some(round_credits(self.request_credits.values().sum()))
+        } else {
+            has_step_credit.then_some(round_credits(credit_sum))
+        };
+        if !tokens_known && credits.is_none() {
+            return None;
+        }
+        Some(AcpEvent::Usage {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            tokens_known,
+            credits,
+        })
+    }
+}
+
+fn finite_non_negative_f64(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+fn first_positive_u64(values: &[Option<u64>]) -> u64 {
+    values
+        .iter()
+        .copied()
+        .flatten()
+        .find(|v| *v > 0)
+        .unwrap_or(0)
+}
+
+fn extract_normalized_tokens(usage: &Value) -> Option<(u64, u64, u64)> {
+    let raw_input = usage["inputTokens"]
+        .as_u64()
+        .or_else(|| usage["input_tokens"].as_u64())
+        .or_else(|| usage["prompt_tokens"].as_u64());
+    let raw_output = usage["outputTokens"]
+        .as_u64()
+        .or_else(|| usage["output_tokens"].as_u64())
+        .or_else(|| usage["completion_tokens"].as_u64());
+    if raw_input.is_none() && raw_output.is_none() {
+        return None;
+    }
+
+    let details_cached = match usage.get("inputTokensDetails") {
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .filter_map(|item| item["cached_tokens"].as_u64())
+                .sum(),
+        ),
+        Some(Value::Object(obj)) => obj.get("cached_tokens").and_then(Value::as_u64),
+        _ => None,
+    };
+    let cache_read = first_positive_u64(&[
+        usage["cache_read_input_tokens"].as_u64(),
+        usage["cacheReadInputTokens"].as_u64(),
+        details_cached,
+        usage["input_tokens_details"]["cached_tokens"].as_u64(),
+        usage["prompt_tokens_details"]["cached_tokens"].as_u64(),
+        usage["prompt_cache_hit_tokens"].as_u64(),
+    ]);
+    let cache_creation = first_positive_u64(&[
+        usage["cache_creation_input_tokens"].as_u64(),
+        usage["cacheCreationInputTokens"].as_u64(),
+        usage["prompt_cache_write_tokens"].as_u64(),
+    ]);
+
+    let input_raw = raw_input.unwrap_or(0);
+    let output_tokens = raw_output.unwrap_or(0);
+    let input_includes_cache = usage.get("prompt_tokens").is_some()
+        || usage.get("prompt_tokens_details").is_some()
+        || usage.get("prompt_cache_hit_tokens").is_some()
+        || usage.get("prompt_cache_miss_tokens").is_some()
+        || usage.get("inputTokensDetails").is_some()
+        || usage.get("input_tokens_details").is_some();
+    // 统一归一化为 OpenAI Responses 口径：input_tokens 包含缓存读取 token。
+    let input_tokens = if input_includes_cache {
+        input_raw.max(cache_read)
+    } else {
+        input_raw + cache_read + cache_creation
+    };
+    if input_tokens == 0 && output_tokens == 0 && cache_read == 0 {
+        return None;
+    }
+    Some((input_tokens, output_tokens, cache_read))
+}
+
 /// 将 ACP `session/update` 通知解析成 `AcpEvent`。
 pub(crate) fn parse_session_update(params: &Value) -> Vec<AcpEvent> {
     let mut events = Vec::new();
@@ -568,19 +835,9 @@ pub(crate) fn parse_session_update(params: &Value) -> Vec<AcpEvent> {
             }
         }
         "usage_update" | "usage" => {
-            let input_tokens = update["inputTokens"]
-                .as_u64()
-                .or_else(|| update["input_tokens"].as_u64())
-                .unwrap_or(0);
-            let output_tokens = update["outputTokens"]
-                .as_u64()
-                .or_else(|| update["output_tokens"].as_u64())
-                .unwrap_or(0);
-            if input_tokens > 0 || output_tokens > 0 {
-                events.push(AcpEvent::Usage {
-                    input_tokens,
-                    output_tokens,
-                });
+            let mut acc = AcpUsageAccumulator::default();
+            if let Some(ev) = acc.observe_update(params) {
+                events.push(ev);
             }
         }
         _ => {}
@@ -1091,21 +1348,9 @@ pub(crate) async fn run_responses_turn(
     drop(bridge);
 
     let value = result?;
-    if let Some(usage) = value.get("usage") {
-        let input_tokens = usage["inputTokens"]
-            .as_u64()
-            .or_else(|| usage["input_tokens"].as_u64())
-            .unwrap_or(0);
-        let output_tokens = usage["outputTokens"]
-            .as_u64()
-            .or_else(|| usage["output_tokens"].as_u64())
-            .unwrap_or(0);
-        if input_tokens > 0 || output_tokens > 0 {
-            let _ = event_tx.send(AcpEvent::Usage {
-                input_tokens,
-                output_tokens,
-            });
-        }
+    let mut acc = AcpUsageAccumulator::default();
+    if let Some(ev) = acc.observe_prompt_result(&value) {
+        let _ = event_tx.send(ev);
     }
     let _ = event_tx.send(AcpEvent::Completed);
     Ok(())
