@@ -93,14 +93,16 @@
             <span
               v-if="
                 agent.nativeLogin
-                  ? antigravityLastAccount(agent.id)
+                  ? agent.nativeKind === 'workbuddy'
+                    ? Boolean(agent.loggedIn)
+                    : antigravityLastAccount(agent.id)
                   : currentAgentInstance(agent.id)
               "
               class="agent-source-dot"
             ></span>
             {{
               agent.nativeLogin
-                ? antigravityCurrentSource(agent)
+                ? nativeClientCurrentSource(agent)
                 : currentAgentSource(agent.id)
             }}
           </span>
@@ -268,7 +270,7 @@
           type="button"
           :aria-label="`配置 ${agent.label || agentLabel(agent.id)}`"
           :disabled="busy || !agent.installed"
-          @click="openAntigravityConfig(agent)"
+          @click="openNativeClientConfig(agent)"
         >
           <Settings2 :size="16" />
           切换账号
@@ -1620,6 +1622,180 @@
     </BaseModal>
 
     <BaseModal
+      v-if="wbClient && !officialLogin"
+      class="agent-config-modal wb-client-config-modal"
+      :title="`配置 ${wbClient.label}`"
+      description="通过替换客户端官方登录态文件切换当前账号。"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="`配置 ${wbClient.label}`"
+      @close="!busy && (wbClientId = '')"
+    >
+      <form
+        class="agent-config-form"
+        @submit.prevent="runWorkBuddySwitch(true)"
+      >
+        <div class="agent-config-body wb-switch-body" :aria-busy="busy">
+          <div class="wb-client-meta">
+            <div class="wb-client-meta-head">
+              <div class="wb-client-status-group">
+                <span
+                  class="wb-status-pill"
+                  :class="wbClient.running ? 'is-running' : 'is-idle'"
+                >
+                  <span class="wb-status-dot" aria-hidden="true"></span>
+                  {{ wbClient.running ? "运行中" : "未运行" }}
+                </span>
+                <span class="wb-client-identity" data-emphasis>
+                  {{ wbClientCurrentIdentityLabel(wbClient) }}
+                </span>
+              </div>
+              <span
+                class="wb-format-badge"
+                :class="{ 'is-encrypted': wbClient.activeAuthEncrypted }"
+                :title="
+                  wbClient.activeAuthEncrypted
+                    ? `加密格式：${wbClient.activeAuthEncryptionKind || 'encrypted'}`
+                    : '明文 session JSON'
+                "
+              >
+                {{ wbClient.activeAuthEncrypted ? "加密格式" : "明文 JSON" }}
+              </span>
+            </div>
+
+            <div class="wb-client-meta-path">
+              <span class="wb-client-meta-label">登录文件</span>
+              <code class="wb-client-path" :title="wbClient.activeAuthPath">{{
+                wbClient.activeAuthPath
+              }}</code>
+            </div>
+          </div>
+
+          <label class="agent-source-field wb-switch-field">
+            <span class="wb-switch-label">目标账号</span>
+            <span class="agent-select">
+              <select
+                v-model="wbSwitchAccountId"
+                class="input"
+                :disabled="busy"
+              >
+                <option value="">
+                  {{
+                    wbSwitchCandidates.length ? "请选择账号" : "暂无可用账号"
+                  }}
+                </option>
+                <option
+                  v-for="acc in wbSwitchCandidates"
+                  :key="acc.id"
+                  :value="acc.id"
+                  :disabled="acc.status === 'WORKBUDDY_REAUTH_REQUIRED'"
+                >
+                  {{ wbAccountDisplayName(acc)
+                  }}{{
+                    acc.status === "WORKBUDDY_REAUTH_REQUIRED"
+                      ? "（需重新授权）"
+                      : wbClient.matchedAccountId === acc.id
+                        ? "（当前登录）"
+                        : ""
+                  }}
+                </option>
+              </select>
+              <ChevronDown
+                class="agent-select-arrow"
+                :size="16"
+                aria-hidden="true"
+              />
+            </span>
+          </label>
+
+          <div class="wb-switch-options">
+            <label class="wb-switch-option">
+              <input
+                v-model="wbSwitchShareSessions"
+                type="checkbox"
+                :disabled="busy"
+              />
+              <span class="wb-switch-option-copy">
+                <strong class="wb-switch-option-title"
+                  >迁移本地聊天记录与置顶会话</strong
+                >
+                <span class="wb-switch-option-desc"
+                  >按 UID 精确更新
+                  <code>workbuddy.db</code>，自动备份且失败可回滚</span
+                >
+              </span>
+            </label>
+
+            <label
+              v-if="wbClient.activeAuthEncrypted"
+              class="wb-switch-option is-warning"
+            >
+              <input
+                v-model="wbSwitchAllowPlaintext"
+                type="checkbox"
+                :disabled="busy"
+              />
+              <span class="wb-switch-option-copy">
+                <strong class="wb-switch-option-title"
+                  >备份原加密文件，并以明文 JSON 覆盖写入</strong
+                >
+                <span class="wb-switch-option-desc">
+                  当前文件采用
+                  <code>{{
+                    wbClient.activeAuthEncryptionKind || "encrypted"
+                  }}</code>
+                  加密，暂无法用官方密钥重加密；勾选后方可切换，失败自动回滚
+                </span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <footer class="agent-config-footer wb-switch-footer">
+          <p class="agent-config-hint">
+            <Info :size="15" />
+            <span>仅重启桌面主进程并校验登录态</span>
+          </p>
+          <div class="agent-config-actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="busy"
+              @click="
+                openOfficialLogin({
+                  kind: 'workbuddy_account',
+                  domain: wbClient.domain
+                })
+              "
+            >
+              <Plus :size="15" />
+              <span>添加账号</span>
+            </button>
+            <button
+              class="btn"
+              type="button"
+              :disabled="busy || !wbClient.clientFound"
+              @click="runWorkBuddyOpenClient"
+            >
+              <span>打开客户端</span>
+            </button>
+            <button
+              class="btn btn-primary"
+              type="submit"
+              :disabled="
+                busy ||
+                !wbSwitchAccountId ||
+                (wbClient.activeAuthEncrypted && !wbSwitchAllowPlaintext)
+              "
+            >
+              <span>应用并打开</span>
+            </button>
+          </div>
+        </footer>
+      </form>
+    </BaseModal>
+
+    <BaseModal
       v-if="compatibilityForm"
       title="Agent 兼容性测试"
       :description="`${providerName(compatibilityForm.providerId)} · 验证工具调用、工具结果与流式文本兼容性。`"
@@ -1916,6 +2092,10 @@ const wbRefreshingIds = ref(new Set())
 const wbQuotaAccount = ref(null)
 const wbCheckinAccount = ref(null)
 const wbTagsAccount = ref(null)
+const wbClientId = ref("")
+const wbSwitchAccountId = ref("")
+const wbSwitchShareSessions = ref(false)
+const wbSwitchAllowPlaintext = ref(false)
 let wbUnlisten = null
 const wbGatewayProviderByAccountId = computed(() => {
   const map = new Map()
@@ -2126,19 +2306,51 @@ const detectedAgents = computed(() =>
 // 原生登录客户端只在 Agent 列表展示，不参与网关接管和模型配置。
 const agentCards = computed(() => {
   const clients = data.value.antigravityClients
-  if (!Array.isArray(clients)) return detectedAgents.value
-  const nativeClients = clients.length
-    ? clients
-    : [{ id: "antigravity", label: "Antigravity", installed: false }]
-  return [
-    ...detectedAgents.value,
-    ...nativeClients.map((item) => ({
-      ...item,
-      nativeLogin: true,
-      icon: "antigravity.svg"
-    }))
-  ]
+  const nativeClients = Array.isArray(clients)
+    ? (clients.length
+        ? clients
+        : [{ id: "antigravity", label: "Antigravity", installed: false }]
+      ).map((item) => ({
+        ...item,
+        nativeLogin: true,
+        nativeKind: "antigravity",
+        icon: "antigravity.svg"
+      }))
+    : []
+  const wbNativeClients = Array.isArray(data.value.workbuddyClients)
+    ? data.value.workbuddyClients
+        .filter((item) => item?.loggedIn)
+        .map((item) => ({
+          ...item,
+          nativeLogin: true,
+          nativeKind: "workbuddy",
+          icon: "codebuddy.svg"
+        }))
+    : []
+  return [...detectedAgents.value, ...nativeClients, ...wbNativeClients]
 })
+const wbClient = computed(
+  () =>
+    data.value.workbuddyClients?.find(
+      (client) => client.id === wbClientId.value
+    ) || null
+)
+const wbSwitchCandidates = computed(() => {
+  if (!wbClient.value) return []
+  return wbAccounts.value.filter((acc) => acc.domain === wbClient.value.domain)
+})
+const wbAccountDisplayName = (acc) => {
+  const nick = String(acc?.nickname || "").trim()
+  const email = String(acc?.email || "").trim()
+  const primary = nick || email || acc?.uid || acc?.id || ""
+  // 昵称本身已是邮箱且与脱敏邮箱（如 h****@gmail.com）同时存在时，避免重复展示。
+  const emailIsMaskedDup =
+    nick.includes("@") && email.includes("@") && email.includes("*")
+  const secondary =
+    nick && email && nick !== email && !emailIsMaskedDup ? ` · ${email}` : ""
+  const ent = acc?.enterpriseName ? ` [${acc.enterpriseName}]` : ""
+  return `${primary}${secondary}${ent}`
+}
 const antigravityClientId = ref("")
 const antigravityProviderId = ref("")
 const antigravityClient = computed(() =>
@@ -2468,6 +2680,26 @@ const antigravityCurrentSource = (agent) => {
   const account = antigravityLastAccount(agent.id)
   if (account) return `最近应用：${providerDisplayName(account)}`
   return "仅支持 Google 官方账号"
+}
+const wbClientCurrentIdentityLabel = (client) => {
+  if (!client) return "未知状态"
+  if (client.matchedAccountLabel) return `已登录：${client.matchedAccountLabel}`
+  if (client.activeAuthNickname) return `已登录：${client.activeAuthNickname}`
+  if (client.activeAuthEmail) return `已登录：${client.activeAuthEmail}`
+  if (client.activeAuthUid) {
+    return `已登录 · UID ${client.activeAuthUid.slice(0, 8)}…`
+  }
+  return "检测到本机登录态"
+}
+const nativeClientCurrentSource = (agent) => {
+  if (agent.nativeKind === "workbuddy") {
+    const base = wbClientCurrentIdentityLabel(agent)
+    const parts = [base]
+    if (agent.running) parts.push("运行中")
+    if (agent.activeAuthEncrypted) parts.push("加密登录态")
+    return parts.join(" · ")
+  }
+  return antigravityCurrentSource(agent)
 }
 const currentAgentSource = (agent) => {
   const instance = currentAgentInstance(agent)
@@ -3226,6 +3458,71 @@ async function openAgentConfig(agent, preselectProviderId = undefined) {
       ? preselectProviderId
       : currentAgentInstance(agent.id)?.providerId || ""
   await selectAgentProvider()
+}
+
+function openNativeClientConfig(agent) {
+  if (agent?.nativeKind === "workbuddy") {
+    openWorkBuddyConfig(agent)
+    return
+  }
+  openAntigravityConfig(agent)
+}
+
+function openWorkBuddyConfig(agent) {
+  if (busy.value || !agent?.installed) return
+  wbClientId.value = agent.id
+  wbSwitchShareSessions.value = false
+  wbSwitchAllowPlaintext.value = false
+  const candidates = wbAccounts.value.filter(
+    (acc) => acc.domain === agent.domain
+  )
+  const preferred =
+    (agent.matchedAccountId &&
+      candidates.find((a) => a.id === agent.matchedAccountId)?.id) ||
+    (agent.recordedAccountId &&
+      candidates.find((a) => a.id === agent.recordedAccountId)?.id) ||
+    candidates.find((a) => a.status !== "WORKBUDDY_REAUTH_REQUIRED")?.id ||
+    ""
+  wbSwitchAccountId.value = preferred
+}
+
+async function runWorkBuddyOpenClient() {
+  if (busy.value || !wbClient.value) return
+  busy.value = true
+  try {
+    const result = await workbuddyApi.openClient(wbClient.value.domain)
+    wbClientId.value = ""
+    createMessage.success(result?.message || "已启动 WorkBuddy 客户端")
+  } catch (error) {
+    createMessage.error(String(error?.message || error || ""))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function runWorkBuddySwitch(launch = true) {
+  if (busy.value || !wbClient.value || !wbSwitchAccountId.value) return
+  if (wbClient.value.activeAuthEncrypted && !wbSwitchAllowPlaintext.value) {
+    createMessage.warning("请先勾选允许备份原加密文件并以明文 JSON 覆盖写入")
+    return
+  }
+  busy.value = true
+  try {
+    const result = await workbuddyApi.switchAccount({
+      domain: wbClient.value.domain,
+      accountId: wbSwitchAccountId.value,
+      shareSessions: wbSwitchShareSessions.value,
+      launch,
+      allowPlaintextFallback: wbSwitchAllowPlaintext.value
+    })
+    wbClientId.value = ""
+    await loadWorkBuddyAccounts()
+    createMessage.success(result?.message || "WorkBuddy 账号已切换")
+  } catch (error) {
+    createMessage.error(String(error?.message || error || ""))
+  } finally {
+    busy.value = false
+  }
 }
 
 function openAntigravityConfig(agent) {
@@ -5075,9 +5372,244 @@ async function showBackup(id) {
       }
     }
   }
-  .antigravity-config-modal {
+  .antigravity-config-modal,
+  .wb-client-config-modal {
     :deep(.base-modal__panel) {
-      width: 620px;
+      width: 600px;
+    }
+  }
+  .wb-client-config-modal {
+    :deep(.base-modal__panel) {
+      width: 640px;
+    }
+    .wb-switch-body {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      padding-top: 2px;
+      padding-bottom: 22px;
+      scrollbar-gutter: auto;
+    }
+    .wb-client-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px 16px;
+      border: 1px solid var(--color-line);
+      border-radius: 10px;
+      background: var(--color-panel-soft);
+      .wb-client-meta-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-width: 0;
+        .wb-client-status-group {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          min-width: 0;
+        }
+        .wb-status-pill {
+          display: inline-flex;
+          flex: none;
+          align-items: center;
+          gap: 6px;
+          height: 24px;
+          padding: 0 9px;
+          border-radius: 999px;
+          font-family:
+            "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+            "Noto Sans SC", sans-serif;
+          font-size: 12px;
+          line-height: 1;
+          .wb-status-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: currentColor;
+          }
+          &.is-running {
+            background: var(--color-success-soft);
+            color: var(--color-success);
+          }
+          &.is-idle {
+            border: 1px solid var(--color-line);
+            background: var(--color-panel);
+            color: var(--color-text-muted);
+          }
+        }
+        .wb-client-identity {
+          overflow: hidden;
+          color: var(--color-text);
+          font-size: 13.5px;
+          font-weight: 600;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .wb-format-badge {
+          display: inline-flex;
+          flex: none;
+          align-items: center;
+          height: 24px;
+          padding: 0 9px;
+          border: 1px solid var(--color-line);
+          border-radius: 6px;
+          background: var(--color-panel);
+          color: var(--color-text-muted);
+          font-family:
+            "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+            "Noto Sans SC", sans-serif;
+          font-size: 12px;
+          line-height: 1;
+          &.is-encrypted {
+            border-color: var(--color-warning-line, #fde68a);
+            background: var(--color-warning-soft, rgba(245, 158, 11, 0.12));
+            color: var(--color-warning, #b45309);
+          }
+        }
+      }
+      .wb-client-meta-path {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        padding-top: 10px;
+        border-top: 1px solid var(--color-line);
+        .wb-client-meta-label {
+          flex: none;
+          font-size: 12px;
+          color: var(--color-text-muted);
+        }
+        .wb-client-path {
+          overflow: hidden;
+          min-width: 0;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+          font-size: 12px;
+          color: var(--color-text-muted);
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+    }
+    .wb-switch-field {
+      .wb-switch-label {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--color-text);
+      }
+      .input {
+        font-family:
+          "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+          "Noto Sans SC", sans-serif;
+        font-size: 13.5px;
+      }
+    }
+    .wb-switch-options {
+      overflow: hidden;
+      border: 1px solid var(--color-line);
+      border-radius: 10px;
+      background: var(--color-panel);
+      .wb-switch-option {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 12px 14px;
+        cursor: pointer;
+        transition: background 0.15s ease;
+        &:hover {
+          background: var(--color-panel-soft);
+        }
+        & + .wb-switch-option {
+          border-top: 1px solid var(--color-line);
+        }
+        &.is-warning {
+          background: color-mix(
+            in srgb,
+            var(--color-warning-soft, rgba(245, 158, 11, 0.12)) 55%,
+            var(--color-panel)
+          );
+          &:hover {
+            background: var(--color-warning-soft, rgba(245, 158, 11, 0.12));
+          }
+          .wb-switch-option-title {
+            color: var(--color-warning, #b45309);
+          }
+        }
+        input {
+          flex: none;
+          width: 15px;
+          height: 15px;
+          margin: 2px 0 0;
+          accent-color: var(--color-primary-solid, var(--color-primary));
+          cursor: pointer;
+        }
+        .wb-switch-option-copy {
+          display: flex;
+          min-width: 0;
+          flex-direction: column;
+          gap: 3px;
+        }
+        .wb-switch-option-title {
+          font-size: 13px;
+          font-weight: 500;
+          color: var(--color-text);
+          line-height: 1.4;
+        }
+        .wb-switch-option-desc {
+          font-size: 12px;
+          color: var(--color-text-muted);
+          line-height: 1.5;
+          code {
+            padding: 1px 4px;
+            border: 1px solid var(--color-line);
+            border-radius: 4px;
+            background: var(--color-panel-soft);
+            color: var(--color-text);
+            font-family:
+              ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11.5px;
+          }
+        }
+      }
+    }
+    .wb-switch-footer {
+      flex-wrap: nowrap;
+      .agent-config-hint {
+        min-width: 0;
+        flex: 1;
+        line-height: 1.4;
+        :deep(svg) {
+          display: block;
+          flex-shrink: 0;
+        }
+      }
+      .agent-config-actions {
+        gap: 8px;
+        .btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          min-height: 36px;
+          padding: 0 14px;
+          font-family:
+            "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+            "Noto Sans SC", sans-serif;
+          font-size: 13px;
+          line-height: 1;
+          white-space: nowrap;
+          :deep(svg) {
+            display: block;
+            flex-shrink: 0;
+          }
+          span {
+            display: inline-flex;
+            align-items: center;
+            line-height: 1;
+          }
+        }
+      }
     }
   }
   .provider-form {

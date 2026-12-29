@@ -563,6 +563,7 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
         "keys":keys,"instances":instances,"migrations":migrations,"migrationItems":migration_items,
         "compatibility":compatibility,"routes":routes,"accounts":accounts,"googleAccounts":google_accounts,"workbuddyAccounts":workbuddy_accounts,"managedFiles":files,"usage":usage(&c)?,
         "antigravityClients":if cfg!(windows) && active(paths)? { json!(crate::api::antigravity::installed_clients()) } else { Value::Null },
+        "workbuddyClients": json!(crate::api::workbuddy::detect::desktop_clients_state(paths)),
         "desktopModelRoutes":crate::api::claude_desktop::ROUTES.iter().map(|(id,label,_)|json!({"id":id,"label":label})).collect::<Vec<_>>()}),
     )
 }

@@ -2,6 +2,18 @@ import { request, subscribe } from "../request"
 
 export const workbuddyApi = {
   detect: () => request("workbuddy:detect"),
+  clients: () => request("workbuddy:clients"),
+  switchStatus: () => request("workbuddy:switch-status"),
+  listInstances: () => request("workbuddy:list-instances"),
+  saveInstance: (payload) => request("workbuddy:save-instance", payload),
+  deleteInstance: (instanceId) =>
+    request("workbuddy:delete-instance", { instanceId }),
+  openClient: (domain, instanceId = "") =>
+    request("workbuddy:open-client", {
+      domain,
+      ...(instanceId ? { instanceId } : {})
+    }),
+  switchAccount: (payload) => request("workbuddy:switch-account", payload),
   getConfig: () => request("workbuddy:get-config"),
   saveConfig: (config) => request("workbuddy:save-config", config),
 

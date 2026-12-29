@@ -3,6 +3,24 @@ use crate::core::workbuddy_store::{self, WorkBuddyConfig, WorkBuddyDomain};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthIdentitySnapshot {
+    pub uid: String,
+    pub email: String,
+    pub nickname: String,
+    pub enterprise_id: String,
+    pub enterprise_name: String,
+    pub last_login: Option<bool>,
+    pub domain: String,
+    pub expires_at: i64,
+    pub last_refresh_time: i64,
+    pub is_encrypted: bool,
+    pub encryption_kind: String,
+    pub has_accounts_array: bool,
+    pub has_all_accounts_array: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct AuthFileCandidate {
     pub path: PathBuf,
@@ -13,6 +31,173 @@ pub struct AuthFileCandidate {
     pub size_bytes: u64,
     pub modified_at: i64,
     pub format_hint: String,
+    pub identity: Option<AuthIdentitySnapshot>,
+}
+
+impl AuthFileCandidate {
+    /// 判断该路径是否已形成独立登录态归属（存在主文件、migrated 或 logged-out 标记之一）。
+    pub fn has_own_state(&self) -> bool {
+        self.exists || self.migrated || self.logged_out
+    }
+
+    pub fn owner_state(&self) -> &'static str {
+        if self.logged_out {
+            "logged-out"
+        } else if self.exists && self.migrated {
+            "active-migrated"
+        } else if self.exists {
+            "active"
+        } else if self.migrated {
+            "migrated"
+        } else {
+            "missing"
+        }
+    }
+}
+
+pub fn auth_file_name(domain: WorkBuddyDomain) -> &'static str {
+    match domain {
+        WorkBuddyDomain::Domestic => "workbuddy-desktop.info",
+        WorkBuddyDomain::International => "workbuddy-desktop-ai.info",
+    }
+}
+
+pub fn default_data_root(domain: WorkBuddyDomain) -> PathBuf {
+    let home = home_path();
+    match domain {
+        WorkBuddyDomain::Domestic => home.join(".workbuddy"),
+        WorkBuddyDomain::International => home.join(".workbuddy-ai"),
+    }
+}
+
+pub fn shared_auth_file_path(domain: WorkBuddyDomain) -> Option<PathBuf> {
+    let file_name = auth_file_name(domain);
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            return Some(
+                local
+                    .join("CodeBuddyExtension")
+                    .join("Data")
+                    .join("Public")
+                    .join("auth")
+                    .join(file_name),
+            );
+        }
+        let home = home_path();
+        if home.is_absolute() {
+            return Some(
+                home.join("AppData")
+                    .join("Local")
+                    .join("CodeBuddyExtension")
+                    .join("Data")
+                    .join("Public")
+                    .join("auth")
+                    .join(file_name),
+            );
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = home_path();
+        home.is_absolute().then(|| {
+            home.join("Library")
+                .join("Application Support")
+                .join("CodeBuddyExtension")
+                .join("Data")
+                .join("Public")
+                .join("auth")
+                .join(file_name)
+        })
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let home = home_path();
+        home.is_absolute().then(|| {
+            home.join(".local")
+                .join("share")
+                .join("CodeBuddyExtension")
+                .join("Data")
+                .join("Public")
+                .join("auth")
+                .join(file_name)
+        })
+    }
+}
+
+/// 按“实例自有目录 → 默认实例目录 → CodeBuddyExtension 共享目录”的顺序解析当前登录态。
+/// 若某实例目录已出现主文件、`.migrated` 或 `.logged-out` 任一标记，则视为拥有独立登录态，不再回退共享目录。
+pub fn resolve_active_auth_candidate(candidates: &[AuthFileCandidate]) -> Option<&AuthFileCandidate> {
+    for candidate in candidates {
+        if candidate.source == "custom-instance" || candidate.source == "instance" {
+            if candidate.has_own_state() {
+                return Some(candidate);
+            }
+        }
+    }
+    for candidate in candidates {
+        if candidate.source == "default-instance" && candidate.has_own_state() {
+            return Some(candidate);
+        }
+    }
+    candidates
+        .iter()
+        .find(|c| c.exists && !c.logged_out)
+        .or_else(|| candidates.iter().find(|c| c.has_own_state()))
+}
+
+pub fn auth_file_candidates_for_instance(
+    domain: WorkBuddyDomain,
+    instance_user_data_dir: Option<&Path>,
+) -> Vec<AuthFileCandidate> {
+    let file_name = auth_file_name(domain);
+    let mut paths: Vec<(PathBuf, &'static str)> = Vec::new();
+
+    if let Some(dir) = instance_user_data_dir.filter(|p| !p.as_os_str().is_empty()) {
+        paths.push((dir.join("auth").join(file_name), "custom-instance"));
+    }
+
+    let default_root = default_data_root(domain);
+    if default_root.is_absolute() {
+        let source = if instance_user_data_dir.is_some() {
+            "default-instance"
+        } else {
+            "instance"
+        };
+        paths.push((default_root.join("auth").join(file_name), source));
+    }
+
+    if let Some(shared) = shared_auth_file_path(domain) {
+        paths.push((shared, "shared"));
+    }
+    #[cfg(windows)]
+    {
+        let home = home_path();
+        if home.is_absolute() {
+            paths.push((
+                home.join("AppData")
+                    .join("Local")
+                    .join("CodeBuddyExtension")
+                    .join("Data")
+                    .join("Public")
+                    .join("auth")
+                    .join(file_name),
+                "shared-home",
+            ));
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for (p, source) in paths {
+        let key = p.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        result.push(inspect_auth_candidate(p, source));
+    }
+    result
 }
 
 pub fn detect_installations(paths: &AppPaths) -> Value {
@@ -45,10 +230,7 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
     let (acp_runtime_path, acp_runtime_kind, acp_cli_path) =
         resolve_acp_runtime_and_cli(domain, client_path.as_deref(), node_fallback.as_deref());
     let auth_candidates = auth_file_candidates(domain);
-    let active_auth = auth_candidates
-        .iter()
-        .find(|c| c.exists && !c.migrated && !c.logged_out)
-        .or_else(|| auth_candidates.iter().find(|c| c.exists));
+    let active_auth = resolve_active_auth_candidate(&auth_candidates);
 
     let running = is_desktop_client_running(domain);
     let cli_version = cli_path.as_deref().and_then(read_binary_version);
@@ -62,18 +244,23 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
                 "exists": c.exists,
                 "migrated": c.migrated,
                 "loggedOut": c.logged_out,
+                "ownerState": c.owner_state(),
+                "hasOwnState": c.has_own_state(),
                 "sizeBytes": c.size_bytes,
                 "modifiedAt": c.modified_at,
                 "formatHint": c.format_hint,
+                "identity": c.identity,
             })
         })
         .collect();
 
     let installed = client_path.is_some() || cli_path.is_some();
+    let logged_in = active_auth
+        .map(|c| c.exists && !c.logged_out)
+        .unwrap_or(false);
     let can_import_local = active_auth
         .map(|c| {
             c.exists
-                && !c.migrated
                 && !c.logged_out
                 && c.format_hint != "encrypted-json"
                 && c.format_hint != "unreadable"
@@ -98,153 +285,169 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
         "acpRuntimePath": acp_runtime_path.as_ref().map(path_text).unwrap_or_default(),
         "acpRuntimeKind": acp_runtime_kind,
         "running": running,
+        "desktopRunning": running,
+        "loggedIn": logged_in,
         "canImportLocal": can_import_local,
+        "authFileName": auth_file_name(domain),
         "activeAuthPath": active_auth.map(|c| path_text(&c.path)).unwrap_or_default(),
+        "activeAuthSource": active_auth.map(|c| c.source).unwrap_or(""),
+        "activeAuthOwnerState": active_auth.map(|c| c.owner_state()).unwrap_or("missing"),
         "activeAuthFormat": active_auth.map(|c| c.format_hint.as_str()).unwrap_or(""),
+        "activeAuthIdentity": active_auth.and_then(|c| c.identity.as_ref()),
         "authFiles": auth_list,
     })
 }
 
-pub fn auth_file_candidates(domain: WorkBuddyDomain) -> Vec<AuthFileCandidate> {
-    let home = home_path();
-    let mut paths: Vec<(PathBuf, &'static str)> = Vec::new();
+/// 供 Agent 模块展示：返回已检测到登录态（或正在运行）的 WorkBuddy 桌面客户端信息。
+/// 不读取任何 token 明文，仅投影安全字段并关联 AI-Manager 账号库记录。
+pub fn desktop_clients_state(paths: &AppPaths) -> Vec<Value> {
+    let cfg = workbuddy_store::read_config(paths);
+    let switch_state = super::switch::read_switch_state(paths);
+    let (accounts, _) = workbuddy_store::list_accounts(paths, None).unwrap_or_default();
+    let mut out = Vec::new();
 
-    match domain {
-        WorkBuddyDomain::Domestic => {
-            #[cfg(windows)]
-            {
-                if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-                    paths.push((
-                        local
-                            .join("CodeBuddyExtension")
-                            .join("Data")
-                            .join("Public")
-                            .join("auth")
-                            .join("workbuddy-desktop.info"),
-                        "shared",
-                    ));
-                }
-                if home.is_absolute() {
-                    paths.push((
-                        home.join("AppData")
-                            .join("Local")
-                            .join("CodeBuddyExtension")
-                            .join("Data")
-                            .join("Public")
-                            .join("auth")
-                            .join("workbuddy-desktop.info"),
-                        "shared-home",
-                    ));
-                    paths.push((
-                        home.join(".workbuddy")
-                            .join("auth")
-                            .join("workbuddy-desktop.info"),
-                        "instance",
-                    ));
-                }
-            }
-            #[cfg(target_os = "macos")]
-            if home.is_absolute() {
-                paths.push((
-                    home.join("Library")
-                        .join("Application Support")
-                        .join("CodeBuddyExtension")
-                        .join("Data")
-                        .join("Public")
-                        .join("auth")
-                        .join("workbuddy-desktop.info"),
-                    "shared",
-                ));
-                paths.push((
-                    home.join(".workbuddy")
-                        .join("auth")
-                        .join("workbuddy-desktop.info"),
-                    "instance",
-                ));
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            if home.is_absolute() {
-                paths.push((
-                    home.join(".local")
-                        .join("share")
-                        .join("CodeBuddyExtension")
-                        .join("Data")
-                        .join("Public")
-                        .join("auth")
-                        .join("workbuddy-desktop.info"),
-                    "shared",
-                ));
-                paths.push((
-                    home.join(".workbuddy")
-                        .join("auth")
-                        .join("workbuddy-desktop.info"),
-                    "instance",
-                ));
-            }
-        }
-        WorkBuddyDomain::International => {
-            if home.is_absolute() {
-                paths.push((
-                    home.join(".workbuddy-ai")
-                        .join("auth")
-                        .join("workbuddy-desktop-ai.info"),
-                    "instance",
-                ));
-            }
-            #[cfg(windows)]
-            {
-                if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-                    paths.push((
-                        local
-                            .join("CodeBuddyExtension")
-                            .join("Data")
-                            .join("Public")
-                            .join("auth")
-                            .join("workbuddy-desktop-ai.info"),
-                        "shared",
-                    ));
-                }
-            }
-            #[cfg(target_os = "macos")]
-            if home.is_absolute() {
-                paths.push((
-                    home.join("Library")
-                        .join("Application Support")
-                        .join("CodeBuddyExtension")
-                        .join("Data")
-                        .join("Public")
-                        .join("auth")
-                        .join("workbuddy-desktop-ai.info"),
-                    "shared",
-                ));
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
-            if home.is_absolute() {
-                paths.push((
-                    home.join(".local")
-                        .join("share")
-                        .join("CodeBuddyExtension")
-                        .join("Data")
-                        .join("Public")
-                        .join("auth")
-                        .join("workbuddy-desktop-ai.info"),
-                    "shared",
-                ));
-            }
-        }
-    }
+    for domain in [WorkBuddyDomain::Domestic, WorkBuddyDomain::International] {
+        let custom_client = match domain {
+            WorkBuddyDomain::Domestic => &cfg.domestic_client_path,
+            WorkBuddyDomain::International => &cfg.ai_client_path,
+        };
+        let client_path = find_client_executable(domain, custom_client);
+        let auth_candidates = auth_file_candidates(domain);
+        let active_auth = resolve_active_auth_candidate(&auth_candidates);
+        let logged_in = active_auth
+            .map(|c| c.exists && !c.logged_out)
+            .unwrap_or(false);
+        let running = is_desktop_client_running(domain);
 
-    // 去重路径（保留优先级顺序）。
-    let mut seen = std::collections::HashSet::new();
-    let mut result = Vec::new();
-    for (p, source) in paths {
-        let key = p.to_string_lossy().to_lowercase();
-        if !seen.insert(key) {
+        if !logged_in {
             continue;
         }
-        result.push(inspect_auth_candidate(p, source));
+
+        let active = active_auth.unwrap();
+        let identity = active.identity.as_ref();
+        let active_uid = identity.map(|i| i.uid.as_str()).unwrap_or("");
+        let active_ent = identity.map(|i| i.enterprise_id.as_str()).unwrap_or("");
+        let is_encrypted = identity.map(|i| i.is_encrypted).unwrap_or(false);
+        let encryption_kind = identity
+            .map(|i| i.encryption_kind.as_str())
+            .unwrap_or("");
+        let domain_accounts: Vec<&workbuddy_store::WorkBuddyAccount> = accounts
+            .iter()
+            .filter(|a| a.parsed_domain() == domain)
+            .collect();
+
+        // 最终身份以 WorkBuddy 实际读取的 auth 文件为准；记录值仅作辅助对照。
+        let matched_account = if !active_uid.is_empty() {
+            domain_accounts.iter().copied().find(|acc| {
+                acc.uid.trim() == active_uid.trim()
+                    && (domain == WorkBuddyDomain::Domestic
+                        || acc.enterprise_id.trim() == active_ent.trim())
+            })
+        } else {
+            None
+        };
+        let recorded_account_id = switch_state
+            .current_account_by_domain
+            .get(domain.as_str())
+            .cloned()
+            .unwrap_or_default();
+        let recorded_account = if !recorded_account_id.is_empty() {
+            domain_accounts
+                .iter()
+                .copied()
+                .find(|acc| acc.id == recorded_account_id)
+        } else {
+            None
+        };
+
+        let id = match domain {
+            WorkBuddyDomain::Domestic => "workbuddy",
+            WorkBuddyDomain::International => "workbuddy-ai",
+        };
+        let label = match domain {
+            WorkBuddyDomain::Domestic => "WorkBuddy 国内版",
+            WorkBuddyDomain::International => "WorkBuddy AI 国际版",
+        };
+        let version = client_path
+            .as_deref()
+            .and_then(read_client_dir_version)
+            .unwrap_or_default();
+
+        out.push(json!({
+            "id": id,
+            "domain": domain.as_str(),
+            "label": label,
+            "installed": client_path.is_some() || logged_in,
+            "clientFound": client_path.is_some(),
+            "clientPath": client_path.as_ref().map(path_text).unwrap_or_default(),
+            "configPath": path_text(&active.path),
+            "version": version,
+            "running": running,
+            "loggedIn": logged_in,
+            "supportsAccountSwitch": true,
+            "activeAuthPath": path_text(&active.path),
+            "activeAuthSource": active.source,
+            "activeAuthOwnerState": active.owner_state(),
+            "activeAuthFormat": active.format_hint,
+            "activeAuthEncrypted": is_encrypted,
+            "activeAuthEncryptionKind": encryption_kind,
+            "activeAuthUid": active_uid,
+            "activeAuthEmail": identity.map(|i| i.email.as_str()).unwrap_or(""),
+            "activeAuthNickname": identity.map(|i| i.nickname.as_str()).unwrap_or(""),
+            "activeAuthEnterpriseId": active_ent,
+            "activeAuthLastRefreshTime": identity.map(|i| i.last_refresh_time).unwrap_or(0),
+            "activeAuthExpiresAt": identity.map(|i| i.expires_at).unwrap_or(0),
+            "matchedAccountId": matched_account.map(|a| a.id.as_str()).unwrap_or(""),
+            "matchedAccountLabel": matched_account.map(|a| {
+                if !a.nickname.trim().is_empty() { a.nickname.as_str() }
+                else if !a.email.trim().is_empty() { a.email.as_str() }
+                else { a.id.as_str() }
+            }).unwrap_or(""),
+            "recordedAccountId": recorded_account.map(|a| a.id.as_str()).unwrap_or(""),
+            "currentIdentityMatchesStore": matched_account.is_some(),
+            "availableAccountCount": domain_accounts.len(),
+        }));
     }
-    result
+
+    out
+}
+
+fn read_client_dir_version(client_path: &Path) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let dir = if client_path.is_dir() {
+            client_path.to_path_buf()
+        } else {
+            client_path.parent()?.to_path_buf()
+        };
+        let versions_dir = dir.join("versions");
+        if versions_dir.is_dir() {
+            let latest = std::fs::read_dir(&versions_dir)
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let s = e.file_name().to_str()?.to_string();
+                    let k = parse_semver_key(&s)?;
+                    Some((k, s))
+                })
+                .max_by(|(l, _), (r, _)| l.cmp(r))
+                .map(|(_, s)| s);
+            if latest.is_some() {
+                return latest;
+            }
+        }
+        // 如果直接指向 versions/<ver>/*-app.exe，直接提取父目录名。
+        let parent_name = dir.file_name().and_then(|s| s.to_str())?;
+        if parse_semver_key(parent_name).is_some() {
+            return Some(parent_name.to_string());
+        }
+    }
+    let _ = client_path;
+    None
+}
+
+pub fn auth_file_candidates(domain: WorkBuddyDomain) -> Vec<AuthFileCandidate> {
+    auth_file_candidates_for_instance(domain, None)
 }
 
 fn inspect_auth_candidate(path: PathBuf, source: &'static str) -> AuthFileCandidate {
@@ -273,10 +476,10 @@ fn inspect_auth_candidate(path: PathBuf, source: &'static str) -> AuthFileCandid
         (0, 0)
     };
 
-    let format_hint = if exists {
-        sniff_auth_format(&path)
+    let (format_hint, identity) = if exists {
+        sniff_auth_format_and_identity(&path)
     } else {
-        String::new()
+        (String::new(), None)
     };
 
     AuthFileCandidate {
@@ -288,41 +491,90 @@ fn inspect_auth_candidate(path: PathBuf, source: &'static str) -> AuthFileCandid
         size_bytes,
         modified_at,
         format_hint,
+        identity,
     }
 }
 
-/// 仅探测文件结构类型，不返回任何 token 内容。
-fn sniff_auth_format(path: &Path) -> String {
+/// 仅探测文件结构类型与非敏感身份摘要，绝不返回任何 token 或密文内容。
+fn sniff_auth_format_and_identity(path: &Path) -> (String, Option<AuthIdentitySnapshot>) {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return "unreadable".into();
+        return ("unreadable".into(), None);
     };
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return "empty".into();
+        return ("empty".into(), None);
     }
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        if value.get("ciphertext").is_some()
-            || value.get("encrypted").is_some()
-            || is_wb_encrypted_field(value.pointer("/auth/accessToken"))
+        let is_ciphertext_wrapper =
+            value.get("ciphertext").is_some() || value.get("encrypted").is_some();
+        let is_wb_enc = is_wb_encrypted_field(value.pointer("/auth/accessToken"))
             || is_wb_encrypted_field(value.pointer("/auth/refreshToken"))
-        {
-            return "encrypted-json".into();
-        }
-        if value.get("auth").is_some() && value.get("account").is_some() {
-            return "session-json".into();
-        }
-        if value.get("accessToken").is_some() || value.get("token").is_some() {
-            return "token-json".into();
-        }
-        return "json".into();
+            || is_wb_encrypted_field(value.get("accessToken"))
+            || is_wb_encrypted_field(value.pointer("/account/nickname"))
+            || is_wb_encrypted_field(value.pointer("/account/email"));
+        let is_encrypted = is_ciphertext_wrapper || is_wb_enc;
+        let encryption_kind = if is_wb_enc {
+            "wb-encrypted"
+        } else if is_ciphertext_wrapper {
+            "ciphertext-wrapper"
+        } else {
+            ""
+        };
+
+        let auth_node = value.get("auth").unwrap_or(&value);
+        let account_node = value.get("account").unwrap_or(&value);
+        let plain_str = |node: &Value, keys: &[&str]| -> String {
+            for k in keys {
+                if let Some(s) = node.get(*k).and_then(Value::as_str) {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        return t.to_string();
+                    }
+                }
+            }
+            String::new()
+        };
+
+        let identity = AuthIdentitySnapshot {
+            uid: plain_str(account_node, &["uid", "userId", "user_id", "sub"]),
+            email: plain_str(account_node, &["email"]),
+            nickname: plain_str(account_node, &["nickname", "nickName", "name"]),
+            enterprise_id: plain_str(account_node, &["enterpriseId", "enterprise_id"]),
+            enterprise_name: plain_str(account_node, &["enterpriseName", "enterprise_name"]),
+            last_login: account_node.get("lastLogin").and_then(Value::as_bool),
+            domain: plain_str(auth_node, &["domain"]),
+            expires_at: auth_node
+                .get("expiresAt")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            last_refresh_time: auth_node
+                .get("lastRefreshTime")
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+            is_encrypted,
+            encryption_kind: encryption_kind.to_string(),
+            has_accounts_array: value.get("accounts").is_some_and(Value::is_array),
+            has_all_accounts_array: value.get("allAccounts").is_some_and(Value::is_array),
+        };
+
+        let format = if is_encrypted {
+            "encrypted-json"
+        } else if value.get("auth").is_some() && value.get("account").is_some() {
+            "session-json"
+        } else if value.get("accessToken").is_some() || value.get("token").is_some() {
+            "token-json"
+        } else {
+            "json"
+        };
+        return (format.into(), Some(identity));
     }
     if trimmed.split('.').count() == 3 && !trimmed.contains(' ') {
-        return "jwt".into();
+        return ("jwt".into(), None);
     }
     if trimmed.contains('+') {
-        return "uid-token".into();
+        return ("uid-token".into(), None);
     }
-    "raw-token".into()
+    ("raw-token".into(), None)
 }
 
 fn is_wb_encrypted_field(value: Option<&Value>) -> bool {
@@ -995,7 +1247,7 @@ fn find_running_client_path(_domain: WorkBuddyDomain) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn is_desktop_client_running(domain: WorkBuddyDomain) -> bool {
+pub(crate) fn is_desktop_client_running(domain: WorkBuddyDomain) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,

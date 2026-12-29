@@ -63,7 +63,7 @@
           @click="mode = 'oauth'"
         >
           <Globe2 :size="14" />
-          浏览器 OAuth
+          <span>浏览器 OAuth</span>
         </button>
         <button
           class="wb-mode-tab"
@@ -73,7 +73,7 @@
           @click="mode = 'local'"
         >
           <FolderDown :size="14" />
-          本机导入
+          <span>本机导入</span>
         </button>
         <button
           class="wb-mode-tab"
@@ -83,7 +83,7 @@
           @click="mode = 'token'"
         >
           <KeyRound :size="14" />
-          手动 Token
+          <span>手动 Token</span>
         </button>
       </nav>
 
@@ -187,7 +187,7 @@
       <!-- 底部操作栏 -->
       <footer class="wb-footer">
         <button class="wb-btn" type="button" @click="$emit('close')">
-          取消
+          <span>取消</span>
         </button>
 
         <template v-if="mode === 'oauth'">
@@ -197,7 +197,7 @@
             type="button"
             @click="cancelOAuth"
           >
-            取消授权
+            <span>取消授权</span>
           </button>
           <button
             class="wb-btn wb-btn--primary"
@@ -206,13 +206,13 @@
             @click="startOAuth"
           >
             <ExternalLink :size="14" />
-            {{
+            <span>{{
               starting
                 ? "正在启动…"
                 : oauthSession?.status === "pending"
                   ? "等待浏览器授权…"
                   : "发起浏览器授权"
-            }}
+            }}</span>
           </button>
         </template>
 
@@ -224,7 +224,7 @@
           @click="importLocal"
         >
           <FolderDown :size="14" />
-          {{ importing ? "导入中…" : "导入本机账号" }}
+          <span>{{ importing ? "导入中…" : "导入本机账号" }}</span>
         </button>
 
         <button
@@ -235,7 +235,7 @@
           @click="importToken"
         >
           <Check :size="14" />
-          {{ importing ? "验证中…" : "导入并验证" }}
+          <span>{{ importing ? "验证中…" : "导入并验证" }}</span>
         </button>
       </footer>
     </section>
@@ -491,13 +491,20 @@ async function importToken() {
   flex-shrink: 0;
 
   &__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 26px;
     padding: 0 11px;
     border: 0;
     border-radius: 6px;
     background: transparent;
     color: var(--color-text-muted);
+    font-family:
+      "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
+      sans-serif;
     font-size: 12px;
+    line-height: 1;
     cursor: pointer;
     transition: all 0.15s ease;
 
@@ -530,13 +537,29 @@ async function importToken() {
   justify-content: center;
   gap: 6px;
   height: 32px;
+  padding: 0 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--color-text-muted);
+  font-family:
+    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
+    sans-serif;
   font-size: 12.5px;
+  line-height: 1;
   cursor: pointer;
   transition: all 0.15s ease;
+
+  :deep(svg) {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  span {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+  }
 
   &:hover:not(:disabled):not(.is-active) {
     color: var(--color-text);
@@ -717,10 +740,25 @@ async function importToken() {
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
+  font-family:
+    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC",
+    sans-serif;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
   transition: all 0.15s ease;
+
+  :deep(svg) {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  span {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+  }
 
   &:hover:not(:disabled) {
     border-color: var(--color-line-strong);

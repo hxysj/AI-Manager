@@ -10,6 +10,7 @@ pub(crate) mod import;
 pub(crate) mod models;
 pub(crate) mod quota;
 pub(crate) mod scheduler;
+pub(crate) mod switch;
 
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;
@@ -37,6 +38,85 @@ pub async fn dispatch(
 ) -> Result<Value, ManagerError> {
     match action {
         "detect" => Ok(detect::detect_installations(paths)),
+        "clients" => Ok(json!({
+            "clients": detect::desktop_clients_state(paths),
+        })),
+        "switch-status" => Ok(switch::switch_status(paths)),
+        "list-instances" => Ok(switch::list_instances(paths)),
+        "save-instance" => {
+            let domain = WorkBuddyDomain::parse(
+                payload
+                    .get("domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("workbuddy"),
+            )?;
+            let name = req_str(&payload, "name")?;
+            let custom_dir = payload.get("userDataDir").and_then(Value::as_str);
+            let bound_account_id = payload.get("boundAccountId").and_then(Value::as_str);
+            let inst =
+                switch::save_instance(paths, name, domain, custom_dir, bound_account_id).await?;
+            Ok(json!({ "instance": inst }))
+        }
+        "delete-instance" => {
+            let instance_id = req_str(&payload, "instanceId")?;
+            let deleted = switch::delete_instance(paths, instance_id).await?;
+            Ok(json!({ "deleted": deleted, "instanceId": instance_id }))
+        }
+        "open-client" => {
+            let domain = WorkBuddyDomain::parse(
+                payload
+                    .get("domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("workbuddy"),
+            )?;
+            let instance_id = payload
+                .get("instanceId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let state = switch::read_switch_state(paths);
+            let inst = if instance_id.trim().is_empty()
+                || instance_id == "domestic-default"
+                || instance_id == "ai-default"
+            {
+                switch::WorkBuddyInstance {
+                    id: if domain == WorkBuddyDomain::International {
+                        "ai-default".into()
+                    } else {
+                        "domestic-default".into()
+                    },
+                    domain: domain.as_str().into(),
+                    is_default: true,
+                    ..Default::default()
+                }
+            } else {
+                state
+                    .instances
+                    .into_iter()
+                    .find(|i| i.id == instance_id && i.domain == domain.as_str())
+                    .ok_or_else(|| {
+                        error::coded(
+                            error::WORKBUDDY_INSTANCE_NOT_FOUND,
+                            format!("未找到 WorkBuddy 实例：{instance_id}"),
+                        )
+                    })?
+            };
+            let exe = switch::launch_desktop_client(paths, domain, &inst)?;
+            Ok(json!({
+                "ok": true,
+                "message": "已启动 WorkBuddy 客户端",
+                "clientPath": exe.to_string_lossy(),
+            }))
+        }
+        "switch-account" => {
+            let opts: switch::SwitchOptions = serde_json::from_value(payload)
+                .map_err(|e| ManagerError::System(format!("切换参数无效：{e}")))?;
+            let res = switch::switch_account(paths, opts).await?;
+            let _ = app.emit(
+                "workbuddy:accounts-changed",
+                json!({ "accountId": res["accountId"], "switched": true }),
+            );
+            Ok(res)
+        }
 
         "get-config" => Ok(serde_json::to_value(workbuddy_store::read_config(paths))?),
         "save-config" => {

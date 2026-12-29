@@ -28,12 +28,12 @@ pub async fn import_local_auth(
         std::path::PathBuf::from(raw.trim())
     } else {
         let candidates = detect::auth_file_candidates(domain);
-        let picked = candidates
-            .into_iter()
-            .find(|c| c.exists && !c.migrated && !c.logged_out)
+        let picked = detect::resolve_active_auth_candidate(&candidates)
+            .filter(|c| c.exists && !c.logged_out)
+            .cloned()
             .ok_or_else(|| {
                 ManagerError::System(format!(
-                    "未检测到可用的本机 {} 登录态文件（可能未登录、已迁移或已登出）",
+                    "未检测到可用的本机 {} 登录态文件（可能未登录或已登出）",
                     match domain {
                         WorkBuddyDomain::Domestic => "WorkBuddy 国内版",
                         WorkBuddyDomain::International => "WorkBuddy AI 国际版",
