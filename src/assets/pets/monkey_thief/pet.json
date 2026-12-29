@@ -167,7 +167,6 @@
       "id": "idle",
       "name": "待机",
       "mode": "rig",
-      "poseSrc": "poses/idle.png",
       "tracks": {
         "torso": {
           "y": {
@@ -232,7 +231,6 @@
       "id": "greeting",
       "name": "打招呼",
       "mode": "rig",
-      "poseSrc": "poses/greeting.png",
       "slots": {
         "head": "laugh"
       },
@@ -306,7 +304,6 @@
       "id": "steal",
       "name": "偷香蕉",
       "mode": "rig",
-      "poseSrc": "poses/steal.png",
       "weight": 11,
       "duration": [3600, 5600],
       "tracks": {
@@ -402,7 +399,6 @@
       "id": "salute",
       "name": "敬礼",
       "mode": "rig",
-      "poseSrc": "poses/salute.png",
       "slots": {
         "head": "focus"
       },
@@ -489,7 +485,6 @@
       "id": "walk",
       "name": "走路",
       "mode": "rig",
-      "poseSrc": "poses/walk.png",
       "weight": 12,
       "duration": [3600, 5600],
       "tracks": {
@@ -572,7 +567,6 @@
       "id": "run",
       "name": "跑步",
       "mode": "rig",
-      "poseSrc": "poses/run.png",
       "slots": {
         "head": "laugh"
       },
@@ -662,7 +656,6 @@
       "id": "exercise",
       "name": "锻炼",
       "mode": "rig",
-      "poseSrc": "poses/exercise.png",
       "slots": {
         "head": "focus",
         "prop": "dumbbell"
@@ -788,7 +781,6 @@
       "id": "drink_coffee",
       "name": "喝咖啡",
       "mode": "rig",
-      "poseSrc": "poses/drink_coffee.png",
       "slots": {
         "prop": "coffee"
       },
@@ -989,7 +981,6 @@
       "id": "think",
       "name": "思考",
       "mode": "rig",
-      "poseSrc": "poses/think.png",
       "slots": {
         "head": "focus",
         "prop": "notebook"
@@ -1385,7 +1376,6 @@
       "id": "jump",
       "name": "开心",
       "mode": "rig",
-      "poseSrc": "poses/jump.png",
       "slots": {
         "head": "laugh"
       },
@@ -1479,7 +1469,6 @@
       "id": "celebrate",
       "name": "庆祝",
       "mode": "rig",
-      "poseSrc": "poses/celebrate.png",
       "slots": {
         "head": "laugh"
       },
@@ -1751,7 +1740,6 @@
       "id": "use_phone",
       "name": "玩手机",
       "mode": "rig",
-      "poseSrc": "poses/use_phone.png",
       "slots": {
         "head": "focus",
         "prop": "phone"
@@ -1872,7 +1860,6 @@
       "id": "eat_banana",
       "name": "吃香蕉",
       "mode": "rig",
-      "poseSrc": "poses/eat_banana.png",
       "slots": {
         "head": "laugh",
         "prop": "banana"

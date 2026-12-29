@@ -4,9 +4,9 @@
       v-if="!activeTool && (pluginRegistryReady || pluginViewMode)"
       ref="pluginWorkspaceRef"
       :mode="pluginViewMode"
-      :installed="pluginRegistry.installed"
+      :installed="visibleInstalledPlugins"
       :config="pluginRegistry.config"
-      :initial-catalog="catalogPlugins"
+      :initial-catalog="visibleCatalogPlugins"
       :ignored-updates="ignoredUpdates"
       @back="pluginViewMode = ''"
       @switch-mode="pluginViewMode = $event"
@@ -33,10 +33,10 @@
             />
             <span>管理插件</span>
             <span
-              v-if="pluginRegistry.installed.length"
+              v-if="visibleInstalledPlugins.length"
               class="tools-view-plugin-badge"
             >
-              {{ pluginRegistry.installed.length }}
+              {{ visibleInstalledPlugins.length }}
             </span>
           </button>
         </div>
@@ -419,15 +419,30 @@ const pluginRegistry = ref({
   installed: []
 })
 
+// 系统内置资源插件（如桌宠资源包）由后台静默更新，不暴露在工具中心和插件市场。
+function isVisibleToolPlugin(plugin) {
+  return Boolean(
+    plugin &&
+    !plugin.hiddenInTools &&
+    !plugin.builtin &&
+    plugin.kind !== "asset"
+  )
+}
+
+const visibleCatalogPlugins = computed(() =>
+  catalogPlugins.value.filter(isVisibleToolPlugin)
+)
+
+const visibleInstalledPlugins = computed(() =>
+  (pluginRegistry.value.installed || []).filter(isVisibleToolPlugin)
+)
+
 const catalogById = computed(
-  () => new Map(catalogPlugins.value.map((item) => [item.id, item]))
+  () => new Map(visibleCatalogPlugins.value.map((item) => [item.id, item]))
 )
 
 const installedById = computed(
-  () =>
-    new Map(
-      (pluginRegistry.value.installed || []).map((item) => [item.id, item])
-    )
+  () => new Map(visibleInstalledPlugins.value.map((item) => [item.id, item]))
 )
 
 function isUpdateIgnored(pluginId, version) {
@@ -458,7 +473,7 @@ function toggleIgnoreUpdate({ pluginId, version }) {
 }
 
 const enabledPlugins = computed(() =>
-  (pluginRegistry.value.installed || []).filter((item) => item.enabled)
+  visibleInstalledPlugins.value.filter((item) => item.enabled)
 )
 
 const activePlugin = computed(
@@ -470,7 +485,7 @@ const toolItems = computed(() =>
   getToolItems({
     cliTargets: props.cliTargets,
     repos: props.repos,
-    plugins: pluginRegistry.value.installed
+    plugins: visibleInstalledPlugins.value
   }).map((tool) => {
     if (!tool.isPlugin) return tool
     const installedItem = installedById.value.get(tool.id)

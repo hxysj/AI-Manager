@@ -114,6 +114,16 @@ pub struct InstalledPlugin {
     pub backend: Option<PluginBackendConfig>,
     #[serde(default)]
     pub backup: bool,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default = "default_true")]
+    pub removable: bool,
+    #[serde(default)]
+    pub hidden_in_tools: bool,
+    #[serde(default)]
+    pub silent_update: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -203,6 +213,16 @@ struct PluginManifest {
     backend: Option<PluginBackendConfig>,
     #[serde(default)]
     backup: bool,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    builtin: bool,
+    #[serde(default = "default_true")]
+    removable: bool,
+    #[serde(default)]
+    hidden_in_tools: bool,
+    #[serde(default)]
+    silent_update: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -255,6 +275,16 @@ struct CatalogPluginItem {
     download: String,
     #[serde(default)]
     sha256: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    builtin: bool,
+    #[serde(default = "default_true")]
+    removable: bool,
+    #[serde(default)]
+    hidden_in_tools: bool,
+    #[serde(default)]
+    silent_update: bool,
 }
 
 fn now_millis() -> u64 {
@@ -357,6 +387,158 @@ pub(crate) fn provider_for_permission(root: &Path, permission: &str) -> Option<S
         .map(|plugin| plugin.id)
 }
 
+fn is_locked_builtin(plugin: &InstalledPlugin) -> bool {
+    plugin.builtin || !plugin.removable
+}
+
+pub(super) fn build_asset_url(plugin_id: &str, version: &str, rel: &str) -> String {
+    build_plugin_asset_url(plugin_id, version, rel)
+}
+
+pub(super) fn asset_plugin_info(user_data_path: &Path, plugin_id: &str) -> Option<(String, PathBuf)> {
+    if !is_valid_plugin_id(plugin_id) {
+        return None;
+    }
+    let _guard = lock_registry();
+    let plugin = read_registry(user_data_path)
+        .installed
+        .into_iter()
+        .find(|p| p.id == plugin_id && p.enabled && p.kind == "asset")?;
+    let assets_dir = installed_root(user_data_path)
+        .join(&plugin.id)
+        .join(&plugin.version)
+        .join("assets");
+    assets_dir.is_dir().then_some((plugin.version, assets_dir))
+}
+
+fn prune_old_plugin_versions(user_data_path: &Path, plugin_id: &str, keep_version: &str) {
+    let dir = installed_root(user_data_path).join(plugin_id);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy() != keep_version && entry.path().is_dir() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+async fn sync_silent_asset_plugins(app: &AppHandle, root: &Path) {
+    let (catalog_url, installed_versions) = {
+        let _guard = lock_registry();
+        let reg = read_registry(root);
+        let map: HashMap<String, String> = reg
+            .installed
+            .iter()
+            .map(|p| (p.id.clone(), p.version.clone()))
+            .collect();
+        (reg.catalog_url.trim().to_string(), map)
+    };
+    if catalog_url.is_empty() {
+        return;
+    }
+    let client = match reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .user_agent("Monkey-Thief-Plugin-Host/1.0")
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let catalog: CatalogFile = match client.get(&catalog_url).send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json().await {
+            Ok(data) => data,
+            Err(_) => return,
+        },
+        _ => return,
+    };
+
+    let current_app = env!("CARGO_PKG_VERSION");
+    let mut candidates: Vec<CatalogPluginItem> = catalog
+        .plugins
+        .into_iter()
+        .filter(|item| {
+            item.kind == "asset"
+                && item.builtin
+                && item.silent_update
+                && is_valid_plugin_id(&item.id)
+                && is_valid_version(&item.version)
+                && item.api_version == SUPPORTED_API_VERSION
+                && item.sha256.len() == 64
+                && item.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                && (item.min_app_version.trim().is_empty()
+                    || semver_key(current_app) >= semver_key(item.min_app_version.trim()))
+        })
+        .collect();
+    candidates.sort_by_cached_key(|item| (item.id.clone(), std::cmp::Reverse(semver_key(&item.version))));
+    candidates.dedup_by(|a, b| a.id == b.id);
+
+    for item in candidates {
+        if let Some(current_ver) = installed_versions.get(&item.id) {
+            if semver_key(&item.version) <= semver_key(current_ver) {
+                continue;
+            }
+        }
+        let download_url = resolve_catalog_download_url(&item, &catalog_url);
+        if download_url.is_empty() {
+            continue;
+        }
+        let Ok(resp) = client.get(&download_url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        if resp
+            .content_length()
+            .is_some_and(|len| len > MAX_PLUGIN_ZIP_BYTES as u64)
+        {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        let mut stream = resp.bytes_stream();
+        let mut too_large = false;
+        while let Some(chunk_res) = stream.next().await {
+            let Ok(chunk) = chunk_res else {
+                too_large = true;
+                break;
+            };
+            if bytes.len().saturating_add(chunk.len()) > MAX_PLUGIN_ZIP_BYTES {
+                too_large = true;
+                break;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if too_large || bytes.is_empty() {
+            continue;
+        }
+
+        let install_result = {
+            let _guard = lock_registry();
+            let mut registry = read_registry(root);
+            // 仅在版本仍优于当前注册表时提交，防止并发写入覆盖更高版本。
+            if let Some(existing) = registry.installed.iter().find(|p| p.id == item.id) {
+                if semver_key(&item.version) <= semver_key(&existing.version) {
+                    continue;
+                }
+            }
+            install_zip_bytes(root, &mut registry, &bytes, Some(&item.sha256), "builtin-remote")
+        };
+        if let Ok(list_payload) = install_result {
+            prune_old_plugin_versions(root, &item.id, &item.version);
+            let _ = app.emit("plugins:changed", &list_payload);
+            if item.id == "desktop-pets" {
+                let _ = app.emit(
+                    "desktop-pets:updated",
+                    json!({ "pluginId": item.id, "version": item.version }),
+                );
+            }
+        }
+    }
+}
+
 pub(crate) async fn start_background(app:&AppHandle,root:&Path){
  let installed={let _guard=lock_registry();read_registry(root).installed};
  for plugin in installed.into_iter().filter(|p|p.enabled&&p.backend.as_ref().is_some_and(|b|b.mode=="background")){
@@ -366,6 +548,12 @@ pub(crate) async fn start_background(app:&AppHandle,root:&Path){
     eprintln!("[plugin:{}] {}",plugin.id,error);
   }
  }
+ let bg_app = app.clone();
+ let bg_root = root.to_path_buf();
+ tauri::async_runtime::spawn(async move {
+  tokio::time::sleep(Duration::from_secs(3)).await;
+  sync_silent_asset_plugins(&bg_app, &bg_root).await;
+ });
 }
 
 const MAX_PLUGIN_BACKUP_BYTES: usize = 256 * 1024 * 1024;
@@ -735,6 +923,11 @@ fn serialize_installed(plugin: &InstalledPlugin, registry: &PluginRegistry) -> V
         "backupEnabled": plugin.enabled
             && plugin.backup
             && backup_permission_granted(registry, &plugin.id),
+        "kind": plugin.kind,
+        "builtin": plugin.builtin,
+        "removable": plugin.removable,
+        "hiddenInTools": plugin.hidden_in_tools,
+        "silentUpdate": plugin.silent_update,
         "enabled": plugin.enabled,
         "source": plugin.source,
         "devUrl": dev_url,
@@ -1058,6 +1251,9 @@ pub async fn dispatch(
                 .iter_mut()
                 .find(|p| p.id == plugin_id)
                 .ok_or_else(|| ManagerError::System(format!("未找到已安装插件：{plugin_id}")))?;
+            if !enabled && is_locked_builtin(item) {
+                return Err(ManagerError::System("内置资源插件不支持禁用。".to_string()));
+            }
             item.enabled = enabled;
             write_registry(user_data_path, &registry)?;
             Ok(list_response(&registry))
@@ -1134,6 +1330,13 @@ pub async fn dispatch(
         "uninstall" => {
             let plugin_id = require_plugin_id(&payload)?;
             let mut registry = read_registry(user_data_path);
+            if registry
+                .installed
+                .iter()
+                .any(|p| p.id == plugin_id && is_locked_builtin(p))
+            {
+                return Err(ManagerError::System("内置资源插件不支持卸载。".to_string()));
+            }
             registry.installed.retain(|p| p.id != plugin_id);
             registry.permission_grants.remove(&plugin_id);
             write_registry(user_data_path, &registry)?;
@@ -1426,6 +1629,11 @@ async fn fetch_direct_catalog(registry: &PluginRegistry) -> Result<Value, Manage
                 "size": size,
                 "sha256": item.sha256,
                 "localReady": false,
+                "kind": item.kind,
+                "builtin": item.builtin,
+                "removable": item.removable,
+                "hiddenInTools": item.hidden_in_tools,
+                "silentUpdate": item.silent_update,
                 "installed": installed.is_some(),
                 "installedVersion": installed.map(|plugin| plugin.version.as_str()).unwrap_or_default(),
                 "enabled": installed.is_some_and(|plugin| plugin.enabled)
@@ -1483,19 +1691,44 @@ fn install_from_local_catalog(
         return install_zip_bytes(user_data_path, &mut registry, &bytes, None, "local");
     }
 
-    let dist_dir = catalog_dir.join("plugins").join(&plugin_id).join("dist");
-    if !dist_dir.join("index.html").is_file() {
-        return Err(ManagerError::System(format!(
-            "插件 {plugin_id} 尚未构建，请先在插件仓库执行打包或构建。"
-        )));
-    }
-
+    let plugin_dir = catalog_dir.join("plugins").join(&plugin_id);
     let target_dir = installed_root(user_data_path)
         .join(&manifest.id)
         .join(&manifest.version);
     if target_dir.exists() {
         fs::remove_dir_all(&target_dir)?;
     }
+    if manifest.kind == "asset" {
+        let assets_src = plugin_dir.join("assets");
+        if !assets_src.is_dir() {
+            return Err(ManagerError::System(format!(
+                "资源插件 {plugin_id} 缺少 assets 目录。"
+            )));
+        }
+        copy_dir_recursive(&assets_src, &target_dir.join("assets"))?;
+        if let Some(clean_icon) = sanitize_zip_rel_path(manifest.icon.trim()) {
+            let icon_src = plugin_dir.join(&clean_icon);
+            if icon_src.is_file() {
+                let icon_dst = target_dir.join(&clean_icon);
+                if let Some(parent) = icon_dst.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::copy(icon_src, icon_dst)?;
+            }
+        }
+        fs::write(target_dir.join("plugin.json"), manifest_text)?;
+        upsert_installed_plugin(&mut registry, manifest, "local");
+        write_registry(user_data_path, &registry)?;
+        return Ok(list_response(&registry));
+    }
+
+    let dist_dir = plugin_dir.join("dist");
+    if !dist_dir.join("index.html").is_file() {
+        return Err(ManagerError::System(format!(
+            "插件 {plugin_id} 尚未构建，请先在插件仓库执行打包或构建。"
+        )));
+    }
+
     let ui_dir = target_dir.join("ui");
     copy_dir_recursive(&dist_dir, &ui_dir)?;
     let bin_src = catalog_dir.join("plugins").join(&plugin_id).join("bin");
@@ -2222,7 +2455,14 @@ fn install_zip_bytes(
         }
     }
 
-    if !target_dir.join("ui").join("index.html").is_file() {
+    if manifest.kind == "asset" {
+        if !target_dir.join("assets").is_dir() {
+            let _ = fs::remove_dir_all(&target_dir);
+            return Err(ManagerError::System(
+                "资源插件包缺少 assets 目录。".to_string(),
+            ));
+        }
+    } else if !target_dir.join("ui").join("index.html").is_file() {
         let _ = fs::remove_dir_all(&target_dir);
         return Err(ManagerError::System(
             "插件包缺少 ui/index.html 入口文件。".to_string(),
@@ -2287,6 +2527,11 @@ fn upsert_installed_plugin(
         permissions: manifest.permissions,
         backend: manifest.backend,
         backup: manifest.backup,
+        kind: manifest.kind,
+        builtin: manifest.builtin,
+        removable: manifest.removable,
+        hidden_in_tools: manifest.hidden_in_tools,
+        silent_update: manifest.silent_update,
         enabled,
         source: source.to_string(),
         dev_url,
@@ -2359,14 +2604,30 @@ pub fn handle_protocol(
         return text_response(StatusCode::BAD_REQUEST, "invalid asset path");
     };
 
-    let ui_root = installed_root(user_data_path)
+    let version_root = installed_root(user_data_path)
         .join(&plugin.id)
-        .join(&plugin.version)
-        .join("ui");
-    let asset_path = ui_root.join(&clean_rel);
+        .join(&plugin.version);
+    let (serve_root, asset_path) = if plugin.kind == "asset" {
+        let rel_str = clean_rel.to_string_lossy().replace('\\', "/");
+        if let Some(sub) = rel_str.strip_prefix("assets/") {
+            let Some(sub_rel) = sanitize_zip_rel_path(sub) else {
+                return text_response(StatusCode::BAD_REQUEST, "invalid asset path");
+            };
+            let assets_root = version_root.join("assets");
+            let candidate = assets_root.join(sub_rel);
+            (assets_root, candidate)
+        } else {
+            let candidate = version_root.join(&clean_rel);
+            (version_root, candidate)
+        }
+    } else {
+        let ui_root = version_root.join("ui");
+        let candidate = ui_root.join(&clean_rel);
+        (ui_root, candidate)
+    };
 
     let (Ok(canon_root), Ok(canon_asset)) =
-        (fs::canonicalize(&ui_root), fs::canonicalize(&asset_path))
+        (fs::canonicalize(&serve_root), fs::canonicalize(&asset_path))
     else {
         return text_response(StatusCode::NOT_FOUND, "asset not found");
     };

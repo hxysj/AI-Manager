@@ -744,10 +744,30 @@ const showToolbar = computed(() =>
 )
 
 const catalogEntries = computed(() => {
-  const entries = new Map(catalogPlugins.value.map((item) => [item.id, item]))
+  const hiddenIds = new Set(
+    catalogPlugins.value
+      .filter(
+        (item) =>
+          item && (item.hiddenInTools || item.builtin || item.kind === "asset")
+      )
+      .map((item) => item.id)
+  )
+  const entries = new Map(
+    catalogPlugins.value
+      .filter((item) => item && !hiddenIds.has(item.id))
+      .map((item) => [item.id, item])
+  )
   for (const [id, download] of downloads) {
-    if (entries.has(id)) continue
+    if (entries.has(id) || hiddenIds.has(id)) continue
     const installed = installedById.value.get(id)
+    if (
+      installed &&
+      (installed.hiddenInTools ||
+        installed.builtin ||
+        installed.kind === "asset")
+    ) {
+      continue
+    }
     entries.set(id, {
       id,
       name: installed?.name || id,
@@ -878,7 +898,9 @@ const activeDetail = computed(() => {
     minAppVersion:
       installedItem?.minAppVersion || catalogItem?.minAppVersion || "",
     permissions: installedItem?.permissions || catalogItem?.permissions || [],
-    backupRequested: Boolean(installedItem?.backupRequested || installedItem?.backup),
+    backupRequested: Boolean(
+      installedItem?.backupRequested || installedItem?.backup
+    ),
     backupGranted: Boolean(installedItem?.backupGranted),
     backupEnabled: Boolean(installedItem?.backupEnabled),
     releaseTag: catalogItem?.releaseTag || "",

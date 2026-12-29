@@ -77,6 +77,8 @@ export function getToolItems({
   const existingIds = new Set(items.map((item) => item.id))
   for (const plugin of plugins || []) {
     if (!plugin || !plugin.enabled || !plugin.id) continue
+    if (plugin.hiddenInTools || plugin.builtin || plugin.kind === "asset")
+      continue
     if (existingIds.has(plugin.id)) continue
     existingIds.add(plugin.id)
     const tags = Array.isArray(plugin.tags)

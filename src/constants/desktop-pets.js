@@ -1,5 +1,6 @@
-import { shallowReactive } from "vue"
+import { ref, shallowReactive } from "vue"
 import { isTauri } from "@tauri-apps/api/core"
+import { listen } from "@tauri-apps/api/event"
 import { request } from "@/api/request"
 
 // 通用桌宠目录加载器：扫描 */pet.json（声明式 60fps 骨骼/姿态包），并向下兼容 */manifest.json（精灵图）。
@@ -229,51 +230,84 @@ const builtInDesktopPets = [...declarativePets, ...legacySpritePets]
 
 // 使用 shallowReactive 数组保证现有 desktopPets 消费方无需改用 .value 即可响应热加载更新。
 export const desktopPets = shallowReactive([...builtInDesktopPets])
+export const desktopPetPackVersion = ref("")
 
 let refreshSequence = 0
+let updateListenerStarted = false
 
-function resolveCustomAssetUrl(value) {
+function resolveExternalAssetUrl(value) {
   if (!value || typeof value !== "string") return ""
-  return /^data:(image\/(png|webp|svg\+xml)|application\/octet-stream);base64,/.test(
-    value
-  )
-    ? value
-    : ""
+  if (
+    /^data:(image\/(png|webp|svg\+xml)|application\/octet-stream);base64,/.test(
+      value
+    )
+  ) {
+    return value
+  }
+  if (
+    /^(http:\/\/mt-plugin\.localhost|mt-plugin:\/\/localhost)\//.test(value)
+  ) {
+    return value
+  }
+  return ""
 }
 
-function mergeDesktopPets(customList) {
+function mergeDesktopPets(pluginList, customList) {
   const merged = builtInDesktopPets.map((pet) => pet)
   const indexById = new Map(merged.map((pet, idx) => [pet.id, idx]))
 
-  for (const raw of customList) {
-    const normalized = normalizeDeclarativePet(
-      raw,
-      raw?.id || "custom_pet",
-      resolveCustomAssetUrl,
-      "custom"
-    )
-    if (!normalized) continue
-    if (indexById.has(normalized.id)) {
-      // 外部与内置同 id 时，由外部桌宠包覆盖内置版本。
-      merged[indexById.get(normalized.id)] = normalized
-    } else {
-      indexById.set(normalized.id, merged.length)
-      merged.push(normalized)
+  const applyList = (list, source) => {
+    for (const raw of list) {
+      const normalized = normalizeDeclarativePet(
+        raw,
+        raw?.id || `${source}_pet`,
+        resolveExternalAssetUrl,
+        source
+      )
+      if (!normalized) continue
+      if (indexById.has(normalized.id)) {
+        // 优先级：用户工作区自定义 > 内置资源插件热更新 > 离线内置种子。
+        merged[indexById.get(normalized.id)] = normalized
+      } else {
+        indexById.set(normalized.id, merged.length)
+        merged.push(normalized)
+      }
     }
   }
+
+  applyList(pluginList, "plugin")
+  applyList(customList, "custom")
 
   desktopPets.splice(0, desktopPets.length, ...merged)
   return desktopPets
 }
 
-// 扫描工作区 pets/*/pet.json 并合并进响应式桌宠列表，实现零重启热加载。
+// 静默资源包更新完成后自动刷新当前窗口与悬浮窗里的桌宠清单。
+function ensureUpdateListener() {
+  if (updateListenerStarted || !isTauri()) return
+  updateListenerStarted = true
+  listen("desktop-pets:updated", () => {
+    refreshCustomDesktopPets().catch(() => {})
+  }).catch(() => {
+    updateListenerStarted = false
+  })
+}
+
+// 扫描内置资源插件（desktop-pets）与工作区 pets/*/pet.json 并合并进响应式桌宠列表。
 export async function refreshCustomDesktopPets() {
   if (!isTauri()) return desktopPets
+  ensureUpdateListener()
   const sequence = ++refreshSequence
-  const result = await request("desktop-pet:list-custom")
+  const [pluginRes, customRes] = await Promise.all([
+    request("desktop-pet:list-plugin").catch(() => null),
+    request("desktop-pet:list-custom").catch(() => [])
+  ])
   if (sequence !== refreshSequence) return desktopPets
-  const list = Array.isArray(result) ? result : []
-  return mergeDesktopPets(list)
+  desktopPetPackVersion.value =
+    typeof pluginRes?.version === "string" ? pluginRes.version : ""
+  const pluginList = Array.isArray(pluginRes?.pets) ? pluginRes.pets : []
+  const customList = Array.isArray(customRes) ? customRes : []
+  return mergeDesktopPets(pluginList, customList)
 }
 
 // 上次选择失效或首次启用时，统一回到目录中的第一只桌宠。

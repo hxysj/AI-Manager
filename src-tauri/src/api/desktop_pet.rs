@@ -237,10 +237,246 @@ pub(crate) fn open_custom_dir(
     Ok(json!({ "path": target }))
 }
 
+fn resolve_plugin_pet_asset_url(
+    canonical_pet_dir: &Path,
+    plugin_id: &str,
+    version: &str,
+    pet_dir_name: &str,
+    rel_path: &str,
+) -> Option<String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    if trimmed.starts_with("http://mt-plugin.localhost/")
+        || trimmed.starts_with("mt-plugin://localhost/")
+    {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.contains('\0') {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
+    let candidate_rel = Path::new(normalized);
+    if candidate_rel.is_absolute() {
+        return None;
+    }
+    for component in candidate_rel.components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    let ext = candidate_rel
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())?;
+    if !matches!(ext.as_str(), "png" | "webp" | "svg" | "riv") {
+        return None;
+    }
+    let joined = canonical_pet_dir.join(candidate_rel);
+    let canonical_file = joined.canonicalize().ok()?;
+    if !canonical_file.starts_with(canonical_pet_dir) || !canonical_file.is_file() {
+        return None;
+    }
+    let rel_url = format!("assets/pets/{pet_dir_name}/{normalized}");
+    Some(super::plugins::build_asset_url(plugin_id, version, &rel_url))
+}
+
+fn hydrate_bone_urls(
+    canonical_pet_dir: &Path,
+    plugin_id: &str,
+    version: &str,
+    pet_dir_name: &str,
+    bones: &mut Value,
+) {
+    let Some(items) = bones.as_array_mut() else {
+        return;
+    };
+    for bone in items {
+        let Some(object) = bone.as_object_mut() else {
+            continue;
+        };
+        if let Some(src) = object.get("src").and_then(Value::as_str).map(str::to_owned) {
+            let resolved = resolve_plugin_pet_asset_url(
+                canonical_pet_dir,
+                plugin_id,
+                version,
+                pet_dir_name,
+                &src,
+            )
+            .unwrap_or_default();
+            object.insert("src".into(), json!(resolved));
+        }
+        if let Some(slots) = object.get_mut("slots").and_then(Value::as_object_mut) {
+            let mut next_slots = serde_json::Map::new();
+            for (slot_key, rel_value) in slots.iter() {
+                if let Some(rel) = rel_value.as_str() {
+                    if let Some(url) = resolve_plugin_pet_asset_url(
+                        canonical_pet_dir,
+                        plugin_id,
+                        version,
+                        pet_dir_name,
+                        rel,
+                    ) {
+                        if !url.is_empty() {
+                            next_slots.insert(slot_key.clone(), json!(url));
+                        }
+                    }
+                }
+            }
+            *slots = next_slots;
+        }
+        if let Some(children) = object.get_mut("children") {
+            hydrate_bone_urls(canonical_pet_dir, plugin_id, version, pet_dir_name, children);
+        }
+    }
+}
+
+pub(crate) fn list_plugin_pets(paths: &AppPaths) -> Result<Value, ManagerError> {
+    let plugin_id = "desktop-pets";
+    let Some((version, assets_dir)) =
+        super::plugins::asset_plugin_info(Path::new(&paths.user_data_path), plugin_id)
+    else {
+        return Ok(json!({ "pluginId": plugin_id, "version": "", "pets": [] }));
+    };
+    let pets_root = assets_dir.join("pets");
+    if !pets_root.is_dir() {
+        return Ok(json!({ "pluginId": plugin_id, "version": version, "pets": [] }));
+    }
+    let canonical_root = pets_root.canonicalize()?;
+    let mut pets = Vec::new();
+    for entry in std::fs::read_dir(&canonical_root)?.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Ok(canonical_pet_dir) = entry.path().canonicalize() else {
+            continue;
+        };
+        if !canonical_pet_dir.is_dir() || !canonical_pet_dir.starts_with(&canonical_root) {
+            continue;
+        }
+        let Some(dir_name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_safe_pet_id(&dir_name) {
+            continue;
+        }
+        let config_path = canonical_pet_dir.join("pet.json");
+        let Ok(canonical_config) = config_path.canonicalize() else {
+            continue;
+        };
+        if !canonical_config.starts_with(&canonical_pet_dir) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&canonical_config) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_CUSTOM_PET_JSON_BYTES {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&canonical_config) else {
+            continue;
+        };
+        let Ok(mut config) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let Some(object) = config.as_object_mut() else {
+            continue;
+        };
+        let resolved_id = object
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| is_safe_pet_id(id))
+            .map(str::to_owned)
+            .unwrap_or_else(|| dir_name.clone());
+        object.insert("id".into(), json!(resolved_id));
+        object.insert("source".into(), json!("plugin"));
+        object.insert("pluginVersion".into(), json!(version));
+        if let Some(preview) = object
+            .get("previewSrc")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            let resolved = resolve_plugin_pet_asset_url(
+                &canonical_pet_dir,
+                plugin_id,
+                &version,
+                &dir_name,
+                &preview,
+            )
+            .unwrap_or_default();
+            object.insert("previewSrc".into(), json!(resolved));
+        }
+        if let Some(rive_src) = object
+            .get("rive")
+            .and_then(|rive| rive.get("src"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            let resolved = resolve_plugin_pet_asset_url(
+                &canonical_pet_dir,
+                plugin_id,
+                &version,
+                &dir_name,
+                &rive_src,
+            )
+            .unwrap_or_default();
+            if let Some(rive_obj) = object.get_mut("rive").and_then(Value::as_object_mut) {
+                rive_obj.insert("src".into(), json!(resolved));
+            }
+        }
+        if let Some(bones) = object.get_mut("bones") {
+            hydrate_bone_urls(&canonical_pet_dir, plugin_id, &version, &dir_name, bones);
+        }
+        if let Some(actions) = object.get_mut("actions").and_then(Value::as_array_mut) {
+            for action in actions {
+                if let Some(act_obj) = action.as_object_mut() {
+                    for key in ["poseSrc", "staticOverlaySrc"] {
+                        if let Some(rel) = act_obj
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                        {
+                            let resolved = resolve_plugin_pet_asset_url(
+                                &canonical_pet_dir,
+                                plugin_id,
+                                &version,
+                                &dir_name,
+                                &rel,
+                            )
+                            .unwrap_or_default();
+                            act_obj.insert(key.into(), json!(resolved));
+                        }
+                    }
+                }
+            }
+        }
+        pets.push((resolved_id, config));
+    }
+    pets.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(json!({
+        "pluginId": plugin_id,
+        "version": version,
+        "pets": pets.into_iter().map(|(_, config)| config).collect::<Vec<_>>()
+    }))
+}
+
 pub(crate) async fn dispatch(paths: &AppPaths, action: &str) -> Result<Value, ManagerError> {
     if action == "list-custom" {
         let paths = paths.clone();
         return tauri::async_runtime::spawn_blocking(move || list_custom_pets(&paths))
+            .await
+            .map_err(|error| ManagerError::System(error.to_string()))?;
+    }
+    if action == "list-plugin" {
+        let paths = paths.clone();
+        return tauri::async_runtime::spawn_blocking(move || list_plugin_pets(&paths))
             .await
             .map_err(|error| ManagerError::System(error.to_string()))?;
     }
