@@ -16,9 +16,13 @@ use url::Url;
 #[path = "claude_desktop_skill_link.rs"]
 mod desktop_skill_link;
 mod local_import;
+mod targets;
 
 pub(crate) use local_import::{
     import_from_directory as import_skills_from_directory, import_from_zip as import_skill_from_zip,
+};
+pub(crate) use targets::{
+    annotate_shared_skills_dirs, current_extension_targets, is_builtin_extension_target_id,
 };
 
 const IGNORE_DIRS: [&str; 6] = [".git", "node_modules", "dist", "build", ".cache", "temp"];
@@ -45,11 +49,12 @@ async fn refresh_skills_state_inner(
 ) -> Result<(), ManagerError> {
     cleanup_expired_skill_trash(paths).await?;
 
-    let cli_targets = state
+    let mut cli_targets = state
         .get("cliTargets")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    annotate_shared_skills_dirs(&mut cli_targets);
     let repos = state
         .get("repos")
         .and_then(Value::as_array)
@@ -255,6 +260,7 @@ async fn refresh_skills_state_inner(
         &pending_cleanup_skills,
     )
     .await?;
+    state["cliTargets"] = json!(cli_targets);
     state["skills"] = json!(skills);
     state["repos"] = json!(repos);
     merge_diagnostics(state, diagnostics);
@@ -374,11 +380,12 @@ pub async fn batch_skill_action(
         .map(|item| string_value(Some(&item)))
         .filter(|item| !item.is_empty())
         .collect::<Vec<_>>();
-    let cli_targets = state
+    let mut cli_targets = state
         .get("cliTargets")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    annotate_shared_skills_dirs(&mut cli_targets);
     let installed_target_ids = cli_targets
         .iter()
         .filter(|item| item.get("installed").and_then(Value::as_bool) == Some(true))
@@ -409,6 +416,12 @@ pub async fn batch_skill_action(
         return Err(ManagerError::System("请选择要安装到的 CLI".to_string()));
     }
 
+    let action_target_ids = if matches!(action.as_str(), "install-all" | "uninstall-all") {
+        dedupe_shared_target_ids(&cli_targets, &target_ids)
+    } else {
+        target_ids.clone()
+    };
+
     for skill_name in skill_names {
         let error_count = errors.len();
         let result = match action.as_str() {
@@ -429,7 +442,7 @@ pub async fn batch_skill_action(
                     }
                 };
 
-                for target_id in &target_ids {
+                for target_id in &action_target_ids {
                     if let Err(error) = install_skill_link(state, &skill, target_id).await {
                         errors.push(json!({
                           "name": skill_name,
@@ -442,7 +455,7 @@ pub async fn batch_skill_action(
                 Ok(())
             }
             "uninstall-all" => {
-                for target_id in &target_ids {
+                for target_id in &action_target_ids {
                     if let Err(error) =
                         uninstall_skill_link(&cli_targets, &skill_name, target_id).await
                     {
@@ -645,11 +658,12 @@ pub async fn set_skill_enabled(
         .get("enabled")
         .and_then(Value::as_bool)
         .ok_or_else(|| ManagerError::System("缺少 Skill 启用状态".to_string()))?;
-    let cli_targets = state
+    let mut cli_targets = state
         .get("cliTargets")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    annotate_shared_skills_dirs(&mut cli_targets);
     let mut skills = state
         .get("skills")
         .and_then(Value::as_array)
@@ -682,11 +696,12 @@ pub async fn set_skill_enabled(
 pub async fn uninstall_skill(state: &Value, payload: Value) -> Result<(), ManagerError> {
     let skill_name = string_value(payload.get("skillName"));
     let target_id = string_value(payload.get("targetId"));
-    let cli_targets = state
+    let mut cli_targets = state
         .get("cliTargets")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    annotate_shared_skills_dirs(&mut cli_targets);
 
     uninstall_skill_link(&cli_targets, &skill_name, &target_id).await
 }
@@ -707,11 +722,12 @@ pub async fn delete_skills(
         .map(|item| string_value(Some(&item)))
         .filter(|item| !item.is_empty())
         .collect::<Vec<_>>();
-    let cli_targets = state
+    let mut cli_targets = state
         .get("cliTargets")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    annotate_shared_skills_dirs(&mut cli_targets);
     let mut trash_items = read_skill_trash(paths)?;
     let mut deleted_items = Vec::new();
     let mut errors = Vec::new();
@@ -2248,12 +2264,20 @@ fn collect_cli_skill_imports(
         .collect::<HashMap<_, _>>();
     let mut imports = Vec::new();
     let mut mounts = Vec::new();
+    let mut seen_canonical_dirs = HashSet::new();
 
     for cli_target in cli_targets {
-        let skills_path = PathBuf::from(string_value(cli_target.get("skillsPath")));
+        let raw_skills_path = string_value(cli_target.get("skillsPath"));
+        let skills_path = PathBuf::from(&raw_skills_path);
 
         if !skills_path.is_dir() {
             continue;
+        }
+
+        if let Some(canonical_key) = targets::normalized_skills_dir_key(&raw_skills_path) {
+            if !seen_canonical_dirs.insert(canonical_key) {
+                continue;
+            }
         }
 
         for entry in std::fs::read_dir(&skills_path)? {
@@ -2377,23 +2401,66 @@ async fn get_install_state(skill: &Value, cli_target: &Value, skill_disabled: bo
     let resolved_source = tokio::fs::canonicalize(&source_path).await;
 
     match (resolved_target, resolved_source) {
-        (Ok(target), Ok(source)) if same_path(&target, &source) => json!({
-          "targetId": target_id,
-          "state": "installed",
-          "targetPath": path_text(target_path)
-        }),
-        (Ok(_), Ok(_)) => json!({
-          "targetId": target_id,
-          "state": "disabled",
-          "targetPath": path_text(target_path),
-          "reason": "目标路径已被其他内容占用"
-        }),
-        _ => json!({
-          "targetId": target_id,
-          "state": "broken-link",
-          "targetPath": path_text(target_path)
-        }),
+        (Ok(target), Ok(source)) if same_path(&target, &source) => {
+            with_shared_metadata(
+                json!({
+                  "targetId": target_id,
+                  "state": "installed",
+                  "targetPath": path_text(target_path)
+                }),
+                cli_target,
+            )
+        }
+        (Ok(_), Ok(_)) => with_shared_metadata(
+            json!({
+              "targetId": target_id,
+              "state": "disabled",
+              "targetPath": path_text(target_path),
+              "reason": "目标路径已被其他内容占用"
+            }),
+            cli_target,
+        ),
+        _ => with_shared_metadata(
+            json!({
+              "targetId": target_id,
+              "state": "broken-link",
+              "targetPath": path_text(target_path)
+            }),
+            cli_target,
+        ),
     }
+}
+
+fn with_shared_metadata(mut info: Value, cli_target: &Value) -> Value {
+    if cli_target.get("isSharedSkillsDir").and_then(Value::as_bool) == Some(true) {
+        info["isSharedLink"] = json!(true);
+        info["sharedWith"] = cli_target.get("sharedWith").cloned().unwrap_or_else(|| json!([]));
+        info["sharedWithNames"] = cli_target
+            .get("sharedWithNames")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        info["canonicalSkillsPath"] = cli_target
+            .get("canonicalSkillsPath")
+            .cloned()
+            .unwrap_or_else(|| json!(""));
+    }
+    info
+}
+
+fn dedupe_shared_target_ids(cli_targets: &[Value], target_ids: &[String]) -> Vec<String> {
+    let mut seen_keys = HashSet::new();
+    let mut deduped = Vec::new();
+    for target_id in target_ids {
+        let key = cli_targets
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(target_id.as_str()))
+            .and_then(|item| targets::normalized_skills_dir_key(&string_value(item.get("skillsPath"))))
+            .unwrap_or_else(|| format!("id:{target_id}"));
+        if seen_keys.insert(key) {
+            deduped.push(target_id.clone());
+        }
+    }
+    deduped
 }
 
 async fn install_skill_link(
@@ -3188,7 +3255,12 @@ fn serialize_cli_targets(cli_targets: &[Value]) -> Vec<Value> {
         .iter()
         .cloned()
         .map(|mut target| {
-            for key in ["configPath", "skillsPath", "sessionsPath"] {
+            for key in [
+                "configPath",
+                "skillsPath",
+                "canonicalSkillsPath",
+                "sessionsPath",
+            ] {
                 let value = string_value(target.get(key));
 
                 if !value.is_empty() {

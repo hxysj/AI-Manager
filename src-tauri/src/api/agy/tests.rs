@@ -302,6 +302,13 @@ fn error_code_classification_and_extraction() {
         Some(AGY_REGION_UNSUPPORTED)
     );
     assert_eq!(
+        classify_cli_auth_error(
+            "Error: Your current account is not eligible for Antigravity, because it is not currently available in your location."
+        )
+        .map(|(c, _)| c),
+        Some(AGY_REGION_UNSUPPORTED)
+    );
+    assert_eq!(
         classify_cli_auth_error("Verification required: please verify your account").map(|(c, _)| c),
         Some(AGY_VERIFICATION_REQUIRED)
     );

@@ -100,8 +100,13 @@
                   `skill-drawer__quick-pill--${skill.installStates?.[cli.id]?.state || 'not-installed'}`
                 ]"
                 type="button"
-                :disabled="skill.disabled || !cli.installed"
-                :title="`${cli.name}：${formatStatusLabel(skill.installStates?.[cli.id]?.state)}`"
+                :disabled="
+                  skill.disabled ||
+                  !cli.installed ||
+                  !cli.skillsPath ||
+                  skill.installStates?.[cli.id]?.state === 'disabled'
+                "
+                :title="`${cli.name}：${formatStatusLabel(skill.installStates?.[cli.id]?.state)}${sharedHint(cli)}`"
                 @click="toggleQuickTarget(cli)"
               >
                 <AiIcon
@@ -111,6 +116,11 @@
                   :alt="cli.name"
                 />
                 <span>{{ cli.name }}</span>
+                <Link2
+                  v-if="cli.isSharedSkillsDir"
+                  :size="11"
+                  aria-hidden="true"
+                />
                 <AlertCircle
                   v-if="skill.installStates?.[cli.id]?.state === 'broken-link'"
                   :size="12"
@@ -176,9 +186,35 @@
           >
             <div class="skill-drawer__target-head">
               <div>
-                <h3>{{ cli.name }}</h3>
-                <p>{{ cli.skillsPath || "该 CLI 不支持 Skill 目录" }}</p>
-                <p v-if="cli.skillsHint">{{ cli.skillsHint }}</p>
+                <div class="skill-drawer__target-title-row">
+                  <h3>{{ cli.name }}</h3>
+                  <span
+                    v-if="cli.isSharedSkillsDir"
+                    class="skill-drawer__shared-badge"
+                    :title="cli.canonicalSkillsPath || cli.skillsPath"
+                  >
+                    <Link2 :size="11" />
+                    共享目录
+                  </span>
+                </div>
+                <p :title="cli.skillsPath || '该 CLI 不支持 Skill 目录'">
+                  {{ cli.skillsPath || "该 CLI 不支持 Skill 目录" }}
+                </p>
+                <p
+                  v-if="cli.isSharedSkillsDir && cli.sharedWithNames?.length"
+                  class="skill-drawer__shared-hint"
+                >
+                  与 {{ cli.sharedWithNames.join("、") }} 共用物理目录：{{
+                    cli.canonicalSkillsPath || cli.skillsPath
+                  }}
+                </p>
+                <p
+                  v-if="cli.skillsHint"
+                  class="skill-drawer__target-hint"
+                  :title="cli.skillsHint"
+                >
+                  {{ cli.skillsHint }}
+                </p>
               </div>
               <span
                 :class="[
@@ -221,7 +257,12 @@
                 v-else
                 class="action-button action-button--primary"
                 type="button"
-                :disabled="skill.disabled || !cli.installed"
+                :disabled="
+                  skill.disabled ||
+                  !cli.installed ||
+                  !cli.skillsPath ||
+                  skill.installStates[cli.id]?.state === 'disabled'
+                "
                 @click="
                   $emit('install', {
                     skillName: skill.name,
@@ -237,6 +278,7 @@
               <button
                 class="action-button"
                 type="button"
+                :disabled="!cli.skillsPath"
                 @click="$emit('open-path', cli.skillsPath)"
               >
                 打开目录
@@ -512,6 +554,11 @@ onBeforeUnmount(() => {
   document.removeEventListener("keydown", handleKeydown)
 })
 
+function sharedHint(cli) {
+  if (!cli.isSharedSkillsDir || !cli.sharedWithNames?.length) return ""
+  return `（与 ${cli.sharedWithNames.join("、")} 共享目录）`
+}
+
 function toggleQuickTarget(cli) {
   if (!props.skill || props.skill.disabled || !cli.installed) return
   const state = props.skill.installStates?.[cli.id]?.state
@@ -699,13 +746,14 @@ function formatSkillFileType(file) {
   &__headline-status,
   &__state-pill {
     display: inline-flex;
+    flex: none;
     align-items: center;
     justify-content: center;
-    min-height: 24px;
-    padding: 4px 9px;
+    padding: 4px 10px;
     border-radius: 999px;
     font-size: var(--font-size-xs);
-    line-height: 1.2;
+    line-height: 1;
+    white-space: nowrap;
   }
 
   &__headline-status--installed,
@@ -1029,10 +1077,36 @@ function formatSkillFileType(file) {
   }
 
   &__target-head h3 {
-    margin: 0 0 6px;
+    margin: 0;
     color: var(--color-text);
     font-size: var(--font-size-lg);
     line-height: 1.2;
+  }
+
+  &__target-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+
+  &__shared-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--color-primary-soft);
+    color: var(--color-primary);
+    font-size: var(--font-size-xs);
+    font-weight: 500;
+    line-height: 1.3;
+  }
+
+  &__shared-hint {
+    color: var(--color-primary) !important;
+    white-space: normal !important;
+    word-break: break-all;
   }
 
   &__target-head p {
@@ -1043,6 +1117,12 @@ function formatSkillFileType(file) {
     line-height: 1.45;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  &__target-hint {
+    white-space: normal !important;
+    word-break: break-word;
+    color: var(--color-danger) !important;
   }
 
   &__target-head > div {

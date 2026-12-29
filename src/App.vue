@@ -1815,6 +1815,16 @@ async function installSkillFromRepository(payload) {
 }
 
 async function uninstallSkill(payload) {
+  const target = state.cliTargets.find((item) => item.id === payload?.targetId)
+  if (target?.isSharedSkillsDir && target.sharedWithNames?.length) {
+    const sharedPath = target.canonicalSkillsPath || target.skillsPath
+    const confirmed = window.confirm(
+      `「${target.name}」与「${target.sharedWithNames.join("、")}」共用物理目录：\n${sharedPath}\n\n卸载后将同时从这些目标移除 Skill「${payload.skillName}」，确定继续吗？`
+    )
+    if (!confirmed) {
+      return
+    }
+  }
   await runAction(() => skillApi.uninstallSkill(payload))
 }
 

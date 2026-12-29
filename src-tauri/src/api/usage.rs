@@ -2696,6 +2696,9 @@ pub(crate) fn collect_cli_session_files(cli_targets: &[Value]) -> Result<Vec<Val
     let mut files = Vec::new();
 
     for cli_target in cli_targets {
+        if cli_target.get("skillsOnly").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let cli = get_cli_type(cli_target);
         let cli_name = non_empty_text(cli_target.get("name"), &cli);
 
@@ -3893,6 +3896,9 @@ fn cli_filter_options(cli_targets: &[Value]) -> Vec<Value> {
     let mut seen = HashMap::new();
 
     for item in cli_targets {
+        if item.get("skillsOnly").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let id = get_cli_type(item);
 
         if seen.contains_key(&id) {

@@ -198,6 +198,8 @@ pub(crate) fn classify_cli_auth_error(text: &str) -> Option<(&'static str, &'sta
     }
     if lower.contains("not available in your country")
         || lower.contains("not available in your region")
+        || lower.contains("not available in your location")
+        || lower.contains("not currently available in your location")
         || lower.contains("location is not supported")
         || lower.contains("unsupported location")
         || lower.contains("unsupported region")

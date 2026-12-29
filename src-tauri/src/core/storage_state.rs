@@ -228,14 +228,21 @@ fn read_cli_targets(paths: &AppPaths, app_settings: &AppSettings) -> Result<Valu
         targets.push(target);
     }
 
+    targets.extend(skills::current_extension_targets(paths));
+
     for target in stored_targets {
         let id = string_value(target.get("id"));
 
-        if id != "claude" && id != "codex" && id != "claude-desktop" {
+        if id != "claude"
+            && id != "codex"
+            && id != "claude-desktop"
+            && !skills::is_builtin_extension_target_id(&id)
+        {
             targets.push(target);
         }
     }
 
+    skills::annotate_shared_skills_dirs(&mut targets);
     persist_cli_targets(&paths.storage_files.cli_targets, &targets)?;
 
     Ok(json!(targets))
@@ -260,7 +267,12 @@ fn persist_cli_targets(path: &str, targets: &[Value]) -> Result<(), ManagerError
 }
 
 fn resolve_cli_target_paths(mut target: Value) -> Value {
-    for key in ["configPath", "skillsPath", "sessionsPath"] {
+    for key in [
+        "configPath",
+        "skillsPath",
+        "canonicalSkillsPath",
+        "sessionsPath",
+    ] {
         let value = string_value(target.get(key));
 
         if !value.is_empty() {
@@ -279,7 +291,12 @@ fn resolve_cli_target_paths(mut target: Value) -> Value {
 }
 
 fn serialize_cli_target_paths(mut target: Value) -> Value {
-    for key in ["configPath", "skillsPath", "sessionsPath"] {
+    for key in [
+        "configPath",
+        "skillsPath",
+        "canonicalSkillsPath",
+        "sessionsPath",
+    ] {
         let value = string_value(target.get(key));
 
         if !value.is_empty() {

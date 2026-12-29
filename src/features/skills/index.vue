@@ -941,41 +941,76 @@
 
     <BaseModal
       v-if="installDialog"
+      class="skills-view-install-modal"
+      width="520px"
       title="选择安装目标 CLI"
-      :description="`将 ${installDialog.skillIds.length} 个 Skill 安装到选中的 CLI，可多选。`"
       @close="closeInstallDialog"
     >
       <form
         class="skills-view-install-form"
         @submit.prevent="submitInstallTargets"
       >
-        <label class="skills-view-check-all">
-          <input
-            v-model="allInstallTargetsSelected"
-            class="skills-view-check-input"
-            type="checkbox"
-          />
-          <span>全部 CLI</span>
-        </label>
-        <div class="skills-view-install-list">
+        <div class="skills-view-install-toolbar">
+          <label class="skills-view-check-all">
+            <input
+              v-model="allInstallTargetsSelected"
+              class="skills-view-check-input"
+              type="checkbox"
+            />
+            <span>全部 CLI</span>
+          </label>
+          <span class="skills-view-install-count">
+            已选 {{ selectedInstallTargetIds.length }} /
+            {{ installedCliTargets.length }}
+          </span>
+        </div>
+
+        <div v-if="installedCliTargets.length" class="skills-view-install-grid">
           <label
             v-for="cli in installedCliTargets"
             :key="cli.id"
-            class="skills-view-install-item"
+            class="skills-view-install-card"
+            :class="{
+              'skills-view-install-card--selected':
+                selectedInstallTargetIds.includes(cli.id)
+            }"
           >
             <input
               v-model="selectedInstallTargetIds"
-              class="skills-view-check-input"
+              class="skills-view-install-checkbox"
               type="checkbox"
               :value="cli.id"
             />
-            <span>{{ cli.name }}</span>
+            <span class="skills-view-install-icon-wrap" aria-hidden="true">
+              <AiIcon
+                v-if="cli.icon"
+                class="skills-view-install-icon"
+                :name="cli.icon"
+                :alt="`${cli.name} 图标`"
+              />
+              <span v-else class="skills-view-install-fallback">
+                {{ cli.name.slice(0, 1) }}
+              </span>
+            </span>
+            <span class="skills-view-install-meta">
+              <span class="skills-view-install-name">{{ cli.name }}</span>
+              <span
+                v-if="cli.isSharedSkillsDir && cli.sharedWithNames?.length"
+                class="skills-view-install-shared"
+                :title="cli.canonicalSkillsPath || cli.skillsPath"
+              >
+                共享：{{ cli.sharedWithNames.join("、") }}
+              </span>
+            </span>
+            <span class="skills-view-install-check" aria-hidden="true">
+              <Check
+                v-if="selectedInstallTargetIds.includes(cli.id)"
+                :size="12"
+              />
+            </span>
           </label>
         </div>
-        <div
-          v-if="!installedCliTargets.length"
-          class="skills-view-dialog-empty"
-        >
+        <div v-else class="skills-view-dialog-empty">
           当前没有可安装的 CLI。
         </div>
         <footer class="skills-view-dialog-actions">
@@ -991,7 +1026,11 @@
             type="submit"
             :disabled="!selectedInstallTargetIds.length"
           >
-            确认安装
+            {{
+              selectedInstallTargetIds.length
+                ? `确认安装（${selectedInstallTargetIds.length}）`
+                : "确认安装"
+            }}
           </button>
         </footer>
       </form>
@@ -1026,6 +1065,7 @@ import {
   Trash2,
   X
 } from "lucide-vue-next"
+import AiIcon from "@/components/AiIcon.vue"
 import BaseModal from "@/components/BaseModal.vue"
 import SkillCard from "./components/SkillCard.vue"
 import SkillRepositoryList from "./components/SkillRepositoryList.vue"
@@ -1115,7 +1155,7 @@ const skillById = computed(() => {
 })
 
 const installedCliTargets = computed(() => {
-  return props.cliTargets.filter((cli) => cli.installed)
+  return props.cliTargets.filter((cli) => cli.installed && Boolean(cli.skillsPath))
 })
 
 const selectedSkillNames = computed(() => {
@@ -2260,13 +2300,16 @@ function installRepositorySkill(skill) {
   .skills-view-group-filter {
     display: flex;
     flex: none;
-    width: 228px;
+    min-width: 220px;
+    max-width: 310px;
     align-items: center;
     gap: 8px;
   }
 
   .skills-view-group-filter .skills-view-field-control {
     flex: 1;
+    min-width: 150px;
+    max-width: 240px;
   }
 
   .skills-view-reset-btn {
@@ -2629,24 +2672,158 @@ function installRepositorySkill(skill) {
     box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
   }
 
-  .skills-view-install-list {
-    display: flex;
-    max-height: 240px;
-    flex-direction: column;
-    gap: 8px;
-    overflow: auto;
-  }
-
-  .skills-view-install-item {
+  .skills-view-install-toolbar {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 2px;
+  }
+
+  .skills-view-install-count {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .skills-view-install-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 1px;
+  }
+
+  .skills-view-install-card {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
     padding: 10px 12px;
     border: 1px solid var(--color-line);
-    border-radius: 7px;
-    background: var(--color-panel-soft);
+    border-radius: 10px;
+    background: var(--color-panel);
     color: var(--color-text);
-    font-size: var(--font-size-base);
+    cursor: pointer;
+    transition:
+      border-color 0.16s ease,
+      background-color 0.16s ease,
+      box-shadow 0.16s ease;
+
+    &:hover {
+      border-color: var(--color-line-strong);
+      background: var(--color-panel-soft);
+    }
+
+    &--selected {
+      border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+      background: color-mix(
+        in srgb,
+        var(--color-primary-soft) 72%,
+        var(--color-panel)
+      );
+
+      &:hover {
+        border-color: var(--color-primary);
+        background: var(--color-primary-soft);
+      }
+    }
+  }
+
+  .skills-view-install-checkbox {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .skills-view-install-icon-wrap {
+    display: grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border: 1px solid var(--color-line);
+    border-radius: 7px;
+    background: var(--color-panel);
+  }
+
+  .skills-view-install-icon {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+  }
+
+  .skills-view-install-fallback {
+    font-size: var(--font-size-xs);
+    font-weight: 700;
+    color: var(--color-text-muted);
+  }
+
+  .skills-view-install-meta {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .skills-view-install-name {
+    overflow: hidden;
+    font-size: var(--font-size-sm);
+    font-weight: 500;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .skills-view-install-shared {
+    overflow: hidden;
+    color: var(--color-primary);
+    font-size: 11px;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .skills-view-install-check {
+    display: grid;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    place-items: center;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 5px;
+    background: var(--color-panel);
+    color: #fff;
+    transition:
+      border-color 0.16s ease,
+      background-color 0.16s ease;
+  }
+
+  .skills-view-install-card--selected .skills-view-install-check {
+    border-color: var(--color-primary);
+    background: var(--color-primary);
+  }
+
+  .skills-view-install-modal {
+    :deep(.base-modal__header) {
+      align-items: center;
+      padding: 18px 20px 14px;
+      border-bottom: 1px solid var(--color-line);
+    }
+
+    :deep(.base-modal__header h2) {
+      font-size: var(--font-size-lg);
+    }
+
+    :deep(.base-modal__header p) {
+      margin-top: 3px;
+      font-size: var(--font-size-sm);
+    }
   }
 
   .skills-view-group-modal,
