@@ -26,6 +26,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 mod service_credentials;
+mod workbuddy_accounts;
 
 const MAX_COMPRESSED_BACKUP_PAYLOAD_SIZE: u64 = 1024 * 1024 * 1024;
 
@@ -589,6 +590,10 @@ async fn collect_data_backup_payload_with_app(
         if !service_credentials.is_empty() {
             payload[service_credentials::FIELD] = serde_json::to_value(service_credentials)?;
         }
+        let wb_accounts = workbuddy_accounts::collect(&paths)?;
+        if !wb_accounts.is_empty() {
+            payload[workbuddy_accounts::FIELD] = serde_json::to_value(wb_accounts)?;
+        }
         Ok::<_, ManagerError>(payload)
     })
     .await
@@ -615,6 +620,9 @@ fn seal_data_backup(mut payload: Value, scope: BackupScope) -> Result<String, Ma
     payload["runtimeProviderKeys"] = json!(encrypt_backup_data(&payload["runtimeProviderKeys"])?);
     if let Some(credentials) = payload.get(service_credentials::FIELD) {
         payload[service_credentials::FIELD] = json!(encrypt_backup_data(credentials)?);
+    }
+    if let Some(wb_accounts) = payload.get(workbuddy_accounts::FIELD) {
+        payload[workbuddy_accounts::FIELD] = json!(encrypt_backup_data(wb_accounts)?);
     }
     encrypt_backup_payload(&payload, scope)
 }
@@ -732,6 +740,8 @@ async fn preview_data_backup_restore_content_with_app(
     }
     let credentials = service_credentials::decode(&backup)?;
     service_credentials::append_preview(paths, &credentials, &mut preview)?;
+    let wb_accounts = workbuddy_accounts::decode(&backup)?;
+    workbuddy_accounts::append_preview(paths, &wb_accounts, &mut preview)?;
     append_app_settings_restore_preview(&mut preview, app_settings, &backup)?;
     append_plugin_restore_preview(app, paths, &backup, &mut preview).await;
 
@@ -870,6 +880,14 @@ fn inspect_data_backup(content: &str) -> Result<Value, ManagerError> {
             format!("已加密保存 {} 条 API Key 和官方账号登录凭据。\n", credentials.len()),
         ));
     }
+    if backup.get(workbuddy_accounts::FIELD).is_some() {
+        let wb_accounts = workbuddy_accounts::decode(&backup)?;
+        entries.push(create_backup_view_entry(
+            "workbuddy-accounts",
+            "WorkBuddy 账号",
+            format!("已加密保存 {} 个 WorkBuddy / WorkBuddy AI 账号，查看器不展开凭据明文。\n", wb_accounts.len()),
+        ));
+    }
     for plugin in backup["pluginBackups"].as_array().cloned().unwrap_or_default() {
         let plugin_id = string_value(plugin.get("pluginId"));
         let name = string_value(plugin.get("pluginName"));
@@ -947,6 +965,7 @@ async fn restore_data_backup_content_with_app(
         .map(decrypt_backup_data)
         .transpose()?;
     let service_credentials = service_credentials::decode(&backup)?;
+    let wb_accounts = workbuddy_accounts::decode(&backup)?;
     ensure_app_directories(paths).await?;
     let workspace_entries = filter_workspace_restore_entries(
         paths,
@@ -992,6 +1011,7 @@ async fn restore_data_backup_content_with_app(
     if let Some(runtime_provider_keys) = runtime_provider_keys {
         merge_provider_keys(paths, &runtime_provider_keys, &choices).await?;
     }
+    workbuddy_accounts::restore(paths, &wb_accounts, &choices).await?;
     restore_backup_app_settings(app_settings, &backup, &choices)?;
     let plugin_backups = backup["pluginBackups"].as_array().cloned().unwrap_or_default();
     if !plugin_backups.is_empty() {
@@ -6330,6 +6350,164 @@ mod tests {
         let mut missing_version = entry;
         missing_version["formatVersion"] = json!(0);
         assert!(sanitize_plugin_backup_entries(vec![missing_version]).is_err());
+    }
+
+    #[test]
+    fn workbuddy_and_agy_accounts_round_trip_through_local_and_cloud_backups() {
+        tauri::async_runtime::block_on(async {
+            use crate::core::service_provider_store as store;
+            use crate::core::workbuddy_store::{self, WorkBuddyAccount};
+
+            let root = std::env::temp_dir().join(format!(
+                "ai-manager-wb-agy-backup-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let source_paths = resolve_app_paths(&root.join("source"));
+            store::initialize(&source_paths).unwrap();
+            crate::api::service_provider::switch_backend(&source_paths, "service").unwrap();
+
+            // 准备 WorkBuddy 国内版与国际版账号
+            let wb_cn = WorkBuddyAccount {
+                id: "workbuddy_cn_1".into(),
+                domain: "workbuddy".into(),
+                email: "cn@example.test".into(),
+                uid: "uid-cn-1".into(),
+                nickname: "CN User".into(),
+                access_token: "wb-cn-secret-access".into(),
+                refresh_token: "wb-cn-secret-refresh".into(),
+                expires_at: 9_999_999_999_000,
+                ..Default::default()
+            };
+            let wb_ai = WorkBuddyAccount {
+                id: "workbuddy_ai_1".into(),
+                domain: "workbuddy_ai".into(),
+                email: "ai@example.test".into(),
+                uid: "uid-ai-1".into(),
+                nickname: "AI User".into(),
+                access_token: "wb-ai-secret-access".into(),
+                refresh_token: "wb-ai-secret-refresh".into(),
+                expires_at: 9_999_999_999_000,
+                ..Default::default()
+            };
+            workbuddy_store::save_account(&source_paths, &wb_cn)
+                .await
+                .unwrap();
+            workbuddy_store::save_account(&source_paths, &wb_ai)
+                .await
+                .unwrap();
+
+            // 准备 agy CLI 统一登录的 Google/Antigravity 账号
+            let google = store::save(
+                &source_paths,
+                &json!({"name": "AGY 官方", "kind": "google_account"}),
+            )
+            .unwrap();
+            let google_id = store::text(&google, "id");
+            let c = database::open(&source_paths).unwrap();
+            store::save_google_credentials(
+                &c,
+                google_id,
+                &json!({
+                    "subject": "agy-sub-1",
+                    "email": "agy@example.test",
+                    "port": 34568,
+                    "authProvider": "agy_cli",
+                    "authMode": "unified",
+                    "cliVersion": "1.6.4"
+                }),
+                &json!({
+                    "access_token": "agy-secret-access",
+                    "refresh_token": "agy-secret-refresh",
+                    "auth_provider": "agy_cli",
+                    "auth_mode": "unified",
+                    "cli_version": "1.6.4",
+                    "expires_at": 9_999_999_999i64
+                }),
+            )
+            .unwrap();
+            drop(c);
+
+            let source_settings = normalize_app_settings(root.join("source-settings.json"), None);
+            for (scope, folder) in [(BackupScope::Local, "local"), (BackupScope::Cloud, "cloud")] {
+                let backup = super::create_scoped_data_backup(&source_paths, &source_settings, scope)
+                    .await
+                    .unwrap();
+                let payload = super::parse_backup(&backup).unwrap();
+                assert!(payload[super::workbuddy_accounts::FIELD].is_string());
+                assert!(payload[super::service_credentials::FIELD].is_string());
+
+                let target_root = root.join(folder);
+                let restored_paths = resolve_app_paths(&target_root);
+                crate::api::service_provider::switch_backend(&restored_paths, "service").unwrap();
+                let mut target_settings =
+                    normalize_app_settings(target_root.join("settings.json"), None);
+                let preview =
+                    preview_data_backup_restore_content(&restored_paths, &target_settings, &backup)
+                        .await
+                        .unwrap();
+                let inspection = super::inspect_data_backup(&backup).unwrap().to_string();
+
+                for secret in [
+                    "wb-cn-secret-access",
+                    "wb-cn-secret-refresh",
+                    "wb-ai-secret-access",
+                    "wb-ai-secret-refresh",
+                    "agy-secret-access",
+                    "agy-secret-refresh",
+                ] {
+                    assert!(!payload.to_string().contains(secret));
+                    assert!(!preview.to_string().contains(secret));
+                    assert!(!inspection.contains(secret));
+                }
+                assert!(inspection.contains("WorkBuddy 账号"));
+
+                let wb_item = preview["added"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["type"] == "WorkBuddy 账号" && row["path"].as_str().unwrap().contains("workbuddy_cn_1"))
+                    .unwrap();
+                let skip_choices = json!({ (wb_item["key"].as_str().unwrap()): "skip" });
+                restore_data_backup_content(
+                    &restored_paths,
+                    &mut target_settings,
+                    &backup,
+                    &skip_choices,
+                )
+                .await
+                .unwrap();
+                assert!(workbuddy_store::load_account(&restored_paths, "workbuddy_cn_1").is_err());
+                assert_eq!(
+                    workbuddy_store::load_account(&restored_paths, "workbuddy_ai_1")
+                        .unwrap()
+                        .access_token,
+                    "wb-ai-secret-access"
+                );
+
+                // 全量恢复后国内版账号与 AGY 元数据均应完整恢复
+                restore_data_backup_content(
+                    &restored_paths,
+                    &mut target_settings,
+                    &backup,
+                    &json!({}),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    workbuddy_store::load_account(&restored_paths, "workbuddy_cn_1")
+                        .unwrap()
+                        .refresh_token,
+                    "wb-cn-secret-refresh"
+                );
+                let c = database::open(&restored_paths).unwrap();
+                let restored_google = store::google_provider(&c, google_id).unwrap();
+                assert_eq!(restored_google["google"]["authProvider"], "agy_cli");
+                assert_eq!(restored_google["google"]["authMode"], "unified");
+                assert_eq!(restored_google["google"]["cliVersion"], "1.6.4");
+            }
+
+            let _ = std::fs::remove_dir_all(root);
+        });
     }
 
     fn encoded_json_entry(path: &str, value: &serde_json::Value) -> serde_json::Value {

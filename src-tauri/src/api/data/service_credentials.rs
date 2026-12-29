@@ -320,6 +320,21 @@ pub(super) fn merge(
                 if !project.is_empty() {
                     metadata["project"] = json!(project);
                 }
+                if metadata.get("authProvider").and_then(Value::as_str).unwrap_or("").is_empty() {
+                    if let Some(ap) = tokens.get("auth_provider").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        metadata["authProvider"] = json!(ap);
+                    }
+                }
+                if metadata.get("authMode").and_then(Value::as_str).unwrap_or("").is_empty() {
+                    if let Some(am) = tokens.get("auth_mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        metadata["authMode"] = json!(am);
+                    }
+                }
+                if metadata.get("cliVersion").and_then(Value::as_str).unwrap_or("").is_empty() {
+                    if let Some(cv) = tokens.get("cli_version").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        metadata["cliVersion"] = json!(cv);
+                    }
+                }
                 store::save_google_credentials(c, provider_id, &metadata, tokens)?;
             }
             _ => {}
