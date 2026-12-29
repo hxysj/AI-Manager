@@ -39,11 +39,11 @@
         {
           "id": "tail",
           "src": "parts/tail.png",
-          "x": 132,
+          "x": 22,
           "y": 130.6,
           "w": 86,
           "h": 60.8,
-          "px": 142,
+          "px": 98,
           "py": 168,
           "behindParent": true
         },
@@ -89,7 +89,13 @@
               "h": 48,
               "px": 174,
               "py": 160,
-              "showIn": ["exercise", "drink_coffee", "think", "use_phone", "eat_banana"],
+              "showIn": [
+                "exercise",
+                "drink_coffee",
+                "think",
+                "use_phone",
+                "eat_banana"
+              ],
               "slots": {
                 "laptop": "props/laptop.png",
                 "banana": "props/banana.png",
@@ -1103,8 +1109,8 @@
       "mode": "pose",
       "poseSrc": "poses/peek_actor.png",
       "staticOverlaySrc": "poses/peek_wall.png",
-      "overlaySize": [253, 308],
-      "overlayClipX": 92,
+      "overlaySize": [247, 298],
+      "overlayClipX": 84,
       "tracks": {
         "root": {
           "x": {
@@ -1120,7 +1126,7 @@
               },
               {
                 "at": 0.14,
-                "value": 9
+                "value": -5
               },
               {
                 "at": 0.28,
@@ -1140,7 +1146,7 @@
               },
               {
                 "at": 0.65,
-                "value": 12
+                "value": 0
               },
               {
                 "at": 0.72,
@@ -1152,7 +1158,7 @@
               },
               {
                 "at": 0.9,
-                "value": 5
+                "value": -2
               },
               {
                 "at": 1,
@@ -1218,15 +1224,15 @@
             "keyframes": [
               {
                 "at": 0,
-                "value": 2
+                "value": 0
               },
               {
                 "at": 0.08,
-                "value": 2.5
+                "value": -1
               },
               {
                 "at": 0.14,
-                "value": 5.5
+                "value": -3
               },
               {
                 "at": 0.28,
@@ -1246,7 +1252,7 @@
               },
               {
                 "at": 0.65,
-                "value": 6.5
+                "value": 0
               },
               {
                 "at": 0.72,
@@ -1254,15 +1260,15 @@
               },
               {
                 "at": 0.8,
-                "value": 2
+                "value": 0
               },
               {
                 "at": 0.9,
-                "value": 4.5
+                "value": 0
               },
               {
                 "at": 1,
-                "value": 2
+                "value": 0
               }
             ]
           },

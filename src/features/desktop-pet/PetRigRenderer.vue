@@ -6,10 +6,11 @@
       role="img"
       :aria-label="pet.name"
     >
-      <!-- 脚底阴影随跳跃高度自适应缩放 -->
+      <!-- 脚底阴影随跳跃高度自适应缩放；分层贴墙动作自带墙面遮挡，不额外画悬空椭圆阴影 -->
       <ellipse
+        v-if="!hasStaticOverlay"
         class="pet-rig-shadow"
-        :cx="canvasWidth / 2"
+        :cx="shadowCx"
         :cy="shadowY"
         :rx="shadowRx"
         :ry="shadowRy"
@@ -17,15 +18,15 @@
       />
 
       <g :transform="stageTransform">
-        <!-- 分层姿态（如偷看）：静态前景遮挡层不动，角色层按裁剪边界躲藏再探出 -->
+        <!-- 分层姿态（如偷看）：静态前景遮挡层贴边对齐，角色层按裁剪边界躲藏再探出 -->
         <svg
           v-if="hasStaticOverlay"
-          :x="poseRect.x"
-          :y="poseRect.y"
-          :width="poseRect.w"
-          :height="poseRect.h"
+          :x="overlayRect.x"
+          :y="overlayRect.y"
+          :width="overlayRect.w"
+          :height="overlayRect.h"
           :viewBox="`0 0 ${overlaySize.w} ${overlaySize.h}`"
-          preserveAspectRatio="xMidYMax meet"
+          preserveAspectRatio="xMinYMax meet"
         >
           <defs>
             <clipPath :id="peekClipId">
@@ -237,46 +238,96 @@ const overlayActorTransform = computed(() => {
   return `translate(${(px + root.x).toFixed(2)} ${(py + root.y).toFixed(2)}) rotate(${root.rot.toFixed(2)}) scale(${root.scaleX.toFixed(3)} ${root.scaleY.toFixed(3)}) translate(${(-px).toFixed(2)} ${(-py).toFixed(2)})`
 })
 
-const poseRect = computed(() => {
-  const padX = canvasWidth.value * 0.09
-  const padY = canvasHeight.value * 0.09
-  return {
-    x: padX,
-    y: padY,
-    w: canvasWidth.value - padX * 2,
-    h: canvasHeight.value - padY * 2
+const overlayRect = computed(() => ({
+  x: 0,
+  y: 0,
+  w: canvasWidth.value,
+  h: canvasHeight.value
+}))
+
+// 全身姿态铺满画布并与贴墙动作共用底边，避免切换动作时角色忽大忽小。
+const poseRect = computed(() => ({
+  x: 0,
+  y: 0,
+  w: canvasWidth.value,
+  h: canvasHeight.value
+}))
+
+// 根据常驻骨骼包围盒计算默认缩放与落脚偏移，使骨骼动作与全身姿态/贴墙动作等高对齐。
+const rigBounds = computed(() => {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  const visit = (list) => {
+    for (const bone of list || []) {
+      if (!bone.showIn && bone.w > 0 && bone.h > 0) {
+        minX = Math.min(minX, bone.x)
+        minY = Math.min(minY, bone.y)
+        maxX = Math.max(maxX, bone.x + bone.w)
+        maxY = Math.max(maxY, bone.y + bone.h)
+      }
+      if (bone.children?.length) visit(bone.children)
+    }
   }
+  visit(bones.value)
+  if (!Number.isFinite(minX) || maxY <= minY) return null
+  return { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY }
+})
+
+const rigFit = computed(() => {
+  const b = rigBounds.value
+  if (!b) return { scale: 1, tx: 0, ty: 0, bottom: canvasHeight.value * 0.87 }
+  const targetH = canvasHeight.value * 0.975
+  const scale = Math.min(targetH / b.h, canvasWidth.value / b.w)
+  const pivotX = canvasWidth.value * 0.5
+  const scaledMinX = pivotX + (b.minX - pivotX) * scale
+  const scaledMaxX = pivotX + (b.maxX - pivotX) * scale
+  // 尽量保持躯干居中，仅在尾巴等肢体超出画布边缘时做最小平移回收。
+  let tx = 0
+  if (scaledMinX < 0) tx = -scaledMinX
+  else if (scaledMaxX > canvasWidth.value) tx = canvasWidth.value - scaledMaxX
+  const ty = canvasHeight.value - b.maxY
+  return { scale, tx, ty, bottom: b.maxY }
 })
 
 const anchorX = computed(() => canvasWidth.value * 0.5)
-const anchorY = computed(() => canvasHeight.value * 0.87)
-const shadowY = computed(() => canvasHeight.value * 0.89)
+const anchorY = computed(() =>
+  activePoseSrc.value ? canvasHeight.value : rigFit.value.bottom
+)
+const shadowCx = computed(() =>
+  activePoseSrc.value ? canvasWidth.value * 0.5 : anchorX.value + rigFit.value.tx
+)
+const shadowY = computed(() => canvasHeight.value * 0.975)
 
-// 分层遮挡动作下，外层仅响应拖拽倾斜与轻戳弹跳，角色位移留在裁剪区内避免带动墙面。
+// 分层遮挡动作下，外层仅响应拖拽倾斜与轻戳弹跳，并以墙面边缘 x=0 为基准避免墙体脱离边界。
 const stageTransform = computed(() => {
   if (hasStaticOverlay.value) {
     const sx = 1 + squashPhase.value * 0.14
     const sy = 1 - squashPhase.value * 0.12
     const ty = squashPhase.value * 6
-    return `translate(${anchorX.value.toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${dragTilt.value.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
+    return `translate(0 ${(canvasHeight.value + ty).toFixed(2)}) rotate(${dragTilt.value.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(0 ${(-canvasHeight.value).toFixed(2)})`
   }
   const root = transforms.root || createNodeTransform()
-  // 全身姿态模式下也叠加轻柔的鼠标视线跟随倾斜，保留灵动交互反馈。
-  const isPose = Boolean(activePoseSrc.value) && !props.dragging
-  const lookX = isPose ? props.pointerOffset?.x || 0 : 0
-  const lookY = isPose ? props.pointerOffset?.y || 0 : 0
-  const sx = root.scaleX * (1 + squashPhase.value * 0.14)
-  const sy = root.scaleY * (1 - squashPhase.value * 0.12)
+  const isPose = Boolean(activePoseSrc.value)
+  const followPointer = isPose && !props.dragging
+  const lookX = followPointer ? props.pointerOffset?.x || 0 : 0
+  const lookY = followPointer ? props.pointerOffset?.y || 0 : 0
+  const baseScale = isPose ? 1 : rigFit.value.scale
+  const baseTx = isPose ? 0 : rigFit.value.tx
+  const baseTy = isPose ? 0 : rigFit.value.ty
+  const sx = baseScale * root.scaleX * (1 + squashPhase.value * 0.14)
+  const sy = baseScale * root.scaleY * (1 - squashPhase.value * 0.12)
   const rot = root.rot + dragTilt.value + lookX * 3.2
-  const tx = root.x + lookX * 3.0
-  const ty = root.y + squashPhase.value * 6 + lookY * 2.0
+  const tx = baseTx + root.x * baseScale + lookX * 3.0
+  const ty = baseTy + root.y * baseScale + squashPhase.value * 6 + lookY * 2.0
   return `translate(${(anchorX.value + tx).toFixed(2)} ${(anchorY.value + ty).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sx.toFixed(3)} ${sy.toFixed(3)}) translate(${(-anchorX.value).toFixed(2)} ${(-anchorY.value).toFixed(2)})`
 })
 
 const shadowRx = computed(() =>
   Math.max(
-    20,
-    canvasWidth.value * 0.2 +
+    24,
+    canvasWidth.value * 0.24 +
       (hasStaticOverlay.value ? 0 : (transforms.root?.y || 0) * 0.55)
   )
 )
