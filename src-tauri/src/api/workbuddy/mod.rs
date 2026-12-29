@@ -11,6 +11,7 @@ pub(crate) mod models;
 pub(crate) mod quota;
 pub(crate) mod scheduler;
 pub(crate) mod switch;
+pub(crate) mod wb_crypto;
 
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;

@@ -1,4 +1,4 @@
-use super::{detect, error};
+use super::{detect, error, wb_crypto};
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;
 use crate::core::workbuddy_store::{self, atomic, WorkBuddyAccount, WorkBuddyDomain};
@@ -100,6 +100,7 @@ struct ProcessInfo {
 
 #[derive(Clone, Debug)]
 struct AuthFileRead {
+    bytes: Vec<u8>,
     sha256: String,
     encryption_kind: String,
     uid: String,
@@ -430,6 +431,7 @@ fn read_auth_file_snapshot(path: &Path) -> Result<Option<AuthFileRead>, ManagerE
         })
         .unwrap_or_default();
     Ok(Some(AuthFileRead {
+        bytes,
         sha256,
         encryption_kind,
         uid,
@@ -628,6 +630,7 @@ fn logged_out_marker_paths(auth_path: &Path) -> Vec<PathBuf> {
 pub(crate) fn verify_auth_after_write(
     auth_path: &Path,
     target: &WorkBuddyAccount,
+    official_key: Option<&wb_crypto::OfficialKeyMaterial>,
 ) -> Result<(), ManagerError> {
     for marker in logged_out_marker_paths(auth_path) {
         if marker.exists() {
@@ -649,7 +652,31 @@ pub(crate) fn verify_auth_after_write(
             format!("写入后 auth 文件无法解析为 JSON：{e}"),
         )
     })?;
-    verify_session_value(&parsed, target)
+    let plain = if let Some(key_mat) = official_key {
+        // 加密写入必须通过官方密钥完整解密并通过 GCM 认证标签校验。
+        let (dec, _) = wb_crypto::decrypt_auth_document(key_mat, &parsed).map_err(|e| {
+            error::coded(
+                error::WORKBUDDY_VERIFY_FAILED,
+                format!("写入后官方解密校验失败：{e}"),
+            )
+        })?;
+        // 确认敏感 token 字段确实以官方加密 wrapper 形式落盘（未降级为明文）。
+        let whole_enc = wb_crypto::is_standard_wb_wrapper(&parsed);
+        if !whole_enc {
+            if !wb_crypto::is_standard_wb_wrapper(
+                parsed.pointer("/auth/accessToken").unwrap_or(&Value::Null),
+            ) {
+                return Err(error::coded(
+                    error::WORKBUDDY_VERIFY_FAILED,
+                    "写入后 auth.accessToken 未保持官方 $wbEncrypted 加密格式",
+                ));
+            }
+        }
+        dec
+    } else {
+        parsed
+    };
+    verify_session_value(&plain, target)
 }
 
 /// 区分桌面主进程与 ACP 子进程 / CLI helper / Electron helper，防止误杀。
@@ -1120,32 +1147,81 @@ pub(crate) async fn switch_account(
     let _file_guard = lock.lock().await;
     let old_snapshot = read_auth_file_snapshot(&auth_path)?;
     let old_hash_opt = old_snapshot.as_ref().map(|s| s.sha256.as_str());
-    let old_uid = old_snapshot
+    let mut old_uid = old_snapshot
         .as_ref()
-        .map(|s| s.uid.as_str())
-        .unwrap_or("");
+        .map(|s| s.uid.clone())
+        .unwrap_or_default();
 
-    // 5. 若现有文件为 WorkBuddy 加密格式，默认安全拒绝盲目覆盖；仅在显式允许时备份后以明文 JSON 写入。
+    // 5. 若现有文件为 WorkBuddy 官方 wb-encrypted 格式，优先使用官方 Electron 密钥解密并在修改后重新加密。
+    let mut official_key_opt: Option<wb_crypto::OfficialKeyMaterial> = None;
+    let mut encryption_plan: Option<wb_crypto::FieldEncryptionPlan> = None;
+    let mut used_plaintext_fallback = false;
     if let Some(ref snap) = old_snapshot {
-        if !snap.encryption_kind.is_empty() && !options.allow_plaintext_fallback {
-            return Err(error::coded(
-                error::WORKBUDDY_ENCRYPTED_AUTH_UNSUPPORTED,
-                format!(
-                    "检测到当前客户端登录态使用加密格式（{}），为避免损坏现有登录状态，默认不直接覆盖。若确认仍需切换，请勾选「备份原加密文件并以明文 session JSON 覆盖」后重试。",
-                    snap.encryption_kind
-                ),
-            ));
+        if snap.encryption_kind == "wb-encrypted" {
+            let parsed_old: Value = std::str::from_utf8(&snap.bytes)
+                .ok()
+                .and_then(|t| serde_json::from_str(t.trim()).ok())
+                .unwrap_or(Value::Null);
+            match wb_crypto::get_official_key(paths, domain) {
+                Ok(key_mat) => match wb_crypto::decrypt_auth_document(&key_mat, &parsed_old) {
+                    Ok((dec_old, plan)) => {
+                        if old_uid.is_empty() {
+                            old_uid = dec_old
+                                .pointer("/account/uid")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                        }
+                        official_key_opt = Some(key_mat);
+                        encryption_plan = Some(plan);
+                    }
+                    Err(err) if !options.allow_plaintext_fallback => {
+                        return Err(error::coded(
+                            error::WORKBUDDY_ENCRYPTED_AUTH_UNSUPPORTED,
+                            format!("无法使用当前客户端官方密钥解密现有登录文件：{err}"),
+                        ));
+                    }
+                    Err(_) => {
+                        used_plaintext_fallback = true;
+                    }
+                },
+                Err(err) if !options.allow_plaintext_fallback => {
+                    return Err(err);
+                }
+                Err(_) => {
+                    used_plaintext_fallback = true;
+                }
+            }
+        } else if !snap.encryption_kind.is_empty() {
+            if !options.allow_plaintext_fallback {
+                return Err(error::coded(
+                    error::WORKBUDDY_ENCRYPTED_AUTH_UNSUPPORTED,
+                    format!(
+                        "检测到当前客户端登录态使用未知加密格式（{}），默认不会直接覆盖。",
+                        snap.encryption_kind
+                    ),
+                ));
+            }
+            used_plaintext_fallback = true;
         }
     }
 
-    // 6. 构造并写前校验目标完整 session
+    // 6. 构造并写前校验目标完整明文 session
     let prepared_session = build_target_session(&target)?;
     verify_session_value(&prepared_session, &target)?;
-    let session_bytes = serde_json::to_vec_pretty(&prepared_session)?;
+
+    // 若原文件为官方 wb-encrypted 格式且密钥可用，使用新随机 nonce + 官方 AAD 重新加密
+    let final_doc = match (official_key_opt.as_ref(), encryption_plan.as_ref()) {
+        (Some(key_mat), Some(plan)) => wb_crypto::encrypt_auth_document(key_mat, &prepared_session, plan)?,
+        _ => prepared_session.clone(),
+    };
+    let used_official_encryption = official_key_opt.is_some();
+    let session_bytes = serde_json::to_vec_pretty(&final_doc)?;
 
     // 7. 可选准备本地会话迁移计划
     let transfer = if options.share_sessions {
-        prepare_session_transfer(domain, &instance, old_uid, &target.uid)
+        prepare_session_transfer(domain, &instance, &old_uid, &target.uid)
     } else {
         SessionTransferPlan::default()
     };
@@ -1156,7 +1232,7 @@ pub(crate) async fn switch_account(
         domain,
         &instance.id,
         &auth_path,
-        old_uid,
+        &old_uid,
         &target.uid,
         &transfer,
     )?;
@@ -1177,8 +1253,8 @@ pub(crate) async fn switch_account(
         journal.updated_at = workbuddy_store::now_ms();
         save_journal(&journal)?;
 
-        // 10. 写后重新读取并严格校验
-        verify_auth_after_write(&auth_path, &target)?;
+        // 10. 写后重新读取（若为加密格式则解密并通过 GCM 认证标签校验）
+        verify_auth_after_write(&auth_path, &target, official_key_opt.as_ref())?;
 
         // 11. 可选执行本地聊天记录与数据库 user_id 精确迁移
         let mut migrated_rows = 0usize;
@@ -1265,7 +1341,8 @@ pub(crate) async fn switch_account(
         "copiedSessionFiles": journal.copied_session_files.len(),
         "journalId": journal.tx_id,
         "backupDir": journal.backup_dir,
-        "usedPlaintextFallback": old_snapshot.as_ref().is_some_and(|s| !s.encryption_kind.is_empty()),
+        "usedOfficialEncryption": used_official_encryption,
+        "usedPlaintextFallback": used_plaintext_fallback,
         "launched": launched,
         "launchError": launch_error,
     }))

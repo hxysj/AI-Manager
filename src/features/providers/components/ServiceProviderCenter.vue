@@ -1652,14 +1652,30 @@
               </div>
               <span
                 class="wb-format-badge"
-                :class="{ 'is-encrypted': wbClient.activeAuthEncrypted }"
+                :class="{
+                  'is-ready':
+                    wbClient.activeAuthEncrypted &&
+                    wbClient.officialCryptoReady,
+                  'is-encrypted':
+                    wbClient.activeAuthEncrypted &&
+                    !wbClient.officialCryptoReady
+                }"
                 :title="
                   wbClient.activeAuthEncrypted
-                    ? `加密格式：${wbClient.activeAuthEncryptionKind || 'encrypted'}`
+                    ? wbClient.officialCryptoReady
+                      ? `官方 wb-encrypted 格式（keyId: ${wbClient.activeAuthKeyId || '已匹配'}），支持原格式解密与重加密`
+                      : wbClient.officialCryptoError ||
+                        `加密格式：${wbClient.activeAuthEncryptionKind || 'encrypted'}`
                     : '明文 session JSON'
                 "
               >
-                {{ wbClient.activeAuthEncrypted ? "加密格式" : "明文 JSON" }}
+                {{
+                  wbClient.activeAuthEncrypted
+                    ? wbClient.officialCryptoReady
+                      ? "官方加密 · 就绪"
+                      : "加密格式"
+                    : "明文 JSON"
+                }}
               </span>
             </div>
 
@@ -1727,7 +1743,9 @@
             </label>
 
             <label
-              v-if="wbClient.activeAuthEncrypted"
+              v-if="
+                wbClient.activeAuthEncrypted && !wbClient.officialCryptoReady
+              "
               class="wb-switch-option is-warning"
             >
               <input
@@ -1740,11 +1758,10 @@
                   >备份原加密文件，并以明文 JSON 覆盖写入</strong
                 >
                 <span class="wb-switch-option-desc">
-                  当前文件采用
-                  <code>{{
-                    wbClient.activeAuthEncryptionKind || "encrypted"
-                  }}</code>
-                  加密，暂无法用官方密钥重加密；勾选后方可切换，失败自动回滚
+                  {{
+                    wbClient.officialCryptoError ||
+                    `当前文件采用 ${wbClient.activeAuthEncryptionKind || "encrypted"} 加密，暂无法使用官方密钥重加密`
+                  }}；勾选后作为恢复手段覆盖，失败自动回滚
                 </span>
               </span>
             </label>
@@ -1785,7 +1802,9 @@
               :disabled="
                 busy ||
                 !wbSwitchAccountId ||
-                (wbClient.activeAuthEncrypted && !wbSwitchAllowPlaintext)
+                (wbClient.activeAuthEncrypted &&
+                  !wbClient.officialCryptoReady &&
+                  !wbSwitchAllowPlaintext)
               "
             >
               <span>应用并打开</span>
@@ -2696,7 +2715,9 @@ const nativeClientCurrentSource = (agent) => {
     const base = wbClientCurrentIdentityLabel(agent)
     const parts = [base]
     if (agent.running) parts.push("运行中")
-    if (agent.activeAuthEncrypted) parts.push("加密登录态")
+    if (agent.activeAuthEncrypted && !agent.officialCryptoReady) {
+      parts.push("加密密钥不可用")
+    }
     return parts.join(" · ")
   }
   return antigravityCurrentSource(agent)
@@ -3502,8 +3523,15 @@ async function runWorkBuddyOpenClient() {
 
 async function runWorkBuddySwitch(launch = true) {
   if (busy.value || !wbClient.value || !wbSwitchAccountId.value) return
-  if (wbClient.value.activeAuthEncrypted && !wbSwitchAllowPlaintext.value) {
-    createMessage.warning("请先勾选允许备份原加密文件并以明文 JSON 覆盖写入")
+  if (
+    wbClient.value.activeAuthEncrypted &&
+    !wbClient.value.officialCryptoReady &&
+    !wbSwitchAllowPlaintext.value
+  ) {
+    createMessage.warning(
+      wbClient.value.officialCryptoError ||
+        "官方加密密钥不可用，请先修复客户端路径或勾选明文恢复选项"
+    )
     return
   }
   busy.value = true
@@ -5462,6 +5490,11 @@ async function showBackup(id) {
             "Noto Sans SC", sans-serif;
           font-size: 12px;
           line-height: 1;
+          &.is-ready {
+            border-color: var(--color-success-line, #a9e5bd);
+            background: var(--color-success-soft, #eaf8ef);
+            color: var(--color-success, #17803d);
+          }
           &.is-encrypted {
             border-color: var(--color-warning-line, #fde68a);
             background: var(--color-warning-soft, rgba(245, 158, 11, 0.12));

@@ -135,11 +135,9 @@
 
       <div v-else-if="mode === 'local'" class="wb-pane">
         <p class="wb-intro">
-          自动读取本机 <code>{{ authFileName }}</code> 登录态，支持
-          uid+token、普通 token 与 JWT。
-          <template v-if="effectiveDomain === 'workbuddy_ai'">
-            会自动忽略已迁移或已登出的旧共享文件。
-          </template>
+          自动读取本机 <code>{{ authFileName }}</code> 登录态（支持
+          <code>$wbEncrypted</code> 官方加密格式自动解密、uid+token、普通 token
+          与 JWT）。
         </p>
         <label class="wb-field">
           <span class="wb-field__label">登录态文件路径（可选）</span>

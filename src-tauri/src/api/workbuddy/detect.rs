@@ -17,6 +17,7 @@ pub struct AuthIdentitySnapshot {
     pub last_refresh_time: i64,
     pub is_encrypted: bool,
     pub encryption_kind: String,
+    pub key_id: String,
     pub has_accounts_array: bool,
     pub has_all_accounts_array: bool,
 }
@@ -202,8 +203,8 @@ pub fn auth_file_candidates_for_instance(
 
 pub fn detect_installations(paths: &AppPaths) -> Value {
     let cfg = workbuddy_store::read_config(paths);
-    let domestic = detect_domain(WorkBuddyDomain::Domestic, &cfg);
-    let international = detect_domain(WorkBuddyDomain::International, &cfg);
+    let domestic = detect_domain(paths, WorkBuddyDomain::Domestic, &cfg);
+    let international = detect_domain(paths, WorkBuddyDomain::International, &cfg);
     let node_path = find_node_binary(&cfg.node_path);
 
     json!({
@@ -218,7 +219,7 @@ pub fn detect_installations(paths: &AppPaths) -> Value {
     })
 }
 
-fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
+fn detect_domain(paths: &AppPaths, domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
     let (custom_client, custom_cli) = match domain {
         WorkBuddyDomain::Domestic => (&cfg.domestic_client_path, &cfg.domestic_cli_path),
         WorkBuddyDomain::International => (&cfg.ai_client_path, &cfg.ai_cli_path),
@@ -258,12 +259,19 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
     let logged_in = active_auth
         .map(|c| c.exists && !c.logged_out)
         .unwrap_or(false);
+    let (official_crypto_ready, official_crypto_error) = match active_auth.and_then(|c| c.identity.as_ref()) {
+        Some(id) if id.is_encrypted && id.encryption_kind == "wb-encrypted" => {
+            let exp_kid = (!id.key_id.is_empty()).then_some(id.key_id.as_str());
+            super::wb_crypto::check_official_crypto_status(paths, domain, exp_kid)
+        }
+        _ => (false, String::new()),
+    };
     let can_import_local = active_auth
         .map(|c| {
             c.exists
                 && !c.logged_out
-                && c.format_hint != "encrypted-json"
                 && c.format_hint != "unreadable"
+                && (c.format_hint != "encrypted-json" || official_crypto_ready)
         })
         .unwrap_or(false);
 
@@ -294,6 +302,8 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
         "activeAuthOwnerState": active_auth.map(|c| c.owner_state()).unwrap_or("missing"),
         "activeAuthFormat": active_auth.map(|c| c.format_hint.as_str()).unwrap_or(""),
         "activeAuthIdentity": active_auth.and_then(|c| c.identity.as_ref()),
+        "officialCryptoReady": official_crypto_ready,
+        "officialCryptoError": official_crypto_error,
         "authFiles": auth_list,
     })
 }
@@ -331,6 +341,51 @@ pub fn desktop_clients_state(paths: &AppPaths) -> Vec<Value> {
         let encryption_kind = identity
             .map(|i| i.encryption_kind.as_str())
             .unwrap_or("");
+        let active_key_id = identity.map(|i| i.key_id.as_str()).unwrap_or("");
+        let (official_crypto_ready, official_crypto_error) =
+            if is_encrypted && encryption_kind == "wb-encrypted" {
+                let exp_kid = (!active_key_id.is_empty()).then_some(active_key_id);
+                super::wb_crypto::check_official_crypto_status(paths, domain, exp_kid)
+            } else {
+                (false, String::new())
+            };
+        let mut display_nickname = identity.map(|i| i.nickname.clone()).unwrap_or_default();
+        let mut display_email = identity.map(|i| i.email.clone()).unwrap_or_default();
+        if official_crypto_ready && (display_nickname.is_empty() || display_email.is_empty()) {
+            // 仅在内存中按需解密非敏感展示字段（nickname / email），绝不读取 token。
+            if let Ok(key_mat) = super::wb_crypto::get_official_key(paths, domain) {
+                if let Ok(text) = std::fs::read_to_string(&active.path) {
+                    if let Ok(doc) = serde_json::from_str::<Value>(text.trim()) {
+                        if display_nickname.is_empty() {
+                            if let Some(w) = doc.pointer("/account/nickname") {
+                                if super::wb_crypto::is_standard_wb_wrapper(w) {
+                                    if let Ok(s) = super::wb_crypto::decrypt_wrapper_string(
+                                        &key_mat,
+                                        w,
+                                        super::wb_crypto::Framing::Field,
+                                    ) {
+                                        display_nickname = s;
+                                    }
+                                }
+                            }
+                        }
+                        if display_email.is_empty() {
+                            if let Some(w) = doc.pointer("/account/email") {
+                                if super::wb_crypto::is_standard_wb_wrapper(w) {
+                                    if let Ok(s) = super::wb_crypto::decrypt_wrapper_string(
+                                        &key_mat,
+                                        w,
+                                        super::wb_crypto::Framing::Field,
+                                    ) {
+                                        display_email = s;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let domain_accounts: Vec<&workbuddy_store::WorkBuddyAccount> = accounts
             .iter()
             .filter(|a| a.parsed_domain() == domain)
@@ -391,9 +446,12 @@ pub fn desktop_clients_state(paths: &AppPaths) -> Vec<Value> {
             "activeAuthFormat": active.format_hint,
             "activeAuthEncrypted": is_encrypted,
             "activeAuthEncryptionKind": encryption_kind,
+            "activeAuthKeyId": active_key_id,
+            "officialCryptoReady": official_crypto_ready,
+            "officialCryptoError": official_crypto_error,
             "activeAuthUid": active_uid,
-            "activeAuthEmail": identity.map(|i| i.email.as_str()).unwrap_or(""),
-            "activeAuthNickname": identity.map(|i| i.nickname.as_str()).unwrap_or(""),
+            "activeAuthEmail": display_email,
+            "activeAuthNickname": display_nickname,
             "activeAuthEnterpriseId": active_ent,
             "activeAuthLastRefreshTime": identity.map(|i| i.last_refresh_time).unwrap_or(0),
             "activeAuthExpiresAt": identity.map(|i| i.expires_at).unwrap_or(0),
@@ -535,6 +593,12 @@ fn sniff_auth_format_and_identity(path: &Path) -> (String, Option<AuthIdentitySn
             String::new()
         };
 
+        let key_id = if is_wb_enc {
+            super::wb_crypto::extract_first_key_id(&value).unwrap_or_default()
+        } else {
+            String::new()
+        };
+
         let identity = AuthIdentitySnapshot {
             uid: plain_str(account_node, &["uid", "userId", "user_id", "sub"]),
             email: plain_str(account_node, &["email"]),
@@ -553,6 +617,7 @@ fn sniff_auth_format_and_identity(path: &Path) -> (String, Option<AuthIdentitySn
                 .unwrap_or(0),
             is_encrypted,
             encryption_kind: encryption_kind.to_string(),
+            key_id,
             has_accounts_array: value.get("accounts").is_some_and(Value::is_array),
             has_all_accounts_array: value.get("allAccounts").is_some_and(Value::is_array),
         };

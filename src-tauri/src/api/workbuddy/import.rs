@@ -52,7 +52,19 @@ pub async fn import_local_auth(
 
     let content = std::fs::read_to_string(&target_path)
         .map_err(|e| ManagerError::System(format!("读取本机登录态文件失败：{e}")))?;
-    let parsed = parse_local_auth_text(&content, domain)?;
+    let effective_content = if let Ok(value) = serde_json::from_str::<Value>(content.trim()) {
+        if has_wb_encrypted_wrapper(&value) {
+            let key_mat = super::wb_crypto::get_official_key(paths, domain)?;
+            let (plain, _) = super::wb_crypto::decrypt_auth_document(&key_mat, &value)?;
+            serde_json::to_string(&plain)
+                .map_err(|e| ManagerError::System(format!("序列化解密后的登录态失败：{e}")))?
+        } else {
+            content
+        }
+    } else {
+        content
+    };
+    let parsed = parse_local_auth_text(&effective_content, domain)?;
 
     auth::finalize_login_account(
         paths,
@@ -204,6 +216,19 @@ fn parse_local_auth_text(text: &str, domain: WorkBuddyDomain) -> Result<ParsedLo
         expires_at,
         refresh_expires_at: 0,
     })
+}
+
+fn has_wb_encrypted_wrapper(value: &Value) -> bool {
+    if super::wb_crypto::is_standard_wb_wrapper(value)
+        || super::wb_crypto::is_asymmetric_wb_wrapper(value)
+    {
+        return true;
+    }
+    match value {
+        Value::Object(map) => map.values().any(has_wb_encrypted_wrapper),
+        Value::Array(arr) => arr.iter().any(has_wb_encrypted_wrapper),
+        _ => false,
+    }
 }
 
 fn is_wb_encrypted_field(value: Option<&Value>) -> bool {
