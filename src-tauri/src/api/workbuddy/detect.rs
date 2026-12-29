@@ -41,12 +41,9 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
 
     let client_path = find_client_executable(domain, custom_client);
     let cli_path = find_cli_executable(domain, custom_cli, client_path.as_deref());
-    let acp_cli_path = match domain {
-        WorkBuddyDomain::Domestic => client_path
-            .as_deref()
-            .and_then(find_domestic_acp_cli),
-        WorkBuddyDomain::International => None,
-    };
+    let node_fallback = find_node_binary(&cfg.node_path);
+    let (acp_runtime_path, acp_runtime_kind, acp_cli_path) =
+        resolve_acp_runtime_and_cli(domain, client_path.as_deref(), node_fallback.as_deref());
     let auth_candidates = auth_file_candidates(domain);
     let active_auth = auth_candidates
         .iter()
@@ -97,6 +94,9 @@ fn detect_domain(domain: WorkBuddyDomain, cfg: &WorkBuddyConfig) -> Value {
         "cliVersion": cli_version.unwrap_or_default(),
         "acpCliFound": acp_cli_path.is_some(),
         "acpCliPath": acp_cli_path.as_ref().map(path_text).unwrap_or_default(),
+        "acpRuntimeFound": acp_runtime_path.is_some(),
+        "acpRuntimePath": acp_runtime_path.as_ref().map(path_text).unwrap_or_default(),
+        "acpRuntimeKind": acp_runtime_kind,
         "running": running,
         "canImportLocal": can_import_local,
         "activeAuthPath": active_auth.map(|c| path_text(&c.path)).unwrap_or_default(),
@@ -331,23 +331,161 @@ fn is_wb_encrypted_field(value: Option<&Value>) -> bool {
         .is_some_and(|obj| obj.contains_key("$wbEncrypted") && obj.contains_key("envelope"))
 }
 
-fn find_domestic_acp_cli(client_exe: &Path) -> Option<PathBuf> {
-    let dir = client_exe.parent()?;
-    let candidate = dir
-        .join("resources")
-        .join("app.asar.unpacked")
-        .join("cli")
-        .join("dist")
-        .join("codebuddy-lite-wb.mjs");
-    candidate.is_file().then_some(candidate)
+fn parse_semver_key(name: &str) -> Option<Vec<u64>> {
+    let parts: Option<Vec<u64>> = name.split('.').map(|s| s.parse::<u64>().ok()).collect();
+    parts.filter(|v| !v.is_empty())
 }
 
-fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathBuf> {
-    // 1. 优先读取用户显式配置的路径。
+/// Windows 客户端采用顶层 launcher + versions/<ver>/<app>-app.exe 结构；
+/// 执行 ELECTRON_RUN_AS_NODE=1 与查找内置 CLI 时需定位到最新版本目录。
+#[cfg(any(target_os = "windows", test))]
+fn versioned_electron_executable(path: &Path, launcher_name: &str, app_name: &str) -> PathBuf {
+    let (install_dir, launcher) = if path.is_dir() {
+        (path.to_path_buf(), path.join(launcher_name))
+    } else if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(launcher_name))
+    {
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        (dir, path.to_path_buf())
+    } else {
+        return path.to_path_buf();
+    };
+
+    let versions_dir = install_dir.join("versions");
+    let Ok(entries) = std::fs::read_dir(&versions_dir) else {
+        return launcher;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let folder = entry.file_name();
+            let ver = parse_semver_key(folder.to_str()?)?;
+            let exe = entry.path().join(app_name);
+            exe.is_file().then_some((ver, exe))
+        })
+        .max_by(|(l, _), (r, _)| l.cmp(r))
+        .map(|(_, exe)| exe)
+        .unwrap_or(launcher)
+}
+
+#[cfg(target_os = "windows")]
+fn is_install_international(executable: &Path) -> Option<bool> {
+    use std::io::{BufReader, Read};
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    struct ProductMeta {
+        is_oversea: bool,
+        product_name: String,
+        application_name: String,
+    }
+    let parent = executable.parent()?;
+    let meta_path = parent.join("resources/app.asar.unpacked/cli/product.json");
+    let file = std::fs::File::open(meta_path).ok()?;
+    let product: ProductMeta =
+        serde_json::from_reader(BufReader::new(file.take(1024 * 1024))).ok()?;
+    Some(
+        product.is_oversea
+            || product.product_name.eq_ignore_ascii_case("WorkBuddy AI")
+            || product.application_name.eq_ignore_ascii_case("workbuddy-ai"),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn is_install_international(executable: &Path) -> Option<bool> {
+    let resolved = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+    let bundle = resolved.ancestors().find(|p| {
+        p.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    })?;
+    let plist_text = std::fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
+    Some(plist_text.contains("com.workbuddy.workbuddy-ai"))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn is_install_international(_executable: &Path) -> Option<bool> {
+    None
+}
+
+fn find_bundled_acp_cli(exe: &Path) -> Option<PathBuf> {
+    let parent = exe.parent()?;
+    for rel in [
+        "resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs",
+        "../Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs",
+    ] {
+        let candidate = parent.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_acp_runtime_and_cli(
+    domain: WorkBuddyDomain,
+    client_path: Option<&Path>,
+    node_fallback: Option<&Path>,
+) -> (Option<PathBuf>, &'static str, Option<PathBuf>) {
+    let expect_intl = domain == WorkBuddyDomain::International;
+    let electron_exe = client_path.and_then(|p| {
+        #[cfg(target_os = "windows")]
+        let resolved = match domain {
+            WorkBuddyDomain::Domestic => {
+                versioned_electron_executable(p, "WorkBuddy.exe", "WorkBuddy-app.exe")
+            }
+            WorkBuddyDomain::International => {
+                versioned_electron_executable(p, "WorkBuddyAI.exe", "WorkBuddyAI-app.exe")
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let resolved = p.to_path_buf();
+
+        // 若读取到 product.json 且与目标域冲突，拒绝误用跨版本客户端。
+        if is_install_international(&resolved).is_some_and(|is_intl| is_intl != expect_intl) {
+            return None;
+        }
+        resolved.is_file().then_some(resolved)
+    });
+
+    let acp_cli = electron_exe
+        .as_deref()
+        .and_then(find_bundled_acp_cli)
+        .or_else(|| client_path.and_then(find_bundled_acp_cli));
+
+    if let Some(exe) = electron_exe {
+        (Some(exe), "electron", acp_cli)
+    } else if let Some(node) = node_fallback.filter(|p| p.is_file()) {
+        (Some(node.to_path_buf()), "node", acp_cli)
+    } else {
+        (None, "", acp_cli)
+    }
+}
+
+pub(crate) fn find_client_executable(domain: WorkBuddyDomain, custom: &str) -> Option<PathBuf> {
+    // 1. 优先读取用户显式配置的路径，过滤误填 node.exe 或跨版本客户端。
     if !custom.trim().is_empty() {
         let p = PathBuf::from(custom.trim());
-        if p.is_file() {
-            return Some(p);
+        let is_node = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("node.exe"));
+        if p.is_file() && !is_node {
+            let expect_intl = domain == WorkBuddyDomain::International;
+            #[cfg(target_os = "windows")]
+            let resolved = match domain {
+                WorkBuddyDomain::Domestic => {
+                    versioned_electron_executable(&p, "WorkBuddy.exe", "WorkBuddy-app.exe")
+                }
+                WorkBuddyDomain::International => {
+                    versioned_electron_executable(&p, "WorkBuddyAI.exe", "WorkBuddyAI-app.exe")
+                }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let resolved = p.clone();
+            if is_install_international(&resolved).map_or(true, |is_intl| is_intl == expect_intl) {
+                return Some(p);
+            }
         }
     }
 
@@ -471,7 +609,7 @@ fn find_cli_executable(
     None
 }
 
-fn find_node_binary(custom: &str) -> Option<PathBuf> {
+pub(crate) fn find_node_binary(custom: &str) -> Option<PathBuf> {
     if !custom.trim().is_empty() {
         let p = PathBuf::from(custom.trim());
         if p.is_file() {
@@ -665,4 +803,59 @@ fn is_desktop_client_running(domain: WorkBuddyDomain) -> bool {
 #[cfg(not(windows))]
 fn is_desktop_client_running(_domain: WorkBuddyDomain) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versioned_electron_picks_latest_semver_for_domestic_and_international() {
+        let root = std::env::temp_dir().join(format!(
+            "monkey-thief-wb-detect-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let domestic_launcher = root.join("domestic/WorkBuddy.exe");
+        let intl_launcher = root.join("intl/WorkBuddyAI.exe");
+        std::fs::create_dir_all(domestic_launcher.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(intl_launcher.parent().unwrap()).unwrap();
+        std::fs::write(&domestic_launcher, b"stub").unwrap();
+        std::fs::write(&intl_launcher, b"stub").unwrap();
+
+        for ver in ["5.9.1", "5.12.5", "pending"] {
+            let d = root.join("domestic/versions").join(ver);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("WorkBuddy-app.exe"), b"stub").unwrap();
+
+            let i = root.join("intl/versions").join(ver);
+            std::fs::create_dir_all(&i).unwrap();
+            std::fs::write(i.join("WorkBuddyAI-app.exe"), b"stub").unwrap();
+        }
+        let d_cli = root.join("domestic/versions/5.12.5/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs");
+        std::fs::create_dir_all(d_cli.parent().unwrap()).unwrap();
+        std::fs::write(&d_cli, b"// cli").unwrap();
+
+        let i_cli = root.join("intl/versions/5.12.5/resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs");
+        std::fs::create_dir_all(i_cli.parent().unwrap()).unwrap();
+        std::fs::write(&i_cli, b"// cli").unwrap();
+
+        let d_exe = versioned_electron_executable(&domestic_launcher, "WorkBuddy.exe", "WorkBuddy-app.exe");
+        assert_eq!(d_exe, root.join("domestic/versions/5.12.5/WorkBuddy-app.exe"));
+        let i_exe = versioned_electron_executable(&intl_launcher, "WorkBuddyAI.exe", "WorkBuddyAI-app.exe");
+        assert_eq!(i_exe, root.join("intl/versions/5.12.5/WorkBuddyAI-app.exe"));
+
+        let (rt_d, kind_d, cli_d) =
+            resolve_acp_runtime_and_cli(WorkBuddyDomain::Domestic, Some(&domestic_launcher), None);
+        assert_eq!(kind_d, "electron");
+        assert_eq!(rt_d.as_deref(), Some(d_exe.as_path()));
+        assert_eq!(cli_d.as_deref(), Some(d_cli.as_path()));
+
+        let (rt_i, kind_i, cli_i) =
+            resolve_acp_runtime_and_cli(WorkBuddyDomain::International, Some(&intl_launcher), None);
+        assert_eq!(kind_i, "electron");
+        assert_eq!(rt_i.as_deref(), Some(i_exe.as_path()));
+        assert_eq!(cli_i.as_deref(), Some(i_cli.as_path()));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

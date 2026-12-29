@@ -768,8 +768,8 @@ impl AcpProcess {
     }
 }
 
-struct PendingToolBridge {
-    port: u16,
+pub(crate) struct PendingToolBridge {
+    pub(crate) port: u16,
     cancel: CancellationToken,
 }
 
@@ -779,7 +779,7 @@ impl Drop for PendingToolBridge {
     }
 }
 
-async fn start_mcp_bridge(
+pub(crate) async fn start_mcp_bridge(
     tools: Vec<Value>,
     event_tx: mpsc::UnboundedSender<AcpEvent>,
     tool_triggered: Arc<Mutex<Option<oneshot::Sender<()>>>>,

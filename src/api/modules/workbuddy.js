@@ -41,6 +41,7 @@ export const workbuddyApi = {
   modelRateLimits: (accountId, models) =>
     request("workbuddy:model-rate-limits", { accountId, models }),
   requestUsage: (payload) => request("workbuddy:request-usage", payload),
+  acpModels: (accountId) => request("workbuddy:acp-models", { accountId }),
 
   checkinStatus: (accountId) =>
     request("workbuddy:checkin-status", { accountId }),

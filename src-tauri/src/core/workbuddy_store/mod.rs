@@ -68,6 +68,13 @@ impl WorkBuddyDomain {
             Self::International => PathBuf::from(&paths.storage_files.workbuddy_ai_accounts_dir),
         }
     }
+
+    pub fn acp_model_prefix(self) -> &'static str {
+        match self {
+            Self::Domestic => "workbuddy/",
+            Self::International => "workbuddy-ai/",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -225,7 +232,9 @@ impl WorkBuddyAccount {
             "lastUsed": self.last_used,
             "lastSwitchedAt": self.last_switched_at,
             "isEnterprise": self.is_enterprise(),
-            "codexAcpEligible": self.parsed_domain() == WorkBuddyDomain::Domestic && !self.is_enterprise(),
+            "codexAcpEligible": !self.is_enterprise(),
+            "acpGatewayEligible": !self.is_enterprise(),
+            "acpModelPrefix": self.parsed_domain().acp_model_prefix(),
         })
     }
 }

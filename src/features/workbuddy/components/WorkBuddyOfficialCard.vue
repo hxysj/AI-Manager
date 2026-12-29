@@ -14,6 +14,15 @@
         <span class="wb-card-name" data-emphasis :title="displayTitle">
           {{ displayTitle }}
         </span>
+        <span
+          v-for="agent in runningAgents"
+          :key="agent.id"
+          class="wb-running-tag"
+          :title="`${agent.label} 正在使用此账号`"
+        >
+          <span class="wb-running-dot"></span>
+          {{ agent.label }}
+        </span>
         <span class="wb-pill wb-pill-primary">
           {{
             account.domain === "workbuddy_ai"
@@ -151,47 +160,103 @@
     </div>
 
     <div class="wb-card-actions">
-      <button
-        v-if="account.status === 'WORKBUDDY_REAUTH_REQUIRED'"
-        class="wb-primary-btn is-danger"
-        type="button"
-        :disabled="busy"
-        @click="$emit('reauth', account)"
-      >
-        <LogIn :size="14" />
-        <span>重新授权</span>
-      </button>
-      <button
-        v-else-if="checkinState === 'checked_in'"
-        class="wb-primary-btn is-checked"
-        type="button"
-        :title="checkinButtonTitle"
-        disabled
-      >
-        <CalendarCheck :size="14" />
-        <span>已签到</span>
-      </button>
-      <button
-        v-else-if="checkinState === 'inactive'"
-        class="wb-primary-btn is-inactive"
-        type="button"
-        title="签到活动未开启或不适用"
-        disabled
-      >
-        <CalendarCheck :size="14" />
-        <span>未开启</span>
-      </button>
-      <button
-        v-else
-        class="wb-primary-btn"
-        type="button"
-        :title="checkinButtonTitle"
-        :disabled="busy"
-        @click="$emit('checkin', account)"
-      >
-        <CalendarCheck :size="14" />
-        <span>签到</span>
-      </button>
+      <div class="wb-primary-row">
+        <button
+          v-if="account.status === 'WORKBUDDY_REAUTH_REQUIRED'"
+          class="wb-primary-btn is-danger"
+          type="button"
+          :disabled="busy"
+          @click="$emit('reauth', account)"
+        >
+          <LogIn :size="14" />
+          <span>重新授权</span>
+        </button>
+        <button
+          v-else-if="checkinState === 'checked_in'"
+          class="wb-primary-btn is-checked"
+          type="button"
+          :title="checkinButtonTitle"
+          disabled
+        >
+          <CalendarCheck :size="14" />
+          <span>已签到</span>
+        </button>
+        <button
+          v-else-if="checkinState === 'inactive'"
+          class="wb-primary-btn is-inactive"
+          type="button"
+          title="签到活动未开启或不适用"
+          disabled
+        >
+          <CalendarCheck :size="14" />
+          <span>未开启</span>
+        </button>
+        <button
+          v-else
+          class="wb-primary-btn"
+          type="button"
+          :title="checkinButtonTitle"
+          :disabled="busy"
+          @click="$emit('checkin', account)"
+        >
+          <CalendarCheck :size="14" />
+          <span>签到</span>
+        </button>
+        <div
+          v-if="
+            canApplyToAgents &&
+            account.status !== 'WORKBUDDY_REAUTH_REQUIRED' &&
+            detectedAgents.length
+          "
+          class="wb-apply-wrap"
+          @click.stop
+        >
+          <button
+            class="wb-primary-btn"
+            type="button"
+            :aria-expanded="applyOpen"
+            :disabled="busy"
+            @click="$emit('toggle-apply', gatewayProvider.id)"
+          >
+            <Bot :size="14" />
+            <span>应用到</span>
+            <ChevronDown :size="13" />
+          </button>
+          <div
+            v-if="applyOpen"
+            class="wb-apply-popover"
+            role="menu"
+            :aria-label="`将 ${displayTitle} 应用到 Agent`"
+          >
+            <button
+              v-for="agent in detectedAgents"
+              :key="agent.id"
+              class="wb-apply-option"
+              :class="{ 'is-active': activeAgentIds.includes(agent.id) }"
+              type="button"
+              role="menuitem"
+              :disabled="switchingAgents[agent.id]"
+              @click="
+                $emit('apply-agent', { agent, provider: gatewayProvider })
+              "
+            >
+              <AiIcon
+                v-if="agent.icon"
+                class="wb-apply-icon"
+                :name="agent.icon"
+                :alt="agentDisplayName(agent)"
+              />
+              <Bot v-else :size="14" class="wb-apply-fallback" />
+              <span class="wb-apply-name">{{ agentDisplayName(agent) }}</span>
+              <span
+                v-if="activeAgentIds.includes(agent.id)"
+                class="wb-apply-badge"
+                >使用中</span
+              >
+            </button>
+          </div>
+        </div>
+      </div>
 
       <div class="wb-icon-row">
         <button
@@ -389,8 +454,10 @@
 <script setup>
 import { computed, ref } from "vue"
 import {
+  Bot,
   CalendarCheck,
   CalendarCog,
+  ChevronDown,
   ChevronRight,
   Eye,
   KeyRound,
@@ -406,7 +473,13 @@ import { formatCredits, parseWorkBuddyQuota } from "../utils/quotaParser"
 const props = defineProps({
   account: { type: Object, required: true },
   busy: { type: Boolean, default: false },
-  refreshing: { type: Boolean, default: false }
+  refreshing: { type: Boolean, default: false },
+  gatewayProvider: { type: Object, default: null },
+  detectedAgents: { type: Array, default: () => [] },
+  runningAgents: { type: Array, default: () => [] },
+  activeAgentIds: { type: Array, default: () => [] },
+  switchingAgents: { type: Object, default: () => ({}) },
+  applyOpen: { type: Boolean, default: false }
 })
 
 defineEmits([
@@ -417,8 +490,27 @@ defineEmits([
   "refresh-token",
   "reauth",
   "edit-tags",
+  "toggle-apply",
+  "apply-agent",
   "delete"
 ])
+
+const canApplyToAgents = computed(() => {
+  if (props.account?.isEnterprise) return false
+  return Boolean(
+    props.gatewayProvider?.id && props.gatewayProvider?.enabled !== false
+  )
+})
+
+// cliTargets 中的项不一定带 label，按 id 兜底映射，避免下拉项只剩图标。
+const agentDisplayName = (agent) =>
+  agent?.label ||
+  { codex: "Codex", claude: "Claude Code", "claude-desktop": "Claude Desktop" }[
+    agent?.id
+  ] ||
+  agent?.name ||
+  agent?.id ||
+  ""
 
 const packagesModalOpen = ref(false)
 const quota = computed(() => parseWorkBuddyQuota(props.account))
@@ -690,6 +782,25 @@ function formatCountdown(raw, suffix) {
         white-space: nowrap;
       }
 
+      .wb-running-tag {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        background: var(--color-success-soft);
+        color: var(--color-success);
+        font-size: var(--font-size-xs);
+
+        .wb-running-dot {
+          width: 5px;
+          height: 5px;
+          border-radius: 50%;
+          background: currentColor;
+        }
+      }
+
       .wb-pill {
         display: inline-flex;
         flex: none;
@@ -951,6 +1062,82 @@ function formatCountdown(raw, suffix) {
     flex-direction: column;
     align-items: flex-end;
     gap: 10px;
+
+    .wb-primary-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+
+      .wb-apply-wrap {
+        position: relative;
+
+        .wb-apply-popover {
+          position: absolute;
+          top: calc(100% + 6px);
+          right: 0;
+          z-index: 20;
+          min-width: 176px;
+          padding: 6px;
+          border: 1px solid var(--color-line);
+          border-radius: 10px;
+          background: var(--color-panel);
+          box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+
+          .wb-apply-option {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            padding: 7px 9px;
+            border: 0;
+            border-radius: 7px;
+            background: transparent;
+            color: var(--color-text);
+            font-size: 12.5px;
+            text-align: left;
+            cursor: pointer;
+
+            &:hover:not(:disabled) {
+              background: var(--color-panel-soft);
+            }
+
+            &.is-active {
+              background: var(--color-success-soft);
+              color: var(--color-success);
+            }
+
+            &:disabled {
+              opacity: 0.55;
+              cursor: not-allowed;
+            }
+
+            .wb-apply-icon {
+              width: 15px;
+              height: 15px;
+              flex: none;
+            }
+
+            .wb-apply-fallback {
+              flex: none;
+            }
+
+            .wb-apply-name {
+              flex: 1;
+              min-width: 0;
+            }
+
+            .wb-apply-badge {
+              flex: none;
+              font-size: 11px;
+              color: var(--color-success);
+            }
+          }
+        }
+      }
+    }
 
     .wb-primary-btn {
       display: inline-flex;

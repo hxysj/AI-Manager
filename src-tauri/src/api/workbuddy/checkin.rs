@@ -1,6 +1,5 @@
 use super::auth;
 use super::error;
-use super::quota;
 use super::scheduler;
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;

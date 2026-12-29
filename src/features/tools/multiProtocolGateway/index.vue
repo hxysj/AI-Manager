@@ -1919,7 +1919,9 @@ const draft = reactive({
 })
 
 // 自动档没有可比较的强度，不能用作上限。
-const tokenEffortLimits = Object.keys(reasoningEffortLabels).filter((effort) => effort !== "auto")
+const tokenEffortLimits = Object.keys(reasoningEffortLabels).filter(
+  (effort) => effort !== "auto"
+)
 const tokenDraft = reactive({
   name: "",
   description: "",
@@ -2044,17 +2046,27 @@ const targets = computed(() =>
     .map((item) => ({
       id: item.id,
       name: formatServiceProviderName(item, props.serviceProviders),
-      cli: item.kind === "google_account" ? "google-account" : "openai",
+      cli:
+        item.kind === "google_account"
+          ? "google-account"
+          : item.kind === "workbuddy_acp"
+            ? "workbuddy-acp"
+            : "openai",
       type:
         item.kind === "codex_account"
           ? "Codex 官方账号"
           : item.kind === "google_account"
             ? "Gemini 官方账号"
-            : "OpenAI Provider"
+            : item.kind === "workbuddy_acp"
+              ? "WorkBuddy ACP"
+              : "OpenAI Provider"
     }))
 )
 
 function formatGroupTitle(target) {
+  if (target.type === "WorkBuddy ACP" || target.cli === "workbuddy-acp") {
+    return "WorkBuddy ACP"
+  }
   if (target.type === "Gemini 官方账号" || target.cli === "google-account") {
     return "Gemini 官方账号"
   }

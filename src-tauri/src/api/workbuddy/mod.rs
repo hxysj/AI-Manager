@@ -1,7 +1,10 @@
+pub(crate) mod acp;
+pub(crate) mod acp_profile;
 pub(crate) mod auth;
 pub(crate) mod checkin;
 pub(crate) mod detect;
 pub(crate) mod error;
+pub(crate) mod gateway;
 pub(crate) mod identity;
 pub(crate) mod import;
 pub(crate) mod models;
@@ -10,7 +13,10 @@ pub(crate) mod scheduler;
 
 use crate::core::error::ManagerError;
 use crate::core::paths::AppPaths;
-use crate::core::workbuddy_store::{self, checkin_db, WorkBuddyConfig, WorkBuddyDomain};
+use crate::core::{
+    service_provider_store,
+    workbuddy_store::{self, checkin_db, WorkBuddyConfig, WorkBuddyDomain},
+};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
@@ -67,6 +73,11 @@ pub async fn dispatch(
         "delete-account" => {
             let id = req_str(&payload, "accountId")?;
             let removed = workbuddy_store::delete_account(paths, id).await?;
+            if let Ok(Some(provider_id)) =
+                service_provider_store::disable_workbuddy_provider_by_account(paths, id)
+            {
+                gateway::stop(paths, &provider_id).await;
+            }
             let _ = app.emit("workbuddy:accounts-changed", json!({ "accountId": id, "deleted": removed }));
             Ok(json!({ "deleted": removed, "accountId": id }))
         }
@@ -311,6 +322,53 @@ pub async fn dispatch(
             let limit = payload.get("limit").and_then(Value::as_i64).unwrap_or(100);
             let logs = checkin_db::list_logs(paths, platform, limit)?;
             Ok(json!({ "logs": logs }))
+        }
+
+        "acp-models" => {
+            let id = req_str(&payload, "accountId")?;
+            let models = acp::list_models(paths, id).await?;
+            Ok(json!({ "models": models }))
+        }
+
+        "bind-gateway" | "bind-codex" => {
+            let id = req_str(&payload, "accountId")?;
+            let acc = workbuddy_store::load_account(paths, id)?;
+            let agents: Vec<String> = payload
+                .get("agents")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let provided_models: Vec<Value> = payload
+                .get("models")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let models = if provided_models.is_empty() {
+                acp::list_models(paths, id).await?
+            } else {
+                provided_models
+            };
+            let default_model = payload.get("defaultModel").and_then(Value::as_str);
+            let reasoning_effort = payload.get("reasoningEffort").and_then(Value::as_str);
+            let bound = service_provider_store::upsert_workbuddy_provider(
+                paths,
+                &acc,
+                &models,
+                &agents,
+                default_model,
+                reasoning_effort,
+            )?;
+            let _ = app.emit("workbuddy:accounts-changed", json!({ "accountId": id }));
+            Ok(json!({
+                "binding": bound,
+                "models": models,
+            }))
         }
 
         other => Err(ManagerError::UnknownChannel(format!("workbuddy:{other}"))),

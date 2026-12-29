@@ -531,6 +531,25 @@ pub async fn finalize_login_account(
     quota::apply_checkin_status(paths, &mut account, &checkin_res);
 
     workbuddy_store::save_account(paths, &account).await?;
+    // 登录/导入保存后自动接入共享网关，并在后台异步探测 ACP 模型目录（不阻断登录）。
+    if !account.is_enterprise() {
+        let _ = crate::core::service_provider_store::ensure_workbuddy_providers_synced(paths);
+        let bg_paths = paths.clone();
+        let bg_account_id = account.id.clone();
+        let bg_domain = account.parsed_domain();
+        tokio::spawn(async move {
+            if let Ok(models) = super::acp::list_models(&bg_paths, &bg_account_id).await {
+                if !models.is_empty() {
+                    let pid = crate::core::service_provider_store::workbuddy_provider_id(
+                        &bg_account_id,
+                    );
+                    let _ = crate::core::service_provider_store::sync_workbuddy_models(
+                        &bg_paths, &pid, bg_domain, &models,
+                    );
+                }
+            }
+        });
+    }
     Ok(account)
 }
 

@@ -169,7 +169,6 @@
             v-model="draft.antigravityCliPath"
             @save="(path) => saveChanges({ antigravityCliPath: path })"
           />
-          <WorkBuddySettingsSection />
           <article
             v-if="antigravityConfigDirectories.length"
             class="settings-feature-card settings-directory-card"
@@ -219,6 +218,7 @@
               </div>
             </div>
           </article>
+          <WorkBuddySettingsSection />
         </div>
       </section>
 

@@ -44,6 +44,10 @@ pub(crate) async fn refresh_quota_with_cli(
             crate::api::google_account::refresh_with_cli(paths, provider, configured_cli_path).await
         }
         "codex_account" => codex_account::refresh_service_quota(paths, provider).await,
+        "workbuddy_acp" => {
+            let wb_id = store::workbuddy_account_ref(&database::open(paths)?, provider)?;
+            crate::api::workbuddy::quota::refresh_account_quota(paths, &wb_id).await
+        }
         _ => Err(store::fail("仅官方账号支持额度刷新")),
     }
 }
@@ -80,6 +84,7 @@ pub async fn dispatch(
             let result = store::save(paths, &value)?;
             if value["enabled"] == false {
                 let c = database::open(paths)?;
+                crate::api::workbuddy::gateway::stop(paths, store::text(&result, "id")).await;
                 let mut failures = Vec::new();
                 for instance in store::query(&c,
                     "SELECT id FROM service_agent_instances WHERE provider_id=?1 AND status<>'detached'",
@@ -107,11 +112,13 @@ pub async fn dispatch(
             return Ok(result);
         }
         "delete" => {
+            let id = store::text(&value, "id");
             store::remove(
                 paths,
-                store::text(&value, "id"),
+                id,
                 value["revision"].as_i64().unwrap_or(0),
             )?;
+            crate::api::workbuddy::gateway::stop(paths, id).await;
         }
         "detail" | "key-editor-detail" => {
             let c = database::open(paths)?;
@@ -241,9 +248,9 @@ fn agent_version<'a>(targets: &'a Value, agent: &str) -> &'a str {
 
 fn should_fetch_models_before_start(kind: &str, has_models: bool, skip_refresh: bool) -> bool {
     if skip_refresh {
-        return matches!(kind, "api" | "codex_account") && !has_models;
+        return matches!(kind, "api" | "codex_account" | "workbuddy_acp") && !has_models;
     }
-    kind == "api" || (kind == "codex_account" && !has_models)
+    kind == "api" || (matches!(kind, "codex_account" | "workbuddy_acp") && !has_models)
 }
 
 #[cfg(test)]
@@ -791,8 +798,10 @@ fn apply(
         let sync = binding["options"]["syncModelList"].as_bool()
             .or_else(|| binding["options"]["syncModelList"].as_i64().map(|n| n == 1))
             .unwrap_or(true);
-        // 官方 Codex 始终使用客户端目录，目录覆盖仅用于 API 服务商和 Google。
-        let catalog = if (sync && config["kind"] == "api") || config["kind"] == "google_account" {
+        // 官方 Codex 始终使用客户端目录，目录覆盖用于 API 服务商、Google 与 WorkBuddy ACP。
+        let catalog = if (sync && config["kind"] == "api")
+            || matches!(config["kind"].as_str(), Some("google_account" | "workbuddy_acp"))
+        {
             let entries = models.iter().map(|item| {
                 let mut entry = item["catalog"].clone();
                 entry["slug"] = item["upstreamModelId"].clone();

@@ -59,6 +59,19 @@
             <span v-else class="wb-muted">未找到</span>
           </div>
           <div>
+            <span>ACP 网关组件：</span>
+            <code v-if="item.acpCliFound" :title="item.acpCliPath">
+              已就绪（{{
+                item.acpRuntimeKind === "electron"
+                  ? "内置 Electron"
+                  : item.acpRuntimeKind === "node"
+                    ? "系统 Node"
+                    : "缺少运行时"
+              }}）
+            </code>
+            <span v-else class="wb-muted">未检测到 codebuddy-lite-wb.mjs</span>
+          </div>
+          <div>
             <span>本机登录态：</span>
             <span v-if="item.canImportLocal" class="wb-ready-text">
               可用（{{ item.activeAuthFormat || "已检测" }}）
@@ -103,7 +116,7 @@
           class="wb-input"
           type="text"
           spellcheck="false"
-          placeholder="留空自动检测 WorkBuddy AI.exe"
+          placeholder="留空自动检测 WorkBuddyAI.exe"
         />
       </label>
       <label class="wb-field">

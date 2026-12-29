@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS service_provider_configs (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL CHECK(length(trim(name))>0),
   icon TEXT NOT NULL DEFAULT '',
-  kind TEXT NOT NULL CHECK(kind IN ('api','codex_account','google_account')),
+  kind TEXT NOT NULL CHECK(kind IN ('api','codex_account','google_account','workbuddy_acp')),
   upstream_protocol TEXT NOT NULL CHECK(upstream_protocol IN ('responses','chat','anthropic')),
   auth_mode TEXT NOT NULL DEFAULT 'bearer' CHECK(auth_mode IN ('bearer','x-api-key')),
   base_url TEXT NOT NULL DEFAULT '',

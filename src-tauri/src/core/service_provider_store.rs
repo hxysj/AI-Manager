@@ -9,6 +9,8 @@ use std::sync::{Mutex, OnceLock};
 mod migration;
 mod google;
 pub(crate) use google::*;
+mod workbuddy;
+pub(crate) use workbuddy::*;
 #[cfg(test)]
 mod tests;
 
@@ -128,7 +130,16 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             |row| row.get(0),
         ).optional()
     };
-    if !matches!(read_version(&connection)?.as_deref(), Some("10")) {
+    let needs_workbuddy_kind = table_exists(&connection, "service_provider_configs")?
+        && connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='service_provider_configs'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some_and(|sql| !sql.contains("'workbuddy_acp'"));
+    if !matches!(read_version(&connection)?.as_deref(), Some("10")) || needs_workbuddy_kind {
         connection.pragma_update(None, "foreign_keys", "OFF")?;
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -335,6 +346,59 @@ pub fn initialize(paths: &AppPaths) -> Result<(), ManagerError> {
             [],
         )?;
     }
+    let current_ddl: String = transaction.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='service_provider_configs'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !current_ddl.contains("'workbuddy_acp'") {
+        transaction.execute_batch(
+            "DROP VIEW IF EXISTS service_provider_model_catalog;
+             DROP VIEW IF EXISTS service_codex_catalog_eligibility;",
+        )?;
+        let existing_cols: Vec<String> = query(
+            &transaction,
+            "SELECT name FROM pragma_table_info('service_provider_configs')",
+            &[],
+        )?
+        .into_iter()
+        .map(|row| text(&row, "name").to_string())
+        .collect();
+        let ddl = SCHEMA
+            .split("CREATE TABLE IF NOT EXISTS service_provider_keys")
+            .next()
+            .unwrap()
+            .replace("service_provider_configs", "service_provider_configs_wb");
+        transaction.execute_batch(&ddl)?;
+        let new_cols: Vec<String> = query(
+            &transaction,
+            "SELECT name FROM pragma_table_info('service_provider_configs_wb')",
+            &[],
+        )?
+        .into_iter()
+        .map(|row| text(&row, "name").to_string())
+        .collect();
+        let copy_cols: Vec<String> = new_cols
+            .into_iter()
+            .filter(|col| existing_cols.iter().any(|existing| existing == col))
+            .collect();
+        let cols_sql = copy_cols.join(",");
+        transaction.execute_batch(&format!(
+            "INSERT INTO service_provider_configs_wb({cols_sql})
+             SELECT {cols_sql} FROM service_provider_configs;
+             DROP TABLE service_provider_configs;
+             ALTER TABLE service_provider_configs_wb RENAME TO service_provider_configs;
+             CREATE UNIQUE INDEX IF NOT EXISTS service_config_google_subject
+               ON service_provider_configs(account_id)
+               WHERE kind='google_account' AND account_id<>'';
+             CREATE UNIQUE INDEX IF NOT EXISTS service_config_workbuddy_account
+               ON service_provider_configs(account_id)
+               WHERE kind='workbuddy_acp' AND account_id<>'';"
+        ))?;
+        if !query(&transaction, "SELECT * FROM pragma_foreign_key_check WHERE \"table\" LIKE 'service_%'", &[])?.is_empty() {
+            return Err(fail("服务商配置升级发现关联数据不完整，已回滚升级"));
+        }
+    }
     transaction.execute_batch(include_str!("service_provider_store/model_catalog.sql"))?;
     google::purge_legacy_google_logins(&transaction)?;
     transaction.commit()?;
@@ -418,6 +482,7 @@ pub fn query(
 
 pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
     initialize(paths)?;
+    workbuddy::ensure_workbuddy_providers_synced(paths)?;
     let c = database::open(paths)?;
     // 已在新模式中的用户升级后也能补齐旧 Google 账号，已复制项仍保持幂等。
     if active(paths)? && table_exists(&c, "providers")? && c.query_row(
@@ -430,6 +495,7 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
     let providers = query(&c, "SELECT id,name,icon,kind,upstream_protocol AS upstreamProtocol,auth_mode AS authMode,base_url AS baseUrl,proxy,
         note,enabled,revision,created_at AS createdAt,updated_at AS updatedAt,
         CASE WHEN kind='api' THEN EXISTS(SELECT 1 FROM service_provider_keys k WHERE k.provider_id=p.id AND k.is_active=1 AND k.status='active' AND k.secret_ciphertext<>'')
+        WHEN kind='workbuddy_acp' THEN account_id<>'' AND google_local_key_ciphertext<>''
         ELSE credentials_ciphertext<>'' END AS hasCredential
         FROM service_provider_configs p WHERE deleted_at IS NULL ORDER BY created_at,id", &[])?;
     let mut models = query(&c, "SELECT m.id,m.provider_id AS providerId,m.upstream_model_id AS upstreamModelId,m.display_name AS displayName,
@@ -477,13 +543,14 @@ pub fn state(paths: &AppPaths) -> Result<Value, ManagerError> {
     let google_accounts=query(&c,"SELECT id AS providerId,account_email AS email,account_id AS subject,
         token_expires_at AS expiresAt,account_metadata_json AS metadataJson
         FROM service_provider_configs WHERE kind='google_account' AND account_id<>'' AND deleted_at IS NULL",&[])?;
+    let workbuddy_accounts = workbuddy::list_workbuddy_projections(paths, &c)?;
     let files=query(&c,"SELECT id,instance_id AS instanceId,file_path AS filePath,write_status AS writeStatus,restore_status AS restoreStatus,
         error_message AS errorMessage FROM service_managed_files WHERE restore_status<>'restored'",&[])?;
     Ok(
         json!({"backend": if active(paths)? {"service"} else {"legacy"}, "generation":generation(&c)?,
         "baseUrl":format!("http://127.0.0.1:{PORT}"), "providers":providers,"models":models,"bindings":bindings,
         "keys":keys,"instances":instances,"migrations":migrations,"migrationItems":migration_items,
-        "compatibility":compatibility,"routes":routes,"accounts":accounts,"googleAccounts":google_accounts,"managedFiles":files,"usage":usage(&c)?,
+        "compatibility":compatibility,"routes":routes,"accounts":accounts,"googleAccounts":google_accounts,"workbuddyAccounts":workbuddy_accounts,"managedFiles":files,"usage":usage(&c)?,
         "antigravityClients":if cfg!(windows) && active(paths)? { json!(crate::api::antigravity::installed_clients()) } else { Value::Null },
         "desktopModelRoutes":crate::api::claude_desktop::ROUTES.iter().map(|(id,label,_)|json!({"id":id,"label":label})).collect::<Vec<_>>()}),
     )
@@ -685,11 +752,13 @@ pub(crate) fn assistant_catalog(paths: &AppPaths) -> Result<Value, ManagerError>
 }
 
 fn model_catalog(paths: &AppPaths, assistant: bool) -> Result<Value, ManagerError> {
+    let _ = workbuddy::ensure_workbuddy_providers_synced(paths);
     let c = database::open(paths)?;
     let rows = query(&c, "SELECT p.id,p.name,p.icon,p.kind,p.enabled,p.proxy,b.enabled AS authorized,
         p.account_id AS accountId,p.account_email AS email,p.token_expires_at AS expiresAt,p.quota_json AS usageJson,
         CASE WHEN p.kind='api' THEN EXISTS(SELECT 1 FROM service_provider_keys k WHERE k.provider_id=p.id
             AND k.is_active=1 AND k.status='active' AND k.secret_ciphertext<>'')
+        WHEN p.kind='workbuddy_acp' THEN p.account_id<>'' AND p.google_local_key_ciphertext<>''
         ELSE p.credentials_ciphertext<>'' END AS hasCredential
         FROM service_provider_configs p LEFT JOIN service_provider_agent_bindings b ON b.provider_id=p.id AND b.agent_type='codex'
         WHERE p.deleted_at IS NULL ORDER BY p.created_at,p.id", &[])?;
@@ -712,7 +781,7 @@ fn model_catalog(paths: &AppPaths, assistant: bool) -> Result<Value, ManagerErro
             && (assistant || row["authorized"] == 1);
         if row["kind"] != "codex_account" {
             providers.push(json!({"id":row["id"],"name":row["name"],"icon":row["icon"],"cli":"codex","enabled":available,"hasApiKey":row["hasCredential"] == 1,
-                "type":if row["kind"]=="google_account"{"google-account"}else{"openai"},
+                "type":if row["kind"]=="google_account"{"google-account"}else if row["kind"]=="workbuddy_acp"{"workbuddy-acp"}else{"openai"},
                 "runtimeConfig":{"mainModel":names.first(),"modelList":names},"serviceManaged":true}));
         } else {
             accounts.push(json!({"id":text(&row,"id").strip_prefix("account:").unwrap_or(text(&row,"id")),"serviceProviderId":row["id"],"type":"codex","email":row["email"],"accountId":row["accountId"],
@@ -764,7 +833,7 @@ pub fn save(paths: &AppPaths, value: &Value) -> Result<Value, ManagerError> {
     }
     let kind = value["kind"].as_str().unwrap_or("api");
     let protocol = value["upstreamProtocol"].as_str().unwrap_or("responses");
-    if !matches!(kind, "api" | "codex_account" | "google_account")
+    if !matches!(kind, "api" | "codex_account" | "google_account" | "workbuddy_acp")
         || !matches!(protocol, "chat" | "responses" | "anthropic")
         || (kind != "api" && protocol != "responses")
     {
@@ -1002,6 +1071,7 @@ pub(crate) fn validate_credential(c: &Connection, provider: &str) -> Result<(), 
     match text(&config(c, provider)?, "kind") {
         "api" => { credential(c, provider)?; }
         "google_account" => { google_tokens(c, provider)?; }
+        "workbuddy_acp" => { workbuddy_local_key(c, provider)?; workbuddy_account_ref(c, provider)?; }
         _ => { account(c, provider)?; }
     }
     Ok(())

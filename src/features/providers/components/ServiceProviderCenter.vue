@@ -333,7 +333,8 @@
               class="provider-tag"
               :class="{
                 'provider-gpt-tag': provider.kind === 'codex_account',
-                'provider-google-tag': provider.kind === 'google_account'
+                'provider-google-tag': provider.kind === 'google_account',
+                'provider-workbuddy-tag': provider.kind === 'workbuddy_acp'
               }"
             >
               {{
@@ -341,11 +342,13 @@
                   ? "GPT 官方账号"
                   : provider.kind === "google_account"
                     ? "Google 账号"
-                    : provider.upstreamProtocol === "chat"
-                      ? "Chat"
-                      : provider.upstreamProtocol === "anthropic"
-                        ? "Anthropic"
-                        : "Responses"
+                    : provider.kind === "workbuddy_acp"
+                      ? "WorkBuddy ACP"
+                      : provider.upstreamProtocol === "chat"
+                        ? "Chat"
+                        : provider.upstreamProtocol === "anthropic"
+                          ? "Anthropic"
+                          : "Responses"
               }}
             </span>
             <span
@@ -355,6 +358,15 @@
                 googleAccount(provider.id)?.metadata?.authProvider === "agy_cli"
                   ? "统一登录"
                   : "待重新授权"
+              }}</span
+            >
+            <span
+              v-if="provider.kind === 'workbuddy_acp'"
+              class="provider-tag"
+              >{{
+                workbuddyAccount(provider.id)?.domain === "workbuddy_ai"
+                  ? "国际版"
+                  : "国内版"
               }}</span
             >
             <span
@@ -475,6 +487,12 @@
                 ? "正在获取分组额度…"
                 : "暂无分组额度"
             }}
+          </span>
+          <span
+            v-else-if="provider.kind === 'workbuddy_acp'"
+            class="provider-meta"
+          >
+            {{ workbuddyQuotaSummary(provider.id) }}
           </span>
           <span v-if="provider.kind === 'api'" class="provider-meta">
             {{ providerModels(provider.id).length }} 个模型
@@ -638,6 +656,14 @@
           :account="acc"
           :busy="wbBusyId === acc.id"
           :refreshing="wbRefreshingIds.has(acc.id)"
+          :gateway-provider="wbGatewayProviderForAccount(acc.id)"
+          :detected-agents="detectedAgents"
+          :running-agents="wbRunningAgentsForAccount(acc.id)"
+          :active-agent-ids="wbActiveAgentIdsForAccount(acc.id)"
+          :switching-agents="switchingAgents"
+          :apply-open="
+            openApplyProviderId === wbGatewayProviderForAccount(acc.id)?.id
+          "
           @checkin="handleWorkBuddyCheckin"
           @config-checkin="wbCheckinAccount = $event"
           @refresh-quota="handleWorkBuddyRefreshQuota"
@@ -645,6 +671,8 @@
           @refresh-token="handleWorkBuddyRefreshToken"
           @reauth="openWorkBuddyReauth"
           @edit-tags="wbTagsAccount = $event"
+          @toggle-apply="toggleApplyMenu"
+          @apply-agent="quickSwitchAgent($event.agent, $event.provider)"
           @delete="handleWorkBuddyDelete"
         />
       </template>
@@ -691,7 +719,9 @@
             :account="
               detailProvider.kind === 'google_account'
                 ? googleAccount(detailProvider.id)
-                : providerAccount(detailProvider.id)
+                : detailProvider.kind === 'workbuddy_acp'
+                  ? workbuddyAccount(detailProvider.id)
+                  : providerAccount(detailProvider.id)
             "
             :quota-windows="quotaWindows(detailProvider)"
             :running-agents="
@@ -1166,6 +1196,7 @@
               <select v-else v-model="form.kind" class="input" disabled>
                 <option value="codex_account">Codex 官方账号</option>
                 <option value="google_account">Google 官方账号</option>
+                <option value="workbuddy_acp">WorkBuddy ACP</option>
               </select>
               <ChevronDown
                 class="provider-select-arrow"
@@ -1789,6 +1820,10 @@ import WorkBuddyOfficialCard from "@/features/workbuddy/components/WorkBuddyOffi
 import WorkBuddyProviderDialogs from "@/features/workbuddy/components/WorkBuddyProviderDialogs.vue"
 import { serviceProviderApi } from "@/api/modules/service-providers"
 import { workbuddyApi } from "@/api/modules/workbuddy"
+import {
+  formatCredits,
+  parseWorkBuddyQuota
+} from "@/features/workbuddy/utils/quotaParser"
 import { ElMessageBox } from "element-plus"
 import "element-plus/es/components/message-box/style/css"
 import { createMessage } from "@/utils/message"
@@ -1882,6 +1917,16 @@ const wbQuotaAccount = ref(null)
 const wbCheckinAccount = ref(null)
 const wbTagsAccount = ref(null)
 let wbUnlisten = null
+const wbGatewayProviderByAccountId = computed(() => {
+  const map = new Map()
+  for (const wb of data.value.workbuddyAccounts || []) {
+    const provider = data.value.providers.find((p) => p.id === wb.providerId)
+    if (provider && wb.accountId) map.set(wb.accountId, provider)
+  }
+  return map
+})
+const wbGatewayProviderForAccount = (accountId) =>
+  wbGatewayProviderByAccountId.value.get(accountId) || null
 const showDisabledItems = ref(false)
 const showGatewayManager = ref(false)
 const managerProviderId = ref("")
@@ -1894,9 +1939,12 @@ const providerTabs = [
   { id: "codex_account", label: "官方账号", icon: ShieldCheck }
 ]
 // Agent 管理使用来源，服务商与官方账号各自维护连接和凭据。
+// WorkBuddy 账号已自动同步到共享网关，但在官方账号页统一由 WorkBuddyOfficialCard 展示，避免重复卡片。
 const scopedProviders = computed(() =>
   data.value.providers.filter((item) =>
-    providerTab.value === "api" ? item.kind === "api" : item.kind !== "api"
+    providerTab.value === "api"
+      ? item.kind === "api"
+      : item.kind !== "api" && item.kind !== "workbuddy_acp"
   )
 )
 const disabledProviderCount = computed(
@@ -2036,7 +2084,8 @@ const sourceGroups = computed(() =>
   [
     { kind: "api", label: "服务商" },
     { kind: "codex_account", label: "GPT / Codex 官方账号" },
-    { kind: "google_account", label: "Google 账号" }
+    { kind: "google_account", label: "Google 账号" },
+    { kind: "workbuddy_acp", label: "WorkBuddy ACP" }
   ]
     .map((group) => ({
       ...group,
@@ -2250,6 +2299,23 @@ const providerAccount = (id) =>
   data.value.accounts?.find((item) => item.providerId === id)
 const googleAccount = (id) =>
   data.value.googleAccounts?.find((item) => item.providerId === id)
+const workbuddyAccount = (id) =>
+  data.value.workbuddyAccounts?.find((item) => item.providerId === id)
+function workbuddyQuotaSummary(providerId) {
+  const wb = workbuddyAccount(providerId)
+  const count = providerModels(providerId).length
+  if (!wb || wb.accountExists === false) {
+    return `关联 WorkBuddy 账号已移除 · ${count} 个模型`
+  }
+  const parsed = parseWorkBuddyQuota(wb)
+  if (!parsed.hasData) return `WorkBuddy 积分待刷新 · ${count} 个模型`
+  if (parsed.unlimited) return `WorkBuddy 积分不限量 · ${count} 个模型`
+  const creditText =
+    parsed.total !== null
+      ? `WorkBuddy 积分 ${formatCredits(parsed.remaining)} / ${formatCredits(parsed.total)}（${parsed.percentRemaining ?? 0}%）`
+      : `WorkBuddy 积分剩余 ${formatCredits(parsed.remaining)}`
+  return `${creditText} · ${count} 个模型`
+}
 // Google 使用官方共享额度分组，Codex 保持原来的周期卡片样式。
 const officialQuotaGroups = computed(() =>
   Object.fromEntries(
@@ -2263,6 +2329,7 @@ const officialQuotaGroups = computed(() =>
               googleAccount(provider.id)?.metadata?.quotaGroups
             )
           ]
+        if (provider.kind === "workbuddy_acp") return [provider.id, []]
         const windows = quotaWindows(provider)
         return [provider.id, windows.length ? [{ id: "codex", windows }] : []]
       })
@@ -2274,6 +2341,37 @@ const officialAccountIssues = computed(() =>
     data.value.providers
       .filter((provider) => provider.kind !== "api")
       .map((provider) => {
+        if (provider.kind === "workbuddy_acp") {
+          const wb = workbuddyAccount(provider.id)
+          if (!wb || wb.accountExists === false) {
+            return [
+              provider.id,
+              {
+                message: "关联的 WorkBuddy 账号已删除，请移除或重新绑定。",
+                requiresReauth: false
+              }
+            ]
+          }
+          if (wb.status === "WORKBUDDY_REAUTH_REQUIRED") {
+            return [
+              provider.id,
+              {
+                message: "WorkBuddy 登录态已失效，请重新授权。",
+                requiresReauth: true
+              }
+            ]
+          }
+          if (officialQuotaErrors.value[provider.id]) {
+            return [
+              provider.id,
+              {
+                message: officialQuotaErrors.value[provider.id].message,
+                requiresReauth: false
+              }
+            ]
+          }
+          return [provider.id, null]
+        }
         const account =
           provider.kind === "google_account"
             ? googleAccount(provider.id)
@@ -2391,6 +2489,21 @@ const currentAgentSource = (agent) => {
 }
 function providerQuotaBadge(provider) {
   if (provider.kind === "api") return null
+  if (provider.kind === "workbuddy_acp") {
+    const wb = workbuddyAccount(provider.id)
+    if (!wb) return null
+    const parsed = parseWorkBuddyQuota(wb)
+    if (!parsed.hasData) return null
+    if (parsed.unlimited) return { label: "不限量", tone: "success" }
+    if (parsed.percentRemaining == null) return null
+    const tone =
+      parsed.percentRemaining < 15
+        ? "danger"
+        : parsed.percentRemaining < 35
+          ? "warning"
+          : "success"
+    return { label: `余 ${parsed.percentRemaining}%`, tone }
+  }
   const groups = officialQuotaGroups.value[provider.id] || []
   const windows = groups
     .flatMap((group) => group.windows || [])
@@ -2485,6 +2598,15 @@ const providerRunningAgents = (id) => [
       .map((item) => item.agentType)
   )
 ]
+const wbActiveAgentIdsForAccount = (accountId) => {
+  const provider = wbGatewayProviderForAccount(accountId)
+  return provider ? providerRunningAgents(provider.id) : []
+}
+const wbRunningAgentsForAccount = (accountId) =>
+  wbActiveAgentIdsForAccount(accountId).map((id) => ({
+    id,
+    label: agentLabel(id)
+  }))
 const formatTime = (value) =>
   value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—"
 
@@ -2608,6 +2730,11 @@ async function loadWorkBuddyAccounts() {
         (a) => a.id === wbCheckinAccount.value.id
       )
       if (updated) wbCheckinAccount.value = updated
+    }
+    // 同步刷新服务商状态，使自动接入共享网关的 WorkBuddy ACP 立即生效。
+    if (!disposed) {
+      const latest = await serviceProviderApi.invoke("state").catch(() => null)
+      if (!disposed && latest) data.value = latest
     }
   } catch (err) {
     createMessage.error(err?.message || String(err))
@@ -2809,6 +2936,20 @@ async function createSource(source) {
 
 function openOfficialLogin(provider, tab = "oauth") {
   if (busy.value) return
+  if (provider.kind === "workbuddy_acp") {
+    const wb = workbuddyAccount(provider.id)
+    if (wb?.accountId) {
+      openWorkBuddyReauth({
+        id: wb.accountId,
+        domain: wb.domain || "workbuddy"
+      })
+    } else {
+      createMessage.warning(
+        "关联的 WorkBuddy 账号已不存在，请在官方账号中重新登录"
+      )
+    }
+    return
+  }
   showCreateOptions.value = false
   detailProviderId.value = ""
   form.value = null
@@ -4216,6 +4357,11 @@ async function showBackup(id) {
               border-color: rgba(139, 92, 246, 0.45);
               background: rgba(139, 92, 246, 0.1);
               color: #8b5cf6;
+            }
+            &.provider-workbuddy-tag {
+              border-color: var(--color-success-line);
+              background: var(--color-success-soft);
+              color: var(--color-success);
             }
             &.disabled-tag {
               border-color: var(--color-line-strong);

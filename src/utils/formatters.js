@@ -27,6 +27,13 @@ export function formatServiceProviderName(provider, state = {}) {
   const name = provider.name?.trim()
   if (provider.kind === "api") return name || provider.id
 
+  if (provider.kind === "workbuddy_acp") {
+    const wb = state.workbuddyAccounts?.find(
+      (item) => item.providerId === provider.id
+    )
+    if (name && name !== provider.id && name !== wb?.accountId) return name
+    return wb?.nickname || wb?.email || "WorkBuddy ACP"
+  }
   const isGoogle = provider.kind === "google_account"
   const accounts = isGoogle ? state.googleAccounts : state.accounts
   const account = accounts?.find((item) => item.providerId === provider.id)

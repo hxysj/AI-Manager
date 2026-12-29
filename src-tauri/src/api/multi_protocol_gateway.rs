@@ -147,6 +147,7 @@ enum TargetKind {
     Provider,
     CodexAccount,
     GoogleAccount,
+    WorkBuddyAcp,
 }
 
 struct TargetAuth {
@@ -2499,6 +2500,10 @@ fn build_upstream_request(
             "http://127.0.0.1:{}/v1/responses",
             google_port(context, target)?
         ),
+        TargetKind::WorkBuddyAcp => format!(
+            "http://127.0.0.1:{}/v1/responses",
+            workbuddy_port(context, target)?
+        ),
         TargetKind::Provider => match format {
             UpstreamFormat::OpenAiChat if dashscope_chat => {
                 let base_url = target.base_url.trim_end_matches('/');
@@ -2569,6 +2574,9 @@ async fn target_auth(
                 account_id: String::new(),
             })
         }
+        TargetKind::WorkBuddyAcp => Err(ManagerError::System(
+            "WorkBuddy ACP 仅支持在服务商配置中心模式下转发".into(),
+        )),
         TargetKind::Provider => {
             let (key_id, token) =
                 runtime_provider::get_provider_api_key_with_id(&context.paths, &target.id)?;
@@ -2620,7 +2628,10 @@ async fn send_upstream_request(
 
 fn target_client(target: &GatewayTarget) -> Result<Client, ManagerError> {
     let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
-    if target.kind == TargetKind::GoogleAccount {
+    if matches!(
+        target.kind,
+        TargetKind::GoogleAccount | TargetKind::WorkBuddyAcp
+    ) {
         builder = builder.no_proxy();
     } else if !target.proxy.is_empty() {
         builder = builder.proxy(
@@ -3656,6 +3667,12 @@ fn google_port(context: &GatewayContext, target: &GatewayTarget) -> Result<u64, 
         ));
     }
     Ok(port)
+}
+
+fn workbuddy_port(context: &GatewayContext, target: &GatewayTarget) -> Result<u64, ManagerError> {
+    let c = crate::core::database::open(&context.paths)?;
+    let port = crate::core::service_provider_store::workbuddy_gateway_port(&c, &target.id)?;
+    Ok(u64::from(port))
 }
 
 fn add_custom_headers(headers: &mut HeaderMap, custom: &Value) -> Result<(), ManagerError> {

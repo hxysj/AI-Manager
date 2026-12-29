@@ -188,6 +188,7 @@ pub(super) fn resolve(
             kind: match store::text(&config, "kind") {
                 "codex_account" => TargetKind::CodexAccount,
                 "google_account" => TargetKind::GoogleAccount,
+                "workbuddy_acp" => TargetKind::WorkBuddyAcp,
                 _ => TargetKind::Provider,
             },
             service_source: true,
@@ -844,6 +845,21 @@ pub(super) async fn target_auth(
             key_id: target.id.clone(),
             account_id: String::new(),
         })
+    } else if target.kind == TargetKind::WorkBuddyAcp {
+        let wb_id = store::workbuddy_account_ref(&database::open(paths)?, &target.id)?;
+        let wb_acc = crate::core::workbuddy_store::load_account(paths, &wb_id)?;
+        if wb_acc.is_enterprise() {
+            return Err(store::fail("企业版 WorkBuddy 账号暂不支持接入 ACP 共享网关"));
+        }
+        if wb_acc.status == crate::api::workbuddy::error::WORKBUDDY_REAUTH_REQUIRED {
+            return Err(store::fail("WorkBuddy 账号登录态已失效，请重新授权"));
+        }
+        crate::api::workbuddy::gateway::ensure_started(paths, &target.id).await?;
+        Ok(TargetAuth {
+            token: store::workbuddy_local_key(&database::open(paths)?, &target.id)?,
+            key_id: target.id.clone(),
+            account_id: wb_id,
+        })
     } else {
         let key = store::credential(&database::open(paths)?, &target.id)?;
         Ok(TargetAuth {
@@ -931,6 +947,17 @@ pub(super) fn start_attempt(
         (
             format!("google:{}:{}", target.id, row["token_generation"]),
             store::text(&row, "email").into(),
+            String::new(),
+        )
+    } else if target.kind == TargetKind::WorkBuddyAcp {
+        if store::workbuddy_local_key(&tx, &target.id)? != auth.token {
+            return Err(store::fail("WorkBuddy 转发凭据已变化，请重试"));
+        }
+        let wb_id = store::workbuddy_account_ref(&tx, &target.id)?;
+        let wb_acc = crate::core::workbuddy_store::load_account(paths, &wb_id)?;
+        (
+            format!("workbuddy:{}:{}", wb_id, wb_acc.token_generation),
+            if !wb_acc.email.is_empty() { wb_acc.email } else { wb_acc.nickname },
             String::new(),
         )
     } else {
@@ -1073,6 +1100,7 @@ pub(super) fn configured_target(
             kind: match store::text(&config, "kind") {
                 "codex_account" => TargetKind::CodexAccount,
                 "google_account" => TargetKind::GoogleAccount,
+                "workbuddy_acp" => TargetKind::WorkBuddyAcp,
                 _ => TargetKind::Provider,
             },
             service_source: true,
@@ -1097,7 +1125,7 @@ pub(super) fn target_models(
 }
 
 fn should_refresh_official_catalog(kind: &str, has_models: bool) -> bool {
-    matches!(kind, "codex_account" | "google_account") && !has_models
+    matches!(kind, "codex_account" | "google_account" | "workbuddy_acp") && !has_models
 }
 
 async fn ensure_official_catalog_if_empty(
@@ -1111,7 +1139,7 @@ async fn ensure_official_catalog_if_empty(
     let c = database::open(paths)?;
     let config = store::config(&c, provider)?;
     let kind = store::text(&config, "kind");
-    if !matches!(kind, "codex_account" | "google_account") {
+    if !matches!(kind, "codex_account" | "google_account" | "workbuddy_acp") {
         return Ok(());
     }
     let has_models = official_catalog_initialized(&c, provider, kind)?;
@@ -1421,6 +1449,22 @@ async fn load_and_apply_catalog(
             crate::api::service_provider::sync_provider(paths, &target.id)?;
         }
         return store::state(paths);
+    }
+    if target.kind == TargetKind::WorkBuddyAcp {
+        let wb_id = store::workbuddy_account_ref(&database::open(paths)?, &target.id)?;
+        let wb_acc = crate::core::workbuddy_store::load_account(paths, &wb_id)?;
+        let models = crate::api::workbuddy::acp::list_models(paths, &wb_id).await?;
+        if !models.is_empty() {
+            store::sync_workbuddy_models(paths, &target.id, wb_acc.parsed_domain(), &models)?;
+        }
+        if sync {
+            crate::api::service_provider::sync_provider(paths, &target.id)?;
+        }
+        let mut state = store::state(paths)?;
+        if let Ok(updated) = store::config(&database::open(paths)?, &target.id) {
+            state["catalogRevision"] = updated["revision"].clone();
+        }
+        return Ok(state);
     }
     if target.kind == TargetKind::CodexAccount {
         store::validate_credential(&database::open(paths)?, &target.id)?;
