@@ -293,6 +293,8 @@ function ensureUpdateListener() {
   })
 }
 
+ensureUpdateListener()
+
 // 扫描内置资源插件（desktop-pets）与工作区 pets/*/pet.json 并合并进响应式桌宠列表。
 export async function refreshCustomDesktopPets() {
   if (!isTauri()) return desktopPets

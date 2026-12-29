@@ -548,12 +548,19 @@ pub(crate) async fn start_background(app:&AppHandle,root:&Path){
     eprintln!("[plugin:{}] {}",plugin.id,error);
   }
  }
- let bg_app = app.clone();
- let bg_root = root.to_path_buf();
- tauri::async_runtime::spawn(async move {
-  tokio::time::sleep(Duration::from_secs(3)).await;
-  sync_silent_asset_plugins(&bg_app, &bg_root).await;
- });
+ static SILENT_ASSET_SYNC_STARTED: std::sync::atomic::AtomicBool =
+     std::sync::atomic::AtomicBool::new(false);
+ if !SILENT_ASSET_SYNC_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+  let has_pet_pack = asset_plugin_info(root, "desktop-pets").is_some();
+  let bg_app = app.clone();
+  let bg_root = root.to_path_buf();
+  tauri::async_runtime::spawn(async move {
+   if has_pet_pack {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+   }
+   sync_silent_asset_plugins(&bg_app, &bg_root).await;
+  });
+ }
 }
 
 const MAX_PLUGIN_BACKUP_BYTES: usize = 256 * 1024 * 1024;
