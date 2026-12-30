@@ -391,6 +391,14 @@ fn is_locked_builtin(plugin: &InstalledPlugin) -> bool {
     plugin.builtin || !plugin.removable
 }
 
+fn is_hidden_asset_plugin(plugin: &InstalledPlugin) -> bool {
+    plugin.hidden_in_tools || plugin.builtin || plugin.kind == "asset"
+}
+
+fn is_hidden_asset_catalog_item(item: &CatalogPluginItem) -> bool {
+    item.hidden_in_tools || item.builtin || item.kind == "asset"
+}
+
 pub(super) fn build_asset_url(plugin_id: &str, version: &str, rel: &str) -> String {
     build_plugin_asset_url(plugin_id, version, rel)
 }
@@ -947,6 +955,7 @@ fn list_response(registry: &PluginRegistry) -> Value {
     let installed: Vec<Value> = registry
         .installed
         .iter()
+        .filter(|plugin| !is_hidden_asset_plugin(plugin))
         .map(|plugin| serialize_installed(plugin, registry))
         .collect();
     json!({
@@ -1434,6 +1443,7 @@ fn fetch_local_catalog(
     let plugins: Vec<Value> = catalog_file
         .plugins
         .into_iter()
+        .filter(|item| !is_hidden_asset_catalog_item(item))
         .map(|item| {
             let installed = registry.installed.iter().find(|p| p.id == item.id);
             let tag = if item.release_tag.is_empty() {
@@ -1483,6 +1493,11 @@ fn fetch_local_catalog(
                 "sha256": item.sha256,
                 "size": local_size,
                 "localReady": local_ready,
+                "kind": item.kind,
+                "builtin": item.builtin,
+                "removable": item.removable,
+                "hiddenInTools": item.hidden_in_tools,
+                "silentUpdate": item.silent_update,
                 "installed": installed.is_some(),
                 "installedVersion": installed.map(|p| p.version.clone()).unwrap_or_default(),
                 "enabled": installed.map(|p| p.enabled).unwrap_or(false)
@@ -1551,7 +1566,11 @@ async fn fetch_direct_catalog(registry: &PluginRegistry) -> Result<Value, Manage
     let mut candidates: Vec<(CatalogPluginItem, String, String)> = catalog
         .plugins
         .into_iter()
-        .filter(|item| is_valid_plugin_id(&item.id) && is_valid_version(&item.version))
+        .filter(|item| {
+            !is_hidden_asset_catalog_item(item)
+                && is_valid_plugin_id(&item.id)
+                && is_valid_version(&item.version)
+        })
         .map(|item| {
             let tag = if item.release_tag.is_empty() {
                 format!("plugins/{}/v{}", item.id, item.version)
@@ -2820,5 +2839,111 @@ mod backup_tests {
             ),
             "https://monkey-thief-plugins.pages.dev/monkey-thief-plugin-simo-0.1.0.zip"
         );
+    }
+
+    #[test]
+    fn hidden_asset_plugins_excluded_from_list_and_catalog() {
+        let pet_json = json!({
+            "id": "desktop-pets",
+            "name": "桌宠资源包",
+            "version": "1.0.0",
+            "apiVersion": 1,
+            "kind": "asset",
+            "builtin": true,
+            "removable": false,
+            "hiddenInTools": true,
+            "silentUpdate": true
+        });
+        let normal_json = json!({
+            "id": "port-monitor",
+            "name": "端口监测",
+            "version": "0.1.1",
+            "apiVersion": 1
+        });
+        let pet: CatalogPluginItem = serde_json::from_value(pet_json.clone()).unwrap();
+        let normal: CatalogPluginItem = serde_json::from_value(normal_json.clone()).unwrap();
+        assert!(super::is_hidden_asset_catalog_item(&pet));
+        assert!(!super::is_hidden_asset_catalog_item(&normal));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ai_manager_plugin_list_filter_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let catalog_json = json!({
+            "schemaVersion": 1,
+            "plugins": [pet_json, normal_json]
+        });
+        std::fs::write(
+            temp_dir.join("catalog.json"),
+            serde_json::to_string(&catalog_json).unwrap(),
+        )
+        .unwrap();
+        let mut registry = PluginRegistry::default();
+        registry.installed.push(InstalledPlugin {
+            id: "desktop-pets".into(),
+            name: "桌宠资源包".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            icon: String::new(),
+            theme: String::new(),
+            tags: Vec::new(),
+            api_version: 1,
+            min_app_version: String::new(),
+            permissions: Vec::new(),
+            backend: None,
+            backup: false,
+            kind: "asset".into(),
+            builtin: true,
+            removable: false,
+            hidden_in_tools: true,
+            silent_update: true,
+            enabled: true,
+            source: "builtin-remote".into(),
+            dev_url: String::new(),
+            installed_at: 0,
+        });
+        registry.installed.push(InstalledPlugin {
+            id: "port-monitor".into(),
+            name: "端口监测".into(),
+            description: String::new(),
+            version: "0.1.1".into(),
+            icon: String::new(),
+            theme: String::new(),
+            tags: Vec::new(),
+            api_version: 1,
+            min_app_version: String::new(),
+            permissions: Vec::new(),
+            backend: None,
+            backup: false,
+            kind: String::new(),
+            builtin: false,
+            removable: true,
+            hidden_in_tools: false,
+            silent_update: false,
+            enabled: true,
+            source: "remote".into(),
+            dev_url: String::new(),
+            installed_at: 0,
+        });
+        let local = super::fetch_local_catalog(&registry, Some(&temp_dir)).unwrap();
+        let catalog_ids: Vec<&str> = local["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(catalog_ids, vec!["port-monitor"]);
+
+        let list = super::list_response(&registry);
+        let list_ids: Vec<&str> = list["installed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert_eq!(list_ids, vec!["port-monitor"]);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
