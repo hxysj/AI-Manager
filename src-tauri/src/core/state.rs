@@ -469,6 +469,8 @@ impl AppState {
                 | "service-provider:google-login-submit"
                 | "service-provider:google-cancel-login"
                 | "service-provider:google-auth-status"
+                | "service-provider:antigravity-local-info"
+                | "service-provider:antigravity-import-local"
         ) {
             let (paths, cli_path, login) = {
                 let manager = self.manager.lock().await;
@@ -500,6 +502,13 @@ impl AppState {
                         &cli_path,
                     )
                     .await?
+                }
+                "service-provider:antigravity-local-info" => {
+                    crate::api::agy::import::detect_local_sources()
+                }
+                "service-provider:antigravity-import-local" => {
+                    crate::api::agy::import::import_local_account(&paths, &cli_path, &payload)
+                        .await?
                 }
                 _ => login.state(flow_id).await,
             };

@@ -34,6 +34,9 @@ export const antigravityApi = {
     ),
   authStatus: (providerId) =>
     serviceProviderApi.invoke("google-auth-status", { providerId }),
+  localInfo: () => serviceProviderApi.invoke("antigravity-local-info"),
+  importLocal: (payload) =>
+    serviceProviderApi.invoke("antigravity-import-local", payload),
   openClient: (clientId, providerId) =>
     serviceProviderApi.invoke("antigravity-open", { clientId, providerId }),
   applyAccount: (clientId, providerId) =>

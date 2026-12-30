@@ -7,6 +7,11 @@ pub(crate) fn installed_clients() -> Vec<Value> {
 }
 
 #[cfg(not(windows))]
+pub(crate) fn read_windows_credential(_target: &str) -> Result<Option<Vec<u8>>, ManagerError> {
+    Ok(None)
+}
+
+#[cfg(not(windows))]
 pub(crate) async fn dispatch(_: &AppPaths, _: &str, _: &str, _: &Value) -> Result<Value, ManagerError> {
     Err(ManagerError::System(
         "当前仅支持 Windows 上的 Antigravity".into(),
@@ -14,7 +19,7 @@ pub(crate) async fn dispatch(_: &AppPaths, _: &str, _: &str, _: &Value) -> Resul
 }
 
 #[cfg(windows)]
-pub(crate) use windows::{dispatch, installed_clients};
+pub(crate) use windows::{dispatch, installed_clients, read_windows_credential};
 
 #[cfg(windows)]
 mod windows {
@@ -29,10 +34,10 @@ mod windows {
         process::Command,
     };
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        Foundation::{CloseHandle, ERROR_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         Security::Credentials::{
-            CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE,
-            CRED_TYPE_GENERIC,
+            CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
         },
         Storage::FileSystem::{
             GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
@@ -240,6 +245,43 @@ mod windows {
             } else {
                 Err(error)
             }
+        }
+    }
+
+    pub(crate) fn read_windows_credential(target_name: &str) -> Result<Option<Vec<u8>>, ManagerError> {
+        let target: Vec<u16> = target_name.encode_utf16().chain([0]).collect();
+        let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+        if ok == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
+                return Ok(None);
+            }
+            return Err(store::fail(format!(
+                "读取 Windows 凭据管理器失败：{error}"
+            )));
+        }
+        if cred_ptr.is_null() {
+            return Ok(None);
+        }
+        let bytes = unsafe {
+            let cred = &*cred_ptr;
+            let data = if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(
+                    cred.CredentialBlob,
+                    cred.CredentialBlobSize as usize,
+                )
+                .to_vec()
+            };
+            CredFree(cred_ptr.cast());
+            data
+        };
+        if bytes.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(bytes))
         }
     }
 

@@ -79,20 +79,126 @@
         </div>
       </div>
 
+      <!-- 登录方式切换：浏览器新授权 / 导入本机已有登录态 -->
+      <div
+        v-if="!waiting && activeStatus !== 'success'"
+        class="google-mode-tabs"
+        role="tablist"
+        aria-label="Google 账号接入方式"
+      >
+        <button
+          class="google-mode-tab"
+          :class="{ 'google-mode-tab-active': authTab === 'oauth' }"
+          type="button"
+          role="tab"
+          :aria-selected="authTab === 'oauth'"
+          :disabled="activeBusy"
+          @click="switchAuthTab('oauth')"
+        >
+          浏览器授权
+        </button>
+        <button
+          class="google-mode-tab"
+          :class="{ 'google-mode-tab-active': authTab === 'local' }"
+          type="button"
+          role="tab"
+          :aria-selected="authTab === 'local'"
+          :disabled="activeBusy"
+          @click="switchAuthTab('local')"
+        >
+          本机导入
+        </button>
+      </div>
+
+      <!-- 本机客户端导入面板 -->
+      <div
+        v-if="authTab === 'local' && !waiting && activeStatus !== 'success'"
+        class="google-local-panel"
+      >
+        <div class="google-local-header">
+          <span class="google-field-label">本机登录来源</span>
+          <button
+            class="google-pill-action"
+            type="button"
+            :disabled="localLoading || localBusy"
+            @click="loadLocalInfo"
+          >
+            {{ localLoading ? "扫描中…" : "重新扫描" }}
+          </button>
+        </div>
+
+        <div v-if="localClients.length" class="google-local-clients">
+          <button
+            v-for="client in localClients"
+            :key="client.id"
+            class="google-local-client"
+            :class="{
+              'google-local-client-active': selectedClientId === client.id,
+              'google-local-client-disabled': !client.supportsLocalImport
+            }"
+            type="button"
+            :disabled="localBusy"
+            @click="selectedClientId = client.id"
+          >
+            <span class="google-local-client-name">{{ client.label }}</span>
+            <span class="google-local-client-ver">{{
+              client.version ? `v${client.version}` : "未知版本"
+            }}</span>
+            <span
+              class="google-local-client-tag"
+              :class="{
+                'google-local-client-tag-ok': client.supportsLocalImport
+              }"
+            >
+              {{
+                client.supportsLocalImport
+                  ? "可导入"
+                  : `需 ≥ ${client.minImportVersion}`
+              }}
+            </span>
+          </button>
+        </div>
+
+        <div
+          v-if="localInfo"
+          class="google-local-cred"
+          :class="{
+            'google-local-cred-ok': localCred.importable,
+            'google-local-cred-empty': !localCred.importable
+          }"
+        >
+          <span class="google-local-cred-title">
+            {{
+              localCred.importable
+                ? `已检测到登录态（${localCred.sourceLabel}）`
+                : localCred.reason || "未检测到可导入的本机登录态"
+            }}
+          </span>
+          <span v-if="localCred.email" class="google-local-cred-email">{{
+            localCred.email
+          }}</span>
+          <span
+            v-else-if="localCred.importable && localCred.expired"
+            class="google-local-cred-note"
+            >Token 已过期，导入时将通过 agy 自动续期</span
+          >
+        </div>
+      </div>
+
       <!-- 初始 / 失败重试状态：保留代理输入便于直接调整 -->
-      <label v-if="!waiting && status !== 'success'" class="google-field">
+      <label v-if="!waiting && activeStatus !== 'success'" class="google-field">
         <span class="google-field-label">代理（可选）</span>
         <input
           v-model="proxy"
           class="google-input"
           placeholder="留空自动读取系统代理（如 http://127.0.0.1:7897）"
           spellcheck="false"
-          :disabled="busy || waiting"
+          :disabled="activeBusy || waiting"
         />
       </label>
 
       <!-- 等待授权 / 失败诊断步骤条（失败时不直接跳回空白页） -->
-      <div v-if="showSteps" class="google-steps">
+      <div v-if="authTab === 'oauth' && showSteps" class="google-steps">
         <span
           v-for="step in loginSteps"
           :key="step.key"
@@ -149,42 +255,48 @@
 
       <!-- 成功状态 -->
       <div
-        v-if="status === 'success'"
+        v-if="activeStatus === 'success'"
         class="google-success-panel"
         role="status"
       >
-        <div class="google-success-title">✓ 登录成功</div>
-        <div
-          v-if="loginState.email || account?.google?.email"
-          class="google-success-email"
-        >
-          {{ loginState.email || account?.google?.email }}
+        <div class="google-success-title">
+          {{ authTab === "local" ? "✓ 导入成功" : "✓ 登录成功" }}
         </div>
-        <div v-if="!loginState.quotaRefreshed" class="google-success-warn">
+        <div v-if="successEmail" class="google-success-email">
+          {{ successEmail }}
+        </div>
+        <div v-if="!successQuotaRefreshed" class="google-success-warn">
           额度暂未获取，可稍后手动刷新
         </div>
       </div>
 
       <!-- 错误 / 状态提示 -->
       <div
-        v-if="message && status !== 'success'"
+        v-if="activeMessage && activeStatus !== 'success'"
         class="google-status"
-        :class="{ 'google-error': failed }"
+        :class="{ 'google-error': activeFailed }"
         role="status"
       >
-        <div>{{ message }}</div>
-        <div v-if="failed && errorDetail" class="google-error-detail">
+        <div>{{ activeMessage }}</div>
+        <div
+          v-if="authTab === 'oauth' && failed && errorDetail"
+          class="google-error-detail"
+        >
           {{ errorDetail }}
         </div>
         <div
-          v-if="failed && codeSubmitted"
+          v-if="authTab === 'oauth' && failed && codeSubmitted"
           class="google-error-hint"
         >
           本次授权码已随失败会话失效，请重新发起授权获取新链接。
         </div>
       </div>
       <p
-        v-if="account?.google?.message && status !== 'success' && !message"
+        v-if="
+          account?.google?.message &&
+          activeStatus !== 'success' &&
+          !activeMessage
+        "
         class="google-status google-error"
       >
         {{ account.google.message }}
@@ -193,7 +305,7 @@
       <!-- 底部操作 -->
       <div class="google-actions">
         <button
-          v-if="status === 'success'"
+          v-if="activeStatus === 'success'"
           class="google-button google-primary"
           type="button"
           @click="finishSuccess"
@@ -219,6 +331,15 @@
             完成授权
           </button>
         </template>
+        <button
+          v-else-if="authTab === 'local'"
+          class="google-button google-primary"
+          type="button"
+          :disabled="!canImportLocal"
+          @click="importLocalAccount"
+        >
+          {{ localBusy ? "验证并导入中…" : "验证并导入" }}
+        </button>
         <button
           v-else
           class="google-button google-primary"
@@ -250,6 +371,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import BaseModal from "@/components/BaseModal.vue"
 import AiIcon from "@/components/AiIcon.vue"
 import { systemApi } from "@/api/modules/system"
+import { antigravityApi } from "@/api/modules/antigravity"
 import { useAntigravityLogin } from "../composables/useAntigravityLogin"
 import { useAntigravityCliInstall } from "../composables/useAntigravityCliInstall"
 import { createMessage } from "@/utils/message"
@@ -274,6 +396,13 @@ const cancelInstall = cliInstaller.cancelInstall
 const account = ref(props.provider)
 const proxy = ref(props.provider?.proxy || props.provider?.google?.proxy || "")
 const emittedSuccess = ref(false)
+const authTab = ref("oauth")
+const localInfo = ref(null)
+const localLoading = ref(false)
+const localBusy = ref(false)
+const localError = ref("")
+const localResult = ref(null)
+const selectedClientId = ref("")
 
 const cliInfo = computed(() => agyLogin.cliInfo.value)
 const cliLoading = computed(() => agyLogin.cliLoading.value)
@@ -289,6 +418,58 @@ const manualInput = agyLogin.manualInput
 const busy = computed(() => agyLogin.busy.value)
 const message = computed(() => agyLogin.message.value)
 const failed = computed(() => agyLogin.failed.value)
+
+const localClients = computed(() => localInfo.value?.clients || [])
+const localCred = computed(() => localInfo.value?.credential || {})
+const activeBusy = computed(() => busy.value || localBusy.value)
+const activeStatus = computed(() =>
+  authTab.value === "local"
+    ? localResult.value?.status === "success"
+      ? "success"
+      : localError.value
+        ? "failed"
+        : "idle"
+    : status.value
+)
+const activeMessage = computed(() =>
+  authTab.value === "local" ? localError.value : message.value
+)
+const activeFailed = computed(() =>
+  authTab.value === "local" ? Boolean(localError.value) : failed.value
+)
+const successEmail = computed(() =>
+  authTab.value === "local"
+    ? localResult.value?.email || account.value?.google?.email || ""
+    : loginState.value.email || account.value?.google?.email || ""
+)
+const successQuotaRefreshed = computed(() =>
+  authTab.value === "local"
+    ? Boolean(localResult.value?.quotaRefreshed)
+    : Boolean(loginState.value.quotaRefreshed)
+)
+const successProviderId = computed(() =>
+  authTab.value === "local"
+    ? localResult.value?.providerId
+    : loginState.value.providerId
+)
+const selectedClientSupported = computed(() => {
+  if (!selectedClientId.value) return true
+  const matched = localClients.value.find(
+    (item) => item.id === selectedClientId.value
+  )
+  return Boolean(matched?.supportsLocalImport)
+})
+const canImportLocal = computed(
+  () =>
+    !localBusy.value &&
+    !localLoading.value &&
+    !installing.value &&
+    Boolean(
+      cliInfo.value?.installed && cliInfo.value?.capabilities?.unifiedLogin
+    ) &&
+    Boolean(localCred.value.importable) &&
+    selectedClientSupported.value
+)
 
 const modalTitle = computed(() =>
   account.value?.id ? "重新授权 Google 账号" : "添加 Google 账号"
@@ -330,7 +511,9 @@ const loginSteps = computed(() => {
     "saving"
   ]
   const isTerminalFail = status.value === "failed" || status.value === "expired"
-  const activeKey = isTerminalFail ? failedStep.value || "verifying" : status.value
+  const activeKey = isTerminalFail
+    ? failedStep.value || "verifying"
+    : status.value
   const currentIdx = Math.max(0, order.indexOf(activeKey))
   return [
     {
@@ -403,12 +586,65 @@ function login() {
   )
 }
 
+function switchAuthTab(tab) {
+  if (activeBusy.value) return
+  authTab.value = tab
+  localError.value = ""
+  if (tab === "local" && !localInfo.value) {
+    loadLocalInfo()
+  }
+}
+
+async function loadLocalInfo() {
+  localLoading.value = true
+  localError.value = ""
+  try {
+    const info = await antigravityApi.localInfo()
+    localInfo.value = info
+    const clients = info?.clients || []
+    if (
+      !selectedClientId.value ||
+      !clients.some((item) => item.id === selectedClientId.value)
+    ) {
+      const preferred =
+        clients.find((item) => item.supportsLocalImport) || clients[0]
+      selectedClientId.value = preferred?.id || ""
+    }
+  } catch (error) {
+    localError.value = error?.message || String(error)
+  } finally {
+    localLoading.value = false
+  }
+}
+
+async function importLocalAccount() {
+  if (!canImportLocal.value) return
+  emittedSuccess.value = false
+  localBusy.value = true
+  localError.value = ""
+  try {
+    const result = await antigravityApi.importLocal({
+      clientId: selectedClientId.value,
+      providerId: account.value?.id || "",
+      proxy: proxy.value
+    })
+    localResult.value = result
+    if (props.recoveryNotice) {
+      emitCreatedOnce(result.providerId)
+    }
+  } catch (error) {
+    localError.value = error?.message || String(error)
+  } finally {
+    localBusy.value = false
+  }
+}
+
 function submitAuthorization() {
   return agyLogin.submit()
 }
 
 function finishSuccess() {
-  emitCreatedOnce(loginState.value.providerId)
+  emitCreatedOnce(successProviderId.value)
   emit("close")
 }
 
@@ -433,9 +669,9 @@ function reopenBrowser() {
 }
 
 async function close() {
-  if (busy.value) return
-  if (status.value === "success") {
-    emitCreatedOnce(loginState.value.providerId)
+  if (activeBusy.value) return
+  if (activeStatus.value === "success") {
+    emitCreatedOnce(successProviderId.value)
   } else if (waiting.value && !(await cancel())) {
     return
   }
@@ -566,6 +802,143 @@ onBeforeUnmount(() => {
     &:disabled {
       opacity: 0.5;
       cursor: default;
+    }
+  }
+
+  .google-mode-tabs {
+    display: flex;
+    padding: 3px;
+    border: 1px solid var(--color-line);
+    border-radius: 9px;
+    background: var(--color-panel-soft);
+    gap: 4px;
+
+    .google-mode-tab {
+      flex: 1;
+      height: 30px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+      cursor: pointer;
+      transition:
+        color 0.15s ease,
+        background-color 0.15s ease,
+        border-color 0.15s ease;
+
+      &:hover:not(:disabled) {
+        color: var(--color-text);
+      }
+
+      &.google-mode-tab-active {
+        border-color: var(--color-line);
+        background: var(--color-panel);
+        color: var(--color-primary);
+      }
+
+      &:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+    }
+  }
+
+  .google-local-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+
+    .google-local-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .google-local-clients {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+
+      .google-local-client {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 9px 12px;
+        border: 1px solid var(--color-line);
+        border-radius: 8px;
+        background: var(--color-panel);
+        color: var(--color-text);
+        font-size: var(--font-size-sm);
+        text-align: left;
+        cursor: pointer;
+        transition:
+          border-color 0.15s ease,
+          background-color 0.15s ease;
+
+        &.google-local-client-active {
+          border-color: var(--color-primary);
+          background: var(--color-primary-soft);
+        }
+
+        &.google-local-client-disabled {
+          opacity: 0.72;
+        }
+
+        .google-local-client-name {
+          min-width: 0;
+          flex: 1;
+        }
+
+        .google-local-client-ver {
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+
+        .google-local-client-tag {
+          flex: none;
+          padding: 1px 7px;
+          border-radius: 999px;
+          background: rgba(234, 153, 53, 0.12);
+          color: #b76e1f;
+          font-size: 11px;
+
+          &.google-local-client-tag-ok {
+            background: rgba(52, 168, 83, 0.1);
+            color: #258343;
+          }
+        }
+      }
+    }
+
+    .google-local-cred {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 10px 12px;
+      border: 1px solid var(--color-line);
+      border-radius: 8px;
+      background: var(--color-panel-soft);
+      font-size: var(--font-size-xs);
+
+      &.google-local-cred-ok {
+        border-color: rgba(52, 168, 83, 0.25);
+        background: rgba(52, 168, 83, 0.06);
+      }
+
+      .google-local-cred-title {
+        color: var(--color-text);
+      }
+
+      .google-local-cred-email {
+        color: #258343;
+      }
+
+      .google-local-cred-note {
+        color: #b76e1f;
+      }
     }
   }
 

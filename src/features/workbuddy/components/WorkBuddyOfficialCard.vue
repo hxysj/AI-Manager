@@ -1061,6 +1061,7 @@ function formatCountdown(raw, suffix) {
     flex: none;
     flex-direction: column;
     align-items: flex-end;
+    align-self: center;
     gap: 10px;
 
     .wb-primary-row {
