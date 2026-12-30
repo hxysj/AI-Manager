@@ -44,9 +44,11 @@
             {{ formatStatusLabel(skill.status) }}
           </span>
           <span v-if="groupName" class="skill-card-group">{{ groupName }}</span>
-          <span v-if="skill.repoName" class="skill-card-repo">{{
-            skill.repoName
-          }}</span>
+          <span
+            v-if="skill.repoName && skill.repoName !== 'Managed'"
+            class="skill-card-repo"
+            >{{ skill.repoName }}</span
+          >
         </div>
 
         <div class="skill-card-tools" @click.stop>

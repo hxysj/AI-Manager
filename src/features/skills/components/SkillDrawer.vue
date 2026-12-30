@@ -19,7 +19,9 @@
             <span v-else>{{ iconLetters(skill.name) }}</span>
           </div>
           <div class="skill-drawer__title-wrap">
-            <p>{{ skill.repoName }}</p>
+            <p v-if="skill.repoName && skill.repoName !== 'Managed'">
+              {{ skill.repoName }}
+            </p>
             <h2>{{ skill.name }}</h2>
             <span
               :class="[
