@@ -1,4 +1,8 @@
+use crate::api::assistant::{self, AssistantService, BrowserRuntimeHooks};
+use crate::api::llm_proxy::LlmProxy;
+use crate::api::service_provider::InternalAgent;
 use crate::core::error::ManagerError;
+use futures_util::future::{select, Either};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -7,10 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, watch, Mutex};
+use tokio_util::sync::CancellationToken;
 
 fn badges()->&'static std::sync::Mutex<HashMap<String,u64>>{
  static BADGES:OnceLock<std::sync::Mutex<HashMap<String,u64>>>=OnceLock::new();
@@ -35,6 +41,8 @@ struct SidecarHandle {
     next_id: AtomicU64,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     exited_rx: watch::Receiver<bool>,
+    browser_assistant: Mutex<Option<AssistantService>>,
+    browser_runs: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Arc<SidecarHandle>>> {
@@ -178,6 +186,8 @@ async fn ensure_process(
         next_id: AtomicU64::new(1),
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
         exited_rx,
+        browser_assistant: Mutex::new(None),
+        browser_runs: Arc::new(Mutex::new(HashMap::new())),
     });
 
     {
@@ -190,6 +200,7 @@ async fn ensure_process(
     let stdout_data_root=user_data_path.to_path_buf();
     let stdout_pending = pending.clone();
     let stdout_app = app.clone();
+    let stdout_handle = handle.clone();
     let stdout_stdin = handle.stdin.clone();
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
@@ -210,6 +221,7 @@ async fn ensure_process(
                     .to_string();
                 let call_payload = value.get("payload").cloned().unwrap_or(Value::Null);
                 let reply_stdin = stdout_stdin.clone();
+                let call_handle = stdout_handle.clone();
                 let call_app = stdout_app.clone();
                 let call_root = stdout_data_root.clone();
                 let call_plugin_id = stdout_plugin_id.clone();
@@ -218,6 +230,7 @@ async fn ensure_process(
                         &call_app,
                         &call_root,
                         &call_plugin_id,
+                        &call_handle,
                         &method,
                         call_payload,
                     )
@@ -332,6 +345,7 @@ async fn ensure_process(
             _ = child.wait() => {}
         }
         watch_handle.stdin.lock().await.take();
+        shutdown_browser_resources(&watch_handle).await;
         {
             let mut map = registry().lock().await;
             if map
@@ -349,11 +363,119 @@ async fn ensure_process(
     Ok(handle)
 }
 
+async fn send_host_event(stdin: &Arc<Mutex<Option<ChildStdin>>>, event: &str, payload: Value) {
+    if let Ok(text) = serde_json::to_string(&json!({
+        "hostEvent": event,
+        "payload": payload
+    })) {
+        let line = format!("{text}\n");
+        let mut guard = stdin.lock().await;
+        if let Some(writer) = guard.as_mut() {
+            let _ = writer.write_all(line.as_bytes()).await;
+            let _ = writer.flush().await;
+        }
+    }
+}
+
+async fn call_handle(
+    handle: &Arc<SidecarHandle>,
+    method: &str,
+    payload: Value,
+    cli_targets: Value,
+) -> Result<Value, ManagerError> {
+    let id = handle.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    handle.pending.lock().await.insert(id, tx);
+
+    let line = format!(
+        "{}\n",
+        serde_json::to_string(&json!({
+            "id": id,
+            "method": method,
+            "payload": payload,
+            "cliTargets": cli_targets
+        }))?
+    );
+
+    let write_result = {
+        let mut stdin = handle.stdin.lock().await;
+        match stdin.as_mut() {
+            Some(writer) => match writer.write_all(line.as_bytes()).await {
+                Ok(()) => writer.flush().await,
+                Err(error) => Err(error),
+            },
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "插件后端标准输入已关闭",
+            )),
+        }
+    };
+    if let Err(error) = write_result {
+        handle.pending.lock().await.remove(&id);
+        return Err(ManagerError::System(format!(
+            "向插件后端发送请求失败：{error}"
+        )));
+    }
+
+    match rx.await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(message)) => Err(ManagerError::System(message)),
+        Err(_) => Err(ManagerError::System("插件后端进程意外退出。".to_string())),
+    }
+}
+
+async fn ensure_browser_assistant(
+    handle: &Arc<SidecarHandle>,
+    data_dir: &Path,
+) -> AssistantService {
+    let mut guard = handle.browser_assistant.lock().await;
+    if let Some(existing) = guard.as_ref() {
+        return existing.clone();
+    }
+    let event_stdin = handle.stdin.clone();
+    let weak_handle = Arc::downgrade(handle);
+    let hooks = BrowserRuntimeHooks {
+        storage_dir: data_dir.join("browser-assistant"),
+        on_event: Arc::new(move |event| {
+            let stdin = event_stdin.clone();
+            Box::pin(async move {
+                send_host_event(&stdin, "ai.browser.event", event).await;
+            })
+        }),
+        on_tool: Arc::new(move |message| {
+            let weak = weak_handle.clone();
+            Box::pin(async move {
+                let Some(handle) = weak.upgrade() else {
+                    return Err(ManagerError::System("插件后端进程已停止。".into()));
+                };
+                call_handle(&handle, "browser-tool", message, json!([])).await
+            })
+        }),
+    };
+    let service = AssistantService::new_browser(hooks);
+    *guard = Some(service.clone());
+    service
+}
+
+async fn shutdown_browser_resources(handle: &Arc<SidecarHandle>) {
+    let tokens: Vec<CancellationToken> = {
+        let mut runs = handle.browser_runs.lock().await;
+        runs.drain().map(|(_, token)| token).collect()
+    };
+    for token in tokens {
+        token.cancel();
+    }
+    if let Some(assistant) = handle.browser_assistant.lock().await.take() {
+        assistant.shutdown().await;
+    }
+}
+
 // 受控宿主反向调用：凭据仅在基座进程与已授权插件后端进程之间流转，不暴露给前端。
 async fn handle_sidecar_host_call(
     app: &AppHandle,
     user_data_path: &Path,
     plugin_id: &str,
+    handle: &Arc<SidecarHandle>,
     method: &str,
     payload: Value,
 ) -> Result<Value, ManagerError> {
@@ -370,13 +492,24 @@ async fn handle_sidecar_host_call(
                 return Err(ManagerError::System("插件未声明权限：ai.context".into()));
             }
             let paths = crate::core::paths::resolve_app_paths(user_data_path);
+            let context = app
+                .state::<crate::core::state::AppState>()
+                .assistant_context()
+                .await;
+            let local_models = context
+                .local_models
+                .installed(&paths, "assistant")
+                .await
+                .ok()
+                .and_then(|value| value.get("models").cloned())
+                .unwrap_or_else(|| json!([]));
             let service_mode = crate::core::service_provider_store::active(&paths)?;
 
             if service_mode {
                 let mut catalog =
                     crate::core::service_provider_store::assistant_catalog(&paths)?;
                 catalog["routingMode"] = json!("service");
-                catalog["localModels"] = json!([]);
+                catalog["localModels"] = local_models;
                 catalog["skills"] = json!([]);
                 Ok(catalog)
             } else {
@@ -384,12 +517,307 @@ async fn handle_sidecar_host_call(
                     "providers": crate::api::runtime_provider::read_public_providers(&paths)?,
                     "codexAccounts": super::codex_account::read_public_accounts(&paths)?,
                     "routingMode": "legacy",
-                    "localModels": [],
+                    "localModels": local_models,
                     "skills": [],
                     "runtimeModels": crate::core::provider_store::read_models(&paths)?,
                     "runtimeProfiles": crate::api::runtime_provider::read_public_profiles(&paths)?
                 }))
             }
+        }
+        "ai.reasoning_options" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "ai.context") {
+                return Err(ManagerError::System("插件未声明权限：ai.context".into()));
+            }
+            let paths = crate::core::paths::resolve_app_paths(user_data_path);
+            crate::api::proxy::assistant_reasoning(
+                &paths,
+                payload["targetId"].as_str().unwrap_or(""),
+                payload["model"].as_str().unwrap_or(""),
+            )
+        }
+        "ai.browser.rpc" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "ai.request") {
+                return Err(ManagerError::System("插件未声明权限：ai.request".into()));
+            }
+            let rpc_method = payload["method"].as_str().unwrap_or("").trim();
+            if !matches!(
+                rpc_method,
+                "threads" | "create-thread" | "messages" | "delete-thread" | "history" | "history-messages"
+            ) {
+                return Err(ManagerError::System("不支持的浏览器助手会话操作".into()));
+            }
+            let rpc_params = payload.get("params").cloned().unwrap_or_else(|| json!({}));
+            if matches!(rpc_method, "messages" | "delete-thread" | "history-messages") {
+                assistant::validate_thread_id(&rpc_params)?;
+            }
+            let mut context = app
+                .state::<crate::core::state::AppState>()
+                .assistant_context()
+                .await;
+            context.settings.enabled = true;
+            let (_, data_dir) = backend_paths(user_data_path, plugin_id, &handle.version);
+            let service = ensure_browser_assistant(handle, &data_dir).await;
+            service.rpc(app, &context, rpc_method, rpc_params).await
+        }
+        "ai.browser.cancel" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "ai.request") {
+                return Err(ManagerError::System("插件未声明权限：ai.request".into()));
+            }
+            let run_id = payload["runId"].as_str().unwrap_or("").trim();
+            if !run_id.is_empty() {
+                if let Some(token) = handle.browser_runs.lock().await.get(run_id).cloned() {
+                    token.cancel();
+                }
+                let service = handle.browser_assistant.lock().await.clone();
+                if let Some(service) = service {
+                    let mut context = app
+                        .state::<crate::core::state::AppState>()
+                        .assistant_context()
+                        .await;
+                    context.settings.enabled = true;
+                    let _ = service
+                        .rpc(app, &context, "cancel", json!({ "runId": run_id }))
+                        .await;
+                }
+            }
+            Ok(json!({}))
+        }
+        "ai.browser.send" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "ai.request") {
+                return Err(ManagerError::System("插件未声明权限：ai.request".into()));
+            }
+            let run_id = payload["runId"]
+                .as_str()
+                .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+                .ok_or_else(|| ManagerError::System("任务标识无效".into()))?
+                .to_string();
+            let hostname = payload["hostname"]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 253)
+                .ok_or_else(|| ManagerError::System("缺少有效的网页域名".into()))?
+                .to_string();
+            let images = assistant::images::validate(&payload["images"])?;
+            let message = payload["message"].as_str().unwrap_or("").trim();
+            if (message.is_empty() && images.is_empty()) || message.chars().count() > 12_000 {
+                return Err(ManagerError::System(
+                    "请输入 12000 字以内的消息或附加图片".into(),
+                ));
+            }
+            let target_id = payload["targetId"]
+                .as_str()
+                .filter(|item| !item.is_empty() && item.len() <= 200)
+                .ok_or_else(|| ManagerError::System("请选择模型来源".into()))?;
+            let model = payload["model"]
+                .as_str()
+                .filter(|item| !item.is_empty() && item.len() <= 300)
+                .ok_or_else(|| ManagerError::System("请选择模型".into()))?;
+            if target_id == "local" && !images.is_empty() {
+                return Err(ManagerError::System(
+                    "当前本地助手模型仅支持文本，请移除图片后重试".into(),
+                ));
+            }
+            if !payload["threadId"].is_null() {
+                assistant::validate_thread_id(&payload)?;
+            }
+            let mut context = app
+                .state::<crate::core::state::AppState>()
+                .assistant_context()
+                .await;
+            context.settings.enabled = true;
+            context.settings.target_id = target_id.into();
+            context.settings.model = model.into();
+            context.settings.reasoning_effort = payload["reasoningEffort"]
+                .as_str()
+                .filter(|effort| effort.len() <= 20)
+                .unwrap_or_default()
+                .to_owned();
+            context.settings.protocol = "auto".into();
+            context.settings.shared_memory_enabled = false;
+
+            let cancel = CancellationToken::new();
+            {
+                let mut runs = handle.browser_runs.lock().await;
+                if runs.contains_key(&run_id) {
+                    return Err(ManagerError::System("当前任务正在执行".into()));
+                }
+                runs.insert(run_id.clone(), cancel.clone());
+            }
+
+            let (_, data_dir) = backend_paths(user_data_path, plugin_id, &handle.version);
+            let service = ensure_browser_assistant(handle, &data_dir).await;
+            let profile_id = payload.get("profileId").cloned().unwrap_or(Value::Null);
+
+            let result = async {
+                let target = match select(
+                    Box::pin(cancel.cancelled()),
+                    Box::pin(crate::api::proxy::prepare_assistant_target_for(
+                        &context.paths,
+                        &context.cli_targets,
+                        &context.settings,
+                        &context.local_models,
+                        InternalAgent::Simo,
+                    )),
+                )
+                .await
+                {
+                    Either::Left(_) => return Ok(json!({ "cancelled": true })),
+                    Either::Right((result, _)) => result?,
+                };
+                let api = target.info["api"].clone();
+                let provider_name = if context.settings.target_id == "local" {
+                    if let Some(window) = target.info["contextWindow"].as_u64() {
+                        context.settings.context_window =
+                            context.settings.context_window.min(window);
+                    }
+                    json!("本地模型")
+                } else {
+                    target.info["providerName"].clone()
+                };
+                let llm = LlmProxy::start_assistant(context.paths.clone(), target).await?;
+                let thread_id = if payload["threadId"].is_null() {
+                    service
+                        .rpc(
+                            app,
+                            &context,
+                            "create-thread",
+                            json!({
+                                "hostname": hostname,
+                                "profileId": profile_id,
+                                "message": message
+                            }),
+                        )
+                        .await?["id"]
+                        .clone()
+                } else {
+                    payload["threadId"].clone()
+                };
+                send_host_event(
+                    &handle.stdin,
+                    "ai.browser.event",
+                    json!({
+                        "type": "thread",
+                        "runId": run_id,
+                        "threadId": thread_id
+                    }),
+                )
+                .await;
+                if cancel.is_cancelled() {
+                    return Ok(json!({ "cancelled": true }));
+                }
+                let elements: Vec<&str> = payload["elements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|value| uuid::Uuid::parse_str(value).is_ok())
+                    .take(8)
+                    .collect();
+                let prompt = if elements.is_empty() {
+                    message.to_string()
+                } else {
+                    format!(
+                        "{message}\n\n[本轮用户点选的元素引用] {}",
+                        elements.join("、")
+                    )
+                };
+                let run_payload = json!({
+                    "runId": run_id,
+                    "threadId": thread_id,
+                    "hostname": hostname,
+                    "profileId": profile_id,
+                    "message": prompt,
+                    "images": images,
+                    "sentAt": payload["sentAt"],
+                    "targetId": context.settings.target_id,
+                    "model": context.settings.model,
+                    "providerName": provider_name,
+                    "api": api,
+                    "baseURL": llm.base_url,
+                    "token": llm.token,
+                    "settings": context.settings,
+                    "surface": "browser",
+                    "browserSkills": payload.get("browserSkills").cloned().unwrap_or_else(|| json!([])),
+                    "selectedSkills": payload.get("selectedSkills").cloned().unwrap_or_else(|| json!([]))
+                });
+                let future = Box::pin(service.rpc(app, &context, "run", run_payload));
+                match select(future, Box::pin(cancel.cancelled())).await {
+                    Either::Left((result, _)) => result,
+                    Either::Right((_, future)) => {
+                        let _ = service
+                            .rpc(app, &context, "cancel", json!({ "runId": run_id }))
+                            .await;
+                        future.await
+                    }
+                }
+            }
+            .await;
+
+            handle.browser_runs.lock().await.remove(&run_id);
+            result
+        }
+        "system.pick_files" => {
+            if !super::plugins::has_permission(user_data_path, plugin_id, "system.selectFiles") {
+                return Err(ManagerError::System(
+                    "插件未声明权限：system.selectFiles".into(),
+                ));
+            }
+            let title = payload["title"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("选择要上传的文件")
+                .to_string();
+            let run_id = payload["runId"].as_str().unwrap_or("").trim();
+            let cancel = if !run_id.is_empty() {
+                handle.browser_runs.lock().await.get(run_id).cloned()
+            } else {
+                None
+            };
+            let (selected, selection) = oneshot::channel();
+            app.dialog().file().set_title(title).pick_files(move |paths| {
+                let _ = selected.send(paths);
+            });
+            let paths = if let Some(cancel) = cancel {
+                match select(Box::pin(cancel.cancelled()), selection).await {
+                    Either::Left(_) => return Err(ManagerError::System("任务已停止".into())),
+                    Either::Right((result, _)) => result
+                        .ok()
+                        .flatten()
+                        .filter(|paths| !paths.is_empty())
+                        .ok_or_else(|| ManagerError::System("已取消选择上传文件".into()))?,
+                }
+            } else {
+                selection
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|paths| !paths.is_empty())
+                    .ok_or_else(|| ManagerError::System("已取消选择上传文件".into()))?
+            };
+            if paths.len() > 20 {
+                return Err(ManagerError::System("单次最多选择 20 个文件".into()));
+            }
+            let mut files = Vec::with_capacity(paths.len());
+            let mut size = 0_u64;
+            for path in paths {
+                let path = path
+                    .into_path()
+                    .map_err(|_| ManagerError::System("所选文件路径无效".into()))?;
+                let metadata = tokio::fs::metadata(&path)
+                    .await
+                    .map_err(|_| ManagerError::System("无法读取所选文件".into()))?;
+                if !metadata.is_file() || !path.is_absolute() {
+                    return Err(ManagerError::System("只能上传本地常规文件".into()));
+                }
+                size = size.saturating_add(metadata.len());
+                if size > 512 * 1024 * 1024 {
+                    return Err(ManagerError::System(
+                        "所选文件总大小不能超过 512 MiB".into(),
+                    ));
+                }
+                files.push(path);
+            }
+            Ok(json!({ "files": files }))
         }
         "codex.accounts.auth" => {
             if !super::plugins::has_permission(user_data_path, plugin_id, "codex.accounts") {
@@ -475,6 +903,7 @@ pub async fn call(
 
 async fn stop_handle(handle: Arc<SidecarHandle>, reason: &str) {
     handle.stdin.lock().await.take();
+    shutdown_browser_resources(&handle).await;
     if let Some(tx) = handle.shutdown_tx.lock().await.take() {
         let _ = tx.send(());
     }

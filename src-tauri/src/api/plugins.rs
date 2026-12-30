@@ -1742,6 +1742,10 @@ fn install_from_local_catalog(
     if bin_src.is_dir() {
         copy_dir_recursive(&bin_src, &target_dir.join("bin"))?;
     }
+    let assets_src = plugin_dir.join("assets");
+    if assets_src.is_dir() {
+        copy_dir_recursive(&assets_src, &target_dir.join("assets"))?;
+    }
     if let Some(clean_icon) = sanitize_zip_rel_path(manifest.icon.trim()) {
         let icon_src = catalog_dir.join("plugins").join(&plugin_id).join(&clean_icon);
         if icon_src.is_file() {

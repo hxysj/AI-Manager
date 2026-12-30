@@ -48,8 +48,25 @@ pub(super) struct EditorRequest {
     reply: Reply,
 }
 
+pub(crate) type BrowserEventHandler = Arc<
+    dyn Fn(Value) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync,
+>;
+pub(crate) type BrowserToolHandler = Arc<
+    dyn Fn(Value) -> futures_util::future::BoxFuture<'static, Result<Value, ManagerError>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+pub(crate) struct BrowserRuntimeHooks {
+    pub storage_dir: PathBuf,
+    pub on_event: BrowserEventHandler,
+    pub on_tool: BrowserToolHandler,
+}
+
 #[derive(Clone)]
 pub struct AssistantService {
+    browser_hooks: Option<BrowserRuntimeHooks>,
     runtime: Arc<Mutex<Option<AssistantRuntime>>>,
     state: Arc<Mutex<Value>>,
     active: Arc<Mutex<Option<(String, CancellationToken)>>>,
@@ -62,6 +79,7 @@ pub struct AssistantService {
 impl Default for AssistantService {
     fn default() -> Self {
         Self {
+            browser_hooks: None,
             runtime: Default::default(),
             state: Arc::new(Mutex::new(json!({
                 "status": "idle", "runId": "", "threadId": "", "message": "",
@@ -78,6 +96,12 @@ impl Default for AssistantService {
 }
 
 impl AssistantService {
+    pub(crate) fn new_browser(hooks: BrowserRuntimeHooks) -> Self {
+        Self {
+            browser_hooks: Some(hooks),
+            ..Default::default()
+        }
+    }
     pub async fn sync(&self, app: &AppHandle, context: &AssistantContext) -> Result<(), ManagerError> {
         {
             let mut state = self.state.lock().await;
@@ -120,24 +144,30 @@ impl AssistantService {
         }
     }
 
-    async fn rpc(
+    pub(crate) async fn rpc(
         &self,
         app: &AppHandle,
         context: &AssistantContext,
         method: &str,
         params: Value,
     ) -> Result<Value, ManagerError> {
-        if !context.settings.enabled {
+        if self.browser_hooks.is_none() && !context.settings.enabled {
             return Err(ManagerError::System("NOVA 已关闭，请在设置 → 功能扩展中启用".into()));
         }
+        let target_storage_dir = self
+            .browser_hooks
+            .as_ref()
+            .map(|hooks| hooks.storage_dir.clone())
+            .unwrap_or_else(|| PathBuf::from(&context.paths.storage_dir).join("assistant"));
+        let target_storage_key = target_storage_dir.to_string_lossy().to_string();
         let mut runtime = self.runtime.lock().await;
-        if runtime.as_ref().is_some_and(|previous| previous.storage_dir != context.paths.storage_dir)
+        if runtime.as_ref().is_some_and(|previous| previous.storage_dir != target_storage_key)
             && self.active.lock().await.is_some()
         {
             return Err(ManagerError::System("助手正在执行任务，请结束后再切换数据目录".into()));
         }
         let replace = match runtime.as_mut() {
-            Some(runtime) => runtime.storage_dir != context.paths.storage_dir
+            Some(runtime) => runtime.storage_dir != target_storage_key
                 || runtime.child.try_wait()?.is_some(),
             None => true,
         };
@@ -208,14 +238,24 @@ impl AssistantService {
                         }
                     }
                     match message["type"].as_str() {
-                        Some("event") => service.publish(&handle, message["event"].clone()).await,
+                        Some("event") => {
+                            if let Some(hooks) = &service.browser_hooks {
+                                (hooks.on_event)(message["event"].clone()).await;
+                            } else {
+                                service.publish(&handle, message["event"].clone()).await;
+                            }
+                        }
                         Some("tool") => {
                             let service = service.clone();
                             let app = handle.clone();
                             let writer = writer.clone();
                             tauri::async_runtime::spawn(async move {
                                 let id = message["id"].clone();
-                                let result = tools::execute(&service, &app, &message).await;
+                                let result = if let Some(hooks) = &service.browser_hooks {
+                                    (hooks.on_tool)(message).await
+                                } else {
+                                    tools::execute(&service, &app, &message).await
+                                };
                                 let response = match result {
                                     Ok(result) => json!({"type": "tool-result", "id": id, "result": result}),
                                     Err(error) => json!({"type": "tool-result", "id": id, "error": error.to_string()}),
@@ -239,11 +279,12 @@ impl AssistantService {
                 }
             });
             let next = AssistantRuntime {
-                child, input, pending, storage_dir: context.paths.storage_dir.clone(),
+                child, input, pending, storage_dir: target_storage_key,
             };
+            let profile = if self.browser_hooks.is_some() { "browser" } else { "desktop" };
             let initialized = request_on(&next.input, &next.pending, "initialize", json!({
-                "storageDir": PathBuf::from(&context.paths.storage_dir).join("assistant"),
-                "profile": "desktop"
+                "storageDir": target_storage_dir,
+                "profile": profile
             })).await;
             if let Err(error) = initialized {
                 return Err(error);
@@ -767,7 +808,7 @@ fn is_running(state: &Value) -> bool {
     matches!(state["status"].as_str(), Some("thinking" | "working" | "replying" | "cancelling"))
 }
 
-fn validate_thread_id(payload: &Value) -> Result<(), ManagerError> {
+pub(crate) fn validate_thread_id(payload: &Value) -> Result<(), ManagerError> {
     uuid::Uuid::parse_str(payload["threadId"].as_str().unwrap_or(""))
         .map_err(|_| ManagerError::System("会话标识无效".into()))?;
     Ok(())

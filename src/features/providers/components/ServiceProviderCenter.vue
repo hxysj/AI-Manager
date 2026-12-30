@@ -1247,17 +1247,22 @@
                 "
                 required
             /></label>
-            <p class="muted" style="flex: 1 1 100%; margin: 0">
-              {{
+            <div class="protocol-hint-row">
+              <span class="protocol-endpoint-tag">{{
                 form.upstreamProtocol === "anthropic"
-                  ? "Anthropic 协议调用 POST /v1/messages。本地网关会自动完成 Codex Responses ↔ Anthropic Messages 双向转换（含工具调用与流式输出），并自动携带 anthropic-version 请求头。"
+                  ? "POST /v1/messages"
                   : form.upstreamProtocol === "chat"
-                    ? "Chat Completions 协议调用 POST /v1/chat/completions。本地网关负责与 Codex Responses、Claude Messages 之间的协议转换。"
-                    : "Responses 原生协议调用 POST /v1/responses。Codex 本身使用 Responses，上游支持时优先选择此项。"
-              }}
-              选择依据是供应商文档给出的接口路径，而不是模型名称；即使模型叫
-              Claude，如果只提供 /v1/chat/completions，也应选 Chat Completions。
-            </p>
+                    ? "POST /v1/chat/completions"
+                    : "POST /v1/responses"
+              }}</span>
+              <span class="protocol-hint-text">{{
+                form.upstreamProtocol === "anthropic"
+                  ? "自动携带 anthropic-version 并双向转换协议"
+                  : form.upstreamProtocol === "chat"
+                    ? "按接口路径选择，网关自动转换为 Codex / Claude 协议"
+                    : "Codex 原生协议，上游支持时优先选择"
+              }}</span>
+            </div>
           </template>
           <label class="form-field"
             >代理地址<input
@@ -1275,9 +1280,13 @@
           aria-label="API Key"
         >
           <div class="key-editor-header">
-            <span>API Key</span>
+            <div class="key-editor-title">
+              <KeyRound class="key-editor-icon" :size="15" aria-hidden="true" />
+              <span class="key-editor-label">API Key</span>
+              <span class="key-editor-count">{{ form.keys.length }} 个</span>
+            </div>
             <button
-              class="btn"
+              class="btn key-add-button"
               type="button"
               :disabled="busy"
               @click="addProviderKey"
@@ -1285,89 +1294,174 @@
               <Plus :size="14" />添加 Key
             </button>
           </div>
-          <p class="muted">
-            {{
-              form.keys.length
-                ? "已有 Key 的密钥留空时保留原值。保存后可在 API Key 管理页切换。"
-                : "尚未添加 Key。添加后可用它获取模型。"
-            }}
-          </p>
-          <div
-            v-for="(key, index) in form.keys"
-            :key="key.id || key.draftId"
-            class="key-edit-entry"
-          >
-            <div class="key-editor-header">
-              <span>{{
-                key.isActive
-                  ? "当前使用"
-                  : keyStatusLabels[key.status] || "待添加"
-              }}</span>
-              <button
-                v-if="!key.id"
-                class="btn"
-                type="button"
-                :disabled="busy"
-                @click="form.keys.splice(index, 1)"
-              >
-                <Trash2 :size="14" />移除
-              </button>
+          <div v-if="form.keys.length" class="key-edit-list">
+            <div
+              v-for="(key, index) in form.keys"
+              :key="key.id || key.draftId"
+              class="key-edit-entry"
+              :class="{
+                'key-edit-entry-active': key.isActive && key.status === 'active'
+              }"
+            >
+              <div class="key-entry-header">
+                <div class="key-entry-meta">
+                  <span
+                    class="key-status-dot"
+                    :class="{
+                      'key-status-dot-active':
+                        key.isActive && key.status === 'active',
+                      'key-status-dot-draft': !key.id,
+                      'key-status-dot-muted': key.id && key.status !== 'active'
+                    }"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="key-entry-name">{{
+                    key.name || key.logicalId || `Key ${index + 1}`
+                  }}</span>
+                  <span
+                    class="key-status-badge"
+                    :class="{
+                      'key-status-badge-active':
+                        key.isActive && key.status === 'active',
+                      'key-status-badge-draft': !key.id,
+                      'key-status-badge-muted':
+                        key.id && key.status !== 'active'
+                    }"
+                  >
+                    {{
+                      key.isActive && key.status === "active"
+                        ? "使用中"
+                        : key.id
+                          ? keyStatusLabels[key.status] || key.status || "可用"
+                          : "待保存"
+                    }}
+                  </span>
+                  <span
+                    v-if="key.id && editorKeyModelCount(key.id) != null"
+                    class="key-model-badge"
+                  >
+                    {{ editorKeyModelCount(key.id) }} 个模型
+                  </span>
+                </div>
+                <div class="key-entry-actions">
+                  <button
+                    v-if="key.id && !key.isActive && key.status === 'active'"
+                    class="btn key-use-button"
+                    type="button"
+                    :disabled="busy || Boolean(switchingKeyId)"
+                    :title="
+                      hasUnsavedEditorChanges
+                        ? '请先保存修改后再切换 Key'
+                        : '切换为当前使用的 API Key'
+                    "
+                    @click="switchEditorActiveKey(key)"
+                  >
+                    <RefreshCw
+                      v-if="switchingKeyId === key.id"
+                      class="key-spinning-icon"
+                      :size="13"
+                    />
+                    <Check v-else :size="13" />
+                    {{ switchingKeyId === key.id ? "切换中…" : "使用此 Key" }}
+                  </button>
+                  <button
+                    v-if="!key.id"
+                    class="btn key-remove-button"
+                    type="button"
+                    :disabled="busy"
+                    @click="form.keys.splice(index, 1)"
+                  >
+                    <Trash2 :size="13" />移除
+                  </button>
+                </div>
+              </div>
+              <div class="key-edit-fields">
+                <label class="form-field key-name-field">
+                  Key 名称
+                  <input
+                    v-model.trim="key.name"
+                    class="input"
+                    :disabled="busy"
+                    placeholder="例如：主用 Key"
+                    required
+                  />
+                </label>
+                <label class="form-field key-id-field">
+                  Key 标识
+                  <input
+                    v-model.trim="key.logicalId"
+                    class="input"
+                    :disabled="busy || Boolean(key.id)"
+                    placeholder="default"
+                    required
+                  />
+                </label>
+                <label class="form-field key-secret-field">
+                  密钥
+                  <span class="key-secret-control">
+                    <input
+                      v-model="key.apiKey"
+                      :type="isKeySecretVisible(key) ? 'text' : 'password'"
+                      class="input key-secret-input"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      :disabled="busy"
+                      :placeholder="
+                        key.id ? '留空保留原密钥' : '请输入 API Key'
+                      "
+                    />
+                    <button
+                      class="key-secret-toggle"
+                      type="button"
+                      :aria-label="
+                        isKeySecretVisible(key) ? '隐藏密钥' : '显示密钥'
+                      "
+                      :title="isKeySecretVisible(key) ? '隐藏密钥' : '显示密钥'"
+                      @click="toggleKeyVisibility(key)"
+                    >
+                      <EyeOff v-if="isKeySecretVisible(key)" :size="14" />
+                      <Eye v-else :size="14" />
+                    </button>
+                  </span>
+                </label>
+              </div>
             </div>
-            <div class="form-grid key-edit-fields">
-              <label class="form-field">
-                Key 名称
-                <input
-                  v-model.trim="key.name"
-                  class="input"
-                  :disabled="busy"
-                  required
-                />
-              </label>
-              <label class="form-field">
-                Key 标识
-                <input
-                  v-model.trim="key.logicalId"
-                  class="input"
-                  :disabled="busy || Boolean(key.id)"
-                  required
-                />
-              </label>
-              <label class="form-field key-secret-field">
-                密钥
-                <input
-                  v-model="key.apiKey"
-                  type="text"
-                  class="input"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  :disabled="busy"
-                  :placeholder="key.id ? '留空保留原密钥' : '请输入 API Key'"
-                />
-              </label>
-            </div>
+          </div>
+          <div v-else class="key-editor-empty">
+            <span class="key-empty-text">尚未添加 API Key</span>
+            <button
+              class="btn"
+              type="button"
+              :disabled="busy"
+              @click="addProviderKey"
+            >
+              <Plus :size="14" />添加首个 Key
+            </button>
           </div>
         </section>
         <label class="check-field"
           ><input v-model="form.enabled" type="checkbox" />服务商可用</label
         >
         <template v-if="form.kind === 'api'">
-          <ProviderModelListEditor
-            :model-value="draftModelNames"
-            title="服务商模型目录"
-            :show-sync-control="false"
-            :show-reset="false"
-            :disabled="busy || editingActiveKey"
-            @update:model-value="updateDraftModelNames"
-            @fetch="fetchEditorModels"
-          />
-          <p class="muted">
-            {{
-              editingActiveKey
-                ? "新 Key 保存后独立获取模型。"
-                : "此目录对应当前 API Key。移除模型会将其在此 Key 下停用。"
-            }}
-          </p>
+          <div class="editor-model-section">
+            <ProviderModelListEditor
+              :model-value="draftModelNames"
+              :title="editorModelCatalogTitle"
+              :show-sync-control="false"
+              :show-reset="false"
+              :disabled="busy || editingActiveKey"
+              :loading="fetchingModels"
+              @update:model-value="updateDraftModelNames"
+              @fetch="fetchEditorModels"
+            />
+            <div v-if="editingActiveKey" class="editor-inline-notice">
+              <Info :size="14" aria-hidden="true" />
+              <span class="editor-notice-text"
+                >当前 Key 密钥已修改，请先保存配置后再获取模型目录。</span
+              >
+            </div>
+          </div>
         </template>
         <p v-else class="muted">使用官方模型列表</p>
         <p v-if="!form.id" class="muted">
@@ -1416,17 +1510,25 @@
           </label>
         </details>
         <div class="form-footer">
-          <button
-            class="btn"
-            type="button"
-            :disabled="busy"
-            @click="form = null"
+          <span
+            v-if="form.kind === 'api' && form.id && hasUnsavedEditorChanges"
+            class="form-footer-hint"
           >
-            取消
-          </button>
-          <button class="btn btn-primary" type="submit" :disabled="busy">
-            {{ !form.id && form.kind !== "api" ? "保存并登录" : "保存配置" }}
-          </button>
+            有未保存修改
+          </span>
+          <div class="form-footer-actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="busy"
+              @click="form = null"
+            >
+              取消
+            </button>
+            <button class="btn btn-primary" type="submit" :disabled="busy">
+              {{ !form.id && form.kind !== "api" ? "保存并登录" : "保存配置" }}
+            </button>
+          </div>
         </div>
       </form>
     </BaseModal>
@@ -2265,13 +2367,31 @@ watch(detailTab, (tab) => {
   }
 })
 const form = ref(null)
+const editorSnapshot = ref("")
+const switchingKeyId = ref("")
+const fetchingModels = ref(false)
+const revealedKeyIds = ref({})
 let keyDraftSequence = 0
+// 当前编辑表单中生效中的 API Key。
+const activeEditorKey = computed(() =>
+  form.value?.kind === "api"
+    ? form.value.keys.find((key) => key.isActive && key.status === "active") ||
+      null
+    : null
+)
+const editorModelCatalogTitle = computed(() => {
+  if (!activeEditorKey.value) return "服务商模型目录"
+  const label = activeEditorKey.value.name || activeEditorKey.value.logicalId
+  return `模型目录 · ${label}`
+})
+const hasUnsavedEditorChanges = computed(() => {
+  if (!form.value?.id || !editorSnapshot.value) return false
+  return captureEditorSnapshot(form.value) !== editorSnapshot.value
+})
 // 模型草稿只允许保存给编辑前的当前 Key。
 const editingActiveKey = computed(() => {
   if (!form.value?.id || form.value.kind !== "api") return false
-  const current = form.value.keys.find(
-    (key) => key.isActive && key.status === "active"
-  )
+  const current = activeEditorKey.value
   return current
     ? Boolean(changedApiKey(current))
     : form.value.keys.some(changedApiKey)
@@ -3443,12 +3563,119 @@ async function editProvider(provider = {}, section = "provider") {
       })
     }
     // 两个弹框复用草稿加载，各自展示和保存对应配置。
+    revealedKeyIds.value = {}
+    switchingKeyId.value = ""
+    editorSnapshot.value = captureEditorSnapshot(form.value)
     editorSection.value = section
     detailProviderId.value = ""
     showGatewayManager.value = false
   } catch (error) {
     createMessage.error(error?.message || String(error))
   } finally {
+    busy.value = false
+  }
+}
+
+function captureEditorSnapshot(editor) {
+  if (!editor) return ""
+  return JSON.stringify({
+    name: editor.name || "",
+    icon: editor.icon || "",
+    upstreamProtocol: editor.upstreamProtocol || "responses",
+    authMode: editor.authMode || "bearer",
+    baseUrl: editor.baseUrl || "",
+    proxy: editor.proxy || "",
+    note: editor.note || "",
+    enabled: Boolean(editor.enabled),
+    modelsJson: editor.modelsJson || "[]",
+    headersJson: editor.headersJson || "{}",
+    routesJson: editor.routesJson || "[]",
+    keys: (editor.keys || []).map((key) => ({
+      id: key.id || "",
+      logicalId: key.logicalId || "",
+      name: key.name || "",
+      apiKey: key.apiKey || ""
+    }))
+  })
+}
+
+function editorKeyModelCount(keyId) {
+  const matched = data.value.keys.find((item) => item.id === keyId)
+  return matched ? matched.modelCount : null
+}
+
+function isKeySecretVisible(key) {
+  // 新添加尚未保存的 Key 默认明文，方便粘贴核对；已保存 Key 默认遮罩。
+  const entryId = key.id || key.draftId
+  if (entryId in revealedKeyIds.value) {
+    return Boolean(revealedKeyIds.value[entryId])
+  }
+  return !key.id
+}
+
+function toggleKeyVisibility(key) {
+  const entryId = key.id || key.draftId
+  revealedKeyIds.value = {
+    ...revealedKeyIds.value,
+    [entryId]: !isKeySecretVisible(key)
+  }
+}
+
+async function switchEditorActiveKey(key) {
+  if (
+    busy.value ||
+    switchingKeyId.value ||
+    !form.value?.id ||
+    !key?.id ||
+    key.isActive ||
+    key.status !== "active"
+  ) {
+    return
+  }
+  // 切换生效 Key 会刷新模型目录，先阻止覆盖未保存的表单草稿。
+  if (hasUnsavedEditorChanges.value) {
+    createMessage.warning("请先保存当前修改，再切换使用的 API Key")
+    return
+  }
+  const editor = form.value
+  switchingKeyId.value = key.id
+  busy.value = true
+  try {
+    const nextState = await serviceProviderApi.invoke("key-select", {
+      id: key.id,
+      providerId: editor.id
+    })
+    data.value = nextState
+    const detail = await serviceProviderApi.invoke("key-editor-detail", {
+      id: editor.id
+    })
+    const { apiKeys = [] } = detail
+    form.value = {
+      ...editor,
+      revision: detail.revision,
+      keys: apiKeys.map((item) => ({
+        ...item,
+        originalName: item.name || item.logicalId,
+        name: item.name || item.logicalId,
+        originalApiKey: item.apiKey
+      })),
+      modelsJson: JSON.stringify(
+        providerModels(editor.id).map(({ effectivePricing, ...item }) => ({
+          ...item,
+          enabled: Boolean(item.enabled)
+        })),
+        null,
+        2
+      )
+    }
+    editorSnapshot.value = captureEditorSnapshot(form.value)
+    createMessage.success(
+      `已切换至 ${key.name || key.logicalId}，已加载对应模型目录`
+    )
+  } catch (error) {
+    createMessage.error(error?.message || String(error))
+  } finally {
+    switchingKeyId.value = ""
     busy.value = false
   }
 }
@@ -3790,6 +4017,7 @@ async function fetchEditorModels() {
     return createMessage.error("请先保存服务商，再获取上游模型")
   const editor = form.value
   busy.value = true
+  fetchingModels.value = true
   try {
     const models = parseDraftModels()
     const previous = new Set(
@@ -3854,10 +4082,12 @@ async function fetchEditorModels() {
       2
     )
     editor.revision = updated.revision
+    editorSnapshot.value = captureEditorSnapshot(editor)
     createMessage.success("已获取模型，保存后应用当前编辑")
   } catch (error) {
     createMessage.error(error?.message || String(error))
   } finally {
+    fetchingModels.value = false
     busy.value = false
   }
 }
@@ -5695,6 +5925,33 @@ async function showBackup(id) {
         flex: 1 1 280px;
         min-width: 0;
       }
+
+      .protocol-hint-row {
+        display: flex;
+        flex: 1 1 100%;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: -6px;
+
+        .protocol-endpoint-tag {
+          display: inline-flex;
+          align-items: center;
+          padding: 2px 8px;
+          border: 1px solid var(--color-info-line, var(--color-line));
+          border-radius: 999px;
+          background: var(--color-primary-soft);
+          color: var(--color-primary);
+          font-family: monospace;
+          font-size: var(--font-size-xs);
+          line-height: 18px;
+        }
+
+        .protocol-hint-text {
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+      }
     }
     .check-field {
       display: inline-flex;
@@ -5706,26 +5963,285 @@ async function showBackup(id) {
       display: flex;
       flex-direction: column;
       gap: 10px;
+
       .key-editor-header {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        gap: 10px;
+
+        .key-editor-title {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          min-width: 0;
+
+          .key-editor-icon {
+            flex: none;
+            color: var(--color-primary);
+          }
+
+          .key-editor-label {
+            color: var(--color-text);
+            font-size: var(--font-size-sm);
+          }
+
+          .key-editor-count {
+            display: inline-flex;
+            align-items: center;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: var(--color-panel-soft);
+            color: var(--color-text-muted);
+            font-size: var(--font-size-xs);
+          }
+        }
+
+        .key-add-button {
+          min-height: 30px;
+          padding: 0 10px;
+          font-size: var(--font-size-xs);
+        }
       }
-      .key-edit-entry {
+
+      .key-edit-list {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        padding: 12px;
-        border: 1px solid var(--color-line);
-        border-radius: 8px;
-        .key-edit-fields {
+        gap: 10px;
+
+        .key-edit-entry {
+          display: flex;
+          flex-direction: column;
           gap: 10px;
-          .form-field {
-            flex: 1 1 120px;
+          padding: 12px;
+          border: 1px solid var(--color-line);
+          border-radius: 10px;
+          background: var(--color-panel);
+          transition:
+            border-color 0.15s ease,
+            background-color 0.15s ease;
+
+          &.key-edit-entry-active {
+            border-color: var(--color-primary);
+            background: color-mix(
+              in srgb,
+              var(--color-primary-soft) 55%,
+              var(--color-panel)
+            );
           }
-          .key-secret-field {
-            flex: 2 1 200px;
+
+          .key-entry-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+
+            .key-entry-meta {
+              display: inline-flex;
+              align-items: center;
+              flex-wrap: wrap;
+              gap: 7px;
+              min-width: 0;
+
+              .key-status-dot {
+                width: 7px;
+                height: 7px;
+                flex: none;
+                border-radius: 999px;
+                background: var(--color-text-soft);
+
+                &.key-status-dot-active {
+                  background: var(--color-success);
+                }
+
+                &.key-status-dot-draft {
+                  background: var(--color-warning);
+                }
+
+                &.key-status-dot-muted {
+                  background: var(--color-text-soft);
+                }
+              }
+
+              .key-entry-name {
+                overflow: hidden;
+                max-width: 220px;
+                color: var(--color-text);
+                font-size: var(--font-size-sm);
+                text-overflow: ellipsis;
+                white-space: nowrap;
+              }
+
+              .key-status-badge {
+                display: inline-flex;
+                align-items: center;
+                padding: 1px 7px;
+                border: 1px solid var(--color-line);
+                border-radius: 999px;
+                background: var(--color-panel-soft);
+                color: var(--color-text-muted);
+                font-size: 11px;
+                line-height: 16px;
+
+                &.key-status-badge-active {
+                  border-color: var(--color-success-line);
+                  background: var(--color-success-soft);
+                  color: var(--color-success);
+                }
+
+                &.key-status-badge-draft {
+                  border-color: var(--color-warning-line);
+                  background: var(--color-warning-soft);
+                  color: var(--color-warning);
+                }
+
+                &.key-status-badge-muted {
+                  color: var(--color-text-soft);
+                }
+              }
+
+              .key-model-badge {
+                display: inline-flex;
+                align-items: center;
+                padding: 1px 7px;
+                border-radius: 999px;
+                background: var(--color-primary-soft);
+                color: var(--color-primary);
+                font-size: 11px;
+                line-height: 16px;
+              }
+            }
+
+            .key-entry-actions {
+              display: inline-flex;
+              align-items: center;
+              gap: 6px;
+              flex: none;
+
+              .key-use-button {
+                min-height: 28px;
+                padding: 0 10px;
+                border-color: var(--color-info-line, var(--color-line));
+                background: var(--color-panel);
+                color: var(--color-primary);
+                font-size: var(--font-size-xs);
+
+                &:hover:not(:disabled) {
+                  border-color: var(--color-primary);
+                  background: var(--color-primary-soft);
+                }
+
+                .key-spinning-icon {
+                  animation: key-spin 0.9s linear infinite;
+                }
+              }
+
+              .key-remove-button {
+                min-height: 28px;
+                padding: 0 9px;
+                color: var(--color-danger);
+                font-size: var(--font-size-xs);
+
+                &:hover:not(:disabled) {
+                  border-color: var(--color-danger-line);
+                  background: var(--color-danger-soft);
+                }
+              }
+            }
+          }
+
+          .key-edit-fields {
+            display: grid;
+            grid-template-columns: minmax(110px, 1fr) minmax(
+                100px,
+                0.9fr
+              ) minmax(180px, 1.8fr);
+            gap: 10px;
+
+            .key-secret-field {
+              .key-secret-control {
+                position: relative;
+                display: block;
+
+                .key-secret-input {
+                  width: 100%;
+                  padding-right: 34px;
+                  font-family: monospace;
+                }
+
+                .key-secret-toggle {
+                  position: absolute;
+                  top: 50%;
+                  right: 6px;
+                  display: inline-flex;
+                  width: 24px;
+                  height: 24px;
+                  align-items: center;
+                  justify-content: center;
+                  padding: 0;
+                  border: 0;
+                  border-radius: 6px;
+                  background: transparent;
+                  color: var(--color-text-muted);
+                  cursor: pointer;
+                  transform: translateY(-50%);
+
+                  &:hover {
+                    background: var(--color-panel-soft);
+                    color: var(--color-text);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      .key-editor-empty {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px;
+        border: 1px dashed var(--color-line-strong);
+        border-radius: 10px;
+        background: var(--color-panel-soft);
+
+        .key-empty-text {
+          color: var(--color-text-muted);
+          font-size: var(--font-size-xs);
+        }
+      }
+    }
+    .editor-model-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+
+      .editor-inline-notice {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 10px;
+        border: 1px solid var(--color-warning-line);
+        border-radius: 8px;
+        background: var(--color-warning-soft);
+        color: var(--color-warning);
+        font-size: var(--font-size-xs);
+
+        .editor-notice-text {
+          line-height: 1.4;
+        }
+      }
+    }
+    @media (max-width: 640px) {
+      .provider-key-editor {
+        .key-edit-list {
+          .key-edit-entry {
+            .key-edit-fields {
+              grid-template-columns: 1fr;
+            }
           }
         }
       }
@@ -5747,11 +6263,32 @@ async function showBackup(id) {
       z-index: 1;
       display: flex;
       flex: none;
-      justify-content: flex-end;
+      align-items: center;
+      justify-content: space-between;
       gap: 10px;
       padding: 12px 0;
       border-top: 1px solid var(--color-line);
       background: var(--color-panel);
+
+      .form-footer-hint {
+        color: var(--color-warning);
+        font-size: var(--font-size-xs);
+      }
+
+      .form-footer-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        margin-left: auto;
+      }
+    }
+    @keyframes key-spin {
+      from {
+        transform: rotate(0deg);
+      }
+      to {
+        transform: rotate(360deg);
+      }
     }
     .code-input {
       font-family: monospace;
