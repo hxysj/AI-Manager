@@ -16,7 +16,9 @@
     @keydown.esc="closeDesktopChat"
     @dragstart.prevent
   >
-    <template v-if="expanded && !desktopChatVisible">
+    <template
+      v-if="expanded && !desktopChatVisible && !(drag.active && drag.moved)"
+    >
       <svg
         v-if="orbitLayout === 'radial'"
         class="quick-switch-connections"
@@ -109,77 +111,91 @@
         />
       </button>
       <template v-else>
-        <button
-          class="quick-switch-main"
-          type="button"
-          aria-label="点击打开主界面，拖动移动悬浮窗"
-        >
-          <span
-            class="quick-switch-avatar"
-            :class="{ 'quick-switch-avatar-home': !activeCli }"
-          >
-            <AiIcon
-              v-if="activeCli"
-              :name="activeCli.id"
-              :alt="activeCli.name"
-              class-name="quick-switch-cli-icon"
-            />
-            <img
-              v-else
-              class="quick-switch-logo"
-              :src="logoUrl"
-              alt="AI Manager"
-            />
-          </span>
-          <span class="quick-switch-name">{{
-            activeCli?.name || "AI Manager"
-          }}</span>
-          <span class="quick-switch-provider">{{ activeName }}</span>
-          <span v-if="activeCli" class="quick-switch-model">{{
-            activeModel
-          }}</span>
-          <span v-else class="quick-switch-model">{{
-            visibleTools.length ? "悬浮工具 · 拖动移动" : "拖动移动 · 点击打开"
-          }}</span>
-        </button>
-        <div
-          class="quick-switch-usage"
-          :aria-label="usageError || '今日用量'"
-          aria-live="polite"
-        >
-          <span class="quick-switch-usage-item">
-            <span class="quick-switch-usage-label">今日 Token</span>
-            <span class="quick-switch-usage-value">{{
-              usageSummary?.actualTokens != null ? tokenCount.compact : "—"
-            }}</span>
-          </span>
-          <span class="quick-switch-usage-item">
-            <span class="quick-switch-usage-label">费用</span>
-            <span class="quick-switch-usage-value">{{
-              usageSummary ? formatCost(usageSummary.totalCostUsd) : "—"
-            }}</span>
-          </span>
-        </div>
-        <nav
-          class="quick-switch-pages"
-          aria-label="中心节点内容"
-          @pointerdown.stop
-          @click.stop
-        >
+        <div class="quick-switch-card">
           <button
-            v-for="page in centerPages"
-            :key="page.id"
-            class="quick-switch-page"
-            :class="{ 'quick-switch-page-active': selectedPage === page.id }"
+            class="quick-switch-main"
             type="button"
-            :aria-label="page.name"
-            :aria-pressed="selectedPage === page.id"
-            @click="selectedPage = page.id"
-          ></button>
-        </nav>
+            :title="
+              activeCli
+                ? `${activeCli.name} · ${activeName} · ${activeModel}`
+                : 'Monkey Thief'
+            "
+            aria-label="点击打开主界面，拖动移动悬浮窗"
+          >
+            <span class="quick-switch-head">
+              <span class="quick-switch-avatar">
+                <AiIcon
+                  v-if="activeCli"
+                  :name="activeCli.id"
+                  :alt="activeCli.name"
+                  class-name="quick-switch-cli-icon"
+                />
+                <img
+                  v-else
+                  class="quick-switch-logo"
+                  :src="logoUrl"
+                  alt="Monkey Thief"
+                />
+              </span>
+              <span class="quick-switch-name">{{
+                activeCli?.name || "Monkey Thief"
+              }}</span>
+            </span>
+            <span
+              class="quick-switch-metrics"
+              :aria-label="usageError || '今日用量'"
+              aria-live="polite"
+            >
+              <span class="quick-switch-metric-row">
+                <span class="quick-switch-metric-label">Token</span>
+                <span class="quick-switch-metric-value">{{
+                  usageSummary?.actualTokens != null ? tokenCount.compact : "—"
+                }}</span>
+              </span>
+              <span class="quick-switch-metric-row">
+                <span class="quick-switch-metric-label">费用</span>
+                <span class="quick-switch-metric-value">{{
+                  usageSummary ? formatCost(usageSummary.totalCostUsd) : "—"
+                }}</span>
+              </span>
+            </span>
+          </button>
+          <nav
+            v-if="centerPages.length > 1"
+            class="quick-switch-pages"
+            aria-label="中心节点内容"
+            @pointerdown.stop
+            @click.stop
+          >
+            <button
+              v-for="page in centerPages"
+              :key="page.id"
+              class="quick-switch-page"
+              :class="{ 'quick-switch-page-active': selectedPage === page.id }"
+              type="button"
+              :aria-label="page.name"
+              :aria-pressed="selectedPage === page.id"
+              @click="selectCenterPage(page.id, $event)"
+            ></button>
+          </nav>
+          <button
+            v-if="pluginUnreadCount"
+            class="quick-switch-unread-badge"
+            :class="{
+              'quick-switch-unread-badge-left': screenEdge === 'left',
+              'quick-switch-unread-badge-right': screenEdge === 'right'
+            }"
+            type="button"
+            :title="`插件有 ${pluginUnreadCount} 条未读消息`"
+            @pointerdown.stop
+            @click.stop="openUnreadPlugin"
+          >
+            {{ displayUnreadCount }}
+          </button>
+        </div>
       </template>
       <button
-        v-if="pluginUnreadCount"
+        v-if="desktopPet && pluginUnreadCount"
         class="quick-switch-unread-badge"
         :class="{
           'quick-switch-unread-badge-left': screenEdge === 'left',
@@ -617,7 +633,7 @@ const cliTargets = computed(() =>
   )
 )
 const centerPages = computed(() => [
-  { id: "home", name: "AI Manager" },
+  { id: "home", name: "Monkey Thief" },
   ...cliTargets.value
 ])
 const activeCli = computed(
@@ -907,8 +923,37 @@ async function setExpanded(value) {
   }
 }
 
-function enterPanel() {
+function selectCenterPage(pageId, event) {
+  selectedPage.value = pageId
+  // 切换分页后释放按钮焦点，避免焦点滞留导致浮窗一直维持悬浮展开态。
+  event?.currentTarget?.blur?.()
+}
+
+function isInteractiveTarget(target) {
+  return Boolean(
+    target?.closest?.(
+      ".quick-switch-center, .quick-switch-tools, .quick-switch-chat"
+    )
+  )
+}
+
+function isPointInsideCenter(clientX, clientY) {
+  const centerEl = panelElement.value?.querySelector?.(".quick-switch-center")
+  if (!centerEl) return false
+  const bounds = centerEl.getBoundingClientRect()
+  return (
+    clientX >= bounds.left &&
+    clientX < bounds.right &&
+    clientY >= bounds.top &&
+    clientY < bounds.bottom
+  )
+}
+
+function enterPanel(event) {
   if (!windowVisible.value) return
+  if (event?.type === "pointerenter" && !isInteractiveTarget(event.target)) {
+    return
+  }
   hovered.value = true
   clearTimeout(hoverTimer)
   if (drag.active) return
@@ -918,9 +963,13 @@ function enterPanel() {
   }, 100)
 }
 
-// 原生窗口贴边移动后，鼠标可能仍在窗口内而没有新的进入事件。
-function handlePointerMove() {
+// 仅在指针位于卡片/工具/对话气泡上时触发悬浮，避免鼠标划过透明窗口空白区就展开。
+function handlePointerMove(event) {
   if (drag.active || resizing) return
+  if (!isInteractiveTarget(event.target)) {
+    if (hovered.value) leavePanel()
+    return
+  }
   if (!hovered.value || (!expanded.value && hoverTimer === null)) enterPanel()
 }
 
@@ -928,12 +977,20 @@ function leavePanel() {
   hovered.value = false
   clearTimeout(hoverTimer)
   hoverTimer = null
-  // 给鼠标从中心经过透明间隔到工具节点留出时间。
+  // 短延迟收起：兼顾鼠标移向周边工具，避免离开后工具久不消失。
   if (windowVisible.value && !drag.active && !desktopChatVisible.value)
     hoverTimer = setTimeout(() => {
       hoverTimer = null
       setExpanded(false)
-    }, 260)
+    }, 100)
+}
+
+function handleWindowBlur() {
+  if (!windowVisible.value || drag.active || desktopChatVisible.value) return
+  hovered.value = false
+  clearTimeout(hoverTimer)
+  hoverTimer = null
+  setExpanded(false)
 }
 
 function handleFocusOut(event) {
@@ -942,10 +999,10 @@ function handleFocusOut(event) {
 
 async function openToolWindow(toolId) {
   try {
+    setExpanded(false)
     await appApi.openToolWindow({ toolId })
-    await setExpanded(false)
   } catch (error) {
-    createMessage.error(error.message || String(error))
+    createMessage.error(error?.message || String(error))
   }
 }
 
@@ -959,12 +1016,55 @@ async function showMainPanel() {
 
 let lastDragMoveAt = 0
 let dragDecayRaf = 0
+let pendingDragX = 0
+let pendingDragY = 0
+let moveInFlight = false
 
 function stopDragDecay() {
   if (dragDecayRaf) {
     window.cancelAnimationFrame(dragDecayRaf)
     dragDecayRaf = 0
   }
+}
+
+// 合并同一时间片内的高频 pointermove 位移，确保最多只有一个移动 IPC 在途，消除拖拽排队延迟。
+function flushMoveDrag() {
+  if (disposed || moveInFlight || (!pendingDragX && !pendingDragY)) return
+  const x = pendingDragX
+  const y = pendingDragY
+  pendingDragX = 0
+  pendingDragY = 0
+  const sequence = visibilitySequence
+  moveInFlight = true
+  moveRequest = appApi
+    .moveQuickSwitchBy({ x, y })
+    .then((layout) => {
+      if (
+        !disposed &&
+        sequence === visibilitySequence &&
+        Number.isFinite(layout?.centerX) &&
+        Number.isFinite(layout?.centerY)
+      ) {
+        centerPosition.value = { x: layout.centerX, y: layout.centerY }
+        screenEdge.value = layout.edge || ""
+      }
+    })
+    .catch((error) => createMessage.error(error.message || String(error)))
+    .finally(() => {
+      moveInFlight = false
+      if (
+        !disposed &&
+        sequence === visibilitySequence &&
+        (pendingDragX || pendingDragY)
+      ) {
+        flushMoveDrag()
+      }
+    })
+}
+
+function scheduleMoveFlush() {
+  if (moveInFlight || (!pendingDragX && !pendingDragY)) return
+  flushMoveDrag()
 }
 
 // 拖拽时若指针停住超过 60ms，将水平/垂直速度平滑衰减回 0，避免桌宠歪着不动。
@@ -1010,6 +1110,8 @@ function startDrag(event) {
   drag.vy = 0
   drag.x = event.screenX
   drag.y = event.screenY
+  pendingDragX = 0
+  pendingDragY = 0
   lastDragMoveAt = performance.now()
   stopDragDecay()
   dragDecayRaf = window.requestAnimationFrame(tickDragDecay)
@@ -1028,26 +1130,16 @@ function moveDrag(event) {
   drag.vx = drag.vx * 0.45 + x * 0.55
   drag.vy = drag.vy * 0.45 + y * 0.55
   drag.distance += Math.abs(x) + Math.abs(y)
-  if (drag.distance > 3) drag.moved = true
+  if (drag.distance > 3 && !drag.moved) {
+    drag.moved = true
+    clearTimeout(hoverTimer)
+    hoverTimer = null
+    wantedExpanded = false
+  }
   if (drag.moved && (x || y)) {
-    const sequence = visibilitySequence
-    // 串行同步实际中心位置，贴边时让工具自动移到剩余空间。
-    moveRequest = moveRequest
-      .then(async () => {
-        if (disposed || sequence !== visibilitySequence) return
-        const layout = await appApi.moveQuickSwitchBy({ x, y })
-        if (
-          !disposed &&
-          sequence === visibilitySequence &&
-          Number.isFinite(layout?.centerX) &&
-          Number.isFinite(layout?.centerY)
-        ) {
-          centerPosition.value = { x: layout.centerX, y: layout.centerY }
-          screenEdge.value = layout.edge || ""
-        }
-      })
-      .catch((error) => createMessage.error(error.message || String(error)))
-    return moveRequest
+    pendingDragX += x
+    pendingDragY += y
+    scheduleMoveFlush()
   }
 }
 
@@ -1060,23 +1152,40 @@ function stopDrag(event) {
   window.removeEventListener("pointermove", moveDrag)
   window.removeEventListener("pointerup", stopDrag)
   window.removeEventListener("pointercancel", stopDrag)
-  if (wasActive && !disposed) {
-    // 等待最后一次移动完成后再保存，避免保存到拖动前的位置。
-    moveRequest = moveRequest
+  if (wasActive && drag.moved && !disposed) {
+    if (pendingDragX || pendingDragY) flushMoveDrag()
+    // 仅实际拖动过才落盘保存，避免普通点击唤出主面板时无谓抢占全局锁写盘。
+    moveRequest = Promise.resolve(moveRequest)
+      .then(() => {
+        if (pendingDragX || pendingDragY) {
+          const x = pendingDragX
+          const y = pendingDragY
+          pendingDragX = 0
+          pendingDragY = 0
+          return appApi.moveQuickSwitchBy({ x, y })
+        }
+      })
       .then(() => appApi.saveQuickSwitchPosition())
       .catch((error) => createMessage.error(error.message || String(error)))
+  } else {
+    pendingDragX = 0
+    pendingDragY = 0
   }
   if (wasActive && !disposed && windowVisible.value) {
-    // 松开时使用实际指针位置，修正拖动和窗口贴边造成的过期悬浮状态。
-    if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY)) {
-      const bounds = panelElement.value.getBoundingClientRect()
-      hovered.value =
-        event.clientX >= bounds.left &&
-        event.clientX < bounds.right &&
-        event.clientY >= bounds.top &&
-        event.clientY < bounds.bottom
+    if (drag.moved) {
+      // 拖动结束保持收起态，避免刚松手立刻弹出工具栏干扰定位。
+      wantedExpanded = false
+      hovered.value = false
+      clearTimeout(hoverTimer)
+      hoverTimer = null
+      if (expanded.value) setExpanded(false)
+    } else {
+      // 松开时按真实卡片边界判断悬浮态，防止松手落在透明区域也保持展开。
+      if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY)) {
+        hovered.value = isPointInsideCenter(event.clientX, event.clientY)
+      }
+      hovered.value ? enterPanel() : leavePanel()
     }
-    hovered.value ? enterPanel() : leavePanel()
   }
 }
 
@@ -1089,6 +1198,7 @@ function handleVisibilityChange(layout) {
   clearTimeout(hoverTimer)
   hoverTimer = null
   hovered.value = false
+  if (document.activeElement?.blur) document.activeElement.blur()
   stopDrag()
   drag.moved = false
   wantedExpanded = false
@@ -1121,8 +1231,11 @@ function rotateCenterPage() {
   selectedPage.value = pages[(index + 1) % pages.length].id
 }
 
-// 主状态仅带最近 200 条记录，今日汇总复用统计接口，避免漏算。
-async function loadTodayUsage() {
+const USAGE_CACHE_TTL_MS = 30000
+const usageCache = new Map()
+
+// 主状态仅带最近 200 条记录，今日汇总复用统计接口并按 CLI 短期缓存，避免轮播频繁扫库拖慢整机。
+async function loadTodayUsage(force = false) {
   if (!props.ready || !windowVisible.value || desktopPet.value || disposed)
     return
   const sequence = ++usageSequence
@@ -1131,7 +1244,14 @@ async function loadTodayUsage() {
   const end = new Date(start)
   end.setDate(end.getDate() + 1)
   const nextKey = `service:${activeCli.value?.id || "all"}:${start.getTime()}`
-  if (usageKey !== nextKey) usageSummary.value = null
+  const cached = usageCache.get(nextKey)
+  if (cached && !force && Date.now() - cached.at < USAGE_CACHE_TTL_MS) {
+    usageKey = nextKey
+    usageSummary.value = cached.summary
+    usageError.value = ""
+    return
+  }
+  if (usageKey !== nextKey) usageSummary.value = cached?.summary || null
   usageKey = nextKey
   usageError.value = ""
   try {
@@ -1143,8 +1263,9 @@ async function loadTodayUsage() {
       logPageSize: 1
     }
     const result = await usageApi.getUsageStats(query)
-    if (!disposed && sequence === usageSequence)
-      usageSummary.value = result.data.summary
+    const summary = result.data.summary
+    usageCache.set(nextKey, { summary, at: Date.now() })
+    if (!disposed && sequence === usageSequence) usageSummary.value = summary
   } catch (error) {
     if (!disposed && sequence === usageSequence)
       usageError.value = `今日用量加载失败：${error.message || error}`
@@ -1320,13 +1441,13 @@ watch(
     props.state.serviceProviders,
     props.state.usage
   ],
-  loadTodayUsage,
+  () => loadTodayUsage(),
   {
     immediate: true
   }
 )
 // 跨日和后台更新时刷新今日统计，不额外触发全量扫描。
-const usageTimer = setInterval(loadTodayUsage, 60000)
+const usageTimer = setInterval(() => loadTodayUsage(true), 60000)
 const pageTimer = setInterval(rotateCenterPage, 5000)
 
 onBeforeUnmount(() => {
@@ -1336,6 +1457,7 @@ onBeforeUnmount(() => {
   clearTimeout(desktopReplyTimer)
   clearInterval(usageTimer)
   clearInterval(pageTimer)
+  window.removeEventListener("blur", handleWindowBlur)
   unsubscribeVisibility?.()
   unsubscribePluginBadges?.()
   unsubscribeAssistant?.()
@@ -1344,6 +1466,7 @@ onBeforeUnmount(() => {
 })
 
 onMounted(async () => {
+  window.addEventListener("blur", handleWindowBlur)
   try {
     const version = noteStateVersion
     const unsubscribe = await quickNotesApi.onAssistant((snapshot) => {
@@ -1866,34 +1989,26 @@ onMounted(async () => {
     top: var(--center-y);
     left: var(--center-x);
     display: flex;
-    width: 112px;
-    height: 112px;
     box-sizing: border-box;
     align-items: center;
     justify-content: center;
     flex-direction: column;
-    padding: 5px 6px;
-    border: 1px solid rgba(111, 160, 225, 0.62);
-    border-radius: 24px;
-    background: color-mix(in srgb, var(--color-panel) 96%, transparent);
-    box-shadow:
-      0 4px 10px rgba(29, 71, 129, 0.13),
-      inset 0 0 0 4px rgba(108, 166, 244, 0.05);
+    gap: 5px;
     transform: translate(-50%, -50%);
     cursor: grab;
     touch-action: none;
+
     &:active {
       cursor: grabbing;
     }
+
     &.quick-switch-center-pet {
       width: 88px;
       height: 88px;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      box-shadow: none;
+      gap: 0;
       transform: translate(calc(-50% + var(--pet-offset-x)), -50%);
     }
+
     .quick-switch-pet-button {
       width: 100%;
       height: 100%;
@@ -1902,72 +2017,194 @@ onMounted(async () => {
       border-radius: inherit;
       background: transparent;
       cursor: inherit;
+
       &.quick-switch-pet-mirrored {
         transform: scaleX(-1);
       }
+
       &:focus-visible {
         outline: 1px solid #448bea;
         outline-offset: -3px;
       }
     }
-    .quick-switch-main {
+
+    .quick-switch-card {
+      position: relative;
       display: flex;
-      width: 100%;
-      min-width: 0;
-      align-items: center;
+      box-sizing: border-box;
+      width: 120px;
+      height: 94px;
+      align-items: stretch;
+      justify-content: space-between;
       flex-direction: column;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: inherit;
-      cursor: inherit;
-      text-align: center;
-      &:focus-visible {
-        outline: 1px solid #448bea;
-        outline-offset: 3px;
-        border-radius: 12px;
+      padding: 9px 10px 6px;
+      border: 1px solid var(--color-line);
+      border-radius: 16px;
+      background: var(--color-panel);
+      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+      transition:
+        border-color 160ms ease,
+        box-shadow 160ms ease;
+
+      &:hover {
+        border-color: var(--color-info-line);
+        box-shadow: 0 10px 24px rgba(15, 23, 42, 0.18);
       }
-      .quick-switch-avatar {
+
+      .quick-switch-main {
         display: flex;
-        width: 20px;
-        height: 20px;
+        width: 100%;
+        min-width: 0;
+        flex: 1;
+        align-items: stretch;
+        justify-content: flex-start;
+        flex-direction: column;
+        gap: 6px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        cursor: inherit;
+        text-align: left;
+
+        &:focus-visible {
+          outline: 1px solid var(--color-primary);
+          outline-offset: 2px;
+          border-radius: 8px;
+        }
+
+        .quick-switch-head {
+          display: flex;
+          width: 100%;
+          min-width: 0;
+          align-items: center;
+          gap: 6px;
+          padding-bottom: 6px;
+          border-bottom: 1px solid var(--color-line);
+
+          .quick-switch-avatar {
+            display: flex;
+            width: 20px;
+            height: 20px;
+            flex: none;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid var(--color-line);
+            border-radius: 6px;
+            background: var(--color-panel-soft);
+
+            .quick-switch-logo {
+              width: 15px;
+              height: 15px;
+              object-fit: contain;
+            }
+
+            :deep(.quick-switch-cli-icon) {
+              width: 13px;
+              height: 13px;
+              object-fit: contain;
+            }
+          }
+
+          .quick-switch-name {
+            overflow: hidden;
+            min-width: 0;
+            flex: 1;
+            color: var(--color-text);
+            font-size: 11px;
+            line-height: 16px;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
+        .quick-switch-metrics {
+          display: flex;
+          width: 100%;
+          min-width: 0;
+          flex-direction: column;
+          gap: 3px;
+
+          .quick-switch-metric-row {
+            display: flex;
+            width: 100%;
+            min-width: 0;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+
+            .quick-switch-metric-label {
+              flex: none;
+              color: var(--color-text-muted);
+              font-size: 10px;
+              line-height: 14px;
+            }
+
+            .quick-switch-metric-value {
+              overflow: hidden;
+              color: var(--color-text);
+              font-size: 11px;
+              line-height: 14px;
+              font-variant-numeric: tabular-nums;
+              text-align: right;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+          }
+        }
+      }
+
+      .quick-switch-pages {
+        display: flex;
+        flex: none;
         align-items: center;
         justify-content: center;
-        margin-bottom: 1px;
-        .quick-switch-logo {
-          width: 24px;
-          height: 24px;
-          object-fit: contain;
+        gap: 3px;
+        margin-top: 4px;
+
+        .quick-switch-page {
+          display: flex;
+          width: 10px;
+          height: 6px;
+          align-items: center;
+          justify-content: center;
+          padding: 0;
+          border: 0;
+          background: transparent;
+          cursor: pointer;
+
+          &::after {
+            width: 4px;
+            height: 3px;
+            border-radius: 999px;
+            background: color-mix(
+              in srgb,
+              var(--color-text-muted) 35%,
+              transparent
+            );
+            content: "";
+            transition:
+              width 140ms ease,
+              background-color 140ms ease;
+          }
+
+          &.quick-switch-page-active::after {
+            width: 12px;
+            background: var(--color-primary);
+          }
+
+          &:focus-visible {
+            outline: 1px solid var(--color-primary);
+            border-radius: 4px;
+          }
         }
-        :deep(.quick-switch-cli-icon) {
-          width: 18px;
-          height: 18px;
-          object-fit: contain;
-        }
-      }
-      .quick-switch-name {
-        font-size: 10px;
-        line-height: 13px;
-        letter-spacing: 0.1px;
-      }
-      .quick-switch-provider,
-      .quick-switch-model {
-        max-width: 100%;
-        overflow: hidden;
-        color: var(--color-text-muted);
-        font-size: 8px;
-        line-height: 9px;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .quick-switch-provider {
-        color: var(--color-text-secondary);
       }
     }
+
     .quick-switch-unread-badge {
       position: absolute;
-      top: -7px;
-      right: -7px;
+      top: -6px;
+      right: -6px;
       min-width: 20px;
       height: 20px;
       box-sizing: border-box;
@@ -1981,78 +2218,21 @@ onMounted(async () => {
       line-height: 16px;
       text-align: center;
       box-shadow: 0 2px 8px rgba(185, 28, 28, 0.28);
+
       &:hover,
       &:focus-visible {
         background: #dc2626;
         outline: none;
       }
+
       &.quick-switch-unread-badge-right {
         right: 1px;
         left: auto;
       }
+
       &.quick-switch-unread-badge-left {
         right: auto;
         left: 1px;
-      }
-    }
-    .quick-switch-usage {
-      display: flex;
-      width: 100%;
-      justify-content: center;
-      margin-top: 2px;
-      padding-top: 2px;
-      border-top: 1px solid rgba(111, 160, 225, 0.2);
-      .quick-switch-usage-item {
-        display: flex;
-        min-width: 0;
-        flex: 1;
-        align-items: center;
-        flex-direction: column;
-        gap: 0;
-        .quick-switch-usage-label {
-          color: var(--color-text-muted);
-          font-size: 7px;
-          line-height: 8px;
-        }
-        .quick-switch-usage-value {
-          color: var(--color-text);
-          font-size: 10px;
-          line-height: 12px;
-          font-variant-numeric: tabular-nums;
-        }
-      }
-    }
-    .quick-switch-pages {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-top: 1px;
-      .quick-switch-page {
-        display: flex;
-        width: 12px;
-        height: 10px;
-        align-items: center;
-        justify-content: center;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        cursor: pointer;
-        &::after {
-          width: 4px;
-          height: 4px;
-          border-radius: 50%;
-          background: rgba(124, 146, 176, 0.35);
-          content: "";
-        }
-        &.quick-switch-page-active::after {
-          width: 8px;
-          border-radius: 4px;
-          background: #5495eb;
-        }
-        &:focus-visible {
-          outline: 1px solid #448bea;
-          border-radius: 4px;
-        }
       }
     }
   }

@@ -1308,9 +1308,12 @@ onMounted(() => {
   if (isReportExportWindow) {
     loadStats()
   } else {
-    syncUsage()
+    // 先秒开展示本地已有统计，再后台静默同步最新会话日志。
+    loadStats().finally(() => {
+      if (!reportExporting.value) syncUsageSilent()
+    })
     usageSyncTimer = window.setInterval(() => {
-      if (!pending.value && !reportExporting.value) {
+      if (!pending.value && !syncing.value && !reportExporting.value) {
         loadStats()
       }
     }, 60000)
@@ -2212,6 +2215,29 @@ async function syncUsage() {
   }
 }
 
+async function syncUsageSilent() {
+  if (syncing.value) return
+  const payload = createFilterPayload()
+  const requestKey = JSON.stringify(payload)
+  syncing.value = true
+  try {
+    const result = await usageApi.syncUsage(payload)
+    // 后台同步期间用户若已切换筛选条件，则不覆盖当前视图数据。
+    if (JSON.stringify(createFilterPayload()) !== requestKey) return
+    stats.value = result?.data || createEmptySummary()
+    if (clampLogPage()) {
+      await loadStats()
+      return
+    }
+    await nextTick()
+    renderCharts()
+  } catch {
+    // 后台静默同步失败时保留当前已渲染统计，避免打扰首屏查看。
+  } finally {
+    syncing.value = false
+  }
+}
+
 function waitReportFrame() {
   return new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve))
@@ -2247,25 +2273,45 @@ async function createUsageReportImageData() {
 }
 
 async function renderUsageReportCanvas() {
-  const width = 1180
+  const width = 1240
   const padding = 36
-  const gap = 18
+  const gap = 16
   const contentWidth = width - padding * 2
+  const primaryLeftWidth = Math.round((contentWidth - gap) * 0.6)
+  const primaryRightWidth = contentWidth - gap - primaryLeftWidth
+  const primaryHeight = 282
+  const insightUnit = (contentWidth - gap * 2) / 3.24
+  const insightCol1 = Math.round(insightUnit * 1.24)
+  const insightCol2 = Math.floor((contentWidth - gap * 2 - insightCol1) / 2)
+  const insightCol3 = contentWidth - gap * 2 - insightCol1 - insightCol2
+  const insightHeight = 248
   const chartWidth = (contentWidth - gap) / 2
-  const chartHeight = 310
+  const chartHeight = 326
+  const headerHeight = 72
+  const filterHeight = 32
+  const footerHeight = 26
+
+  const overviewData = createReportOverviewData()
   const providerItems = createReportProviderItems()
   const modelItems = createReportModelItems()
   const providerListHeight = createReportListHeight(providerItems)
   const modelListHeight = createReportListHeight(modelItems)
+  const listHeight = Math.max(providerListHeight, modelListHeight)
   const height =
     padding +
-    76 +
-    42 +
-    118 +
+    headerHeight +
+    12 +
+    filterHeight +
+    gap +
+    primaryHeight +
+    gap +
+    insightHeight +
     gap +
     chartHeight +
     gap +
-    Math.max(providerListHeight, modelListHeight) +
+    listHeight +
+    18 +
+    footerHeight +
     padding
   const ratio = createExportPixelRatio(width, height)
   const canvas = document.createElement("canvas")
@@ -2283,17 +2329,61 @@ async function renderUsageReportCanvas() {
   canvas.width = Math.ceil(width * ratio)
   canvas.height = Math.ceil(height * ratio)
   context.scale(ratio, ratio)
-  context.fillStyle = "#f5f7fb"
+  context.fillStyle = REPORT_COLORS.bg
   context.fillRect(0, 0, width, height)
 
   let y = padding
 
   drawReportHeader(context, padding, y, contentWidth)
-  y += 76
+  y += headerHeight + 12
+
   drawReportFilters(context, padding, y, contentWidth)
-  y += 42
-  drawReportMetrics(context, padding, y, contentWidth, gap)
-  y += 118 + gap
+  y += filterHeight + gap
+
+  drawReportOverviewSummaryCard(
+    context,
+    padding,
+    y,
+    primaryLeftWidth,
+    primaryHeight,
+    overviewData
+  )
+  drawReportRankingCard(
+    context,
+    padding + primaryLeftWidth + gap,
+    y,
+    primaryRightWidth,
+    primaryHeight,
+    overviewData.topProviders
+  )
+  y += primaryHeight + gap
+
+  drawReportHeatmapCard(
+    context,
+    padding,
+    y,
+    insightCol1,
+    insightHeight,
+    overviewData
+  )
+  drawReportHourCard(
+    context,
+    padding + insightCol1 + gap,
+    y,
+    insightCol2,
+    insightHeight,
+    overviewData
+  )
+  drawReportCacheGaugeCard(
+    context,
+    padding + insightCol1 + gap + insightCol2 + gap,
+    y,
+    insightCol3,
+    insightHeight,
+    overviewData
+  )
+  y += insightHeight + gap
+
   drawReportChart(
     context,
     padding,
@@ -2317,12 +2407,13 @@ async function renderUsageReportCanvas() {
     usagePieEmptyText.value
   )
   y += chartHeight + gap
+
   drawReportList(
     context,
     padding,
     y,
     chartWidth,
-    providerListHeight,
+    listHeight,
     "Provider 统计",
     `${providerStats.value.length} 个来源`,
     providerItems,
@@ -2333,56 +2424,259 @@ async function renderUsageReportCanvas() {
     padding + chartWidth + gap,
     y,
     chartWidth,
-    modelListHeight,
+    listHeight,
     "模型统计",
     `${modelStats.value.length} 个模型`,
     modelItems,
     "暂无模型统计。"
   )
+  y += listHeight + 18
+
+  drawReportFooter(context, padding, y, contentWidth)
 
   return canvas.toDataURL("image/png")
 }
 
+// 导出的长图固定使用浅色语义色盘，与 src/styles/app.less 默认主题变量保持一致。
+const REPORT_COLORS = {
+  bg: "#f4f7fb",
+  panel: "#ffffff",
+  panelSoft: "#f6f8fb",
+  track: "#edf2f7",
+  line: "#dbe5ed",
+  lineStrong: "#c8d6e0",
+  text: "#14213a",
+  muted: "#5f7087",
+  soft: "#93a2b3",
+  primary: "#2563eb",
+  primarySoft: "#eff6ff",
+  primaryLine: "#bfdbfe",
+  success: "#17803d",
+  successSoft: "#eaf8ef",
+  successLine: "#a9e5bd",
+  warning: "#9a6500",
+  warningSoft: "#fff6df",
+  warningLine: "#ffe0a3",
+  orbit: ["#14b8a6", "#10bde0", "#4592f3", "#09bad8"],
+  heatmap: ["#f1f5f9", "#bfdbfe", "#60a5fa", "#2563eb", "#1e40af"],
+  hourBar: "#60a5fa",
+  hourBarPeak: "#2563eb",
+  gaugeStart: "#22bca8",
+  gaugeEnd: "#0c9adb"
+}
+const REPORT_FONT_FAMILY =
+  '"Bahnschrift", "Segoe UI Variable", "Microsoft YaHei UI", sans-serif'
+
+function reportFont(size, weight = 400) {
+  return `${weight} ${size}px ${REPORT_FONT_FAMILY}`
+}
+
+function getReportPeriodLabel() {
+  return (
+    {
+      today: "今天",
+      week: "7 天",
+      "30d": "30 天",
+      all: "全部",
+      custom: "自定义"
+    }[overviewPeriod.value] || "自定义"
+  )
+}
+
+function formatReportCostAndCredits(cost, credits) {
+  const hasCost = cost !== null && cost !== undefined
+  const hasCredits = credits !== null && credits !== undefined
+  if (hasCost && hasCredits) {
+    return `${formatCost(cost)} · ${formatCredits(credits)}`
+  }
+  if (hasCredits) {
+    return formatCredits(credits)
+  }
+  return formatCost(cost)
+}
+
+// 汇总与 UsageOverview.vue 保持一致的概览指标、排行、热力图和小时分布。
+function createReportOverviewData() {
+  const currentSummary = summary.value || {}
+  const dashboard = stats.value.dashboard || {}
+  const totalTokens = currentSummary.actualTokens || 0
+  const requestCount = currentSummary.requestCount || 0
+  const knownCostCount =
+    requestCount - (currentSummary.unknownFields?.totalCostUsd || 0)
+  const averageCost =
+    knownCostCount > 0 && currentSummary.totalCostUsd != null
+      ? currentSummary.totalCostUsd / knownCostCount
+      : null
+  const knownTokenCount =
+    requestCount - (currentSummary.unknownFields?.actualTokens || 0)
+  const averageTokens =
+    knownTokenCount > 0 && currentSummary.actualTokens != null
+      ? Math.round(currentSummary.actualTokens / knownTokenCount)
+      : null
+  const cacheSavingsUsd = dashboard.cacheSavingsUsd
+  const savingsText =
+    cacheSavingsUsd == null ? "未知" : `+${formatCost(cacheSavingsUsd)}`
+
+  const topProviders = [...providerStats.value]
+    .sort(
+      (left, right) =>
+        (right.actualTokens || 0) - (left.actualTokens || 0) ||
+        (right.requestCount || 0) - (left.requestCount || 0)
+    )
+    .slice(0, 4)
+    .map((item) => ({
+      name: item.providerName || "未识别来源",
+      tokens: item.actualTokens,
+      requests: item.requestCount || 0,
+      cost: item.totalCostUsd,
+      credits: item.totalCredits,
+      share:
+        totalTokens && item.actualTokens != null
+          ? item.actualTokens / totalTokens
+          : null
+    }))
+
+  const days = Array.isArray(dashboard.days) ? dashboard.days : []
+  const activeDays = days.filter((day) => day && day.requests > 0)
+  const peakDay = activeDays.reduce(
+    (peak, day) => (!peak || day.tokens > peak.tokens ? day : peak),
+    null
+  )
+  const heatmapTotal = days.reduce((sum, day) => sum + (day?.tokens || 0), 0)
+  const heatmapMax = peakDay?.tokens || 1
+  const heatmap = Array.from({ length: 91 }, (_, index) => {
+    const day = days[index]
+    return {
+      date: day?.date || "",
+      requests: day?.requests || 0,
+      tokens: day?.tokens || 0,
+      level: day?.requests
+        ? Math.max(1, Math.min(4, Math.ceil((day.tokens / heatmapMax) * 4)))
+        : 0
+    }
+  })
+
+  let streak = 0
+  for (
+    let index = days.length - 1;
+    index >= 0 && days[index]?.requests > 0;
+    index--
+  ) {
+    streak++
+  }
+
+  const hours = Array.from({ length: 24 }, (_, index) => ({
+    requests: 0,
+    tokens: 0,
+    ...dashboard.hours?.[index],
+    label: `${String(index).padStart(2, "0")}:00`
+  }))
+  const peakHour = hours.reduce(
+    (peak, hour) => (hour.requests > (peak?.requests || 0) ? hour : peak),
+    null
+  )
+  const lowHour = peakHour
+    ? hours.reduce((low, hour) => (hour.requests < low.requests ? hour : low))
+    : null
+
+  return {
+    summary: currentSummary,
+    averageCost,
+    averageTokens,
+    savingsText,
+    cacheRate: Math.min(1, Math.max(0, currentSummary.cacheHitRate || 0)),
+    topProviders,
+    activeDayCount: activeDays.length,
+    peakDay,
+    heatmapTotal,
+    heatmap,
+    streak,
+    hours,
+    peakHour,
+    lowHour
+  }
+}
+
 function drawReportHeader(context, x, y, width) {
-  drawReportText(context, "TOKEN USAGE", x, y + 14, {
-    color: "#7a8da8",
-    font: `700 ${getFontSize("xs")}px Arial`
+  drawReportText(context, "MONKEY THIEF · TOKEN USAGE", x, y + 14, {
+    color: REPORT_COLORS.primary,
+    font: reportFont(getFontSize("xs"), 600)
   })
-  drawReportText(context, "模型用量统计", x, y + 48, {
-    color: "#17233a",
-    font: `700 ${getFontSize("xl")}px Arial`
+  const titleFont = reportFont(28, 700)
+  drawReportText(context, "模型用量统计", x, y + 50, {
+    color: REPORT_COLORS.text,
+    font: titleFont
   })
+  context.font = titleFont
+  const titleWidth = context.measureText("模型用量统计").width
+  const periodLabel = getReportPeriodLabel()
+  const pillFont = reportFont(getFontSize("xs"), 600)
+  context.font = pillFont
+  const pillWidth = Math.max(52, context.measureText(periodLabel).width + 20)
+  drawReportRoundRect(
+    context,
+    x + titleWidth + 12,
+    y + 29,
+    pillWidth,
+    24,
+    12,
+    REPORT_COLORS.primarySoft,
+    REPORT_COLORS.primaryLine
+  )
+  drawReportText(
+    context,
+    periodLabel,
+    x + titleWidth + 12 + pillWidth / 2,
+    y + 45,
+    {
+      align: "center",
+      color: REPORT_COLORS.primary,
+      font: pillFont
+    }
+  )
+
   drawReportText(
     context,
     `生成时间 ${formatDateTime(Date.now())}`,
     x + width,
-    y + 44,
+    y + 28,
     {
       align: "right",
-      color: "#6c7d94",
-      font: `600 ${getFontSize("sm")}px Arial`
+      color: REPORT_COLORS.text,
+      font: reportFont(getFontSize("sm"), 500)
+    }
+  )
+  drawReportText(
+    context,
+    `${displayCurrencyLabel.value} · ${formatExchangeRate(exchangeRate.value)}`,
+    x + width,
+    y + 50,
+    {
+      align: "right",
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("xs"), 400)
     }
   )
 }
 
 function drawReportFilters(context, x, y, width) {
   const filters = [
-    rangeTypeLabel.value,
-    selectedAppLabel.value,
-    selectedProviderLabel.value,
-    selectedRequestSourceLabel.value,
-    selectedModelLabel.value
+    { text: rangeTypeLabel.value, active: overviewPeriod.value !== "all" },
+    { text: selectedAppLabel.value, active: appType.value !== "all" },
+    { text: selectedProviderLabel.value, active: providerId.value !== "all" },
+    {
+      text: selectedRequestSourceLabel.value,
+      active: requestSource.value !== "all"
+    },
+    { text: selectedModelLabel.value, active: model.value !== "all" }
   ]
   let currentX = x
+  const chipFont = reportFont(getFontSize("xs"), 500)
 
   for (const filter of filters) {
-    const text = fitReportText(
-      context,
-      filter,
-      190,
-      `600 ${getFontSize("sm")}px Arial`
-    )
-    const itemWidth = Math.min(210, context.measureText(text).width + 26)
+    const text = fitReportText(context, filter.text, 230, chipFont)
+    context.font = chipFont
+    const itemWidth = Math.min(254, context.measureText(text).width + 24)
 
     if (currentX + itemWidth > x + width) {
       break
@@ -2393,92 +2687,804 @@ function drawReportFilters(context, x, y, width) {
       currentX,
       y,
       itemWidth,
-      30,
-      15,
-      "#ffffff",
-      "#dce5ef"
+      28,
+      14,
+      filter.active ? REPORT_COLORS.primarySoft : REPORT_COLORS.panel,
+      filter.active ? REPORT_COLORS.primaryLine : REPORT_COLORS.line
     )
-    drawReportText(context, text, currentX + 13, y + 20, {
-      color: "#476179",
-      font: `600 ${getFontSize("sm")}px Arial`
+    drawReportText(context, text, currentX + 12, y + 18, {
+      color: filter.active ? REPORT_COLORS.primary : REPORT_COLORS.muted,
+      font: chipFont
     })
-    currentX += itemWidth + 10
+    currentX += itemWidth + 8
   }
 }
 
-function drawReportMetrics(context, x, y, width, gap) {
-  const cardWidth = (width - gap * 3) / 4
-  const items = [
-    {
-      label: "真实消耗 Tokens",
-      value: formatTokenCount(summary.value.actualTokens),
-      note: `新增输入 ${formatTokenCount(summary.value.inputTokens)}`
-    },
-    {
-      label: "输出 Tokens",
-      value: formatTokenCount(summary.value.outputTokens),
-      note: `请求 ${formatNumber(summary.value.requestCount)} 次`
-    },
-    {
-      label: "缓存读取",
-      value: formatTokenCount(summary.value.cacheReadTokens),
-      note: `命中率 ${formatPercent(summary.value.cacheHitRate)}`
-    },
-    {
-      label: "费用估算",
-      value: formatCost(summary.value.totalCostUsd),
-      note: `${displayCurrencyLabel.value} · 汇率 ${formatExchangeRate(exchangeRate.value)}`
-    }
-  ]
-
-  items.forEach((item, index) => {
-    const cardX = x + index * (cardWidth + gap)
-
+function drawReportCardHeader(context, x, y, width, title, options = {}) {
+  const titleX = options.accentColor ? x + 12 : x
+  if (options.accentColor) {
     drawReportRoundRect(
       context,
-      cardX,
-      y,
-      cardWidth,
-      100,
+      x,
+      y - 11,
+      5,
       14,
-      "#ffffff",
-      "#dde6f0"
+      2.5,
+      options.accentColor,
+      null
     )
-    drawReportText(context, item.label, cardX + 18, y + 28, {
-      color: "#718197",
-      font: `700 ${getFontSize("sm")}px Arial`
+  }
+  const titleFont = reportFont(16, 600)
+  drawReportText(context, title, titleX, y, {
+    color: REPORT_COLORS.text,
+    font: titleFont
+  })
+  if (options.tag) {
+    context.font = titleFont
+    const tagX = titleX + context.measureText(title).width + 8
+    drawReportText(context, options.tag, tagX, y, {
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("xs"), 400)
     })
+  }
+  if (options.rightBadge) {
+    const badge = options.rightBadge
+    const badgeFont = reportFont(11, 600)
+    context.font = badgeFont
+    const badgeWidth = context.measureText(badge.text).width + 18
+    drawReportRoundRect(
+      context,
+      x + width - badgeWidth,
+      y - 16,
+      badgeWidth,
+      22,
+      11,
+      badge.bg,
+      badge.border
+    )
+    drawReportText(context, badge.text, x + width - badgeWidth / 2, y - 1, {
+      align: "center",
+      color: badge.color,
+      font: badgeFont
+    })
+  } else if (options.rightText) {
     drawReportText(
       context,
       fitReportText(
         context,
-        item.value,
-        cardWidth - 36,
-        `700 ${getFontSize("xl")}px Arial`
+        options.rightText,
+        width * 0.45,
+        reportFont(getFontSize("xs"), 400)
       ),
-      cardX + 18,
-      y + 62,
+      x + width,
+      y,
       {
-        color: "#19314d",
-        font: `700 ${getFontSize("xl")}px Arial`
+        align: "right",
+        color: options.rightColor || REPORT_COLORS.muted,
+        font: reportFont(getFontSize("xs"), 400)
       }
     )
+  }
+  drawReportLine(
+    context,
+    x,
+    y + 15,
+    x + width,
+    y + 15,
+    REPORT_COLORS.line,
+    false
+  )
+}
+
+function drawReportOverviewSummaryCard(
+  context,
+  x,
+  y,
+  width,
+  height,
+  overviewData
+) {
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 20, y + 30, width - 40, "用量调度全景", {
+    rightText: getReportPeriodLabel()
+  })
+
+  const bodyY = y + 60
+  const bodyH = height - 76
+  const totalCompact = formatTokenCountParts(
+    overviewData.summary.actualTokens
+  ).compact
+
+  // 左侧：总消耗量与构成
+  const leftX = x + 22
+  const leftW = 216
+  drawReportText(context, "总消耗量", leftX, bodyY + 34, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(getFontSize("xs"), 500)
+  })
+  const bigFont = reportFont(34, 700)
+  const fittedTotal = fitReportText(context, totalCompact, leftW - 56, bigFont)
+  drawReportText(context, fittedTotal, leftX, bodyY + 76, {
+    color: REPORT_COLORS.text,
+    font: bigFont
+  })
+  context.font = bigFont
+  const bigW = context.measureText(fittedTotal).width
+  drawReportText(context, "Tokens", leftX + bigW + 6, bodyY + 75, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(getFontSize("xs"), 500)
+  })
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      `入 ${formatTokenCountParts(overviewData.summary.inputTokens).compact}  出 ${formatTokenCountParts(overviewData.summary.outputTokens).compact}`,
+      leftW,
+      reportFont(getFontSize("xs"), 500)
+    ),
+    leftX,
+    bodyY + 104,
+    {
+      color: REPORT_COLORS.primary,
+      font: reportFont(getFontSize("xs"), 500)
+    }
+  )
+  drawReportText(
+    context,
+    `缓存 ${formatTokenCountParts(overviewData.summary.cacheReadTokens).compact}`,
+    leftX,
+    bodyY + 124,
+    {
+      color: REPORT_COLORS.primary,
+      font: reportFont(getFontSize("xs"), 500)
+    }
+  )
+  drawReportText(
+    context,
+    `${formatNumber(overviewData.summary.requestCount)} 次请求`,
+    leftX,
+    bodyY + 156,
+    {
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("xs"), 400)
+    }
+  )
+
+  // 中间：刻度环视觉核心
+  const orbitCx = x + Math.round(width * 0.5)
+  const orbitCy = bodyY + bodyH / 2
+  drawReportTokenOrbit(context, orbitCx, orbitCy, 76, totalCompact)
+
+  // 右侧：预估支出与缓存节省
+  const rightDividerX = x + width - 222
+  drawReportLine(
+    context,
+    rightDividerX,
+    bodyY + 16,
+    rightDividerX,
+    bodyY + bodyH - 16,
+    REPORT_COLORS.line,
+    false
+  )
+  const rightX = rightDividerX + 18
+  const rightW = width - (rightX - x) - 18
+
+  drawReportText(context, "预估支出", rightX, bodyY + 34, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(getFontSize("xs"), 500)
+  })
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      formatCost(overviewData.summary.totalCostUsd),
+      rightW,
+      reportFont(22, 700)
+    ),
+    rightX,
+    bodyY + 64,
+    {
+      color: REPORT_COLORS.text,
+      font: reportFont(22, 700)
+    }
+  )
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      `计价请求均次 ${formatCost(overviewData.averageCost)}`,
+      rightW,
+      reportFont(getFontSize("xs"), 400)
+    ),
+    rightX,
+    bodyY + 86,
+    {
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("xs"), 400)
+    }
+  )
+  if (overviewData.summary.totalCredits != null) {
     drawReportText(
       context,
       fitReportText(
         context,
-        item.note,
-        cardWidth - 36,
-        `600 ${getFontSize("xs")}px Arial`
+        `消耗积分 ${formatCredits(overviewData.summary.totalCredits)}`,
+        rightW,
+        reportFont(getFontSize("xs"), 400)
       ),
-      cardX + 18,
-      y + 84,
+      rightX,
+      bodyY + 104,
       {
-        color: "#8290a4",
-        font: `600 ${getFontSize("xs")}px Arial`
+        color: REPORT_COLORS.muted,
+        font: reportFont(getFontSize("xs"), 400)
+      }
+    )
+  }
+
+  const savingsY =
+    overviewData.summary.totalCredits != null ? bodyY + 132 : bodyY + 120
+  drawReportText(context, "缓存节省", rightX, savingsY, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(getFontSize("xs"), 500)
+  })
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      overviewData.savingsText,
+      rightW,
+      reportFont(20, 700)
+    ),
+    rightX,
+    savingsY + 29,
+    {
+      color: REPORT_COLORS.success,
+      font: reportFont(20, 700)
+    }
+  )
+  const hitText =
+    overviewData.summary.cacheHitRate == null
+      ? "命中率未知"
+      : `${formatPercent(overviewData.summary.cacheHitRate)} 命中`
+  const hitFont = reportFont(11, 600)
+  context.font = hitFont
+  const hitW = context.measureText(hitText).width + 14
+  drawReportRoundRect(
+    context,
+    rightX,
+    savingsY + 38,
+    hitW,
+    20,
+    10,
+    REPORT_COLORS.successSoft,
+    REPORT_COLORS.successLine
+  )
+  drawReportText(context, hitText, rightX + hitW / 2, savingsY + 52, {
+    align: "center",
+    color: REPORT_COLORS.success,
+    font: hitFont
+  })
+}
+
+function drawReportTokenOrbit(context, cx, cy, outerRadius, centerValue) {
+  const tickCount = 60
+  const innerRadius = outerRadius - 22
+
+  for (let index = 0; index < tickCount; index++) {
+    const angle = (index / tickCount) * Math.PI * 2 - Math.PI / 2
+    const color = sampleReportPalette(REPORT_COLORS.orbit, index / tickCount)
+    const x1 = cx + Math.cos(angle) * innerRadius
+    const y1 = cy + Math.sin(angle) * innerRadius
+    const x2 = cx + Math.cos(angle) * outerRadius
+    const y2 = cy + Math.sin(angle) * outerRadius
+
+    context.beginPath()
+    context.moveTo(x1, y1)
+    context.lineTo(x2, y2)
+    context.strokeStyle = color
+    context.lineWidth = 2.4
+    context.lineCap = "round"
+    context.stroke()
+  }
+
+  context.beginPath()
+  context.arc(cx, cy, innerRadius - 7, 0, Math.PI * 2)
+  context.fillStyle = REPORT_COLORS.panel
+  context.fill()
+  context.strokeStyle = REPORT_COLORS.line
+  context.lineWidth = 1
+  context.stroke()
+
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      centerValue,
+      (innerRadius - 14) * 1.9,
+      reportFont(19, 700)
+    ),
+    cx,
+    cy + 3,
+    {
+      align: "center",
+      color: REPORT_COLORS.text,
+      font: reportFont(19, 700)
+    }
+  )
+  drawReportText(context, "TOKENS", cx, cy + 20, {
+    align: "center",
+    color: REPORT_COLORS.muted,
+    font: reportFont(10, 500)
+  })
+}
+
+function drawReportRankingCard(context, x, y, width, height, topProviders) {
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 20, y + 30, width - 40, "用量排行", {
+    rightText: "Provider Top 4"
+  })
+
+  if (!topProviders.length) {
+    drawReportText(context, "暂无用量记录", x + width / 2, y + height / 2 + 6, {
+      align: "center",
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("sm"), 400)
+    })
+  } else {
+    let rowY = y + 55
+    topProviders.forEach((entry, index) => {
+      const rx = x + 20
+      const rw = width - 40
+      drawReportRoundRect(
+        context,
+        rx,
+        rowY,
+        20,
+        20,
+        5,
+        REPORT_COLORS.primarySoft,
+        null
+      )
+      drawReportText(context, String(index + 1), rx + 10, rowY + 14, {
+        align: "center",
+        color: REPORT_COLORS.primary,
+        font: reportFont(12, 600)
+      })
+      drawReportText(
+        context,
+        fitReportText(context, entry.name, rw - 110, reportFont(13, 500)),
+        rx + 28,
+        rowY + 14,
+        {
+          color: REPORT_COLORS.text,
+          font: reportFont(13, 500)
+        }
+      )
+      drawReportText(
+        context,
+        formatTokenCountParts(entry.tokens).compact,
+        rx + rw,
+        rowY + 14,
+        {
+          align: "right",
+          color: REPORT_COLORS.primary,
+          font: reportFont(13, 600)
+        }
+      )
+
+      drawReportRoundRect(
+        context,
+        rx,
+        rowY + 23,
+        rw,
+        4.5,
+        2.25,
+        REPORT_COLORS.track,
+        null
+      )
+      const fillRatio = entry.share
+        ? Math.max(0.02, Math.min(1, entry.share))
+        : 0
+      if (fillRatio > 0) {
+        drawReportRoundRect(
+          context,
+          rx,
+          rowY + 23,
+          rw * fillRatio,
+          4.5,
+          2.25,
+          REPORT_COLORS.primary,
+          null
+        )
+      }
+
+      drawReportText(
+        context,
+        `${formatPercent(entry.share)} · ${formatNumber(entry.requests)} 次`,
+        rx,
+        rowY + 39,
+        {
+          color: REPORT_COLORS.muted,
+          font: reportFont(11, 400)
+        }
+      )
+      drawReportText(
+        context,
+        fitReportText(
+          context,
+          formatReportCostAndCredits(entry.cost, entry.credits),
+          rw * 0.5,
+          reportFont(11, 400)
+        ),
+        rx + rw,
+        rowY + 39,
+        {
+          align: "right",
+          color: REPORT_COLORS.muted,
+          font: reportFont(11, 400)
+        }
+      )
+      rowY += 45
+    })
+  }
+
+  drawReportCardFooter(
+    context,
+    x + 20,
+    y + height - 16,
+    width - 40,
+    `共 ${providerStats.value.length} 个来源`,
+    `${formatNumber(summary.value.requestCount)} 次请求`
+  )
+}
+
+function drawReportHeatmapCard(context, x, y, width, height, overviewData) {
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 18, y + 29, width - 36, "活跃度", {
+    accentColor: REPORT_COLORS.primary,
+    tag: "近 91 天",
+    rightBadge: {
+      text: `连续 ${overviewData.streak} 天`,
+      bg: REPORT_COLORS.warningSoft,
+      border: REPORT_COLORS.warningLine,
+      color: REPORT_COLORS.warning
+    }
+  })
+
+  const cellSize = 15
+  const cellGap = 3
+  const gridX = x + 18
+  const gridY = y + 66
+  overviewData.heatmap.forEach((day, index) => {
+    const col = Math.floor(index / 7)
+    const row = index % 7
+    drawReportRoundRect(
+      context,
+      gridX + col * (cellSize + cellGap),
+      gridY + row * (cellSize + cellGap),
+      cellSize,
+      cellSize,
+      3,
+      REPORT_COLORS.heatmap[day.level] || REPORT_COLORS.heatmap[0],
+      null
+    )
+  })
+
+  const legendY = gridY + 7 * (cellSize + cellGap) + 12
+  drawReportText(context, "少", gridX, legendY + 9, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(11, 400)
+  })
+  REPORT_COLORS.heatmap.forEach((color, level) => {
+    drawReportRoundRect(
+      context,
+      gridX + 20 + level * 14,
+      legendY,
+      10,
+      10,
+      2,
+      color,
+      null
+    )
+  })
+  drawReportText(context, "多", gridX + 94, legendY + 9, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(11, 400)
+  })
+
+  const statsDividerX = gridX + 13 * (cellSize + cellGap) + 12
+  drawReportLine(
+    context,
+    statsDividerX,
+    gridY + 4,
+    statsDividerX,
+    gridY + 126,
+    REPORT_COLORS.line,
+    false
+  )
+  const sx = statsDividerX + 14
+  const sw = x + width - 18 - sx
+  drawReportText(context, "近 13 周累计", sx, gridY + 18, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(12, 400)
+  })
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      `${formatTokenCountParts(overviewData.heatmapTotal).compact} Tokens`,
+      sw,
+      reportFont(16, 700)
+    ),
+    sx,
+    gridY + 44,
+    {
+      color: REPORT_COLORS.primary,
+      font: reportFont(16, 700)
+    }
+  )
+  drawReportText(context, "活跃天数", sx, gridY + 78, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(12, 400)
+  })
+  drawReportText(
+    context,
+    `${overviewData.activeDayCount} 天`,
+    sx + sw,
+    gridY + 78,
+    {
+      align: "right",
+      color: REPORT_COLORS.text,
+      font: reportFont(12, 500)
+    }
+  )
+  const peakLabel = overviewData.peakDay?.date
+    ? `峰值 ${overviewData.peakDay.date.slice(5)}`
+    : "峰值日"
+  drawReportText(context, peakLabel, sx, gridY + 104, {
+    color: REPORT_COLORS.muted,
+    font: reportFont(12, 400)
+  })
+  drawReportText(
+    context,
+    overviewData.peakDay
+      ? formatTokenCountParts(overviewData.peakDay.tokens).compact
+      : "—",
+    sx + sw,
+    gridY + 104,
+    {
+      align: "right",
+      color: REPORT_COLORS.warning,
+      font: reportFont(12, 600)
+    }
+  )
+}
+
+function drawReportHourCard(context, x, y, width, height, overviewData) {
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 18, y + 29, width - 36, "24 小时活跃律动", {
+    accentColor: REPORT_COLORS.warning,
+    rightText: `峰值 ${overviewData.peakHour?.label || "—"}`
+  })
+
+  const chartX = x + 18
+  const chartW = width - 36
+  const chartTop = y + 66
+  const chartH = 108
+  const slotW = chartW / 24
+  const barW = Math.min(9, slotW * 0.56)
+  const peakRequests = overviewData.peakHour?.requests || 0
+
+  drawReportLine(
+    context,
+    chartX,
+    chartTop + chartH,
+    chartX + chartW,
+    chartTop + chartH,
+    REPORT_COLORS.line,
+    false
+  )
+
+  overviewData.hours.forEach((hour, index) => {
+    const isPeak = overviewData.peakHour === hour && hour.requests > 0
+    const barH = hour.requests
+      ? Math.max(8, (hour.requests / peakRequests) * (chartH - 4))
+      : 4
+    const bx = chartX + index * slotW + (slotW - barW) / 2
+    const by = chartTop + chartH - barH
+    drawReportRoundRect(
+      context,
+      bx,
+      by,
+      barW,
+      barH,
+      barW / 2,
+      isPeak
+        ? REPORT_COLORS.hourBarPeak
+        : hour.requests
+          ? REPORT_COLORS.hourBar
+          : REPORT_COLORS.line,
+      null
+    )
+  })
+
+  const tickHours = [0, 6, 12, 18, 23]
+  tickHours.forEach((hourIndex) => {
+    const tx = chartX + hourIndex * slotW + slotW / 2
+    drawReportText(
+      context,
+      String(hourIndex).padStart(2, "0"),
+      tx,
+      chartTop + chartH + 16,
+      {
+        align: "center",
+        color: REPORT_COLORS.soft,
+        font: reportFont(10, 400)
       }
     )
   })
+
+  drawReportCardFooter(
+    context,
+    x + 18,
+    y + height - 18,
+    width - 36,
+    `均次负载 ${formatTokenCountParts(overviewData.averageTokens).compact} Tokens`,
+    `低谷 ${overviewData.lowHour?.label || "—"}`
+  )
+}
+
+function drawReportCacheGaugeCard(context, x, y, width, height, overviewData) {
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 18, y + 29, width - 36, "缓存效能", {
+    accentColor: REPORT_COLORS.gaugeStart,
+    rightText: `命中率 ${formatPercent(overviewData.summary.cacheHitRate)}`
+  })
+
+  const cx = x + width / 2
+  const cy = y + 166
+  const outerR = 88
+  const innerR = 64
+  const tickCount = 37
+  const activeCount = Math.round(overviewData.cacheRate * (tickCount - 1))
+
+  for (let index = 0; index < tickCount; index++) {
+    const ratio = index / (tickCount - 1)
+    const angle = Math.PI + ratio * Math.PI
+    const isActive = overviewData.cacheRate > 0 && index <= activeCount
+    const color = isActive
+      ? sampleReportPalette(
+          [REPORT_COLORS.gaugeStart, REPORT_COLORS.gaugeEnd],
+          ratio
+        )
+      : REPORT_COLORS.line
+
+    context.beginPath()
+    context.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR)
+    context.lineTo(cx + Math.cos(angle) * outerR, cy + Math.sin(angle) * outerR)
+    context.strokeStyle = color
+    context.lineWidth = 3
+    context.lineCap = "round"
+    context.stroke()
+  }
+
+  drawReportText(
+    context,
+    fitReportText(
+      context,
+      formatTokenCountParts(overviewData.summary.cacheReadTokens).compact,
+      118,
+      reportFont(26, 700)
+    ),
+    cx,
+    cy - 14,
+    {
+      align: "center",
+      color: REPORT_COLORS.text,
+      font: reportFont(26, 700)
+    }
+  )
+  drawReportText(context, "复用 Tokens", cx, cy + 8, {
+    align: "center",
+    color: REPORT_COLORS.muted,
+    font: reportFont(12, 400)
+  })
+
+  drawReportCardFooter(
+    context,
+    x + 18,
+    y + height - 18,
+    width - 36,
+    `未缓存输入 ${formatTokenCountParts(overviewData.summary.inputTokens).compact}`,
+    `${overviewData.savingsText} 节省`,
+    REPORT_COLORS.success
+  )
+}
+
+function drawReportCardFooter(
+  context,
+  x,
+  y,
+  width,
+  leftText,
+  rightText,
+  rightColor = REPORT_COLORS.muted
+) {
+  drawReportLine(
+    context,
+    x,
+    y - 20,
+    x + width,
+    y - 20,
+    REPORT_COLORS.line,
+    true
+  )
+  drawReportText(
+    context,
+    fitReportText(context, leftText, width * 0.62, reportFont(12, 400)),
+    x,
+    y,
+    {
+      color: REPORT_COLORS.muted,
+      font: reportFont(12, 400)
+    }
+  )
+  drawReportText(
+    context,
+    fitReportText(context, rightText, width * 0.36, reportFont(12, 500)),
+    x + width,
+    y,
+    {
+      align: "right",
+      color: rightColor,
+      font: reportFont(12, 500)
+    }
+  )
 }
 
 function drawReportChart(
@@ -2492,16 +3498,27 @@ function drawReportChart(
   image,
   emptyText
 ) {
-  drawReportRoundRect(context, x, y, width, height, 14, "#ffffff", "#dde6f0")
-  drawReportSectionHeader(context, x + 18, y + 20, width - 36, title, subtitle)
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 20, y + 29, width - 40, title, {
+    rightText: subtitle
+  })
 
   if (image) {
-    drawReportImage(context, image, x + 18, y + 62, width - 36, height - 82)
+    drawReportImage(context, image, x + 18, y + 58, width - 36, height - 74)
   } else {
     drawReportText(context, emptyText, x + width / 2, y + height / 2 + 12, {
       align: "center",
-      color: "#8b98aa",
-      font: `600 ${getFontSize("sm")}px Arial`
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("sm"), 400)
     })
   }
 }
@@ -2517,90 +3534,178 @@ function drawReportList(
   items,
   emptyText
 ) {
-  drawReportRoundRect(context, x, y, width, height, 14, "#ffffff", "#dde6f0")
-  drawReportSectionHeader(context, x + 18, y + 20, width - 36, title, subtitle)
+  drawReportRoundRect(
+    context,
+    x,
+    y,
+    width,
+    height,
+    14,
+    REPORT_COLORS.panel,
+    REPORT_COLORS.line
+  )
+  drawReportCardHeader(context, x + 20, y + 29, width - 40, title, {
+    rightText: subtitle
+  })
 
   if (!items.length) {
-    drawReportText(context, emptyText, x + width / 2, y + 86, {
+    drawReportText(context, emptyText, x + width / 2, y + 96, {
       align: "center",
-      color: "#8b98aa",
-      font: `600 ${getFontSize("sm")}px Arial`
+      color: REPORT_COLORS.muted,
+      font: reportFont(getFontSize("sm"), 400)
     })
     return
   }
 
-  let currentY = y + 62
+  let currentY = y + 58
 
-  items.forEach((item) => {
+  items.forEach((item, index) => {
+    const rowX = x + 16
+    const rowW = width - 32
     drawReportRoundRect(
       context,
-      x + 14,
+      rowX,
       currentY,
-      width - 28,
-      58,
-      12,
-      "#f8fafc",
-      "#e5edf5"
+      rowW,
+      62,
+      10,
+      REPORT_COLORS.panelSoft,
+      REPORT_COLORS.line
     )
+    if (!item.isOverflow) {
+      drawReportRoundRect(
+        context,
+        rowX + 12,
+        currentY + 13,
+        20,
+        20,
+        5,
+        REPORT_COLORS.primarySoft,
+        null
+      )
+      drawReportText(context, String(index + 1), rowX + 22, currentY + 27, {
+        align: "center",
+        color: REPORT_COLORS.primary,
+        font: reportFont(11, 600)
+      })
+    }
+
+    const titleX = item.isOverflow ? rowX + 14 : rowX + 40
+    const titleMaxW = item.isOverflow ? rowW - 28 : rowW - 180
     drawReportText(
       context,
-      fitReportText(
-        context,
-        item.title,
-        width - 210,
-        `700 ${getFontSize("sm")}px Arial`
-      ),
-      x + 30,
-      currentY + 23,
+      fitReportText(context, item.title, titleMaxW, reportFont(13, 600)),
+      titleX,
+      currentY + 26,
       {
-        color: "#253852",
-        font: `700 ${getFontSize("sm")}px Arial`
+        color: REPORT_COLORS.text,
+        font: reportFont(13, 600)
       }
     )
     drawReportText(
       context,
-      fitReportText(
-        context,
-        item.description,
-        width - 210,
-        `600 ${getFontSize("xs")}px Arial`
-      ),
-      x + 30,
-      currentY + 43,
+      fitReportText(context, item.description, titleMaxW, reportFont(11, 400)),
+      titleX,
+      currentY + 46,
       {
-        color: "#7a8799",
-        font: `600 ${getFontSize("xs")}px Arial`
+        color: REPORT_COLORS.muted,
+        font: reportFont(11, 400)
       }
     )
-    drawReportText(context, item.value, x + width - 30, currentY + 24, {
-      align: "right",
-      color: "#1c3450",
-      font: `700 ${getFontSize("base")}px Arial`
-    })
-    drawReportText(context, item.note, x + width - 30, currentY + 43, {
-      align: "right",
-      color: "#7a8799",
-      font: `600 ${getFontSize("xs")}px Arial`
-    })
-    currentY += 66
+    if (item.value) {
+      drawReportText(context, item.value, rowX + rowW - 14, currentY + 26, {
+        align: "right",
+        color: REPORT_COLORS.primary,
+        font: reportFont(14, 600)
+      })
+    }
+    if (item.note) {
+      drawReportText(context, item.note, rowX + rowW - 14, currentY + 46, {
+        align: "right",
+        color: REPORT_COLORS.muted,
+        font: reportFont(11, 400)
+      })
+    }
+    if (!item.isOverflow && item.share > 0) {
+      const barW = Math.max(8, (rowW - 24) * Math.min(1, item.share))
+      drawReportRoundRect(
+        context,
+        rowX + 12,
+        currentY + 55,
+        rowW - 24,
+        3,
+        1.5,
+        REPORT_COLORS.track,
+        null
+      )
+      drawReportRoundRect(
+        context,
+        rowX + 12,
+        currentY + 55,
+        barW,
+        3,
+        1.5,
+        REPORT_COLORS.primary,
+        null
+      )
+    }
+    currentY += 70
   })
 }
 
-function drawReportSectionHeader(context, x, y, width, title, subtitle) {
-  drawReportText(context, title, x, y, {
-    color: "#1e334d",
-    font: `700 ${getFontSize("lg")}px Arial`
-  })
+function drawReportFooter(context, x, y, width) {
   drawReportText(
     context,
-    fitReportText(context, subtitle, width, `600 ${getFontSize("xs")}px Arial`),
+    "Monkey Thief · 数据基于本地用量记录与当前模型定价配置生成",
     x,
-    y + 21,
+    y + 12,
     {
-      color: "#7a8799",
-      font: `600 ${getFontSize("xs")}px Arial`
+      color: REPORT_COLORS.soft,
+      font: reportFont(12, 400)
     }
   )
+  drawReportText(context, rangeTypeLabel.value, x + width, y + 12, {
+    align: "right",
+    color: REPORT_COLORS.soft,
+    font: reportFont(12, 400)
+  })
+}
+
+function drawReportLine(context, x1, y1, x2, y2, color, dashed = false) {
+  context.save()
+  context.beginPath()
+  if (dashed) {
+    context.setLineDash([4, 4])
+  }
+  context.moveTo(x1, y1)
+  context.lineTo(x2, y2)
+  context.strokeStyle = color
+  context.lineWidth = 1
+  context.stroke()
+  context.restore()
+}
+
+function sampleReportPalette(palette, ratio) {
+  const clamped = Math.min(1, Math.max(0, ratio))
+  const scaled = clamped * (palette.length - 1)
+  const index = Math.floor(scaled)
+  const nextIndex = Math.min(palette.length - 1, index + 1)
+  const mix = scaled - index
+  const from = parseReportHexColor(palette[index])
+  const to = parseReportHexColor(palette[nextIndex])
+  const red = Math.round(from[0] + (to[0] - from[0]) * mix)
+  const green = Math.round(from[1] + (to[1] - from[1]) * mix)
+  const blue = Math.round(from[2] + (to[2] - from[2]) * mix)
+  return `rgb(${red}, ${green}, ${blue})`
+}
+
+function parseReportHexColor(hex) {
+  const normalized = String(hex || "").replace("#", "")
+  return [
+    Number.parseInt(normalized.slice(0, 2), 16) || 0,
+    Number.parseInt(normalized.slice(2, 4), 16) || 0,
+    Number.parseInt(normalized.slice(4, 6), 16) || 0
+  ]
 }
 
 function drawReportImage(context, image, x, y, width, height) {
@@ -2618,11 +3723,11 @@ function drawReportImage(context, image, x, y, width, height) {
 }
 
 function drawReportText(context, text, x, y, options = {}) {
-  context.fillStyle = options.color || "#1f2937"
-  context.font = options.font || `${getFontSize("sm")}px Arial`
+  context.fillStyle = options.color || REPORT_COLORS.text
+  context.font = options.font || reportFont(getFontSize("sm"), 400)
   context.textAlign = options.align || "left"
   context.textBaseline = "alphabetic"
-  context.fillText(String(text || ""), x, y)
+  context.fillText(String(text ?? ""), x, y)
 }
 
 function drawReportRoundRect(
@@ -2635,25 +3740,22 @@ function drawReportRoundRect(
   fill,
   stroke
 ) {
+  const r = Math.min(radius, width / 2, height / 2)
   context.beginPath()
-  context.moveTo(x + radius, y)
-  context.lineTo(x + width - radius, y)
-  context.quadraticCurveTo(x + width, y, x + width, y + radius)
-  context.lineTo(x + width, y + height - radius)
-  context.quadraticCurveTo(
-    x + width,
-    y + height,
-    x + width - radius,
-    y + height
-  )
-  context.lineTo(x + radius, y + height)
-  context.quadraticCurveTo(x, y + height, x, y + height - radius)
-  context.lineTo(x, y + radius)
-  context.quadraticCurveTo(x, y, x + radius, y)
+  context.moveTo(x + r, y)
+  context.lineTo(x + width - r, y)
+  context.quadraticCurveTo(x + width, y, x + width, y + r)
+  context.lineTo(x + width, y + height - r)
+  context.quadraticCurveTo(x + width, y + height, x + width - r, y + height)
+  context.lineTo(x + r, y + height)
+  context.quadraticCurveTo(x, y + height, x, y + height - r)
+  context.lineTo(x, y + r)
+  context.quadraticCurveTo(x, y, x + r, y)
   context.closePath()
-  context.fillStyle = fill
-  context.fill()
-
+  if (fill) {
+    context.fillStyle = fill
+    context.fill()
+  }
   if (stroke) {
     context.strokeStyle = stroke
     context.lineWidth = 1
@@ -2662,7 +3764,7 @@ function drawReportRoundRect(
 }
 
 function fitReportText(context, text, maxWidth, font) {
-  const value = String(text || "")
+  const value = String(text ?? "")
 
   context.font = font
 
@@ -2683,19 +3785,32 @@ function fitReportText(context, text, maxWidth, font) {
 }
 
 function createReportProviderItems() {
-  const items = providerStats.value.slice(0, 24).map((item) => ({
+  const totalTokens = summary.value.actualTokens || 0
+  const maxItems = 20
+  const sorted = [...providerStats.value].sort(
+    (left, right) =>
+      (right.actualTokens || 0) - (left.actualTokens || 0) ||
+      (right.requestCount || 0) - (left.requestCount || 0)
+  )
+  const items = sorted.slice(0, maxItems).map((item) => ({
     title: item.providerName || "未识别来源",
-    description: item.providerType || "未识别类型",
-    value: formatTokenCount(item.actualTokens),
-    note: `${formatNumber(item.requestCount)} 次 · ${formatCost(item.totalCostUsd)}`
+    description: `${item.providerType || "未识别类型"} · ${formatNumber(item.requestCount)} 次请求`,
+    value: formatTokenCountParts(item.actualTokens).compact,
+    note: formatReportCostAndCredits(item.totalCostUsd, item.totalCredits),
+    share:
+      totalTokens && item.actualTokens != null
+        ? item.actualTokens / totalTokens
+        : 0
   }))
 
-  if (providerStats.value.length > 24) {
+  if (sorted.length > maxItems) {
     items.push({
-      title: `还有 ${providerStats.value.length - 24} 个 Provider 未显示`,
+      isOverflow: true,
+      title: `还有 ${sorted.length - maxItems} 个 Provider 未显示`,
       description: "可在页面筛选后导出更细的报告",
       value: "",
-      note: ""
+      note: "",
+      share: 0
     })
   }
 
@@ -2703,19 +3818,32 @@ function createReportProviderItems() {
 }
 
 function createReportModelItems() {
-  const items = modelStats.value.slice(0, 24).map((item) => ({
+  const totalTokens = summary.value.actualTokens || 0
+  const maxItems = 20
+  const sorted = [...modelStats.value].sort(
+    (left, right) =>
+      (right.actualTokens || 0) - (left.actualTokens || 0) ||
+      (right.requestCount || 0) - (left.requestCount || 0)
+  )
+  const items = sorted.slice(0, maxItems).map((item) => ({
     title: item.model || "未识别模型",
     description: `${formatAppName(item.appType)} · ${item.providerName || "未识别来源"}`,
-    value: formatTokenCount(item.actualTokens),
-    note: `缓存 ${formatTokenCount(item.cacheReadTokens)} · ${formatCost(item.totalCostUsd)}`
+    value: formatTokenCountParts(item.actualTokens).compact,
+    note: `缓存 ${formatTokenCountParts(item.cacheReadTokens).compact} · ${formatReportCostAndCredits(item.totalCostUsd, item.totalCredits)}`,
+    share:
+      totalTokens && item.actualTokens != null
+        ? item.actualTokens / totalTokens
+        : 0
   }))
 
-  if (modelStats.value.length > 24) {
+  if (sorted.length > maxItems) {
     items.push({
-      title: `还有 ${modelStats.value.length - 24} 个模型未显示`,
+      isOverflow: true,
+      title: `还有 ${sorted.length - maxItems} 个模型未显示`,
       description: "可在页面筛选后导出更细的报告",
       value: "",
-      note: ""
+      note: "",
+      share: 0
     })
   }
 
@@ -2723,7 +3851,7 @@ function createReportModelItems() {
 }
 
 function createReportListHeight(items) {
-  return items.length ? 82 + items.length * 66 + 12 : 136
+  return items.length ? 58 + items.length * 70 + 12 : 140
 }
 
 function loadReportCanvasImage(element) {

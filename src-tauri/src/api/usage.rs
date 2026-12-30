@@ -536,7 +536,8 @@ fn get_stats_data(paths: &AppPaths, input: Value) -> Result<Value, ManagerError>
     let log_page = number_value(input.get("logPage"), 1).max(1) as usize;
     let log_page_size = number_value(input.get("logPageSize"), 20).max(1) as usize;
     let include_all_logs = input.get("includeAllLogs").and_then(Value::as_bool) == Some(true);
-    let selected_logs = query_usage_logs(paths, &filters)?;
+    // 单次请求只读取一份全局缓存快照，避免重复校验与多次全量克隆。
+    let all_logs = read_usage_logs(paths)?;
     let option_filters = json!({
       "appType": filters["appType"],
       "providerId": "all",
@@ -547,21 +548,22 @@ fn get_stats_data(paths: &AppPaths, input: Value) -> Result<Value, ManagerError>
       "endAt": filters["endAt"],
       "trendMode": filters["trendMode"]
     });
-    let option_logs = if filters["providerId"] == "all"
+    let option_same = filters["providerId"] == "all"
         && filters["providerIds"]
             .as_array()
             .is_none_or(|items| items.is_empty())
         && filters["model"] == "all"
-        && filters["requestSource"] == "all"
-    {
-        selected_logs.clone()
-    } else {
-        query_usage_logs(paths, &option_filters)?
-    };
-    let logs = selected_logs
+        && filters["requestSource"] == "all";
+    let logs = all_logs
         .iter()
+        .filter(|log| in_range(log, &filters))
         .map(|item| enrich_usage_log(item, &pricing_config, &pricing_index))
         .collect::<Vec<_>>();
+    let option_refs: Vec<&Value> = if option_same {
+        all_logs.iter().filter(|log| in_range(log, &filters)).collect()
+    } else {
+        all_logs.iter().filter(|log| in_range(log, &option_filters)).collect()
+    };
     let mut summary = create_empty_summary();
 
     for log in &logs {
@@ -618,15 +620,14 @@ fn get_stats_data(paths: &AppPaths, input: Value) -> Result<Value, ManagerError>
       "logTotalCount": log_total_count,
       "filters": {
         "appTypes": unique_strings(usage_store::read_app_types(paths)?.into_iter()
-            .chain(read_usage_logs(paths)?.iter().map(|log| string_value(log.get("appType")))).collect()),
-        "providers": create_provider_filter_options(&option_logs),
-        "models": unique_strings(option_logs.iter().map(|item| string_value(item.get("model"))).filter(|item| !item.is_empty()).collect()),
-        "requestSources": unique_strings(option_logs.iter().map(|item| non_empty_text(item.get("requestSource"), "session")).collect())
+            .chain(all_logs.iter().map(|log| string_value(log.get("appType")))).collect()),
+        "providers": create_provider_filter_options(option_refs.iter().copied()),
+        "models": unique_strings(option_refs.iter().map(|item| string_value(item.get("model"))).filter(|item| !item.is_empty()).collect()),
+        "requestSources": unique_strings(option_refs.iter().map(|item| non_empty_text(item.get("requestSource"), "session")).collect())
       },
       "pricingConfig": pricing_config
     });
     if input["includeDashboard"] == true {
-        let all_logs = read_usage_logs(paths)?;
         data["dashboard"] = create_usage_dashboard(
             &logs,
             all_logs.as_slice(),
@@ -2089,7 +2090,7 @@ fn finalize_usage_model_groups(groups: &HashMap<String, GroupStat>) -> Vec<Value
     items
 }
 
-fn create_provider_filter_options(logs: &[Value]) -> Vec<Value> {
+fn create_provider_filter_options<'a>(logs: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
     let mut items = Vec::new();
     let mut seen = HashMap::new();
 
@@ -5358,7 +5359,7 @@ mod tests {
 
 fn read_usage_logs(paths: &AppPaths) -> Result<Arc<Vec<Value>>, ManagerError> {
     let revision = usage_store::revision(paths)?;
-    let service = service::read(paths)?;
+    let service_revision = service::revision(paths)?;
     let path = &paths.storage_files.database;
     let cache = USAGE_LOG_CACHE.get_or_init(|| Mutex::new(None));
     let mut cache = cache
@@ -5366,11 +5367,12 @@ fn read_usage_logs(paths: &AppPaths) -> Result<Arc<Vec<Value>>, ManagerError> {
         .map_err(|error| ManagerError::System(error.to_string()))?;
 
     if let Some(cache) = cache.as_ref() {
-        if cache.path == *path && cache.revision == revision && cache.service_revision == service.revision {
+        if cache.path == *path && cache.revision == revision && cache.service_revision == service_revision {
             return Ok(cache.logs.clone());
         }
     }
 
+    let service = service::read(paths)?;
     let service_revision = service.revision.clone();
     let logs = Arc::new(service.merge(usage_store::read_all_logs(paths)?));
 

@@ -336,14 +336,13 @@ impl AppState {
             )
             .await;
         }
-        let calendar_usage = channel == "usage:stats"
-            && payload.as_ref().is_some_and(|value| value["statsScope"] == "calendar");
-        if calendar_usage || channel == "quick-notes:calendar-entries" {
-            // 日历查询只读取本地数据库，获取路径后释放应用状态锁。
+        let is_usage_stats = channel == "usage:stats";
+        if is_usage_stats || channel == "quick-notes:calendar-entries" {
+            // 用量与日历查询只读取本地数据库，获取路径后立即释放全局锁并放到阻塞线程池执行。
             let paths = self.manager.lock().await.paths.clone();
             let input = payload.unwrap_or_else(|| json!({}));
             return tauri::async_runtime::spawn_blocking(move || {
-                if calendar_usage {
+                if is_usage_stats {
                     usage::stats_response(&paths, input)
                 } else if input.is_object() {
                     crate::core::quick_notes_store::dispatch(&paths, "calendar-entries", &input)

@@ -12,6 +12,42 @@ pub(super) fn read(paths: &AppPaths) -> Result<Snapshot, ManagerError> {
     read_snapshot(paths, None, &mut Vec::new())
 }
 
+// 用轻量聚合水位线代替全量 JSON 序列化哈希，确保缓存命中时不扫全表内容。
+pub(super) fn revision(paths: &AppPaths) -> Result<String, ManagerError> {
+    let c = database::open(paths)?;
+    read_revision(&c)
+}
+
+fn read_revision(c: &rusqlite::Connection) -> Result<String, ManagerError> {
+    let exists: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='service_gateway_requests')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(String::new());
+    }
+    let (requests, attempts, managed, providers, instances): (String, String, String, String, String) =
+        c.query_row(
+            "SELECT
+                (SELECT count(*) || ':' || coalesce(max(created_at),0) || ':' || coalesce(max(finished_at),0)
+                   FROM service_gateway_requests WHERE finished_at IS NOT NULL AND protocol_in<>'probe'),
+                (SELECT count(*) || ':' || coalesce(max(started_at),0) || ':' || coalesce(max(finished_at),0)
+                   || ':' || coalesce(sum(coalesce(input_tokens,0)),0) || ':' || coalesce(sum(coalesce(output_tokens,0)),0)
+                   || ':' || coalesce(sum(coalesce(estimated_cost_micros,0)),0)
+                   FROM service_gateway_attempts),
+                (SELECT count(*) || ':' || coalesce(max(updated_at),0) || ':' || coalesce(sum(CASE WHEN restore_status='restored' THEN 1 ELSE 0 END),0)
+                   FROM service_managed_files),
+                (SELECT count(*) || ':' || coalesce(max(updated_at),0) || ':' || coalesce(sum(revision),0)
+                   FROM service_provider_configs),
+                (SELECT count(*) || ':' || coalesce(max(updated_at),0) || ':' || coalesce(sum(revision),0)
+                   FROM service_agent_instances)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )?;
+    Ok(format!("{requests}|{attempts}|{managed}|{providers}|{instances}"))
+}
+
 pub(super) fn merge_calendar_logs(
     paths: &AppPaths,
     mut legacy: Vec<Value>,
@@ -97,12 +133,12 @@ fn read_snapshot(
         FROM service_managed_files f JOIN service_agent_instances i ON i.id=f.instance_id
         WHERE f.write_status='written' AND i.agent_type IN ('codex','claude')
         AND (f.file_path LIKE '%config.toml' OR f.file_path LIKE '%settings.json')", &[])?;
-    c.execute_batch("COMMIT")?;
     let revision = if range.is_some() {
         String::new()
     } else {
-        store::hash(&json!([logs, managed_periods]).to_string())
+        read_revision(&c)?
     };
+    c.execute_batch("COMMIT")?;
     Ok(Snapshot { revision, logs, managed_periods })
 }
 

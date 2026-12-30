@@ -912,21 +912,16 @@ pub fn move_quick_switch_by(app: &tauri::AppHandle, payload: Value) -> Result<Va
     let cursor = window
         .cursor_position()
         .map_err(|error| ManagerError::System(error.to_string()))?;
-    let monitor = window
-        .available_monitors()
+    // 直接按光标坐标查询所在显示器，避免每帧全量枚举显示器造成 Win32 调用阻塞。
+    let monitor = match window
+        .monitor_from_point(cursor.x, cursor.y)
         .map_err(|error| ManagerError::System(error.to_string()))?
-        .into_iter()
-        .find(|monitor| {
-            let origin = monitor.position();
-            let bounds = monitor.size();
-            cursor.x >= origin.x as f64
-                && cursor.x < origin.x as f64 + bounds.width as f64
-                && cursor.y >= origin.y as f64
-                && cursor.y < origin.y as f64 + bounds.height as f64
-        })
-        .or(window
+    {
+        Some(monitor) => Some(monitor),
+        None => window
             .monitor_from_point(previous_center.x, previous_center.y)
-            .map_err(|error| ManagerError::System(error.to_string()))?);
+            .map_err(|error| ManagerError::System(error.to_string()))?,
+    };
     let mut edge = "";
     if let Some(monitor) = monitor {
         // 中心节点允许贴边，展开后的工具由前端根据剩余空间重新排布。
@@ -935,9 +930,11 @@ pub fn move_quick_switch_by(app: &tauri::AppHandle, payload: Value) -> Result<Va
         edge = quick_switch_window_edge(next_center, scale, monitor.work_area());
     }
 
-    window
-        .set_position(next_position)
-        .map_err(|error| ManagerError::System(error.to_string()))?;
+    if position != next_position {
+        window
+            .set_position(next_position)
+            .map_err(|error| ManagerError::System(error.to_string()))?;
+    }
     *center = Some(next_center);
 
     Ok(json!({
@@ -1010,9 +1007,16 @@ pub fn sync_quick_switch_window(
         }
     } else if visible {
         hide_quick_switch_window(app)?;
+    } else {
+        // 即使 Tauri 缓存状态显示为隐藏，主面板已激活时仍兜底调用一次原生 hide，避免浮窗残留。
+        let _ = window.hide();
     }
 
     Ok(())
+}
+
+pub fn clear_assistant_reply_visible() {
+    ASSISTANT_REPLY_VISIBLE.store(false, Ordering::SeqCst);
 }
 
 pub fn show_assistant_reply(
@@ -1193,10 +1197,14 @@ fn apply_quick_switch_collapsed(
     let (next_position, next_center) =
         quick_switch_window_layout(previous_center, physical_size, scale, monitor.work_area());
 
-    set_quick_switch_size(window, width, height)?;
-    window
-        .set_position(next_position)
-        .map_err(|error| ManagerError::System(error.to_string()))?;
+    if size.width != physical_size.width || size.height != physical_size.height {
+        set_quick_switch_size(window, width, height)?;
+    }
+    if position != next_position {
+        window
+            .set_position(next_position)
+            .map_err(|error| ManagerError::System(error.to_string()))?;
+    }
     *center = Some(next_center);
 
     Ok((

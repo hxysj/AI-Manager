@@ -121,16 +121,27 @@ async fn dispatch_command(
     if matches!(channel, "quick-switch:bootstrap" | "tool-window:bootstrap") {
         return Ok(state.state_snapshot().await);
     }
+    // 悬浮窗拖动、扩缩和唤出主面板直接操作原生窗口，绕过全局业务锁避免卡顿与瞬移。
+    if channel == "quick-switch:move-by" {
+        return app::move_quick_switch_by(&app, payload.unwrap_or_else(|| serde_json::json!({})));
+    }
+    if channel == "quick-switch:set-collapsed" {
+        return app::set_quick_switch_collapsed(&app, payload.unwrap_or_else(|| serde_json::json!({})));
+    }
+    if channel == "quick-switch:show-main" {
+        let tool_id = payload
+            .as_ref()
+            .and_then(|value| value.get("toolId"))
+            .and_then(Value::as_str);
+        return app::show_main_panel(&app, tool_id);
+    }
     // 拖动和悬浮尺寸调整不改变业务状态，不逐帧写日志和重建托盘菜单。
     if matches!(
         channel,
-        "quick-switch:move-by"
-            | "quick-switch:set-collapsed"
-            | "quick-switch:save-position"
+        "quick-switch:save-position"
             | "quick-switch:ready"
             | "tool-window:open"
             | "tool-window:ready"
-            | "quick-switch:show-main"
     ) {
         return state.dispatch(app, channel, payload).await;
     }
@@ -141,6 +152,7 @@ async fn dispatch_command(
             "data:cloud-preview"
                 | "data:cloud-preview-cancel"
                 | "desktop-pet:list-custom"
+                | "desktop-pet:list-plugin"
                 | "desktop-pet:open-custom-dir"
         )
     {
@@ -184,6 +196,9 @@ pub fn run() {
                 return;
             }
 
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                app::clear_assistant_reply_visible();
+            }
             if matches!(
                 event,
                 tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_)
